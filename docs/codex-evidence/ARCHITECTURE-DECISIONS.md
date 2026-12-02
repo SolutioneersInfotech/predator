@@ -57,3 +57,7 @@ Accepted for architecture design at D01. The numbered ADRs in the [technology ma
 ## D01-R refinements
 
 The approved D01 technology selections continue to apply. The [account coordination and control refinement](03-design/D01-R-architecture-refinement.md) adds account-wide serialization and capital allocation, per-bot fill attribution, independent protective monitoring and distinct pause/cancel/flatten/disconnect commands. Extension ports remain optional. The [design ownership table](03-design/D01-R-architecture-refinement.md#design-ownership) assigns final specification authority for each open design area. R16 and the project owner hold research-source and submission evidence respectively.
+
+## D02 · Domain and ledger
+
+R03/R05 use scoped identities, one canonical account per mode/provider/external identity, pinned product terms and a single-writer migration. R09/R10 serialize reservations, approvals and dispatch facts at that account. R11 assigns each mode a database, scoped runtime identities and egress policy. R12 uses signed native-currency balanced postings, FIFO attributed lots, explicit settlement and compensating corrections. See the [D02 domain contract](03-design/D02-domain-model.md) and [accounting fixtures](03-design/D02-financial-ledger.md). D03 owns wire compatibility. D04 must verify product terms, including settlement, fees and margin, before admission. SQL runtime enforcement, recovery, migration and concurrency evidence remain implementation gates.

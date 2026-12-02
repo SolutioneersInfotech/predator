@@ -10,6 +10,7 @@ This file records observed session metadata, not recommended models. Missing inf
 | P04 | `gpt-6-luna` active model | Unavailable | Shell/Git, static document review and repository edits | Unavailable | Current environment did not expose effort or session identifier. |
 | D01 | Astra 6.2 (`gpt-6.2-astra`) | High (project owner confirmation in D01-R) | Local shell/Git, static evidence review, official documentation lookup, Markdown authoring and document checks | Stable session reference unavailable | Selected a single transaction boundary for reservations, intents and outbox. Kept research and provider I/O outside that boundary. Governance input commits are pinned in D01. |
 | D01-R | Astra 6.2 (`gpt-6.2-astra`, runtime) | Unavailable for this refinement | Shell/Git, document review, public documentation search and graph validation | Stable session reference unavailable | Refined account behavior and scheduling against the approved D01 commit. D01's High effort confirmation applies to D01 only. |
+| D02 | Astra 6.2 (`gpt-6.2-astra`, runtime) | Unavailable | Shell/Git, source and evidence inspection, SQL design, offline PostgreSQL grammar and document checks | Stable session reference unavailable | Selected composite account scope, transactional balance checks and confirmed-fill attribution under the D01 architecture. Golden vectors and fault scenarios are proposed. |
 
 ## Model recommendations versus actual usage
 
