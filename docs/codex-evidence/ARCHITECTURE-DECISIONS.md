@@ -1,6 +1,6 @@
 # Architecture decisions and open questions
 
-This register separates current accepted direction from choices deferred to Stage 3: Design. It does not select cloud, database, broker SDK, queue, cache or deployment products.
+P04 records the original constraints and questions. The D01 dispositions below specify the current design choices and the evidence still required.
 
 ## Accepted direction
 
@@ -35,3 +35,21 @@ This register separates current accepted direction from choices deferred to Stag
 | OPEN-12 | Verified primary references for 15 families and 50 market candidates? | R16 quantitative research register with independent citation/claim review. |
 
 No unresolved decision above should be treated as selected by these governance documents.
+
+## D01 dispositions
+
+Accepted for architecture design at D01. The numbered ADRs in the [technology matrix](03-design/D01-technology-decisions.md) record alternatives, failure modes and adoption gates. [System boundaries](03-design/D01-system-architecture.md) govern migration and recovery. [Capacity scenarios](03-design/D01-capacity-model.md) are unmeasured.
+
+| P04 question | Decision / remaining work |
+|---|---|
+| OPEN-01 | PostgreSQL owns new operational aggregates, transactional outbox and exact ledger. MongoDB read compatibility is temporary. D02 owns schema, migration proof and rounding. ADR 02/08. |
+| OPEN-02 | SQL jobs, durable versioned journal, idempotent consumers and replay. Bounded wake-up hints for gateways. Dedicated brokers deferred until measured need. ADR 04/05/12. |
+| OPEN-03 | DB-time leases with monotonic epochs, conditional writes and reconciliation after ambiguous sends. ADR 06/07. D05 specifies race tests. |
+| OPEN-04 | Managed workload identity, versioned secrets/KMS and separate mode roles. Host, key policies and revocation proof remain open. ADR 15. |
+| OPEN-05 | Managed containers and independent process roles. Multi-zone topology for initial production. Region, vendor, RPO/RTO and measured cost remain open. ADR 01/10/13. |
+| OPEN-06 / OPEN-07 | Trusted registration plus versioned capabilities. Venue, entitlement and contract-unit proofs remain outstanding for D04. |
+| OPEN-08 | OpenAPI 3.1, runtime validation, generated TS client and versioned WS schemas. D03 owns session revocation, contract freeze and identity migration. ADR 11/12. |
+| OPEN-09 | Immutable versioned Parquet manifests and as-of reads. D02/D04/D05 specify asset conventions, correction postings and parity fixtures. ADR 08/09. |
+| OPEN-10 | Adopt staged synthetic workload model and incremental telemetry. Measurements, cost limits and operational thresholds remain open. ADR 03/14. |
+| OPEN-11 | LIVE disabled. Separate legal, risk, security and operational decisions required. |
+| OPEN-12 | Verified primary research and independent qualification remain pending under R16. |

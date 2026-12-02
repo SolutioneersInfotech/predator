@@ -1,6 +1,6 @@
 # TradeAstra task tracker
 
-Status is authoritative as of P04. `Done` means the requested evidence document was produced and committed, not that production capabilities or release gates passed. `Pending` means implementation work has not started. R01–R22 are roadmap implementation tasks and remain pending.
+Status is authoritative as of D01. `Done` means the requested evidence document was produced and committed, not that production capabilities or release gates passed. `Pending` means implementation work has not started. R01–R22 are roadmap implementation tasks and remain pending.
 
 ## Understand tasks
 
@@ -21,6 +21,13 @@ Status is authoritative as of P04. `Done` means the requested evidence document 
 | P02 | Done — research spec/catalogue/protocol; references outstanding | U01–U06,P01 | [Specification](02-plan/P02-quantitative-strategy-specification.md), [Catalogue](02-plan/P02-strategy-catalogue.md), [Validation](02-plan/P02-validation-protocol.md) |
 | P03 | Done — engineering roadmap/dependency graph; technology selection deferred | U01–U06,P01,P02 | [Roadmap](02-plan/P03-engineering-roadmap.md), [Dependency matrix](02-plan/P03-dependency-matrix.md) |
 | P04 | Done — governance/tracker/decision records; no application implementation | U01–U06,P01–P03 | [P04 governance](02-plan/P04-development-governance.md), [Backend rules](../../AGENTS.md), [Frontend rules](../../../BitbotUI/AGENTS.md) |
+
+## Design tasks
+
+| ID | Status | Dependencies | Evidence |
+|---|---|---|---|
+| D01 | Done — architecture selection and capacity model documented. Validation remains pending. | U01–U06, P01–P04, governance rules and decision register | [Architecture](03-design/D01-system-architecture.md), [ADRs](03-design/D01-technology-decisions.md), [Capacity](03-design/D01-capacity-model.md) |
+| D02–D06 | Pending — proposed detailed design scopes | D01 and relevant shared contracts | [Proposed handoff](03-design/D01-system-architecture.md#proposed-handoff-to-d02d06) |
 
 ## Roadmap implementation tasks
 
