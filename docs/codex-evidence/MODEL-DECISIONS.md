@@ -8,7 +8,8 @@ This file records observed session metadata, not recommended models. Missing inf
 | U05–U06 | `gpt-6-luna` was identified for the active model in the available context | Unavailable | Shell/Git and static source/evidence review | Unavailable | Prior task context stated the model; no effort or stable session ID was exposed. |
 | P01–P03 | `gpt-6-luna` was identified for the active model in the available context | Unavailable | Shell/Git and static planning/evidence review | Unavailable | No per-task reasoning effort or stable session ID exposed. |
 | P04 | `gpt-6-luna` active model | Unavailable | Shell/Git, static document review and repository edits | Unavailable | Current environment did not expose effort or session identifier. |
-| D01 | `gpt-6.2-astra` (runtime declaration) | Unavailable | Local shell/Git, static evidence review, official documentation lookup, Markdown authoring and document checks | Stable session reference unavailable | Selected a single transaction boundary for reservations, intents and outbox. Kept research and provider I/O outside that boundary. Governance input commits are pinned in D01. |
+| D01 | Astra 6.2 (`gpt-6.2-astra`) | High (project owner confirmation in D01-R) | Local shell/Git, static evidence review, official documentation lookup, Markdown authoring and document checks | Stable session reference unavailable | Selected a single transaction boundary for reservations, intents and outbox. Kept research and provider I/O outside that boundary. Governance input commits are pinned in D01. |
+| D01-R | Astra 6.2 (`gpt-6.2-astra`, runtime) | Unavailable for this refinement | Shell/Git, document review, public documentation search and graph validation | Stable session reference unavailable | Refined account behavior and scheduling against the approved D01 commit. D01's High effort confirmation applies to D01 only. |
 
 ## Model recommendations versus actual usage
 

@@ -50,50 +50,26 @@ P0/P1 blockers from U05 remain release blockers until evidence is attached. Plan
 
 ## 5. P03 roadmap corrections and authoritative graph
 
-The P03 roadmap and dependency matrix must use one graph. The authoritative adjacency list in this governance revision is:
-
-```text
-R01 -> R04
-R02 -> R08
-R03 -> R05,R06,R07,R10,R13,R19,R20
-R04 -> R06
-R05 -> R08,R09,R14,R15,R19,R20
-R06 -> R17,R18
-R07 -> R08,R10,R12,R13,R14,R15,R17,R22
-R08 -> R09,R11
-R09 -> R10,R11,R12,R14,R15,R19
-R10 -> R11,R12,R13,R14,R15,R19
-R11 -> R14,R15,R17
-R12 -> R15,R17,R19
-R13 -> R14,R15,R17,R22
-R14 -> R15,R17,R22
-R15 -> R17
-R16 -> R22
-R17 -> R21
-R18 -> R20
-R19 -> R20,R21
-R20 -> R21
-R21 -> capacity signoff (R22 is not a prerequisite)
-```
-
-Corrections applied to P03:
+Use the [canonical dependency graph](P03-dependencies.json). It distinguishes implementation starts, integration prerequisites and release gates.
 
 - **Visible rebrand moves early.** R18 is a frontend milestone starting after identity/API contract R03/R06, with non-auth branding separable from coordinated project/auth identity migration. No BitBot1 auth claim changes without backend/auth migration plan.
 - **Tests/CI and observability begin early.** R19 scaffolding and R20 CI/test gates start at M0 alongside contract work. Full operational signoff/deployment remains dependent on durable domains and runbooks. Each feature adds tests/telemetry incrementally.
 - **Performance testing begins at M0.** Establish workload assumptions and module baselines as components land. Competition-target load validation can complete after R17. Full capacity signoff needs telemetry/deployment gates R19/R20; remaining family implementation R22 does not block competition-scale tests.
 - **Security evidence separates revocation, current-tree scan, history scan and authorized remediation**, as §4 states. P03 no longer treats these as a single “rotate/history” checkbox.
-- **One graph only.** Dependency Matrix is the canonical graph; roadmap milestone text must reference its gates and must not add a contradictory prerequisite.
+- **One graph only.** The machine-readable P03 JSON is the canonical graph; roadmap milestone text must reference its gates and must not add a contradictory prerequisite.
 
 ## 6. Roadmap milestones
 
 - **M0 Containment/contracts/instrumentation:** R01–R04; start R19 observability schemas and R20 CI/test infrastructure; begin workload assumptions and baseline performance fixtures for each existing module. This work does not enable orders.
 - **M1 Domain/data/adapters:** R05–R08 with mocked conformance; visible rebrand R18 can proceed after R03/R06 without identity change; benchmark modules incrementally.
 - **M2 Durable simulated execution/risk:** R09–R12; no live adapters. Run concurrency, correctness and performance tests together.
-- **M3 Competition slice:** R13–R17, four P0 strategy families, five asset categories verified or clearly simulated, backtest and paper only, mock broker registration proof. Complete competition capacity tests after R17, independent of R22.
+- **M3 Competition target:** R13–R15 and R17, four P0 strategy families, five asset categories verified or clearly simulated, backtest and paper only, mock broker registration proof. Complete competition capacity tests after R17, independent of R22.
 - **M4 Research/sandbox:** R16/R22 in P02 family priority order; sandbox only after its own adapter/security gate. Research references are verified deliverables.
 - **M5 Production readiness:** full R19–R21 operations/capacity signoff; live remains separately gated and disabled absent approval.
 
 Detailed implementation task criteria and capacity objectives remain in P03. P01 capacity numbers remain proposed/unmeasured.
+
+For scope acceptance use the [four release boundaries](../03-design/D01-R-architecture-refinement.md#release-scope). Production beta is a restricted release after controls and measured admission limits pass. Subsequent expansion and LIVE authorization have separate gates.
 
 ## 7. Known decisions and unresolved architecture
 

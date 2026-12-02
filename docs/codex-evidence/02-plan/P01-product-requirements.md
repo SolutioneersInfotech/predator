@@ -235,24 +235,9 @@ Security containment from U05: remove exposed key material and secret logging, r
 
 ## 10. Competition MVP and production roadmap
 
-### Competition MVP
+### Release boundaries
 
-- One verified crypto instrument and one mock/verified data source; one mock broker adapter is sufficient to prove extensibility.
-- Backtest and paper only; no credential-backed live trading.
-- One transparent baseline strategy implementation (RSI or MA crossover) with versioned config, closed bars and deterministic events.
-- Minimal instrument catalog, source/freshness display, fee/slippage assumptions, basic per-bot notional/position and max-loss caps, paper order/fill ledger, equity/drawdown and Trading Flight Recorder trace.
-- Demonstrate onboarding a second mock broker through adapter registration and backend capabilities without changes to core engines or hardcoded UI selectors.
-- Competition target demonstrates the architecture can represent all five target asset groups through verified adapters or clearly labelled simulation. It must not imply all have live venue support.
-
-### Subsequent roadmap
-
-1. Close Gate A security containment and tenant isolation.
-2. Establish typed instrument, data, identity and execution contracts and adapter conformance harness.
-3. Implement deterministic core risk, event ledger and paper/backtest mode walls.
-4. Add validated data adapters and instrument classes incrementally, with explicit licensing and contract reviews.
-5. Expand strategy families and candidates through reproducible validation, not assumed performance.
-6. Add sandbox adapters and operational recovery at controlled scale.
-7. Consider explicitly gated live rollout only after Gate D, jurisdiction/provider review and risk-owner approval.
+The four release boundaries and their demonstration criteria are defined in the [D01-R refinement](../03-design/D01-R-architecture-refinement.md). The first slice exercises one instrument. Competition expands to four families and five market categories with explicit provenance. Production beta admits a bounded cohort under measured limits. Subsequent platform expansion follows qualification per candidate and instrument.
 
 ## 11. Explicit exclusions, assumptions and unresolved dependencies
 

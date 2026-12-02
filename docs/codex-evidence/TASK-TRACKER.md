@@ -1,6 +1,6 @@
 # TradeAstra task tracker
 
-Status is authoritative as of D01. `Done` means the requested evidence document was produced and committed, not that production capabilities or release gates passed. `Pending` means implementation work has not started. R01–R22 are roadmap implementation tasks and remain pending.
+Status is authoritative as of D01-R. `Done` means the requested evidence document was produced and committed, not that production capabilities or release gates passed. `Pending` means implementation work has not started. R01–R22 are roadmap implementation tasks and remain pending.
 
 ## Understand tasks
 
@@ -20,43 +20,63 @@ Status is authoritative as of D01. `Done` means the requested evidence document 
 | P01 | Done — requirements proposed; targets unmeasured | U01–U06 | [P01](02-plan/P01-product-requirements.md) |
 | P02 | Done — research spec/catalogue/protocol; references outstanding | U01–U06,P01 | [Specification](02-plan/P02-quantitative-strategy-specification.md), [Catalogue](02-plan/P02-strategy-catalogue.md), [Validation](02-plan/P02-validation-protocol.md) |
 | P03 | Done — engineering roadmap/dependency graph; technology selection deferred | U01–U06,P01,P02 | [Roadmap](02-plan/P03-engineering-roadmap.md), [Dependency matrix](02-plan/P03-dependency-matrix.md) |
-| P04 | Done — governance/tracker/decision records; no application implementation | U01–U06,P01–P03 | [P04 governance](02-plan/P04-development-governance.md), [Backend rules](../../AGENTS.md), [Frontend rules](../../../BitbotUI/AGENTS.md) |
+| P04 | Done — governance/tracker/decision records; no application implementation | U01–U06,P01–P03 | [P04 governance](02-plan/P04-development-governance.md), [Backend rules](../../AGENTS.md), [Frontend rules](https://github.com/SolutioneersInfotech/BitbotUI/blob/25e72248d69781959275aae2b3011d4c3c9619b5/AGENTS.md) |
 
 ## Design tasks
 
 | ID | Status | Dependencies | Evidence |
 |---|---|---|---|
 | D01 | Done — architecture selection and capacity model documented. Validation remains pending. | U01–U06, P01–P04, governance rules and decision register | [Architecture](03-design/D01-system-architecture.md), [ADRs](03-design/D01-technology-decisions.md), [Capacity](03-design/D01-capacity-model.md) |
-| D02–D06 | Pending — proposed detailed design scopes | D01 and relevant shared contracts | [Proposed handoff](03-design/D01-system-architecture.md#proposed-handoff-to-d02d06) |
+| D01-R | Done — targeted design refinement and graph reconciliation | Approved D01 | [Refinement](03-design/D01-R-architecture-refinement.md) |
+| D02 | Pending — domain and accounting | D01-R | [Owner and exit artifact](03-design/D01-R-architecture-refinement.md#design-ownership) |
+| D03 | Pending — interfaces and identity | D01-R | [Owner and exit artifact](03-design/D01-R-architecture-refinement.md#design-ownership) |
+| D04 | Pending — data and provider capabilities | D01-R | [Owner and exit artifact](03-design/D01-R-architecture-refinement.md#design-ownership) |
+| D05 | Pending — strategy, portfolio and execution policy | D01-R | [Owner and exit artifact](03-design/D01-R-architecture-refinement.md#design-ownership) |
+| D06 | Pending — operations, security and release | D01-R | [Owner and exit artifact](03-design/D01-R-architecture-refinement.md#design-ownership) |
+
+
+## Outstanding owner and submission evidence
+
+All items below are **open**. Design completion does not close an item. Keep incident details private and link only sanitized attestations.
+
+| Item | Accountable owner | Evidence needed |
+|---|---|---|
+| SEC-OWNER · immediate public-repository containment | Repository/account owner, with issuer and operations owners | Confirm reachable order paths disabled, affected keys/credentials revoked, present-tree scans and historical/log assessment separately recorded. Any history remediation needs explicit authorization. [Closure criteria](03-design/D01-R-architecture-refinement.md#immediate-owner-containment--open) |
+| Q-EQ · exact strategy equations | D05 quant design | Versioned equations per family/candidate including lag, units, warm-up, adjustments, entry/exit, ties and undefined inputs. Prioritize four competition families. |
+| Q-GOLD · golden vectors | D05 quant design | Independently checked inputs and expected features, intents, quantities and no-trade cases. Include gaps, split fills and causal replay. Link equation version. |
+| Q-REF · primary research | R16 research owner | Verified original citations, exact claims, population/period, limitations and applicability for 15 families/50 hypotheses. |
+| CAP-PROOF · product and provider eligibility | D04 integration owner | Dated official documentation and conformance evidence per product, environment, entitlement, units, position mode, protective orders, quota and reconciliation. Unverified cases remain simulated or unavailable. |
+| COMP-RULES · official stage labels and eligibility | Project owner / submission lead | Dated organizer rules URL/version and stage names, entrant/project eligibility and required evidence mapped to each stable directory. |
+| COMP-TIME · official deadline | Project owner / submission lead | Organizer source and applicable event/round, date, exact time, timezone and submission method. Record any changes and receipt privately as appropriate. |
 
 ## Roadmap implementation tasks
 
-All R tasks are **Pending**. Dependencies are merge gates from P03. Evidence links point to planning criteria; task-specific implementation evidence must be added under the appropriate `04-implementation/` or `05-verification/` path after work actually occurs.
+All R tasks are **Pending**. Start, merge and release gates are maintained in the [canonical graph](02-plan/P03-dependencies.json). Evidence links point to planning criteria; task-specific implementation evidence must be added under the appropriate `04-implementation/` or `05-verification/` path after work actually occurs.
 
 | ID | Priority | Status | Dependencies | Planning evidence |
 |---|---|---|---|---|
-| R01 | P0 | Pending — security containment/rotation/history response not evidenced complete | None | [P03 R01](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R02 | P0 | Pending — public test-order path containment not evidenced complete | None | [P03 R02](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R03 | P0 | Pending — shared contract freeze | U06,P01–P03 | [P03 R03](02-plan/P03-engineering-roadmap.md#3-shared-interfaces-to-freeze-before-parallel-implementation) |
-| R04 | P0 | Pending — tenant/REST/WS/log containment | R01,R03 | [P03 R04](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R05 | P1 | Pending — typed persistence/migrations | R03 | [P03 R05](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R06 | P1 | Pending — API/frontend contracts | R03,R04 | [P03 R06](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R07 | P1 | Pending — instruments/data gateway | R03 | [P03 R07](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R08 | P1 | Pending — broker/execution gateway | R02,R03,R05,R07 | [P03 R08](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R09 | P1 | Pending — durable order/fill/reconciliation | R03,R05,R08 | [P03 R09](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R10 | P1 | Pending — risk guardian/reservations | R03,R07,R09 | [P03 R10](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R11 | P1 | Pending — mode isolation | R03,R05,R08,R09,R10 | [P03 R11](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R12 | P1 | Pending — fill accounting/profit policies | R03,R05,R07,R09,R10 | [P03 R12](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R13 | P2 | Pending — deterministic strategy runtime/four P0 families | R03,R07,R10 | [P03 R13](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R14 | P2 | Pending — historical backtest/qualification | R05,R07,R09–R11,R13 | [P03 R14](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R15 | P2 | Pending — isolated forward paper | R05,R07,R09–R13 | [P03 R15](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R16 | P2 | Pending — research references/candidate briefs | P02,R07 | [P03 R16](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks), [P02 research protocol](02-plan/P02-validation-protocol.md#10-primary-research-references--required-research-deliverable) |
-| R17 | P2 | Pending — competition UI/e2e slice | R06,R07,R11,R13–R15 | [P03 R17](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R18 | P3 | Pending — early TradeAstra visible rebrand; auth identity separately gated | R03,R06; coordinate R17 | [P03 R18](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R19 | P3 | Pending — observability/DR; scaffolding starts at M0 | R03,R05,R09,R10,R12 | [P03 R19](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R20 | P3 | Pending — early CI/test infrastructure, delivery/migrations | R03,R05; later deploy integration R18,R19 | [P03 R20](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R21 | P3 | Pending — incremental performance/capacity validation | Start baseline at M0; module benchmarks incrementally; full signoff R19,R20 | [P03 R21](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R22 | P3 | Pending — remaining families/candidates, must not block R21 competition tests | R07,R13,R14,R16 | [P03 R22](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R01 | P0 | Pending — security containment/rotation/history response not evidenced complete | [Graph](02-plan/P03-dependencies.json), R01 | [P03 R01](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R02 | P0 | Pending — public test-order path containment not evidenced complete | [Graph](02-plan/P03-dependencies.json), R02 | [P03 R02](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R03 | P0 | Pending — shared contract freeze | [Graph](02-plan/P03-dependencies.json), R03 | [P03 R03](02-plan/P03-engineering-roadmap.md#3-shared-interfaces-to-freeze-before-parallel-implementation) |
+| R04 | P0 | Pending — tenant/REST/WS/log containment | [Graph](02-plan/P03-dependencies.json), R04 | [P03 R04](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R05 | P1 | Pending — typed persistence/migrations | [Graph](02-plan/P03-dependencies.json), R05 | [P03 R05](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R06 | P1 | Pending — API/frontend contracts | [Graph](02-plan/P03-dependencies.json), R06 | [P03 R06](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R07 | P1 | Pending — instruments/data gateway | [Graph](02-plan/P03-dependencies.json), R07 | [P03 R07](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R08 | P1 | Pending — broker/execution gateway | [Graph](02-plan/P03-dependencies.json), R08 | [P03 R08](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R09 | P1 | Pending — durable order/fill/reconciliation | [Graph](02-plan/P03-dependencies.json), R09 | [P03 R09](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R10 | P1 | Pending — risk guardian/reservations | [Graph](02-plan/P03-dependencies.json), R10 | [P03 R10](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R11 | P1 | Pending — mode isolation | [Graph](02-plan/P03-dependencies.json), R11 | [P03 R11](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R12 | P1 | Pending — fill accounting/profit policies | [Graph](02-plan/P03-dependencies.json), R12 | [P03 R12](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R13 | P2 | Pending — deterministic strategy runtime/four P0 families | [Graph](02-plan/P03-dependencies.json), R13 | [P03 R13](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R14 | P2 | Pending — historical backtest/qualification | [Graph](02-plan/P03-dependencies.json), R14 | [P03 R14](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R15 | P2 | Pending — isolated forward paper | [Graph](02-plan/P03-dependencies.json), R15 | [P03 R15](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R16 | P2 | Pending — research references/candidate briefs | [Graph](02-plan/P03-dependencies.json), R16 | [P03 R16](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks), [P02 research protocol](02-plan/P02-validation-protocol.md#10-primary-research-references--required-research-deliverable) |
+| R17 | P2 | Pending — competition UI/e2e slice | [Graph](02-plan/P03-dependencies.json), R17 | [P03 R17](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R18 | P3 | Pending — early TradeAstra visible rebrand; auth identity separately gated | [Graph](02-plan/P03-dependencies.json), R18 | [P03 R18](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R19 | P3 | Pending — observability/DR; scaffolding starts at M0 | [Graph](02-plan/P03-dependencies.json), R19 | [P03 R19](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R20 | P3 | Pending — early CI/test infrastructure, delivery/migrations | [Graph](02-plan/P03-dependencies.json), R20 | [P03 R20](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R21 | P3 | Pending — incremental performance/capacity validation | [Graph](02-plan/P03-dependencies.json), R21 | [P03 R21](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R22 | P3 | Pending — remaining families/candidates, must not block R21 competition tests | [Graph](02-plan/P03-dependencies.json), R22 | [P03 R22](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 
 ## Status evidence policy
 

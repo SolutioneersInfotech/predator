@@ -2,16 +2,26 @@
 
 This directory is the authoritative project evidence location for planning and implementation work across Predator and BitbotUI. Read repository `AGENTS.md` files and task prerequisites before changing code. Evidence does not replace source inspection or test execution.
 
-## Layout
+## Competition lifecycle
 
-- `01-understand/` — U01–U06 baseline and audits.
-- `02-plan/` — P01–P04 product, strategy, roadmap and governance plans.
-- `03-design/` — reserved for Stage 3 decision records and detailed interfaces.
-- `04-implementation/` — reserved for task evidence, test outputs and implementation records.
-- `05-verification/` — reserved for system, security, performance and release verification.
+The owner confirms the following provisional mapping from Understand through Automate. Directory numbers are stable. If organizer terminology changes, update the label/alias in this index and retain existing paths and evidence. Register official confirmation before submission.
+
+| Stage | Provisional label | Evidence directory | Expected record |
+|---|---|---|---|
+| 1 | Understand | [01-understand/](01-understand/) | Baselines and audited findings |
+| 2 | Plan | [02-plan/](02-plan/) | Requirements, qualification plan, roadmap and canonical graph |
+| 3 | Design | [03-design/](03-design/) | Architecture, contracts, decisions and unresolved proofs |
+| 4 | Build / Implement | [04-implementation/](04-implementation/) | Implementation task, code commit and acceptance mapping |
+| 5 | Test / Verify | [05-verification/](05-verification/) | Commands, fixtures, results, limitations and failing checks |
+| 6 | Review | [06-review/](06-review/) | Independent reviewer findings, resolutions and signoff |
+| 7 | Deploy | [07-deploy/](07-deploy/) | Approved environment, release artifact, rollback and recovery evidence |
+| 8 | Automate | [08-automate/](08-automate/) | Automation definition, trigger, permissions and observed runs |
+
+## Registers
+
 - `MODEL-DECISIONS.md` — actual model/capability records when runtime metadata is available, plus explicit unknowns.
 - `ARCHITECTURE-DECISIONS.md` — accepted decisions and unresolved decision register.
-- `TASK-TRACKER.md` — authoritative task state/dependency index for U01–U06, P01–P04 and R01–R22.
+- `TASK-TRACKER.md` — task status and evidence index. The [canonical graph](02-plan/P03-dependencies.json) owns roadmap dependencies.
 
 ## Evidence rules
 
@@ -25,4 +35,4 @@ This directory is the authoritative project evidence location for planning and i
 
 ## Current readiness
 
-Stage 1 Understand U01–U06 and Stage 2 Plan P01–P04 are recorded in the tracker. Stage 3 Design is not started. Production/live execution remains blocked by security containment and the release gates in P01/P03/U05. Proposed capacity objectives are unmeasured. No strategy profitability is established.
+Stage 1 Understand U01–U06 and Stage 2 Plan P01–P04 are recorded in the tracker. Stage 3 includes D01 and D01-R. D02–D06 remain pending. Production/live execution remains blocked by security containment and the release gates in P01/P03/U05. Proposed capacity objectives are unmeasured. No strategy profitability is established.

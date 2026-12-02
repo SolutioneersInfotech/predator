@@ -49,7 +49,11 @@ Accepted for architecture design at D01. The numbered ADRs in the [technology ma
 | OPEN-05 | Managed containers and independent process roles. Multi-zone topology for initial production. Region, vendor, RPO/RTO and measured cost remain open. ADR 01/10/13. |
 | OPEN-06 / OPEN-07 | Trusted registration plus versioned capabilities. Venue, entitlement and contract-unit proofs remain outstanding for D04. |
 | OPEN-08 | OpenAPI 3.1, runtime validation, generated TS client and versioned WS schemas. D03 owns session revocation, contract freeze and identity migration. ADR 11/12. |
-| OPEN-09 | Immutable versioned Parquet manifests and as-of reads. D02/D04/D05 specify asset conventions, correction postings and parity fixtures. ADR 08/09. |
+| OPEN-09 | Immutable versioned Parquet manifests and as-of reads. D04 owns market conventions, D02 owns correction postings and D05 owns decision/replay parity fixtures. ADR 08/09. |
 | OPEN-10 | Adopt staged synthetic workload model and incremental telemetry. Measurements, cost limits and operational thresholds remain open. ADR 03/14. |
 | OPEN-11 | LIVE disabled. Separate legal, risk, security and operational decisions required. |
 | OPEN-12 | Verified primary research and independent qualification remain pending under R16. |
+
+## D01-R refinements
+
+The approved D01 technology selections continue to apply. The [account coordination and control refinement](03-design/D01-R-architecture-refinement.md) adds account-wide serialization and capital allocation, per-bot fill attribution, independent protective monitoring and distinct pause/cancel/flatten/disconnect commands. Extension ports remain optional. The [design ownership table](03-design/D01-R-architecture-refinement.md#design-ownership) assigns final specification authority for each open design area. R16 and the project owner hold research-source and submission evidence respectively.
