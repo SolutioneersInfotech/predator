@@ -93,8 +93,12 @@ Paper environment has separate ledger and no live credential dependency. Freeze 
 
 ## 9. Candidate-specific additions
 
-Use catalogue candidate requirements as mandatory data/features. Add point-in-time funding and settlement times for CR-02/03; liquidation/volume event provenance for CR-10; gold/silver and Brent/WTI synchronized legs for MT-05/OI-06; dated curves and rolls for MT-06/OI-01/OI-03; EIA release vintage for OI-04/OI-09; auction/opening session data for SP-04/SP-08/IN-07/IN-10; option chain/Greeks/assignment and defined-risk payoff for SP-10; point-in-time constituents/delistings for IN-01/03/06; aligned global/local calendars for IN-08; macro vintage and release time for MT-07/10. Missing a required dataset means candidate remains blocked or uses a clearly labeled proxy sensitivity study.
+Use catalogue candidate requirements as mandatory data/features. Add dated spot/futures contracts, financing and expiry data for CR-02; point-in-time funding history and settlement times for CR-03; liquidation/volume event provenance for CR-10; gold/silver and Brent/WTI synchronized legs for MT-05/OI-06; dated curves and rolls for MT-06/OI-01/OI-03; EIA release vintage for OI-04/OI-09; auction/opening session data for SP-04/SP-08/IN-07/IN-10; option chain/Greeks/assignment and defined-risk payoff for SP-10; point-in-time constituents/delistings for IN-01/03/06; aligned global/local calendars for IN-08; macro vintage and release time for MT-07/10. Missing a required dataset means candidate remains blocked or uses a clearly labeled proxy sensitivity study.
 
-## 10. Acceptance and sign-off
+## 10. Primary research references — required research deliverable
+
+Verified primary references are outstanding for the 15 reusable families and the 50 market-specific candidates. Assign a research owner per family, capture the full citation/DOI or canonical source URL, verify the cited source and precise claim, record whether the result is theoretical, empirical, replicated, or specific to another market, and document data/transaction-cost limitations. Maintain a candidate-to-reference traceability register. Independent reviewer confirms references before any strategy is called literature-supported. A citation alone is not evidence that TradeAstra implementation is effective.
+
+## 11. Acceptance and sign-off
 
 A validation package is accepted only if another reviewer can recreate the same decision/fill/metric artifact from manifest and permitted datasets; future data does not influence past outputs; all relevant costs and stress tests are reported; candidate-specific limitations and unresolved assumptions are visible; and risk/security gates pass. Quant research, independent validation, risk and integration owners sign separate scopes. Strategy approval never authorizes live mode.

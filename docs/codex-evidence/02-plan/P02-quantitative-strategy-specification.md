@@ -69,7 +69,11 @@ Common implementation acceptance for each candidate:
 - Backtest reproducibility test compares decision/intention ledger hashes under deterministic fixture inputs.
 - Qualification thresholds are gates for investigation, not guarantees. See P02 Validation Protocol.
 
-## 7. Lifecycle and evidence
+## 7. Verified primary research references (outstanding)
+
+Verified primary references for each reusable family and market-specific candidate remain a required quantitative research deliverable. P02 Validation Protocol §10 and catalogue research-reference status define the verification process. Do not imply literature support until source, exact claim, market scope and limitations are independently checked.
+
+## 8. Lifecycle and evidence
 
 Lifecycle states: `candidate → specified → implemented → backtested → independently_validated → paper_tested → approved` or `rejected/retired`. Transitions require versioned artifacts and reviewers. LIVE eligibility is separate, requires integration capability and risk/security approval, and cannot be inferred from strategy approval.
 
