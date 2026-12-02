@@ -51,10 +51,10 @@ Effort is T-shirt sizing for planning, not a schedule commitment: **S** days, **
 
 | ID / priority | Task and scope | Dependencies / parallel work | Deliverables and measurable acceptance | Required automated tests | Complexity; suggested Codex; capabilities | Evidence |
 |---|---|---|---|---|---|---|
-| R18 P3 | TradeAstra rebrand and UI integration cleanup; project/auth identity coordinated, remove old URLs/mock chart and stale routes. | R03/R06/R17; branding can parallelize after identity contract and route baseline. | User-visible naming, package/docs/assets/config consistent; no BitBot production URLs; audit strings and accessibility/errors. | Source string/url scans; route build tests; auth project claim integration tests; visual regression smoke. | M; gpt-6.2-sol medium; frontend worktree, visual/browser verification, independent review. | Rebrand checklist, screenshots/test output, identity migration record. |
-| R19 P3 | Observability and secure operations: metrics/traces/log redaction, health/readiness, alerting, audit Flight Recorder, backup/restore and recovery drills. | R03/R05/R09/R10/R12; instrumentation hooks can be designed early and implemented alongside modules. | Correlation across decision-intent-order-fill; no secret telemetry; health distinguishes degraded data/execution/reconciliation; restore meets approved RPO/RTO. | Redaction canary, trace completeness, backup restore and failure alert simulations. | L; gpt-6.2-astra high for threat/reliability, medium for instrumentation; observability tooling, ops/security review. | SLO dashboard definitions, runbooks, restore and incident drill reports. |
-| R20 P3 | CI/CD, migrations, staged deployment, autoscaling and graceful shutdown. | R05/R18/R19; pipelines can scaffold after build/test contracts. | Reproducible signed build, migration gate, rolling rollback, graceful worker drain/lease transfer; no secrets in artifacts. | Pipeline policy tests, migration rehearsal, shutdown/restart recovery, rollback smoke. | L; gpt-6.2-sol medium; CI tooling, release engineering independent review. | Release evidence, SBOM/provenance as selected in Stage 3, deployment/runbook. |
-| R21 P3 | Phased performance/capacity validation for API, WS, bots, backtests and resource isolation. | R07–R20; baseline load model and telemetry before testing. | Targets measured and report p50/p95/p99, error rate, saturation, cost and workload assumptions; correctness/isolation tests pass under load. | Load, stress, spike, endurance, concurrency, noisy-neighbor and worker-priority tests. | XL; gpt-6.2-astra high for benchmark plan, gpt-6.2-sol medium for test tooling; load-test capability, isolated environment, independent SRE review. | Benchmark reports and capacity plan per milestone. |
+| R18 P3 | Early visible TradeAstra rebrand and UI integration cleanup. Coordinate project/auth identity migration separately; remove old URLs/mock chart and stale routes only when replacements are verified. | R03/R06; visible branding can proceed in M1, before R17; auth identity migration requires its own compatibility plan. | User-visible naming, package/docs/assets/config consistent; no BitBot production URLs; audit strings and accessibility/errors. | Source string/url scans; route build tests; auth project claim integration tests; visual regression smoke. | M; gpt-6.2-sol medium; frontend worktree, visual/browser verification, independent review. | Rebrand checklist, screenshots/test output, identity migration record. |
+| R19 P3 | Observability and secure operations: metrics/traces/log redaction, health/readiness, alerting, audit Flight Recorder, backup/restore and recovery drills. | R03; establish schemas/hooks in M0, integrate with R05/R09/R10/R12 as they land; operational signoff follows durable paths. | Correlation across decision-intent-order-fill; no secret telemetry; health distinguishes degraded data/execution/reconciliation; restore meets approved RPO/RTO. | Redaction canary, trace completeness, backup restore and failure alert simulations. | L; gpt-6.2-astra high for threat/reliability, medium for instrumentation; observability tooling, ops/security review. | SLO dashboard definitions, runbooks, restore and incident drill reports. |
+| R20 P3 | CI checks/test infrastructure, then CI/CD, migrations, staged deployment, autoscaling and graceful shutdown. | R03; scaffold test/lint/security gates in M0, integrate deployments after R05/R18/R19 contracts. | Reproducible signed build, migration gate, rolling rollback, graceful worker drain/lease transfer; no secrets in artifacts. | Pipeline policy tests, migration rehearsal, shutdown/restart recovery, rollback smoke. | L; gpt-6.2-sol medium; CI tooling, release engineering independent review. | Release evidence, SBOM/provenance as selected in Stage 3, deployment/runbook. |
+| R21 P3 | Phased performance/capacity validation for API, WS, bots, backtests and resource isolation. | Start baselines in M0; module-specific tests as R07 onward land; competition-scale validation after R17 with R19/R20 instrumentation/deployment gates. R22 is not a prerequisite. | Targets measured and report p50/p95/p99, error rate, saturation, cost and workload assumptions; correctness/isolation tests pass under load. | Load, stress, spike, endurance, concurrency, noisy-neighbor and worker-priority tests. | XL; gpt-6.2-astra high for benchmark plan, gpt-6.2-sol medium for test tooling; load-test capability, isolated environment, independent SRE review. | Benchmark reports and capacity plan per milestone. |
 | R22 P3 | Subsequent family/candidate implementation: P1 families then P2 then P3 per P02; verified data and qualification gates per instrument. | R07/R13/R14/R16; each family team parallel after strategy contract, feature registry and research source packages freeze. | Family-specific deterministic tests, candidate acceptance, no promotion without independent validation/paper and instrument capability. | Family unit/property/replay + candidate validation protocol; multi-leg fault tests. | XL/continuous; gpt-6.2-astra high for complex multi-leg, gpt-6.2-sol medium for bounded features; worktrees/agents only after interface freeze; independent quant/risk approval. | Strategy specs, references, validation packages and paper evidence. |
 
 ## 3. Shared interfaces to freeze before parallel implementation
@@ -78,49 +78,68 @@ After freeze, bounded tasks can be delegated to independent agents/worktrees aga
 
 ```mermaid
 graph TD
-  R01[Security containment] --> R04[REST and WS tenant isolation]
+  R01[Security containment] --> R04[Tenant isolation]
   R02[Remove public order route] --> R08[Execution gateway]
   R03[Shared contracts v1] --> R05[Domain persistence]
   R03 --> R06[API client/contracts]
   R03 --> R07[Instrument/data gateway]
   R03 --> R10[Risk Guardian]
+  R03 --> R13[Strategy runtime]
+  R03 --> R19[Observability scaffolding]
+  R03 --> R20[CI/test infrastructure]
+  R04 --> R06
   R05 --> R08
-  R07 --> R08
   R05 --> R09[Durable order/fill/reconciliation]
-  R08 --> R09
-  R07 --> R10
-  R09 --> R10
-  R09 --> R11[Mode isolation]
-  R10 --> R11
-  R09 --> R12[Accounting/profit policies]
-  R10 --> R12
-  R07 --> R13[Strategy runtime]
-  R03 --> R13
-  R10 --> R13
-  R11 --> R14[Backtest]
-  R13 --> R14
-  R09 --> R14
-  R14 --> R15[Paper forward trading]
-  R12 --> R15
+  R05 --> R14[Backtest]
+  R05 --> R15[Paper forward trading]
+  R05 --> R19
   R06 --> R17[Competition UI slice]
+  R06 --> R18[Early visible rebrand]
+  R07[Instrument/data gateway] --> R08
+  R07 --> R10
+  R07 --> R12[Accounting/profit policies]
+  R07 --> R13
+  R07 --> R14
+  R07 --> R15
   R07 --> R17
-  R13 --> R17
-  R14 --> R17
-  R15 --> R17
-  R16[Research references/candidate specs] --> R22[Remaining strategy families]
-  R13 --> R22
-  R14 --> R22
-  R17 --> R18[Rebrand/integration polish]
-  R05 --> R19[Observability/DR]
+  R07 --> R22[Remaining strategy families]
+  R08 --> R09
+  R08 --> R11[Mode isolation]
+  R09 --> R10
+  R09 --> R11
+  R09 --> R12
+  R09 --> R14
+  R09 --> R15
   R09 --> R19
+  R10 --> R11
+  R10 --> R12
+  R10 --> R13
+  R10 --> R14
+  R10 --> R15
   R10 --> R19
-  R17 --> R20[Release automation]
+  R11 --> R14
+  R11 --> R15
+  R11 --> R17
+  R12 --> R15
+  R12 --> R17
+  R12 --> R19
+  R13 --> R14
+  R13 --> R15
+  R13 --> R17
+  R13 --> R22
+  R14 --> R15
+  R14 --> R17
+  R14 --> R22
+  R15 --> R17
+  R16[Research references/candidate specs] --> R22
+  R17 --> R21[Competition capacity validation]
+  R18 --> R20
   R19 --> R20
-  R20 --> R21[Capacity validation]
-  R22 --> R21
+  R19 --> R21
+  R20 --> R21
 ```
 
-**Critical path to competition demo:** R01/R02 → R03 → R05/R07 → R08/R09 → R10/R11 → R13 → R14 → R15 → R17. R06 and R16 can proceed in parallel after R03; R19 scaffolding begins alongside core work, but meaningful DR/load signoff awaits durable data and lifecycle contracts.
+**Critical path to competition demo:** R01/R02 → R03 → R05/R07 → R08/R09 → R10/R11 → R13 → R14 → R15 → R17. R06, early R18 branding, R19 instrumentation and R20 CI/test scaffolding proceed as soon as their contracts are available. R21 baseline tests start in M0; competition capacity validation follows R17 and does not wait for R22. Full capacity signoff still requires R19/R20.
 
 **Safety gates cannot be parallelized away:** no order-capable implementation merges without R01/R02 and R03 review; no paper/backtest integration without R11 mode isolation; no competition acceptance without risk and tenant-isolation tests.
 
@@ -129,12 +148,13 @@ graph TD
 ### M0 — Containment and contract freeze
 
 - Complete R01–R04. Disable credential-backed paths while containment is incomplete.
+- Start R19 telemetry/redaction contracts and R20 test/CI scaffolding; establish initial workload assumptions and baseline performance fixtures (users, REST, WS, bots, workers).
 - Publish R03 interface package and mock examples. Decide ownership of current repository modules and API endpoints.
 - Entry to M1 requires no exposed test order route, secret logging removed and tenant/WS tests green in mocked CI.
 
 ### M1 — Safe domain foundation
 
-- Implement R05–R08 in parallel against frozen R03. Create synthetic instrument catalog and mock broker/data adapters before provider assumptions.
+- Implement R05–R08 in parallel against frozen R03. Create synthetic instrument catalog and mock broker/data adapters before provider assumptions. Start visible TradeAstra branding under R18 after R03/R06; keep auth identity/claims migration on a separately reviewed path. Add module performance tests as components land.
 - Verify Delta capabilities per product and environment; do not infer broader markets. Create one additional mock broker for extension proof.
 - Entry to M2 requires schema migrations, capability discovery and adapter contract suites passing.
 
@@ -148,7 +168,7 @@ graph TD
 - Implement four P0 families with deterministic bar engine. Support five market categories using either verified eligible market data or unmistakably labelled simulation. It is acceptable that some categories have no executable broker in this slice.
 - Complete reproducible backtest and isolated paper journey; show data provenance, costs, risk decision, fills and P&L. Add no live execution.
 - Demonstrate a new mock broker through registry/capability metadata without modifying core strategy/risk/backtest engines or hardcoded UI selectors.
-- Entry requires tests, demo script and P01 acceptance mapping, with all unsupported combinations rejected clearly.
+- Complete competition-scale capacity validation for the slice after R17, using R19/R20 instrumentation and environment gates; remaining strategy families R22 do not block these tests. Entry requires tests, demo script and P01 acceptance mapping, with all unsupported combinations rejected clearly.
 
 ### M4 — Research expansion and sandbox
 
@@ -157,7 +177,7 @@ graph TD
 
 ### M5 — Production readiness and staged rollout
 
-- Complete R18–R21: rebrand, audit/runbooks, deployment/restore, resilience and phased scale validation.
+- Complete operational rebrand/auth migration coordination, R19–R21 audit/runbooks, deployment/restore, resilience and full phased scale validation. Visible branding is already delivered earlier; R22 is not a prerequisite for competition capacity signoff.
 - Live eligibility is separate project gate after R01–R12, provider/legal/instrument/risk reviews and operational kill-switch exercise. P03 does not authorize live enablement.
 
 ### Parallel workstreams after R03
@@ -178,6 +198,8 @@ graph TD
 | Subsequent production roadmap | Remaining 11 strategy families and 50 candidates via research gates; verified providers; sandbox; independent workers; security, reliability, capacity and operational readiness; separately approved live release. | Any release that bypasses security/risk/tenant correctness for speed or benchmark results. |
 
 ## 7. Performance and capacity validation plan
+
+Performance work is incremental: establish workload assumptions and baseline fixtures in M0, run component benchmarks as modules land, complete competition-slice load validation after R17, and continue broader endurance/noisy-neighbor/resource-isolation tests for production readiness. These phases do not imply P01 targets have been achieved; every number remains unverified until benchmark evidence records environment, workload and results. R22 strategy expansion is not a gate for competition capacity testing.
 
 P01 goals are proposed and unmeasured: 1,000 concurrent users, 1,000 WS, 1,000 bots, 500 REST req/s, cached read p95 <100 ms, risk p95 <20 ms, 10 concurrent backtests, 99.9% monthly availability; long-term design 100k+ users/WS/bots, 10k+ REST req/s, 99.99% aspirational.
 
