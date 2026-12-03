@@ -1,6 +1,6 @@
 # TradeAstra task tracker
 
-Status is authoritative as of D03. `Done` means the requested evidence document was produced and committed, not that production capabilities or release gates passed. `Pending` means implementation work has not started. R01–R22 are roadmap implementation tasks and remain pending.
+Status is authoritative as of D04. `Done` means the requested evidence document was produced and committed, not that production capabilities or release gates passed. `Pending` means implementation work has not started. R01–R22 are roadmap implementation tasks and remain pending.
 
 ## Understand tasks
 
@@ -30,7 +30,7 @@ Status is authoritative as of D03. `Done` means the requested evidence document 
 | D01-R | Done — targeted design refinement and graph reconciliation | Approved D01 | [Refinement](03-design/D01-R-architecture-refinement.md) |
 | D02 | Done — domain, schema, ledger, concurrency and migration design. Deployment and fixture execution pending. | Approved D01 and D01-R | [Domain](03-design/D02-domain-model.md), [DDL](03-design/D02-postgresql-schema.sql), [Ledger](03-design/D02-financial-ledger.md), [Transactions](03-design/D02-transactions-and-concurrency.md), [Migration](03-design/D02-migration-plan.md) |
 | D03 | Done — v1 wire, event and adapter designs. UX01 provisional pending visual approval. Runtime conformance pending. | D01, D01-R and D02 | [API and workflow index](03-design/D03-api-contracts.md), [OpenAPI](03-design/D03-openapi.yaml), [events](03-design/D03-event-contracts.md), [ports](03-design/D03-integration-ports.md), [fixtures and verification](03-design/D03-contract-fixtures.md) |
-| D04 | Pending — data and provider capabilities | D01-R | [Owner and exit artifact](03-design/D01-R-architecture-refinement.md#design-ownership) |
+| D04 | Done — documentary feasibility and data-plane design. Provider entitlement, account/product conformance and candidate qualification pending. | D01, D01-R, D02, D03 and P02 catalogue | [Provider matrix](03-design/D04-provider-feasibility-matrix.md), [instruments](03-design/D04-instrument-catalogue.md), [strategy data](03-design/D04-strategy-data-matrix.md), [ingestion](03-design/D04-market-data-architecture.md), [history](03-design/D04-historical-data-design.md), [adapter fixtures](03-design/D04-adapter-conformance.md) |
 | D05 | Pending — strategy, portfolio and execution policy | D01-R | [Owner and exit artifact](03-design/D01-R-architecture-refinement.md#design-ownership) |
 | D06 | Pending — operations, security and release | D01-R | [Owner and exit artifact](03-design/D01-R-architecture-refinement.md#design-ownership) |
 
@@ -45,7 +45,7 @@ All items below are **open**. Design completion does not close an item. Keep inc
 | Q-EQ · exact strategy equations | D05 quant design | Versioned equations per family/candidate including lag, units, warm-up, adjustments, entry/exit, ties and undefined inputs. Prioritize four competition families. |
 | Q-GOLD · golden vectors | D05 quant design | Independently checked inputs and expected features, intents, quantities and no-trade cases. Include gaps, split fills and causal replay. Link equation version. |
 | Q-REF · primary research | R16 research owner | Verified original citations, exact claims, population/period, limitations and applicability for 15 families/50 hypotheses. |
-| CAP-PROOF · product and provider eligibility | D04 integration owner | Dated official documentation and conformance evidence per product, environment, entitlement, units, position mode, protective orders, quota and reconciliation. Unverified cases remain simulated or unavailable. |
+| CAP-PROOF · product and provider eligibility | D04 integration owner | [D04 documentary review](03-design/D04-provider-feasibility-matrix.md) available. Open: dated product/master snapshots, commercial rights, applicable account/mode, sizing and recovery proofs, observed depth and quotas, independent [fixture results](03-design/D04-adapter-conformance.md). |
 | COMP-RULES · official stage labels and eligibility | Project owner / submission lead | Dated organizer rules URL/version and stage names, entrant/project eligibility and required evidence mapped to each stable directory. |
 | COMP-TIME · official deadline | Project owner / submission lead | Organizer source and applicable event/round, date, exact time, timezone and submission method. Record any changes and receipt privately as appropriate. |
 
