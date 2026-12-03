@@ -1,0 +1,4305 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Version 1.0.0. Select a named schema by JSON Pointer, for example #/$defs/ClientFrame.",
+  "$defs": {
+    "Id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "Text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "Token": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "Utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "Hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "Decimal": {
+      "type": "string",
+      "pattern": "^-?(0|[1-9][0-9]{0,19})(\\.[0-9]{1,18})?$"
+    },
+    "Seq": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,18})$"
+    },
+    "Lots": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
+    },
+    "SignedLots": {
+      "type": "string",
+      "pattern": "^(0|-?[1-9][0-9]{0,18})$"
+    },
+    "Bool": {
+      "type": "boolean"
+    },
+    "Percent": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "Mode": {
+      "type": "string",
+      "enum": [
+        "BACKTEST",
+        "PAPER",
+        "SANDBOX"
+      ]
+    },
+    "Market": {
+      "type": "string",
+      "enum": [
+        "crypto",
+        "metals",
+        "oil",
+        "sp500",
+        "sensex"
+      ]
+    },
+    "OrderState": {
+      "type": "string",
+      "enum": [
+        "ready",
+        "submitting",
+        "unknown",
+        "open",
+        "partial",
+        "filled",
+        "cancel_pending",
+        "canceled",
+        "expired",
+        "rejected"
+      ]
+    },
+    "Timeframe": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*[smhdw]$"
+    },
+    "Ccy": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 24
+    },
+    "Money": {
+      "type": "object",
+      "properties": {
+        "amount": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "currency": {
+          "$ref": "#/$defs/Ccy"
+        }
+      },
+      "required": [
+        "amount",
+        "currency"
+      ],
+      "additionalProperties": false
+    },
+    "MeasuredMoney": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "known",
+                "stale"
+              ]
+            },
+            "value": {
+              "$ref": "#/$defs/Money"
+            },
+            "asOf": {
+              "$ref": "#/$defs/Utc"
+            }
+          },
+          "required": [
+            "state",
+            "value",
+            "asOf"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unavailable",
+                "undefined"
+              ]
+            },
+            "reason": {
+              "$ref": "#/$defs/Text"
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Scope": {
+      "type": "object",
+      "properties": {
+        "tenantId": {
+          "$ref": "#/$defs/Id"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "accountId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "tenantId",
+        "mode",
+        "accountId"
+      ],
+      "additionalProperties": false
+    },
+    "Provenance": {
+      "type": "object",
+      "properties": {
+        "origin": {
+          "type": "string",
+          "enum": [
+            "verified",
+            "simulated",
+            "unverified"
+          ]
+        },
+        "sourceId": {
+          "$ref": "#/$defs/Token"
+        },
+        "revision": {
+          "$ref": "#/$defs/Token"
+        },
+        "asOf": {
+          "$ref": "#/$defs/Utc"
+        },
+        "freshness": {
+          "type": "string",
+          "enum": [
+            "fresh",
+            "stale",
+            "unavailable"
+          ]
+        }
+      },
+      "required": [
+        "origin",
+        "sourceId",
+        "revision",
+        "asOf",
+        "freshness"
+      ],
+      "additionalProperties": false
+    },
+    "Issue": {
+      "type": "object",
+      "properties": {
+        "pointer": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^($|/)"
+        },
+        "code": {
+          "$ref": "#/$defs/Token"
+        },
+        "message": {
+          "$ref": "#/$defs/Text"
+        },
+        "action": {
+          "$ref": "#/$defs/Text"
+        }
+      },
+      "required": [
+        "pointer",
+        "code",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "Problem": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Token"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 400,
+          "maximum": 599
+        },
+        "message": {
+          "$ref": "#/$defs/Text"
+        },
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "retryable": {
+          "$ref": "#/$defs/Bool"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Issue"
+          }
+        }
+      },
+      "required": [
+        "code",
+        "status",
+        "message",
+        "correlationId",
+        "retryable",
+        "issues"
+      ],
+      "additionalProperties": false
+    },
+    "Member": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "$ref": "#/$defs/Id"
+        },
+        "displayName": {
+          "$ref": "#/$defs/Text"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "active",
+            "revoked"
+          ]
+        },
+        "roleIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Id"
+          }
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "state",
+        "roleIds"
+      ],
+      "additionalProperties": false
+    },
+    "Tenant": {
+      "type": "object",
+      "properties": {
+        "tenantId": {
+          "$ref": "#/$defs/Id"
+        },
+        "displayName": {
+          "$ref": "#/$defs/Text"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "active",
+            "suspended",
+            "closed"
+          ]
+        }
+      },
+      "required": [
+        "tenantId",
+        "displayName",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "Role": {
+      "type": "object",
+      "properties": {
+        "roleId": {
+          "$ref": "#/$defs/Id"
+        },
+        "name": {
+          "$ref": "#/$defs/Text"
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Token"
+          }
+        }
+      },
+      "required": [
+        "roleId",
+        "name",
+        "permissions"
+      ],
+      "additionalProperties": false
+    },
+    "Session": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "$ref": "#/$defs/Id"
+        },
+        "tenantId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sessionRevision": {
+          "$ref": "#/$defs/Seq"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "csrfToken": {
+          "$ref": "#/$defs/Token"
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Token"
+          }
+        }
+      },
+      "required": [
+        "userId",
+        "tenantId",
+        "sessionRevision",
+        "expiresAt",
+        "csrfToken",
+        "permissions"
+      ],
+      "additionalProperties": false,
+      "description": "Sensitive response. Cache-Control: no-store. Never log or persist in browser storage."
+    },
+    "TenantChoice": {
+      "type": "object",
+      "properties": {
+        "tenantId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "tenantId"
+      ],
+      "additionalProperties": false
+    },
+    "RoleChange": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "$ref": "#/$defs/Id"
+        },
+        "roleId": {
+          "$ref": "#/$defs/Id"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "grant",
+            "revoke"
+          ]
+        }
+      },
+      "required": [
+        "userId",
+        "roleId",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "Provider": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "$ref": "#/$defs/Token"
+        },
+        "label": {
+          "$ref": "#/$defs/Text"
+        },
+        "revision": {
+          "$ref": "#/$defs/Token"
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "data",
+              "execution",
+              "identity"
+            ]
+          }
+        }
+      },
+      "required": [
+        "providerId",
+        "label",
+        "revision",
+        "services"
+      ],
+      "additionalProperties": false
+    },
+    "Capability": {
+      "type": "object",
+      "properties": {
+        "capabilityId": {
+          "$ref": "#/$defs/Id"
+        },
+        "providerId": {
+          "$ref": "#/$defs/Token"
+        },
+        "instrumentId": {
+          "$ref": "#/$defs/Id"
+        },
+        "specId": {
+          "$ref": "#/$defs/Id"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "revision": {
+          "$ref": "#/$defs/Seq"
+        },
+        "dataEligible": {
+          "$ref": "#/$defs/Bool"
+        },
+        "executionEligible": {
+          "$ref": "#/$defs/Bool"
+        },
+        "evidence": {
+          "type": "string",
+          "enum": [
+            "verified",
+            "simulated",
+            "unverified",
+            "withdrawn"
+          ]
+        },
+        "orderTypes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "market",
+              "limit"
+            ]
+          }
+        },
+        "positionModes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "netted",
+              "hedged"
+            ]
+          }
+        },
+        "timeframes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Timeframe"
+          }
+        },
+        "reason": {
+          "$ref": "#/$defs/Text"
+        }
+      },
+      "required": [
+        "capabilityId",
+        "providerId",
+        "instrumentId",
+        "specId",
+        "mode",
+        "revision",
+        "dataEligible",
+        "executionEligible",
+        "evidence",
+        "orderTypes",
+        "positionModes",
+        "timeframes"
+      ],
+      "additionalProperties": false
+    },
+    "Account": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "providerId": {
+          "$ref": "#/$defs/Token"
+        },
+        "label": {
+          "$ref": "#/$defs/Text"
+        },
+        "baseCurrency": {
+          "$ref": "#/$defs/Ccy"
+        },
+        "positionMode": {
+          "type": "string",
+          "enum": [
+            "netted",
+            "hedged"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "ready",
+            "paused",
+            "draining",
+            "blocked",
+            "disconnected"
+          ]
+        },
+        "version": {
+          "$ref": "#/$defs/Seq"
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Token"
+          }
+        }
+      },
+      "required": [
+        "scope",
+        "providerId",
+        "label",
+        "baseCurrency",
+        "positionMode",
+        "state",
+        "version",
+        "permissions"
+      ],
+      "additionalProperties": false
+    },
+    "Connection": {
+      "type": "object",
+      "properties": {
+        "connectionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "providerId": {
+          "$ref": "#/$defs/Token"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "active",
+            "draining",
+            "revoked"
+          ]
+        },
+        "health": {
+          "type": "string",
+          "enum": [
+            "healthy",
+            "degraded",
+            "unknown",
+            "offline"
+          ]
+        },
+        "checkedAt": {
+          "$ref": "#/$defs/Utc"
+        }
+      },
+      "required": [
+        "connectionId",
+        "scope",
+        "providerId",
+        "state",
+        "health",
+        "checkedAt"
+      ],
+      "additionalProperties": false
+    },
+    "LinkRequest": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "$ref": "#/$defs/Token"
+        },
+        "capabilityId": {
+          "$ref": "#/$defs/Id"
+        },
+        "enrollmentHandle": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "providerId",
+        "capabilityId",
+        "enrollmentHandle"
+      ],
+      "additionalProperties": false
+    },
+    "Instrument": {
+      "type": "object",
+      "properties": {
+        "instrumentId": {
+          "$ref": "#/$defs/Id"
+        },
+        "specId": {
+          "$ref": "#/$defs/Id"
+        },
+        "label": {
+          "$ref": "#/$defs/Text"
+        },
+        "market": {
+          "$ref": "#/$defs/Market"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "spot",
+            "equity",
+            "future",
+            "perpetual",
+            "index"
+          ]
+        },
+        "quantityUnit": {
+          "$ref": "#/$defs/Token"
+        },
+        "lotStep": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "tick": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "multiplier": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "settlementCurrency": {
+          "$ref": "#/$defs/Ccy"
+        },
+        "calendarId": {
+          "$ref": "#/$defs/Id"
+        },
+        "allowNegativePrice": {
+          "$ref": "#/$defs/Bool"
+        }
+      },
+      "required": [
+        "instrumentId",
+        "specId",
+        "label",
+        "market",
+        "kind",
+        "quantityUnit",
+        "lotStep",
+        "tick",
+        "multiplier",
+        "settlementCurrency",
+        "calendarId",
+        "allowNegativePrice"
+      ],
+      "additionalProperties": false
+    },
+    "Watchlist": {
+      "type": "object",
+      "properties": {
+        "watchlistId": {
+          "$ref": "#/$defs/Id"
+        },
+        "name": {
+          "$ref": "#/$defs/Text"
+        },
+        "instrumentIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Id"
+          }
+        },
+        "version": {
+          "$ref": "#/$defs/Seq"
+        }
+      },
+      "required": [
+        "watchlistId",
+        "name",
+        "instrumentIds",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "WatchInput": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Text"
+        },
+        "instrumentIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/Id"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "instrumentIds"
+      ],
+      "additionalProperties": false
+    },
+    "ChartContext": {
+      "type": "object",
+      "properties": {
+        "instrumentId": {
+          "$ref": "#/$defs/Id"
+        },
+        "specId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sourceId": {
+          "$ref": "#/$defs/Token"
+        },
+        "timeframe": {
+          "$ref": "#/$defs/Timeframe"
+        },
+        "quoteCurrency": {
+          "$ref": "#/$defs/Ccy"
+        }
+      },
+      "required": [
+        "instrumentId",
+        "specId",
+        "sourceId",
+        "timeframe",
+        "quoteCurrency"
+      ],
+      "additionalProperties": false
+    },
+    "Bar": {
+      "type": "object",
+      "properties": {
+        "opensAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "closesAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "open": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "high": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "low": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "close": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "closed": {
+          "$ref": "#/$defs/Bool"
+        },
+        "volume": {
+          "$ref": "#/$defs/Decimal"
+        }
+      },
+      "required": [
+        "opensAt",
+        "closesAt",
+        "open",
+        "high",
+        "low",
+        "close",
+        "closed"
+      ],
+      "additionalProperties": false
+    },
+    "Bars": {
+      "type": "object",
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/ChartContext"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Bar"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "context",
+        "provenance",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "Indicator": {
+      "type": "object",
+      "properties": {
+        "indicatorId": {
+          "$ref": "#/$defs/Token"
+        },
+        "version": {
+          "$ref": "#/$defs/Token"
+        },
+        "label": {
+          "$ref": "#/$defs/Text"
+        },
+        "unit": {
+          "$ref": "#/$defs/Token"
+        },
+        "warmupBars": {
+          "$ref": "#/$defs/Seq"
+        }
+      },
+      "required": [
+        "indicatorId",
+        "version",
+        "label",
+        "unit",
+        "warmupBars"
+      ],
+      "additionalProperties": false
+    },
+    "Point": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Utc"
+        },
+        "value": {
+          "$ref": "#/$defs/Decimal"
+        }
+      },
+      "required": [
+        "at",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "Series": {
+      "type": "object",
+      "properties": {
+        "indicator": {
+          "$ref": "#/$defs/Indicator"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Point"
+          }
+        }
+      },
+      "required": [
+        "indicator",
+        "points"
+      ],
+      "additionalProperties": false
+    },
+    "Signal": {
+      "type": "object",
+      "properties": {
+        "signalId": {
+          "$ref": "#/$defs/Id"
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "decisionAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "entry",
+            "exit",
+            "hold"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/Text"
+        },
+        "algorithmVersion": {
+          "$ref": "#/$defs/Token"
+        },
+        "price": {
+          "$ref": "#/$defs/Decimal"
+        }
+      },
+      "required": [
+        "signalId",
+        "observedAt",
+        "decisionAt",
+        "kind",
+        "reason",
+        "algorithmVersion"
+      ],
+      "additionalProperties": false
+    },
+    "Analysis": {
+      "type": "object",
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/ChartContext"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "series": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Series"
+          }
+        },
+        "signals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Signal"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Text"
+          }
+        }
+      },
+      "required": [
+        "context",
+        "provenance",
+        "series",
+        "signals",
+        "warnings"
+      ],
+      "additionalProperties": false
+    },
+    "Evidence": {
+      "type": "object",
+      "properties": {
+        "evidenceId": {
+          "$ref": "#/$defs/Id"
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "backtest",
+            "paper",
+            "independent_review"
+          ]
+        },
+        "manifestHash": {
+          "$ref": "#/$defs/Hash"
+        },
+        "configHash": {
+          "$ref": "#/$defs/Hash"
+        },
+        "specId": {
+          "$ref": "#/$defs/Id"
+        },
+        "timeframe": {
+          "$ref": "#/$defs/Timeframe"
+        },
+        "costModelId": {
+          "$ref": "#/$defs/Token"
+        },
+        "asOf": {
+          "$ref": "#/$defs/Utc"
+        },
+        "reviewed": {
+          "$ref": "#/$defs/Bool"
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StudyMetric"
+          }
+        }
+      },
+      "required": [
+        "evidenceId",
+        "method",
+        "manifestHash",
+        "configHash",
+        "specId",
+        "timeframe",
+        "costModelId",
+        "asOf",
+        "reviewed",
+        "metrics"
+      ],
+      "additionalProperties": false
+    },
+    "Param": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/Token"
+        },
+        "label": {
+          "$ref": "#/$defs/Text"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "decimal",
+            "integer",
+            "boolean",
+            "choice"
+          ]
+        },
+        "required": {
+          "$ref": "#/$defs/Bool"
+        },
+        "unit": {
+          "$ref": "#/$defs/Token"
+        },
+        "min": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "max": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Token"
+          }
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "kind",
+        "required"
+      ],
+      "additionalProperties": false
+    },
+    "Values": {
+      "type": "object",
+      "maxProperties": 80,
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/Text"
+          },
+          {
+            "$ref": "#/$defs/Bool"
+          }
+        ]
+      }
+    },
+    "Strategy": {
+      "type": "object",
+      "properties": {
+        "familyId": {
+          "$ref": "#/$defs/Token"
+        },
+        "label": {
+          "$ref": "#/$defs/Text"
+        },
+        "strategyVersionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "version": {
+          "$ref": "#/$defs/Token"
+        },
+        "schemaRevision": {
+          "$ref": "#/$defs/Token"
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Param"
+          }
+        },
+        "researchStatus": {
+          "type": "string",
+          "enum": [
+            "specified",
+            "backtested",
+            "validated",
+            "paper_tested",
+            "approved",
+            "rejected",
+            "retired"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          }
+        }
+      },
+      "required": [
+        "familyId",
+        "label",
+        "strategyVersionId",
+        "version",
+        "schemaRevision",
+        "parameters",
+        "researchStatus",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "Eligibility": {
+      "type": "object",
+      "properties": {
+        "eligible": {
+          "$ref": "#/$defs/Bool"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Issue"
+          }
+        },
+        "capabilityRevision": {
+          "$ref": "#/$defs/Seq"
+        },
+        "checkedAt": {
+          "$ref": "#/$defs/Utc"
+        }
+      },
+      "required": [
+        "eligible",
+        "issues",
+        "capabilityRevision",
+        "checkedAt"
+      ],
+      "additionalProperties": false
+    },
+    "RiskSettings": {
+      "type": "object",
+      "properties": {
+        "policyId": {
+          "$ref": "#/$defs/Id"
+        },
+        "maxAllocation": {
+          "$ref": "#/$defs/Money"
+        },
+        "maxLoss": {
+          "$ref": "#/$defs/Money"
+        }
+      },
+      "required": [
+        "policyId",
+        "maxAllocation",
+        "maxLoss"
+      ],
+      "additionalProperties": false
+    },
+    "BotDraft": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Text"
+        },
+        "specId": {
+          "$ref": "#/$defs/Id"
+        },
+        "strategyVersionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "schemaRevision": {
+          "$ref": "#/$defs/Token"
+        },
+        "parameters": {
+          "$ref": "#/$defs/Values"
+        },
+        "timeframe": {
+          "$ref": "#/$defs/Timeframe"
+        },
+        "targetLots": {
+          "$ref": "#/$defs/Lots"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskSettings"
+        },
+        "capabilityId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "name",
+        "specId",
+        "strategyVersionId",
+        "schemaRevision",
+        "parameters",
+        "timeframe",
+        "targetLots",
+        "risk",
+        "capabilityId"
+      ],
+      "additionalProperties": false
+    },
+    "Preview": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "eligible": {
+          "$ref": "#/$defs/Bool"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Issue"
+          }
+        },
+        "estimate": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "accountVersion": {
+          "$ref": "#/$defs/Seq"
+        },
+        "policyRevision": {
+          "$ref": "#/$defs/Seq"
+        },
+        "capabilityRevision": {
+          "$ref": "#/$defs/Seq"
+        },
+        "draftHash": {
+          "$ref": "#/$defs/Hash"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "previewId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "scope",
+        "eligible",
+        "issues",
+        "estimate",
+        "accountVersion",
+        "policyRevision",
+        "capabilityRevision",
+        "draftHash",
+        "expiresAt"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "eligible": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "previewId"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "previewId"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "Confirm": {
+      "type": "object",
+      "properties": {
+        "previewId": {
+          "$ref": "#/$defs/Id"
+        },
+        "draftHash": {
+          "$ref": "#/$defs/Hash"
+        }
+      },
+      "required": [
+        "previewId",
+        "draftHash"
+      ],
+      "additionalProperties": false
+    },
+    "Bot": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "botId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "$ref": "#/$defs/Seq"
+        },
+        "draft": {
+          "$ref": "#/$defs/BotDraft"
+        },
+        "desired": {
+          "type": "string",
+          "enum": [
+            "running",
+            "paused",
+            "stopped"
+          ]
+        },
+        "runtime": {
+          "type": "string",
+          "enum": [
+            "stopped",
+            "starting",
+            "running",
+            "paused",
+            "draining",
+            "blocked"
+          ]
+        },
+        "asOf": {
+          "$ref": "#/$defs/Utc"
+        },
+        "reason": {
+          "$ref": "#/$defs/Text"
+        }
+      },
+      "required": [
+        "scope",
+        "botId",
+        "revision",
+        "draft",
+        "desired",
+        "runtime",
+        "asOf"
+      ],
+      "additionalProperties": false
+    },
+    "Lifecycle": {
+      "type": "object",
+      "properties": {
+        "desired": {
+          "type": "string",
+          "enum": [
+            "running",
+            "paused",
+            "stopped"
+          ]
+        }
+      },
+      "required": [
+        "desired"
+      ],
+      "additionalProperties": false
+    },
+    "Resource": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "bot",
+            "order",
+            "connection",
+            "backtest",
+            "watchlist",
+            "risk",
+            "account",
+            "member",
+            "notification",
+            "position"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "Operation": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "tenantId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "accepted",
+            "running",
+            "succeeded",
+            "failed",
+            "blocked",
+            "unknown"
+          ]
+        },
+        "command": {
+          "$ref": "#/$defs/Token",
+          "description": "Stable canonical command name, independent of venue state."
+        },
+        "submittedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        },
+        "reason": {
+          "$ref": "#/$defs/Text"
+        },
+        "reconciliationId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "operationId",
+        "tenantId",
+        "state",
+        "command",
+        "submittedAt",
+        "updatedAt"
+      ],
+      "additionalProperties": false
+    },
+    "Experiment": {
+      "type": "object",
+      "properties": {
+        "datasetManifestId": {
+          "$ref": "#/$defs/Id"
+        },
+        "specId": {
+          "$ref": "#/$defs/Id"
+        },
+        "strategyVersionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "parameters": {
+          "$ref": "#/$defs/Values"
+        },
+        "timeframe": {
+          "$ref": "#/$defs/Timeframe"
+        },
+        "fromTime": {
+          "$ref": "#/$defs/Utc"
+        },
+        "toTime": {
+          "$ref": "#/$defs/Utc"
+        },
+        "seed": {
+          "$ref": "#/$defs/Seq"
+        },
+        "simulatorVersion": {
+          "$ref": "#/$defs/Token"
+        },
+        "costModelId": {
+          "$ref": "#/$defs/Token"
+        },
+        "benchmarkId": {
+          "$ref": "#/$defs/Token"
+        },
+        "initialCapital": {
+          "$ref": "#/$defs/Money"
+        }
+      },
+      "required": [
+        "datasetManifestId",
+        "specId",
+        "strategyVersionId",
+        "parameters",
+        "timeframe",
+        "fromTime",
+        "toTime",
+        "seed",
+        "simulatorVersion",
+        "costModelId",
+        "benchmarkId",
+        "initialCapital"
+      ],
+      "additionalProperties": false
+    },
+    "Run": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Scope"
+            },
+            {
+              "properties": {
+                "mode": {
+                  "const": "BACKTEST"
+                }
+              }
+            }
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "running",
+            "canceled",
+            "failed",
+            "complete"
+          ]
+        },
+        "progressPct": {
+          "$ref": "#/$defs/Percent",
+          "description": "Omitted when estimate unavailable. Zero means measured zero progress."
+        },
+        "experiment": {
+          "$ref": "#/$defs/Experiment"
+        },
+        "runHash": {
+          "$ref": "#/$defs/Hash"
+        },
+        "asOf": {
+          "$ref": "#/$defs/Utc"
+        }
+      },
+      "required": [
+        "runId",
+        "scope",
+        "state",
+        "experiment",
+        "runHash",
+        "asOf"
+      ],
+      "additionalProperties": false
+    },
+    "EquitySample": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Utc"
+        },
+        "equity": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "benchmark": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "drawdown": {
+          "$ref": "#/$defs/MeasuredMoney"
+        }
+      },
+      "required": [
+        "at",
+        "equity",
+        "benchmark",
+        "drawdown"
+      ],
+      "additionalProperties": false
+    },
+    "RunResult": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "resultHash": {
+          "$ref": "#/$defs/Hash"
+        },
+        "manifestHash": {
+          "$ref": "#/$defs/Hash"
+        },
+        "runHash": {
+          "$ref": "#/$defs/Hash"
+        },
+        "datasetOrigin": {
+          "type": "string",
+          "enum": [
+            "verified",
+            "simulated"
+          ]
+        },
+        "costs": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "netPnl": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EquitySample"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Text"
+          }
+        }
+      },
+      "required": [
+        "runId",
+        "scope",
+        "resultHash",
+        "manifestHash",
+        "runHash",
+        "datasetOrigin",
+        "costs",
+        "netPnl",
+        "points",
+        "limitations"
+      ],
+      "additionalProperties": false
+    },
+    "Balance": {
+      "type": "object",
+      "properties": {
+        "currency": {
+          "$ref": "#/$defs/Ccy"
+        },
+        "available": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "reserved": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "collateral": {
+          "$ref": "#/$defs/MeasuredMoney"
+        }
+      },
+      "required": [
+        "currency",
+        "available",
+        "reserved",
+        "collateral"
+      ],
+      "additionalProperties": false
+    },
+    "Pnl": {
+      "type": "object",
+      "properties": {
+        "realized": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "unrealized": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "fees": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "funding": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "financing": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "net": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "asOf": {
+          "$ref": "#/$defs/Utc"
+        }
+      },
+      "required": [
+        "realized",
+        "unrealized",
+        "fees",
+        "funding",
+        "financing",
+        "net",
+        "asOf"
+      ],
+      "additionalProperties": false
+    },
+    "Position": {
+      "type": "object",
+      "properties": {
+        "specId": {
+          "$ref": "#/$defs/Id"
+        },
+        "instrumentId": {
+          "$ref": "#/$defs/Id"
+        },
+        "leg": {
+          "$ref": "#/$defs/Token"
+        },
+        "signedLots": {
+          "$ref": "#/$defs/SignedLots"
+        },
+        "pnl": {
+          "$ref": "#/$defs/Pnl"
+        }
+      },
+      "required": [
+        "specId",
+        "instrumentId",
+        "leg",
+        "signedLots",
+        "pnl"
+      ],
+      "additionalProperties": false
+    },
+    "Order": {
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "$ref": "#/$defs/Id"
+        },
+        "intentId": {
+          "$ref": "#/$defs/Id"
+        },
+        "riskDecisionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "clientId": {
+          "$ref": "#/$defs/Token"
+        },
+        "specId": {
+          "$ref": "#/$defs/Id"
+        },
+        "leg": {
+          "$ref": "#/$defs/Token"
+        },
+        "side": {
+          "type": "string",
+          "enum": [
+            "buy",
+            "sell"
+          ]
+        },
+        "requestedLots": {
+          "$ref": "#/$defs/Lots"
+        },
+        "filledLots": {
+          "$ref": "#/$defs/Seq"
+        },
+        "remainingLots": {
+          "$ref": "#/$defs/Seq"
+        },
+        "state": {
+          "$ref": "#/$defs/OrderState"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "reconciliationId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "orderId",
+        "intentId",
+        "riskDecisionId",
+        "clientId",
+        "specId",
+        "leg",
+        "side",
+        "requestedLots",
+        "filledLots",
+        "remainingLots",
+        "state",
+        "updatedAt"
+      ],
+      "additionalProperties": false
+    },
+    "Allocation": {
+      "type": "object",
+      "properties": {
+        "bucket": {
+          "type": "string",
+          "enum": [
+            "child",
+            "unattributed"
+          ]
+        },
+        "childId": {
+          "$ref": "#/$defs/Id"
+        },
+        "botId": {
+          "$ref": "#/$defs/Id"
+        },
+        "lots": {
+          "$ref": "#/$defs/Lots"
+        },
+        "fees": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Money"
+          }
+        }
+      },
+      "required": [
+        "bucket",
+        "lots",
+        "fees"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "bucket": {
+                "const": "child"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "childId"
+            ]
+          },
+          "else": {
+            "properties": {
+              "childId": false,
+              "botId": false
+            }
+          }
+        }
+      ]
+    },
+    "Fill": {
+      "type": "object",
+      "properties": {
+        "fillId": {
+          "$ref": "#/$defs/Id"
+        },
+        "orderId": {
+          "$ref": "#/$defs/Id"
+        },
+        "specId": {
+          "$ref": "#/$defs/Id"
+        },
+        "leg": {
+          "$ref": "#/$defs/Token"
+        },
+        "side": {
+          "type": "string",
+          "enum": [
+            "buy",
+            "sell"
+          ]
+        },
+        "lots": {
+          "$ref": "#/$defs/Lots"
+        },
+        "price": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "occurredAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "allocations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Allocation"
+          }
+        },
+        "fees": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Money"
+          }
+        },
+        "feeStatus": {
+          "type": "string",
+          "enum": [
+            "complete",
+            "incomplete"
+          ]
+        },
+        "bustRef": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "fillId",
+        "specId",
+        "leg",
+        "side",
+        "lots",
+        "price",
+        "occurredAt",
+        "recordedAt",
+        "allocations",
+        "fees",
+        "feeStatus"
+      ],
+      "additionalProperties": false
+    },
+    "RiskDecision": {
+      "type": "object",
+      "properties": {
+        "riskDecisionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "allowed": {
+          "$ref": "#/$defs/Bool"
+        },
+        "reason": {
+          "$ref": "#/$defs/Token"
+        },
+        "policyId": {
+          "$ref": "#/$defs/Id"
+        },
+        "policyRevision": {
+          "$ref": "#/$defs/Seq"
+        },
+        "accountVersion": {
+          "$ref": "#/$defs/Seq"
+        },
+        "snapshotHash": {
+          "$ref": "#/$defs/Hash"
+        },
+        "at": {
+          "$ref": "#/$defs/Utc"
+        }
+      },
+      "required": [
+        "riskDecisionId",
+        "allowed",
+        "reason",
+        "policyId",
+        "policyRevision",
+        "accountVersion",
+        "snapshotHash",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "Policy": {
+      "type": "object",
+      "properties": {
+        "policyId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "$ref": "#/$defs/Seq"
+        },
+        "effectiveAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "maxGross": {
+          "$ref": "#/$defs/Money"
+        },
+        "maxLoss": {
+          "$ref": "#/$defs/Money"
+        },
+        "maxLeverage": {
+          "$ref": "#/$defs/Decimal"
+        }
+      },
+      "required": [
+        "policyId",
+        "revision",
+        "effectiveAt",
+        "maxGross",
+        "maxLoss",
+        "maxLeverage"
+      ],
+      "additionalProperties": false
+    },
+    "Reservation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "reserveId": {
+              "$ref": "#/$defs/Id"
+            },
+            "intentId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "cash",
+                "margin"
+              ]
+            },
+            "remaining": {
+              "$ref": "#/$defs/Money"
+            }
+          },
+          "required": [
+            "reserveId",
+            "intentId",
+            "kind",
+            "remaining"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reserveId": {
+              "$ref": "#/$defs/Id"
+            },
+            "intentId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "const": "exit_lots"
+            },
+            "remainingLots": {
+              "$ref": "#/$defs/Seq"
+            },
+            "leg": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "reserveId",
+            "intentId",
+            "kind",
+            "remainingLots",
+            "leg"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Protection": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "protected",
+            "partial",
+            "degraded",
+            "unprotected",
+            "unknown"
+          ]
+        },
+        "asOf": {
+          "$ref": "#/$defs/Utc"
+        },
+        "freshness": {
+          "type": "string",
+          "enum": [
+            "fresh",
+            "stale",
+            "unavailable"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/Text"
+        }
+      },
+      "required": [
+        "status",
+        "asOf",
+        "freshness",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "Overview": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "$ref": "#/$defs/Account"
+        },
+        "sequence": {
+          "$ref": "#/$defs/Seq"
+        },
+        "asOf": {
+          "$ref": "#/$defs/Utc",
+          "description": "Projection time at the returned account sequence."
+        },
+        "connections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Connection"
+          }
+        },
+        "data": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "equity": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "pnl": {
+          "$ref": "#/$defs/Pnl"
+        },
+        "runningBots": {
+          "$ref": "#/$defs/Seq"
+        },
+        "unknownOrders": {
+          "$ref": "#/$defs/Seq"
+        },
+        "protection": {
+          "$ref": "#/$defs/Protection"
+        }
+      },
+      "required": [
+        "account",
+        "sequence",
+        "asOf",
+        "connections",
+        "data",
+        "equity",
+        "pnl",
+        "runningBots",
+        "unknownOrders",
+        "protection"
+      ],
+      "additionalProperties": false
+    },
+    "Portfolio": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "asOf": {
+          "$ref": "#/$defs/Utc"
+        },
+        "sequence": {
+          "$ref": "#/$defs/Seq"
+        },
+        "equity": {
+          "$ref": "#/$defs/MeasuredMoney"
+        },
+        "pnl": {
+          "$ref": "#/$defs/Pnl"
+        },
+        "balances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Balance"
+          }
+        }
+      },
+      "required": [
+        "scope",
+        "asOf",
+        "sequence",
+        "equity",
+        "pnl",
+        "balances"
+      ],
+      "additionalProperties": false
+    },
+    "Reason": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/Text"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "Flatten": {
+      "type": "object",
+      "properties": {
+        "specId": {
+          "$ref": "#/$defs/Id"
+        },
+        "leg": {
+          "$ref": "#/$defs/Token"
+        },
+        "botId": {
+          "$ref": "#/$defs/Id"
+        },
+        "reason": {
+          "$ref": "#/$defs/Text"
+        }
+      },
+      "required": [
+        "specId",
+        "leg",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "Disconnect": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "disposition": {
+              "const": "flat"
+            },
+            "reason": {
+              "$ref": "#/$defs/Text"
+            }
+          },
+          "required": [
+            "disposition",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "disposition": {
+              "const": "external_handoff"
+            },
+            "handoffReceiptId": {
+              "$ref": "#/$defs/Id"
+            },
+            "reason": {
+              "$ref": "#/$defs/Text"
+            }
+          },
+          "required": [
+            "disposition",
+            "handoffReceiptId",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "OrderInput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "specId": {
+              "$ref": "#/$defs/Id"
+            },
+            "leg": {
+              "$ref": "#/$defs/Token"
+            },
+            "side": {
+              "type": "string",
+              "enum": [
+                "buy",
+                "sell"
+              ]
+            },
+            "lots": {
+              "$ref": "#/$defs/Lots"
+            },
+            "reduceOnly": {
+              "$ref": "#/$defs/Bool"
+            },
+            "type": {
+              "const": "limit"
+            },
+            "capabilityId": {
+              "$ref": "#/$defs/Id"
+            },
+            "limitPrice": {
+              "$ref": "#/$defs/Decimal"
+            }
+          },
+          "required": [
+            "specId",
+            "leg",
+            "side",
+            "lots",
+            "reduceOnly",
+            "type",
+            "capabilityId",
+            "limitPrice"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "specId": {
+              "$ref": "#/$defs/Id"
+            },
+            "leg": {
+              "$ref": "#/$defs/Token"
+            },
+            "side": {
+              "type": "string",
+              "enum": [
+                "buy",
+                "sell"
+              ]
+            },
+            "lots": {
+              "$ref": "#/$defs/Lots"
+            },
+            "reduceOnly": {
+              "$ref": "#/$defs/Bool"
+            },
+            "type": {
+              "const": "market"
+            },
+            "capabilityId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "specId",
+            "leg",
+            "side",
+            "lots",
+            "reduceOnly",
+            "type",
+            "capabilityId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "TraceLink": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "strategy_decision",
+            "risk_decision",
+            "reservation",
+            "intent",
+            "order",
+            "fill",
+            "journal",
+            "operation"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "Audit": {
+      "type": "object",
+      "properties": {
+        "auditId": {
+          "$ref": "#/$defs/Id"
+        },
+        "at": {
+          "$ref": "#/$defs/Utc"
+        },
+        "actorRef": {
+          "$ref": "#/$defs/Token"
+        },
+        "action": {
+          "$ref": "#/$defs/Token"
+        },
+        "reason": {
+          "$ref": "#/$defs/Text"
+        },
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TraceLink"
+          }
+        }
+      },
+      "required": [
+        "auditId",
+        "at",
+        "actorRef",
+        "action",
+        "reason",
+        "correlationId",
+        "links"
+      ],
+      "additionalProperties": false
+    },
+    "Notification": {
+      "type": "object",
+      "properties": {
+        "notificationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "message": {
+          "$ref": "#/$defs/Text"
+        },
+        "read": {
+          "$ref": "#/$defs/Bool"
+        }
+      },
+      "required": [
+        "notificationId",
+        "createdAt",
+        "message",
+        "read"
+      ],
+      "additionalProperties": false
+    },
+    "AdviceRequest": {
+      "type": "object",
+      "properties": {
+        "candidateIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Token"
+          }
+        },
+        "contextHash": {
+          "$ref": "#/$defs/Hash"
+        }
+      },
+      "required": [
+        "candidateIds",
+        "contextHash"
+      ],
+      "additionalProperties": false
+    },
+    "Advice": {
+      "type": "object",
+      "properties": {
+        "suggestedCandidateIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Token"
+          }
+        },
+        "reason": {
+          "$ref": "#/$defs/Text"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "modelRevision": {
+          "$ref": "#/$defs/Token"
+        },
+        "advisoryOnly": {
+          "const": true
+        }
+      },
+      "required": [
+        "suggestedCandidateIds",
+        "reason",
+        "expiresAt",
+        "modelRevision",
+        "advisoryOnly"
+      ],
+      "additionalProperties": false
+    },
+    "Correction": {
+      "type": "object",
+      "properties": {
+        "originalFillId": {
+          "$ref": "#/$defs/Id"
+        },
+        "correctionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "replacementFillId": {
+          "$ref": "#/$defs/Id"
+        },
+        "reasonCode": {
+          "$ref": "#/$defs/Token"
+        },
+        "effectiveAt": {
+          "$ref": "#/$defs/Utc"
+        }
+      },
+      "required": [
+        "originalFillId",
+        "correctionId",
+        "reasonCode",
+        "effectiveAt"
+      ],
+      "additionalProperties": false
+    },
+    "Subscription": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "topic": {
+              "const": "market.bar"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope"
+            },
+            "instrumentId": {
+              "$ref": "#/$defs/Id"
+            },
+            "sourceId": {
+              "$ref": "#/$defs/Token"
+            },
+            "timeframe": {
+              "$ref": "#/$defs/Timeframe"
+            }
+          },
+          "required": [
+            "topic",
+            "scope",
+            "instrumentId",
+            "sourceId",
+            "timeframe"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "topic": {
+              "const": "bot.lifecycle"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope"
+            }
+          },
+          "required": [
+            "topic",
+            "scope"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "topic": {
+              "const": "risk.decision"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope"
+            }
+          },
+          "required": [
+            "topic",
+            "scope"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "topic": {
+              "const": "risk.protection"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope"
+            }
+          },
+          "required": [
+            "topic",
+            "scope"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "topic": {
+              "const": "order.changed"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope"
+            }
+          },
+          "required": [
+            "topic",
+            "scope"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "topic": {
+              "const": "fill.confirmed"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope"
+            }
+          },
+          "required": [
+            "topic",
+            "scope"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "topic": {
+              "const": "fill.corrected"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope"
+            }
+          },
+          "required": [
+            "topic",
+            "scope"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "topic": {
+              "const": "portfolio.changed"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope"
+            }
+          },
+          "required": [
+            "topic",
+            "scope"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "topic": {
+              "const": "backtest.progress"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope"
+            },
+            "runId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "topic",
+            "scope",
+            "runId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SnapshotRequest": {
+      "type": "object",
+      "properties": {
+        "subscription": {
+          "$ref": "#/$defs/Subscription"
+        }
+      },
+      "required": [
+        "subscription"
+      ],
+      "additionalProperties": false
+    },
+    "Snapshot": {
+      "type": "object",
+      "properties": {
+        "subscription": {
+          "$ref": "#/$defs/Subscription"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "highWater": {
+          "$ref": "#/$defs/Seq"
+        },
+        "asOf": {
+          "$ref": "#/$defs/Utc"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "subscription",
+        "cursor",
+        "highWater",
+        "asOf",
+        "snapshotId"
+      ],
+      "additionalProperties": false
+    },
+    "WsTicket": {
+      "type": "object",
+      "properties": {
+        "ticket": {
+          "$ref": "#/$defs/Token"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "path": {
+          "const": "/ws/v1"
+        }
+      },
+      "required": [
+        "ticket",
+        "expiresAt",
+        "path"
+      ],
+      "additionalProperties": false,
+      "description": "Sensitive response. Cache-Control: no-store. Never log or persist in browser storage."
+    },
+    "ClientFrame": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "authenticate"
+            },
+            "ticket": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "type",
+            "ticket"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "subscribe"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            },
+            "subscription": {
+              "$ref": "#/$defs/Subscription"
+            },
+            "afterCursor": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "subscription",
+            "afterCursor"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "unsubscribe"
+            },
+            "subscriptionId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "type",
+            "subscriptionId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "pong"
+            },
+            "nonce": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "type",
+            "nonce"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "EventMarketBar": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event"
+        },
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "topic": {
+          "const": "market.bar"
+        },
+        "subscriptionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "eventId": {
+          "$ref": "#/$defs/Id"
+        },
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "$ref": "#/$defs/Seq"
+        },
+        "previousCursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "occurredAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "instrumentId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sourceId": {
+          "$ref": "#/$defs/Token"
+        },
+        "timeframe": {
+          "$ref": "#/$defs/Timeframe"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "payload": {
+          "$ref": "#/$defs/Bar"
+        }
+      },
+      "required": [
+        "type",
+        "schemaVersion",
+        "topic",
+        "subscriptionId",
+        "scope",
+        "eventId",
+        "correlationId",
+        "sequence",
+        "previousCursor",
+        "cursor",
+        "occurredAt",
+        "recordedAt",
+        "instrumentId",
+        "sourceId",
+        "timeframe",
+        "provenance",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "EventBotLifecycle": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event"
+        },
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "topic": {
+          "const": "bot.lifecycle"
+        },
+        "subscriptionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "eventId": {
+          "$ref": "#/$defs/Id"
+        },
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "$ref": "#/$defs/Seq"
+        },
+        "previousCursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "occurredAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "payload": {
+          "$ref": "#/$defs/Bot"
+        }
+      },
+      "required": [
+        "type",
+        "schemaVersion",
+        "topic",
+        "subscriptionId",
+        "scope",
+        "eventId",
+        "correlationId",
+        "sequence",
+        "previousCursor",
+        "cursor",
+        "occurredAt",
+        "recordedAt",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "EventRiskDecision": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event"
+        },
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "topic": {
+          "const": "risk.decision"
+        },
+        "subscriptionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "eventId": {
+          "$ref": "#/$defs/Id"
+        },
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "$ref": "#/$defs/Seq"
+        },
+        "previousCursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "occurredAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "payload": {
+          "$ref": "#/$defs/RiskDecision"
+        }
+      },
+      "required": [
+        "type",
+        "schemaVersion",
+        "topic",
+        "subscriptionId",
+        "scope",
+        "eventId",
+        "correlationId",
+        "sequence",
+        "previousCursor",
+        "cursor",
+        "occurredAt",
+        "recordedAt",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "EventRiskProtection": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event"
+        },
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "topic": {
+          "const": "risk.protection"
+        },
+        "subscriptionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "eventId": {
+          "$ref": "#/$defs/Id"
+        },
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "$ref": "#/$defs/Seq"
+        },
+        "previousCursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "occurredAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "payload": {
+          "$ref": "#/$defs/Protection"
+        }
+      },
+      "required": [
+        "type",
+        "schemaVersion",
+        "topic",
+        "subscriptionId",
+        "scope",
+        "eventId",
+        "correlationId",
+        "sequence",
+        "previousCursor",
+        "cursor",
+        "occurredAt",
+        "recordedAt",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "EventOrderChanged": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event"
+        },
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "topic": {
+          "const": "order.changed"
+        },
+        "subscriptionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "eventId": {
+          "$ref": "#/$defs/Id"
+        },
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "$ref": "#/$defs/Seq"
+        },
+        "previousCursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "occurredAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "payload": {
+          "$ref": "#/$defs/Order"
+        }
+      },
+      "required": [
+        "type",
+        "schemaVersion",
+        "topic",
+        "subscriptionId",
+        "scope",
+        "eventId",
+        "correlationId",
+        "sequence",
+        "previousCursor",
+        "cursor",
+        "occurredAt",
+        "recordedAt",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "EventFillConfirmed": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event"
+        },
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "topic": {
+          "const": "fill.confirmed"
+        },
+        "subscriptionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "eventId": {
+          "$ref": "#/$defs/Id"
+        },
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "$ref": "#/$defs/Seq"
+        },
+        "previousCursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "occurredAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "payload": {
+          "$ref": "#/$defs/Fill"
+        }
+      },
+      "required": [
+        "type",
+        "schemaVersion",
+        "topic",
+        "subscriptionId",
+        "scope",
+        "eventId",
+        "correlationId",
+        "sequence",
+        "previousCursor",
+        "cursor",
+        "occurredAt",
+        "recordedAt",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "EventFillCorrected": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event"
+        },
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "topic": {
+          "const": "fill.corrected"
+        },
+        "subscriptionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "eventId": {
+          "$ref": "#/$defs/Id"
+        },
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "$ref": "#/$defs/Seq"
+        },
+        "previousCursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "occurredAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "payload": {
+          "$ref": "#/$defs/Correction"
+        }
+      },
+      "required": [
+        "type",
+        "schemaVersion",
+        "topic",
+        "subscriptionId",
+        "scope",
+        "eventId",
+        "correlationId",
+        "sequence",
+        "previousCursor",
+        "cursor",
+        "occurredAt",
+        "recordedAt",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "EventPortfolioChanged": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event"
+        },
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "topic": {
+          "const": "portfolio.changed"
+        },
+        "subscriptionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "eventId": {
+          "$ref": "#/$defs/Id"
+        },
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "$ref": "#/$defs/Seq"
+        },
+        "previousCursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "occurredAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "payload": {
+          "$ref": "#/$defs/Portfolio"
+        }
+      },
+      "required": [
+        "type",
+        "schemaVersion",
+        "topic",
+        "subscriptionId",
+        "scope",
+        "eventId",
+        "correlationId",
+        "sequence",
+        "previousCursor",
+        "cursor",
+        "occurredAt",
+        "recordedAt",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "EventBacktestProgress": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event"
+        },
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "topic": {
+          "const": "backtest.progress"
+        },
+        "subscriptionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "eventId": {
+          "$ref": "#/$defs/Id"
+        },
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sequence": {
+          "$ref": "#/$defs/Seq"
+        },
+        "previousCursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Token"
+        },
+        "occurredAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "runId": {
+          "$ref": "#/$defs/Id"
+        },
+        "payload": {
+          "$ref": "#/$defs/Run"
+        }
+      },
+      "required": [
+        "type",
+        "schemaVersion",
+        "topic",
+        "subscriptionId",
+        "scope",
+        "eventId",
+        "correlationId",
+        "sequence",
+        "previousCursor",
+        "cursor",
+        "occurredAt",
+        "recordedAt",
+        "runId",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "Event": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/EventMarketBar"
+        },
+        {
+          "$ref": "#/$defs/EventBotLifecycle"
+        },
+        {
+          "$ref": "#/$defs/EventRiskDecision"
+        },
+        {
+          "$ref": "#/$defs/EventRiskProtection"
+        },
+        {
+          "$ref": "#/$defs/EventOrderChanged"
+        },
+        {
+          "$ref": "#/$defs/EventFillConfirmed"
+        },
+        {
+          "$ref": "#/$defs/EventFillCorrected"
+        },
+        {
+          "$ref": "#/$defs/EventPortfolioChanged"
+        },
+        {
+          "$ref": "#/$defs/EventBacktestProgress"
+        }
+      ]
+    },
+    "ServerFrame": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Event"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "authenticated"
+            },
+            "expiresAt": {
+              "$ref": "#/$defs/Utc"
+            }
+          },
+          "required": [
+            "type",
+            "expiresAt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "subscribed"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            },
+            "subscriptionId": {
+              "$ref": "#/$defs/Id"
+            },
+            "cursor": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "subscriptionId",
+            "cursor"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "ping"
+            },
+            "nonce": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "type",
+            "nonce"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "unsubscribed"
+            },
+            "subscriptionId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "type",
+            "subscriptionId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "resync_required"
+            },
+            "subscriptionId": {
+              "$ref": "#/$defs/Id"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "retention",
+                "gap",
+                "overflow",
+                "projection_changed"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "subscriptionId",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "error"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            },
+            "problem": {
+              "$ref": "#/$defs/Problem"
+            }
+          },
+          "required": [
+            "type",
+            "problem"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SnapshotPage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "snapshotId": {
+              "$ref": "#/$defs/Id"
+            },
+            "topic": {
+              "const": "market.bar"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Bar"
+              }
+            },
+            "nextCursor": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "snapshotId",
+            "topic",
+            "items"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "snapshotId": {
+              "$ref": "#/$defs/Id"
+            },
+            "topic": {
+              "const": "bot.lifecycle"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Bot"
+              }
+            },
+            "nextCursor": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "snapshotId",
+            "topic",
+            "items"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "snapshotId": {
+              "$ref": "#/$defs/Id"
+            },
+            "topic": {
+              "const": "risk.decision"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/RiskDecision"
+              }
+            },
+            "nextCursor": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "snapshotId",
+            "topic",
+            "items"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "snapshotId": {
+              "$ref": "#/$defs/Id"
+            },
+            "topic": {
+              "const": "risk.protection"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Protection"
+              }
+            },
+            "nextCursor": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "snapshotId",
+            "topic",
+            "items"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "snapshotId": {
+              "$ref": "#/$defs/Id"
+            },
+            "topic": {
+              "const": "order.changed"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Order"
+              }
+            },
+            "nextCursor": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "snapshotId",
+            "topic",
+            "items"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "snapshotId": {
+              "$ref": "#/$defs/Id"
+            },
+            "topic": {
+              "const": "fill.confirmed"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Fill"
+              }
+            },
+            "nextCursor": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "snapshotId",
+            "topic",
+            "items"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "snapshotId": {
+              "$ref": "#/$defs/Id"
+            },
+            "topic": {
+              "const": "fill.corrected"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Correction"
+              }
+            },
+            "nextCursor": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "snapshotId",
+            "topic",
+            "items"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "snapshotId": {
+              "$ref": "#/$defs/Id"
+            },
+            "topic": {
+              "const": "portfolio.changed"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Portfolio"
+              }
+            },
+            "nextCursor": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "snapshotId",
+            "topic",
+            "items"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "snapshotId": {
+              "$ref": "#/$defs/Id"
+            },
+            "topic": {
+              "const": "backtest.progress"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Run"
+              }
+            },
+            "nextCursor": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "snapshotId",
+            "topic",
+            "items"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "NoInput": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "TenantPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Tenant"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "MemberPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Member"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "RolePage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Role"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Provider"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "CapabilityPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Capability"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "AccountPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Account"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "ConnectionPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Connection"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "InstrumentPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Instrument"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "WatchlistPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Watchlist"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "IndicatorPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Indicator"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "StrategyPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Strategy"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "FillPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Fill"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "BotPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Bot"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "PositionPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Position"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "OrderPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Order"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "RiskDecisionPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RiskDecision"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "ReservationPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Reservation"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "AuditPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Audit"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "NotificationPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Notification"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "StudyMetric": {
+      "type": "object",
+      "properties": {
+        "metricId": {
+          "$ref": "#/$defs/Token"
+        },
+        "value": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "unit": {
+          "$ref": "#/$defs/Token"
+        },
+        "periodStart": {
+          "$ref": "#/$defs/Utc"
+        },
+        "periodEnd": {
+          "$ref": "#/$defs/Utc"
+        }
+      },
+      "required": [
+        "metricId",
+        "value",
+        "unit",
+        "periodStart",
+        "periodEnd"
+      ],
+      "additionalProperties": false
+    },
+    "Annotation": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "entry",
+            "exit"
+          ]
+        },
+        "fillId": {
+          "$ref": "#/$defs/Id"
+        },
+        "at": {
+          "$ref": "#/$defs/Utc"
+        },
+        "price": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "side": {
+          "type": "string",
+          "enum": [
+            "buy",
+            "sell"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "fillId",
+        "at",
+        "price",
+        "side"
+      ],
+      "additionalProperties": false
+    },
+    "ChartAnnotations": {
+      "type": "object",
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/ChartContext"
+        },
+        "asOf": {
+          "$ref": "#/$defs/Utc"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Annotation"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "context",
+        "asOf",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "VerifiedHandoff": {
+      "type": "object",
+      "properties": {
+        "connectionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "receiptId": {
+          "$ref": "#/$defs/Id"
+        },
+        "verifiedAt": {
+          "$ref": "#/$defs/Utc"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Utc"
+        }
+      },
+      "required": [
+        "connectionId",
+        "scope",
+        "receiptId",
+        "verifiedAt",
+        "expiresAt"
+      ],
+      "additionalProperties": false
+    },
+    "VerifiedHandoffPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VerifiedHandoff"
+          }
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
