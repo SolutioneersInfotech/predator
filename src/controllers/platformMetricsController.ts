@@ -48,7 +48,7 @@ export const getPlatformMetrics = async (req, res) => {
       winRate
     });
   } catch (e) {
-    console.error(e);
+    console.error("platformMetricsController operation failed");
     res.status(500).json({ message: "Failed to fetch platform metrics" });
   }
 };

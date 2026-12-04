@@ -58,13 +58,13 @@ export const getBotPnl = async (req: Request, res: Response) => {
         // Binance only supports USDT major pairs in Spot API
         const candles = await fetchCandlesFromBinance(fetchSymbol.replace(/USD$/, "USDT"), "1m", 1);
         const latestPrice = Number((candles?.[candles.length - 1]?.close) ?? 0);
-        console.log("debug latestPrice ======>>>>>>>>",latestPrice);
+        console.log("debug latestPrice ======>>>>>>>>");
         const contractSize = await computeContractSize(fetchSymbol, latestPrice);
         if (latestPrice > 0) {
           unrealized = (latestPrice - Number(bot.runtime.entryPrice)) * qty *contractSize;
-                  console.log("debug unrealized ================>>>>>>>>",unrealized);
-              console.log("debug qty ===================>>>>>>>>",qty);
-                            console.log("debug bot.runtime.entryPrice ======>>>>>>>>",bot.runtime.entryPrice);
+                  console.log("debug unrealized ================>>>>>>>>");
+              console.log("debug qty ===================>>>>>>>>");
+                            console.log("debug bot.runtime.entryPrice ======>>>>>>>>");
 
         }     
       }

@@ -1,3 +1,4 @@
+import { denyExternalExecution } from "../security/executionContainment.js";
 // import type { Request, Response } from "express";
 // import mongoose from "mongoose";
 // import ExchangeCredential from "../models/ExchangeCredential.js";
@@ -97,6 +98,7 @@ import type { AuthRequest } from "../middlewares/authMiddleware.js";
  * JWT based (NO userId query)
  */
 export const getDeltaBalance = async (req: AuthRequest, res: Response) => {
+    denyExternalExecution();
     try {
         const authId = req.user?.authId;
 
@@ -104,7 +106,7 @@ export const getDeltaBalance = async (req: AuthRequest, res: Response) => {
             return res.status(401).json({ message: "Unauthorized" });
         }
 
-        console.log("🔍 Fetching Delta credentials for authId:", authId);
+        console.log("🔍 Fetching Delta credentials for authId");
 
         const creds = await ExchangeCredential.findOne({
             authId,
@@ -124,7 +126,7 @@ export const getDeltaBalance = async (req: AuthRequest, res: Response) => {
 
         return res.status(200).json(balanceResponse);
     } catch (error: any) {
-        console.error("🔥 Error fetching delta balance:", error.message);
+        console.error("🔥 Error fetching delta balance");
         return res.status(500).json({
             message: "Failed to fetch delta balance",
             error: error.message,
@@ -137,6 +139,7 @@ export const getDeltaBalance = async (req: AuthRequest, res: Response) => {
  * JWT based (NO userId query)
  */
 export const getEquityChange = async (req: AuthRequest, res: Response) => {
+    denyExternalExecution();
     try {
         const authId = req.user?.authId;
 
@@ -144,7 +147,7 @@ export const getEquityChange = async (req: AuthRequest, res: Response) => {
             return res.status(401).json({ message: "Unauthorized" });
         }
 
-        console.log("🔍 Fetching Delta credentials (equity) for authId:", authId);
+        console.log("🔍 Fetching Delta credentials (equity) for authId");
 
         const creds = await ExchangeCredential.findOne({
             authId,
@@ -164,7 +167,7 @@ export const getEquityChange = async (req: AuthRequest, res: Response) => {
 
         return res.status(200).json(equityResponse);
     } catch (error: any) {
-        console.error("🔥 Error fetching equity change:", error.message);
+        console.error("🔥 Error fetching equity change");
         return res.status(500).json({
             message: "Failed to fetch delta equity change",
             error: error.message,

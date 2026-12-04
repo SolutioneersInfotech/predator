@@ -33,7 +33,7 @@ export async function getYahooIndicators(symbol: string) {
 
     };
   } catch (err: any) {
-    console.error("Yahoo Indicators Error:", err.message);
+    console.error("Yahoo Indicators Error");
     return null;
   }
 }

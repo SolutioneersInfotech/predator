@@ -9,13 +9,13 @@ async function run() {
     const body = (await res.json()) as Record<string, unknown>;
 
     if (!res.ok) {
-      console.error(`❌ ${url} -> ${res.status}`, body);
+      console.error("marketSummarySmokeTest operation failed");
       process.exitCode = 1;
       return;
     }
 
     if (!body || typeof body !== "object") {
-      console.error(`❌ ${url} -> invalid JSON response`, body);
+      console.error("marketSummarySmokeTest operation failed");
       process.exitCode = 1;
       return;
     }
@@ -23,15 +23,15 @@ async function run() {
     const requiredFields = ["symbol", "timeframe", "timestamp", "bias", "confidence", "bullishFactors", "riskFactors", "signals", "source"];
     const hasRequired = requiredFields.every((field) => field in body);
     if (!hasRequired) {
-      console.error(`❌ ${url} -> missing expected fields`, body);
+      console.error("marketSummarySmokeTest operation failed");
       process.exitCode = 1;
       return;
     }
 
-    console.log(`✅ ${url} -> ${res.status}`);
-    console.log(JSON.stringify(body, null, 2));
+    console.log("marketSummarySmokeTest diagnostic");
+    console.log("marketSummarySmokeTest diagnostic");
   } catch (error) {
-    console.error(`❌ ${url} failed`, error);
+    console.error("marketSummarySmokeTest operation failed");
     process.exitCode = 1;
   }
 }

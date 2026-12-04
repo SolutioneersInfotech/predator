@@ -1,3 +1,4 @@
+import { denyExternalExecution } from "../security/executionContainment.js";
 // import type { Request, Response } from "express";
 // import mongoose from "mongoose";
 // import ExchangeCredential from "../models/ExchangeCredential.js";
@@ -131,6 +132,7 @@ const getDeltaCreds = async (authId: string) => {
  * GET /api/delta/orders
  */
 export const getDeltaOrders = async (req: AuthRequest, res: Response) => {
+    denyExternalExecution();
     try {
         const authId = req.user?.authId;
 
@@ -138,7 +140,7 @@ export const getDeltaOrders = async (req: AuthRequest, res: Response) => {
             return res.status(401).json({ message: "Unauthorized" });
         }
 
-        console.log("📝 Fetching Delta Order History for authId:", authId);
+        console.log("📝 Fetching Delta Order History for authId");
 
         const { apiKey, apiSecret } = await getDeltaCreds(authId);
 
@@ -149,7 +151,7 @@ export const getDeltaOrders = async (req: AuthRequest, res: Response) => {
             orders: result?.result || [],
         });
     } catch (error: any) {
-        console.error("❌ Order History Error:", error.message);
+        console.error("❌ Order History Error");
         return res.status(500).json({
             success: false,
             error: error.message,
@@ -162,6 +164,7 @@ export const getDeltaOrders = async (req: AuthRequest, res: Response) => {
  * GET /api/delta/fills
  */
 export const getDeltaFills = async (req: AuthRequest, res: Response) => {
+    denyExternalExecution();
     try {
         const authId = req.user?.authId;
 
@@ -169,7 +172,7 @@ export const getDeltaFills = async (req: AuthRequest, res: Response) => {
             return res.status(401).json({ message: "Unauthorized" });
         }
 
-        console.log("📝 Fetching Delta Fills History for authId:", authId);
+        console.log("📝 Fetching Delta Fills History for authId");
 
         const { apiKey, apiSecret } = await getDeltaCreds(authId);
 
@@ -180,7 +183,7 @@ export const getDeltaFills = async (req: AuthRequest, res: Response) => {
             fills: result?.result || [],
         });
     } catch (error: any) {
-        console.error("❌ Fills History Error:", error.message);
+        console.error("❌ Fills History Error");
         return res.status(500).json({
             success: false,
             error: error.message,

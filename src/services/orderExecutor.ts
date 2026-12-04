@@ -1,3 +1,4 @@
+import { denyExternalExecution } from "../security/executionContainment.js";
 import { retry } from "../utils/retry.js";
 import { exchangeFor } from "../exchanges/exchangeFactory.js";
 import ExchangeCredential from "../models/ExchangeCredential.js";
@@ -34,6 +35,7 @@ export async function placeOrderAndAwaitFill({
     price?: number | undefined;
     timeoutMs?: number;
 }) {
+    denyExternalExecution();
     // 🔹 Fetch exchange credentials
     const cred = await ExchangeCredential.findOne({
         userId,
@@ -66,16 +68,12 @@ export async function placeOrderAndAwaitFill({
     // 🔹 Load markets (REQUIRED for Delta)
     await exchange.loadMarkets();
 
-    console.log(
-        `[ORDER] Creating ${side.toUpperCase()} order: ${amount} ${symbol}`
-    );
 
     // 🔹 Create order
     const order = await retry(() =>
         exchange.createOrder(symbol, type, side, amount, price)
     );
 
-    console.log("[ORDER] Order created:", order.id);
 
     const start = Date.now();
 
@@ -93,10 +91,6 @@ export async function placeOrderAndAwaitFill({
             const closed = closedOrders.find((o: any) => o.id === order.id);
 
             if (closed) {
-                console.log(
-                    `[ORDER] CLOSED → Filled order ${order.id}`,
-                    closed
-                );
                 return closed;
             }
 
@@ -105,28 +99,15 @@ export async function placeOrderAndAwaitFill({
             const open = openOrders.find((o: any) => o.id === order.id);
 
             if (open) {
-                console.log(
-                    `[ORDER] OPEN → Pending order ${order.id} | filled=${open.filled ?? 0}`
-                );
             } else {
                 // Not in open OR closed → must be cancelled or system-removed
-                console.log(
-                    `[ORDER] Order ${order.id} disappeared (not open or closed). Treating as canceled/failed.`
-                );
                 return order;
             }
         } catch (err: any) {
-            console.log(
-                `[ORDER] Polling error for ${order.id}:`,
-                err?.message ?? err
-            );
         }
 
         await sleep(2000); // small delay
     }
 
-    console.log(
-        `[ORDER] TIMEOUT after ${timeoutMs}ms → returning original order object`
-    );
     return order;
 }

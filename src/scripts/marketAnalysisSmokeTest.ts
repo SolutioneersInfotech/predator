@@ -23,13 +23,13 @@ async function run() {
     const body = (await res.json()) as NewsResponse;
 
     if (!res.ok) {
-      console.error(`❌ ${url} -> ${res.status}`, body);
+      console.error("marketAnalysisSmokeTest operation failed");
       process.exitCode = 1;
       return;
     }
 
     if (!body || typeof body !== "object") {
-      console.error(`❌ ${url} -> invalid JSON response`, body);
+      console.error("marketAnalysisSmokeTest operation failed");
       process.exitCode = 1;
       return;
     }
@@ -43,21 +43,21 @@ async function run() {
       typeof body.pagination === "object";
 
     if (!hasRequiredFields) {
-      console.error(`❌ ${url} -> missing expected fields`, body);
+      console.error("marketAnalysisSmokeTest operation failed");
       process.exitCode = 1;
       return;
     }
 
     if (!process.env.GEMINI_API_KEY && !body.warning) {
-      console.error(`❌ ${url} -> expected warning without GEMINI_API_KEY`, body);
+      console.error("marketAnalysisSmokeTest operation failed");
       process.exitCode = 1;
       return;
     }
 
-    console.log(`✅ ${url} -> ${res.status}`);
-    console.log(JSON.stringify(body, null, 2));
+    console.log("marketAnalysisSmokeTest diagnostic");
+    console.log("marketAnalysisSmokeTest diagnostic");
   } catch (error) {
-    console.error(`❌ ${url} failed`, error);
+    console.error("marketAnalysisSmokeTest operation failed");
     process.exitCode = 1;
   }
 }

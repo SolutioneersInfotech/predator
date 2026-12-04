@@ -17,10 +17,10 @@ async function run() {
     try {
       const res = await fetch(url, { headers });
       const body = await res.json();
-      console.log(`✅ ${url} -> ${res.status}`);
-      console.log(JSON.stringify(body, null, 2));
+      console.log("devSmokeTest diagnostic");
+      console.log("devSmokeTest diagnostic");
     } catch (error) {
-      console.error(`❌ ${url} failed`, error);
+      console.error("devSmokeTest operation failed");
     }
   }
 }

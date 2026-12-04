@@ -122,7 +122,7 @@ async function fetchLatestVolume(symbol: string, timeframe: string, market: stri
     const last = quotes[quotes.length - 1];
     return last?.volume ?? null;
   } catch (error) {
-    console.error("Volume fetch error:", error);
+    console.error("Volume fetch error");
     return null;
   }
 }
@@ -216,11 +216,7 @@ async function parseGeminiJson(response: Response): Promise<GeminiSummary | null
 }
 
 function logGeminiFailure(response: Response, bodyText: string) {
-  console.error("Gemini summary request failed", {
-    status: response.status,
-    statusText: response.statusText,
-    body: bodyText.slice(0, 300),
-  });
+  console.error("Gemini summary request failed");
 }
 
 export async function generateGeminiSummary(context: IndicatorContext): Promise<GeminiSummary | null> {

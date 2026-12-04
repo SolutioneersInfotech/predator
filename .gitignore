@@ -3,3 +3,12 @@ node_modules/
 # Build output
 dist/
 build/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.log
+coverage/
+*.tgz

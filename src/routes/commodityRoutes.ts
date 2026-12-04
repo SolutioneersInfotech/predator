@@ -60,7 +60,7 @@ commodityRoutes.get("/", async (req: Request, res: Response) => {
 
         res.json(results);
     } catch (error) {
-        console.error("Error fetching cryptos:", error);
+        console.error("Error fetching cryptos");
         res.status(500).json({ message: "Error fetching cryptos", error });
     }
 });

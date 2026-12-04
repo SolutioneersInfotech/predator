@@ -1,6 +1,8 @@
+import { createCredentialCipher } from "./utils/crypto.js";
 import dotenv from "dotenv";
-dotenv.config();
+dotenv.config({ quiet: true });
 import express from "express";
+import { safeRequestError } from "./middlewares/safeRequestError.js";
 import cors from "cors";
 import http from "http";
 import { startWebSocketServer } from "./ws/wsServer.js";
@@ -25,7 +27,7 @@ import platformMetricsRoutes from "./routes/platformMetricsRoutes.js";
 
 
 // dotenv.config();
-console.log("MASTER_KEY is:", process.env.MASTER_KEY);
+createCredentialCipher(process.env.MASTER_KEY);
 
 const app = express();
 app.use(cors());
@@ -34,7 +36,8 @@ app.use(express.json());
 // ✅ MongoDB Connection
 const connectDB = async () => {
     try {
-        const mongoURI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/tradingBot";
+        const mongoURI = process.env.MONGO_URI;
+        if (!mongoURI) throw new Error("Database configuration missing");
         await mongoose.connect(mongoURI, {
             serverSelectionTimeoutMS: 5000, // 5 sec  timeout
         });
@@ -42,7 +45,7 @@ const connectDB = async () => {
         //resume all bots on server start
         await botManager.resumeAllOnStartup();
     } catch (err) {
-        console.error("❌ MongoDB Connection Error:", err);
+        console.error("❌ MongoDB Connection Error");
         process.exit(1);
     }
 };
@@ -65,7 +68,7 @@ app.use("/api/test", testDeltaRoutes);
 app.use("/api/user", userSyncRoutes);
 app.use("/api/delta", syncdeltaProducts);
 
-// app.use("/api/history", deltaHistoryRoutes);
+app.use(safeRequestError);
 
 
 
@@ -82,7 +85,7 @@ connectDB().then(() => {
 
     // Start Express HTTP server
     server.listen(PORT, () => {
-        console.log(`🚀 Server running on http://localhost:${PORT}`);
-        console.log(`🔌 WebSocket running on ws://localhost:${PORT}`);
+        console.log("index diagnostic");
+        console.log("index diagnostic");
     });
 });

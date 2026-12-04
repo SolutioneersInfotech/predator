@@ -144,7 +144,7 @@ export async function computeSignal(
       candles = await fetchYahooCandles(symbol, tf, limit);
     }
   } catch (error) {
-    console.error("Signal candle fetch error:", error);
+    console.error("Signal candle fetch error");
   }
 
   if (candles.length < MIN_CANDLES) {

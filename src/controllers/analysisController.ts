@@ -37,7 +37,7 @@ export async function getSignals(req: Request, res: Response) {
 
     res.json(response);
   } catch (error) {
-    console.error("Signals endpoint error:", error);
+    console.error("Signals endpoint error");
     res.status(500).json({ success: false, error: "Failed to compute signals." });
   }
 }
@@ -52,7 +52,7 @@ export async function getNews(req: Request, res: Response) {
     const summary = await getNewsSummary(symbol, { timeWindowHours, page, limit });
     res.json(summary);
   } catch (error) {
-    console.error("News endpoint error:", error);
+    console.error("News endpoint error");
     res.status(500).json({ success: false, error: "Failed to fetch news." });
   }
 }
@@ -68,7 +68,7 @@ export async function getSummary(req: Request, res: Response) {
     const summary = await getMarketSummary(symbol, timeframe);
     return res.json(summary);
   } catch (error) {
-    console.error("Summary endpoint error:", error);
+    console.error("Summary endpoint error");
     return res.status(500).json({ success: false, error: "Failed to fetch market summary." });
   }
 }
@@ -89,7 +89,7 @@ export async function getKeyLevels(req: Request, res: Response) {
       ...keyLevels,
     });
   } catch (error) {
-    console.error("Key levels endpoint error:", error);
+    console.error("Key levels endpoint error");
     res.status(500).json({ success: false, error: "Failed to compute key levels." });
   }
 }

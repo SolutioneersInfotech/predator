@@ -35,7 +35,7 @@ export async function fetchRSI(base: string, quote: string, interval: string, li
   else if (interval === "day") endpoint = "histoday";
   else if (interval === "minute") endpoint = "histominute";
   else {
-    console.error(`❌ Unsupported interval for fetchRSI: ${interval}`);
+    console.error("rsiHelper operation failed");
     return null;
   }
 
@@ -50,7 +50,7 @@ export async function fetchRSI(base: string, quote: string, interval: string, li
 
     return computeRSI(closes);
   } catch (err: any) {
-    console.error(`❌ Failed to fetch RSI (${interval}):`, err.response?.data || err.message);
+    console.error("rsiHelper operation failed");
     return null;
   }
 }
@@ -81,7 +81,7 @@ export async function fetchRSI4H(base: string, quote: string) {
 
     return computeRSI(closes4h);
   } catch (err: any) {
-    console.error("❌ Failed to compute 4H RSI:", err.response?.data || err.message);
+    console.error("❌ Failed to compute 4H RSI");
     return null;
   }
 }
@@ -106,7 +106,7 @@ export async function fetchRSI1W(base: string, quote: string) {
       .map((c: any) => c.close);
 
   } catch (err) {
-    console.error("❌ Could not fetch weekly data:", err.response?.data || err.message);
+    console.error("❌ Could not fetch weekly data");
   }
 
   const rsi1wComputed =
