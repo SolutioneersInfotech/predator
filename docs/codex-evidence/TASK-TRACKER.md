@@ -82,3 +82,5 @@ All R tasks are **Pending**. Start, merge and release gates are maintained in th
 ## Status evidence policy
 
 Do not change a task to complete because a plan exists. Require merged implementation commit, exact test commands/results, independent review for critical paths, known limitations and linked evidence. Security containment status distinguishes: secret revocation/rotation (owner evidence), current-tree scan, Git-history scan, log exposure review, and any authorized history remediation. Never place secret values in tracker.
+
+**D06-B-R — design delivered.** [Opportunity feed and scope](03-design/D06-B-R-expert-picks-design.md). Expert Picks and the private in-app inbox enter competition after the first slice. Implementation, external delivery and owner UX sign-off are pending. B01 proceeds independently.

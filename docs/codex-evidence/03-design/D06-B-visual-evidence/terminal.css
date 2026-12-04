@@ -853,3 +853,5 @@ button.primary {
     flex-wrap: wrap;
   }
 }
+
+.pick-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}.pick-grid div {padding:12px;background:var(--raised);border-radius:6px}.pick-grid dt {color:var(--muted);font-size:12px}.pick-grid dd {margin:4px 0;font-weight:600}.pick-actions {display:flex;flex-wrap:wrap;gap:8px}#alert-form {margin-top:12px}#copy-text {width:100%}

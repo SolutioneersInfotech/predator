@@ -119,3 +119,5 @@ Stages denote intended availability, subject to server feature and capability ch
 | `getSnapshotPage` | GET `/snapshots/{snapshotId}` | slice | `stream.read` | Read a bounded page of pinned initial state |
 | `getAnnotations` | GET `/modes/{mode}/accounts/{accountId}/chart-annotations` | competition | `account.read` | Overlay only scoped confirmed entry and exit facts |
 | `listHandoffs` | GET `/modes/{mode}/accounts/{accountId}/connections/{connectionId}/handoffs` | beta | `connection.manage` | Select an independently verified external supervision receipt |
+
+The additive [Expert Picks profile](D06-B-R-contract-refinements.md) specifies scoped REST reads, subscriptions, previews and internal facts. Competition clients poll the authorized inbox.

@@ -116,8 +116,8 @@
       "prototype": "notifications.html",
       "group": "System",
       "legacyRedirects": [],
-      "referenceOperation": "listNotifications",
-      "earliestPhase": "later",
+      "referenceOperation": "listPickNotices",
+      "earliestPhase": "competition",
       "requiresSession": true
     },
     {
@@ -152,14 +152,12 @@
     },
     {
       "label": "Expert Picks",
-      "proposedPath": "/research/advice",
-      "prototype": null,
-      "group": null,
-      "legacyRedirects": [
-        "/expert-picks"
-      ],
-      "referenceOperation": "getAdvice",
-      "earliestPhase": "later",
+      "proposedPath": "/expert-picks",
+      "prototype": "expert-picks.html",
+      "group": "Workspace",
+      "legacyRedirects": [],
+      "referenceOperation": "listExpertPicks",
+      "earliestPhase": "competition",
       "requiresSession": true
     }
   ],

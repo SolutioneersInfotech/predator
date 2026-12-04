@@ -36,3 +36,5 @@ The owner confirms the following provisional mapping from Understand through Aut
 ## Current readiness
 
 The [task tracker](TASK-TRACKER.md) records U01–U06, P01–P04 and D01 through D06-B. [D06-B consolidates UX01/UX02](03-design/D06-B-ux02-visual-concepts.md) and closes core technical design. The proposed visuals await owner approval. [Frontend Build sequence](03-design/D06-B-frontend-migration-roadmap.md). The [Build handoff](03-design/D06-A-build-readiness.md) specifies containment and the local synthetic vertical slice. Owner containment, release and runtime capacity evidence remain open. LIVE remains disabled.
+
+[D06-B-R Expert Picks](03-design/D06-B-R-expert-picks-design.md) · [Lifecycle and delivery](03-design/D06-B-R-signal-lifecycle-and-notifications.md) · [Contracts](03-design/D06-B-R-contract-refinements.md) · [Offline review ZIP](03-design/D06-B-visual-evidence/offline-prototype.zip)

@@ -109,3 +109,15 @@ for (const theme of ["light", "dark"]) {
         find("#" + t).setAttribute("aria-pressed", String(t === theme));
     });
 }
+
+const feedback = find("#feedback");
+find("#copy-plan")?.addEventListener("click", async () => {
+  const field = find("#copy-text");
+  field.value = "Synthetic BTC/USD spot r1 | BUY 15m CR-01 | entry 62460–62500 USD | SL 62280 | TP 62880, 63080 | expires 2026-12-04T17:00:00Z";
+  try { await navigator.clipboard.writeText(field.value); feedback.textContent = "Parameters copied."; }
+  catch { field.hidden = false; field.focus(); field.select(); feedback.textContent = "Select and copy the parameters."; }
+});
+find("#alert-plan")?.addEventListener("click", () => { find("#alert-form").hidden = false; find("#event").focus(); });
+find("#consent")?.addEventListener("click", () => { feedback.textContent = find("#event").value + " selected for this offline review. No delivery."; find("#alert-form").hidden = true; find("#alert-plan").focus(); });
+find("#preview-plan")?.addEventListener("click", () => { feedback.textContent = "PAPER preview · 1 synthetic spot unit at 62,480 USD. Reference loss to stop 200 USD before costs. Wallet risk approval unavailable. No order created."; });
+find("#read-notice")?.addEventListener("click", () => { find("#read-status").textContent = "Read"; find("#read-notice").disabled = true; });

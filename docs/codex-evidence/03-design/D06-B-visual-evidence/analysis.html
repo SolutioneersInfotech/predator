@@ -81,6 +81,7 @@
             <path d="M3 5v14h18 M5 15l4-5 4 2 6-7" /></svg
           ><span class="label">Market Intelligence</span></a
         >
+        <a class="navlink" aria-label="Expert Picks" title="Expert Picks" href="expert-picks.html"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m12 2 2.6 6.8 7.4.5-5.7 4.7 1.8 7.2-6.1-4-6.1 4 1.8-7.2L2 9.3l7.4-.5z"/></svg><span class="label">Expert Picks</span></a>
         <div class="group">RESEARCH</div>
         <a
           class="navlink"
@@ -325,7 +326,13 @@
                 <h2>BTC / USD</h2>
                 <span class="tag warn">Synthetic</span>
               </div>
-              <div class="charttitle">
+              <div class="pick-actions pad" aria-label="Header indicator controls"><button
+                    id="sma"
+                    data-layer="sma-line"
+                    data-title="SMA (8)"
+                    aria-pressed="true"
+                  >
+                    SMA (8) · shown</button><button data-title="RSI (14)" data-layer="rsi-pane" aria-pressed="true">RSI (14) · shown</button><button disabled title="Series unavailable in this fixture">EMA · unavailable</button><button disabled title="Series unavailable in this fixture">BB · unavailable</button><button disabled title="Series unavailable in this fixture">MACD · unavailable</button><button disabled title="Series unavailable in this fixture">ADX · unavailable</button><button disabled title="Series unavailable in this fixture">ATR · unavailable</button></div><div class="charttitle">
                 <div class="row">
                   <b>62,480.00</b><span class="muted">USD</span
                   ><span class="tag">15 min · closed</span>
@@ -1258,7 +1265,7 @@
                 <text x="558.9" y="237">14:00</text>
                 <text x="651.2" y="237">16:00</text>
               </svg>
-              <div class="tech-tools">
+              <div id="rsi-pane"><div class="tech-tools">
                 <strong>RSI (14)</strong>
                 <small>· simple-window fixture · 77.1</small>
               </div>
@@ -1282,7 +1289,7 @@
                   stroke-width="2"
                 />
               </svg>
-              <div class="legend">
+              </div><div class="legend">
                 <span><i></i> SMA (8) · fixture</span
                 ><span>Volume · synthetic units</span>
               </div>
@@ -1291,14 +1298,7 @@
               <div class="head"><h2>Study controls</h2></div>
               <div class="pad">
                 <div class="row">
-                  <button
-                    id="sma"
-                    data-layer="sma-line"
-                    data-title="SMA (8)"
-                    aria-pressed="true"
-                  >
-                    SMA (8) · shown</button
-                  ><span class="tag">Fixture interval · 15m</span>
+                  <span class="tag">Fixture interval · 15m</span>
                 </div>
                 <p class="muted">
                   Review the SMA overlay and aligned RSI pane. Additional

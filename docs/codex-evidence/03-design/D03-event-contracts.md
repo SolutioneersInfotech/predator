@@ -21,3 +21,5 @@ Endpoint /ws/v1 negotiates subprotocol tradeastra.v1 over TLS. The [v1 schema bu
 | backtest.progress | Run with matching runId, BACKTEST scope | Optional progress percentage, terminal result fetched through REST with ownership rechecked. |
 
 All event kinds use the topic variant in the bundle. The API gateway must check envelope scope against nested account/run scope and the authenticated subscription. Consumers must reject unsupported schema versions. Do not infer authorization from a valid JSON shape. Proposed operational limits require measurement and D06 review. No running WS service was exercised for this design.
+
+The additive [Expert Picks profile](D06-B-R-contract-refinements.md) specifies scoped REST reads, subscriptions, previews and internal facts. Competition clients poll the authorized inbox.

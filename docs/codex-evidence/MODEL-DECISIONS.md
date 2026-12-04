@@ -20,3 +20,5 @@ This file records observed session metadata, not recommended models. Missing inf
 ## Model recommendations versus actual usage
 
 P03's suggested implementation models/reasoning levels are planning recommendations only. They are not records of model usage and must not be copied into this table as actual history. For future tasks, record the model and effort shown by the execution environment, capability used, session reference if exposed, rationale, exact tests, and commit SHA. If one field is unavailable, state that explicitly.
+
+D06-B-R used Codex (GPT-6 family); serving variant, reasoning effort and session reference unavailable. Source inspection, offline Chromium and independent contract review informed the design. Review led to a scoped inbox list and explicit inference-egress controls.

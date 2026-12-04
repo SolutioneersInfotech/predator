@@ -445,7 +445,7 @@
     },
     {
       "id": "expert-picks",
-      "disposition": "retire-only-after-approval-and-parity",
+      "disposition": "refactor",
       "references": [
         {
           "path": "client/src/pages/expert-picks-page.tsx",
@@ -465,8 +465,8 @@
         }
       ],
       "sourceObservation": "The page requests a legacy picks endpoint and derives active picks from expiry. Its ROE summary depends on payload rather than verified realized fills.",
-      "designDecision": "Preserve route compatibility. Hide unimplemented advice; move any qualified read-only explanation to Market Intelligence with source/expiry and mandate.",
-      "acceptance": "Expired/empty/unavailable rendered distinctly; empty action goes to market discovery; no investment outcome claim."
+      "designDecision": "Keep dedicated Workspace route and entitled opportunity cards; implement copy, alerts, Classic chart and read-only PAPER preview.",
+      "acceptance": "History, unavailable estimates, scoped inbox, protected deep links and revision-bound previews pass synthetic tests."
     },
     {
       "id": "portfolio-and-fills",

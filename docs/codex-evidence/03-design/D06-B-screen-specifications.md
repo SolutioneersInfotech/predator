@@ -156,8 +156,12 @@ Read the [v1 HTTP operations](D03-api-contracts.md), [schemas](D03-contracts-v1.
 
 **States.** Loading selects safe system appearance. Empty optional configuration uses OS defaults. Populated shows effective theme, density, motion and session scope. Expired/stale session hides private panes; unavailable controls explain missing grant or capability. Errors permit retry and preserve only non-sensitive presentation settings.
 
-**Acceptance.** Slice theme/keyboard basics; competition approved appearance; optional notifications/administration later. Theme respects contrast in both modes and supports system/reduced motion. After sign-out separate users cannot recover watchlists, private account names or broker state from preferences. Renderer selection never changes algorithm version, risk policy or execution mode.
+**Acceptance.** Slice theme/keyboard basics; competition approved appearance; scoped in-app pick notifications after the slice; optional administration later. Theme respects contrast in both modes and supports system/reduced motion. After sign-out separate users cannot recover watchlists, private account names or broker state from preferences. Renderer selection never changes algorithm version, risk policy or execution mode.
 
 ## Design review disposition
 
 The independent financial-display and controls review matched screen operations against the proposed D03 v1 schema and checked legacy fallback behavior against the pinned UI source. Ship the thin slice with its supported fields first. Track five additional projections explicitly: candidate research metadata, authorized experiment/manifest discovery and comparison diagnostics, priced protective annotations and per-leg coverage, comparable exposure/FX/drawdown reads, and entitled observation-to-feature audit lineage. Each requires R03 contract review, fixture ownership and R06 consumer/provider compatibility before the corresponding control or value is enabled. D06-B introduces none of these wire fields. Runtime behavior, visual parity and owner approval remain separate Build evidence.
+
+## Workspace opportunity feed and inbox
+
+[Expert Picks design](D06-B-R-expert-picks-design.md) governs the card, responsive layout, historical states, Classic chart handoff and paper preview. Notifications opens the member’s scoped pick inbox with a revision-aware deep link and read state. The D06-B-R contract supersedes the earlier read-only notification scope for this competition increment.

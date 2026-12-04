@@ -9,3 +9,5 @@ python -m http.server 8765 --bind 127.0.0.1
 ```
 
 Only the adjacent HTML, CSS and script are required. The views contain synthetic data baked into the review pages. They do not implement backend authorization, the Classic renderer, backtesting or trading. The provided local interactions change presentation state only. Owner approval is pending.
+
+Choose **Expert Picks** in Workspace to review synthetic price levels, try local alert consent, copy parameters or preview a PAPER scenario. **Notifications** opens a fixture inbox. Only SMA and RSI have supplied series in the chart plate; the remaining header indicators show availability. Classic production parity is a Build gate.
