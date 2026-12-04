@@ -35,4 +35,4 @@ The owner confirms the following provisional mapping from Understand through Aut
 
 ## Current readiness
 
-Stage 1 Understand U01–U06 and Stage 2 Plan P01–P04 are recorded in the tracker. Stage 3 includes D01 and D01-R. D02–D06 remain pending. Production/live execution remains blocked by security containment and the release gates in P01/P03/U05. Proposed capacity objectives are unmeasured. No strategy profitability is established.
+The [task tracker](TASK-TRACKER.md) records U01–U06, P01–P04 and D01 through D06-A. D06-B owns frontend architecture and visual design and remains pending. The [Build handoff](03-design/D06-A-build-readiness.md) specifies containment and the local synthetic vertical slice. Owner containment, release and runtime capacity evidence remain open. LIVE remains disabled.
