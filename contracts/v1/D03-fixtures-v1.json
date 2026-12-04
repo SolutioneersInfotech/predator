@@ -1,0 +1,720 @@
+[
+  {
+    "case": "paper_scope",
+    "schema": "Scope",
+    "valid": true,
+    "instance": {
+      "tenantId": "00000000-0000-4000-8000-000000000001",
+      "mode": "PAPER",
+      "accountId": "00000000-0000-4000-8000-000000000002"
+    }
+  },
+  {
+    "case": "valid_bot_draft",
+    "schema": "BotDraft",
+    "valid": true,
+    "instance": {
+      "name": "Synthetic Trend Rider",
+      "specId": "00000000-0000-4000-8000-000000000007",
+      "strategyVersionId": "00000000-0000-4000-8000-000000000008",
+      "schemaRevision": "1",
+      "parameters": {
+        "window": "20"
+      },
+      "timeframe": "1m",
+      "targetLots": "3",
+      "risk": {
+        "policyId": "00000000-0000-4000-8000-000000000010",
+        "maxAllocation": {
+          "amount": "300",
+          "currency": "USD"
+        },
+        "maxLoss": {
+          "amount": "25",
+          "currency": "USD"
+        }
+      },
+      "capabilityId": "00000000-0000-4000-8000-000000000009"
+    }
+  },
+  {
+    "case": "preview_ok",
+    "schema": "Preview",
+    "valid": true,
+    "instance": {
+      "scope": {
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "mode": "PAPER",
+        "accountId": "00000000-0000-4000-8000-000000000002"
+      },
+      "eligible": true,
+      "issues": [],
+      "estimate": {
+        "state": "known",
+        "value": {
+          "amount": "0.00",
+          "currency": "USD"
+        },
+        "asOf": "2030-01-01T10:00:00Z"
+      },
+      "accountVersion": "10",
+      "policyRevision": "3",
+      "capabilityRevision": "5",
+      "draftHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expiresAt": "2030-01-01T10:00:00Z",
+      "previewId": "00000000-0000-4000-8000-000000000004"
+    }
+  },
+  {
+    "case": "preview_denied",
+    "schema": "Preview",
+    "valid": true,
+    "instance": {
+      "scope": {
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "mode": "PAPER",
+        "accountId": "00000000-0000-4000-8000-000000000002"
+      },
+      "eligible": false,
+      "issues": [
+        {
+          "pointer": "/parameters/window",
+          "code": "out_of_range",
+          "message": "Window exceeds permitted range",
+          "action": "Choose a value in the advertised range"
+        }
+      ],
+      "estimate": {
+        "state": "known",
+        "value": {
+          "amount": "0.00",
+          "currency": "USD"
+        },
+        "asOf": "2030-01-01T10:00:00Z"
+      },
+      "accountVersion": "10",
+      "policyRevision": "3",
+      "capabilityRevision": "5",
+      "draftHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expiresAt": "2030-01-01T10:00:00Z"
+    }
+  },
+  {
+    "case": "accepted_is_pending",
+    "schema": "Operation",
+    "valid": true,
+    "instance": {
+      "operationId": "00000000-0000-4000-8000-000000000005",
+      "tenantId": "00000000-0000-4000-8000-000000000001",
+      "scope": {
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "mode": "PAPER",
+        "accountId": "00000000-0000-4000-8000-000000000002"
+      },
+      "state": "accepted",
+      "command": "confirmBot",
+      "submittedAt": "2030-01-01T10:00:00Z",
+      "updatedAt": "2030-01-01T10:00:00Z"
+    }
+  },
+  {
+    "case": "pending_reconciliation",
+    "schema": "Operation",
+    "valid": true,
+    "instance": {
+      "operationId": "00000000-0000-4000-8000-000000000005",
+      "tenantId": "00000000-0000-4000-8000-000000000001",
+      "scope": {
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "mode": "PAPER",
+        "accountId": "00000000-0000-4000-8000-000000000002"
+      },
+      "state": "unknown",
+      "command": "submitIntent",
+      "submittedAt": "2030-01-01T10:00:00Z",
+      "updatedAt": "2030-01-01T10:00:00Z",
+      "reconciliationId": "00000000-0000-4000-8000-000000000055",
+      "reason": "Awaiting venue history"
+    }
+  },
+  {
+    "case": "partial_fill",
+    "schema": "Order",
+    "valid": true,
+    "instance": {
+      "orderId": "00000000-0000-4000-8000-000000000020",
+      "intentId": "00000000-0000-4000-8000-000000000021",
+      "riskDecisionId": "00000000-0000-4000-8000-000000000022",
+      "clientId": "sim-order-1",
+      "specId": "00000000-0000-4000-8000-000000000007",
+      "leg": "NET",
+      "side": "buy",
+      "requestedLots": "3",
+      "filledLots": "1",
+      "remainingLots": "2",
+      "state": "partial",
+      "updatedAt": "2030-01-01T10:00:00Z"
+    }
+  },
+  {
+    "case": "negative_linear_price",
+    "schema": "Fill",
+    "valid": true,
+    "instance": {
+      "fillId": "00000000-0000-4000-8000-000000000023",
+      "orderId": "00000000-0000-4000-8000-000000000020",
+      "specId": "00000000-0000-4000-8000-000000000007",
+      "leg": "NET",
+      "side": "buy",
+      "lots": "1",
+      "price": "-5.00",
+      "feeStatus": "complete",
+      "occurredAt": "2030-01-01T10:00:00Z",
+      "recordedAt": "2030-01-01T10:00:00Z",
+      "fees": [
+        {
+          "amount": "0.01",
+          "currency": "USD"
+        }
+      ],
+      "allocations": [
+        {
+          "bucket": "child",
+          "childId": "00000000-0000-4000-8000-000000000024",
+          "botId": "00000000-0000-4000-8000-000000000025",
+          "lots": "1",
+          "fees": [
+            {
+              "amount": "0.01",
+              "currency": "USD"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "case": "fill_event",
+    "schema": "ServerFrame",
+    "valid": true,
+    "instance": {
+      "type": "event",
+      "schemaVersion": "1.0",
+      "topic": "fill.confirmed",
+      "subscriptionId": "00000000-0000-4000-8000-000000000027",
+      "scope": {
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "mode": "PAPER",
+        "accountId": "00000000-0000-4000-8000-000000000002"
+      },
+      "eventId": "00000000-0000-4000-8000-000000000028",
+      "correlationId": "00000000-0000-4000-8000-000000000003",
+      "sequence": "44",
+      "previousCursor": "fixture-cursor-39",
+      "cursor": "fixture-cursor-44",
+      "occurredAt": "2030-01-01T10:00:00Z",
+      "recordedAt": "2030-01-01T10:00:00Z",
+      "payload": {
+        "fillId": "00000000-0000-4000-8000-000000000023",
+        "orderId": "00000000-0000-4000-8000-000000000020",
+        "specId": "00000000-0000-4000-8000-000000000007",
+        "leg": "NET",
+        "side": "buy",
+        "lots": "1",
+        "price": "-5.00",
+        "feeStatus": "complete",
+        "occurredAt": "2030-01-01T10:00:00Z",
+        "recordedAt": "2030-01-01T10:00:00Z",
+        "fees": [
+          {
+            "amount": "0.01",
+            "currency": "USD"
+          }
+        ],
+        "allocations": [
+          {
+            "bucket": "child",
+            "childId": "00000000-0000-4000-8000-000000000024",
+            "botId": "00000000-0000-4000-8000-000000000025",
+            "lots": "1",
+            "fees": [
+              {
+                "amount": "0.01",
+                "currency": "USD"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "case": "socket_resume",
+    "schema": "ClientFrame",
+    "valid": true,
+    "instance": {
+      "type": "subscribe",
+      "requestId": "00000000-0000-4000-8000-000000000003",
+      "subscription": {
+        "topic": "fill.confirmed",
+        "scope": {
+          "tenantId": "00000000-0000-4000-8000-000000000001",
+          "mode": "PAPER",
+          "accountId": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "afterCursor": "fixture-cursor-39"
+    }
+  },
+  {
+    "case": "resnapshot",
+    "schema": "ServerFrame",
+    "valid": true,
+    "instance": {
+      "type": "resync_required",
+      "subscriptionId": "00000000-0000-4000-8000-000000000027",
+      "reason": "retention"
+    }
+  },
+  {
+    "case": "zero_value",
+    "schema": "MeasuredMoney",
+    "valid": true,
+    "instance": {
+      "state": "known",
+      "value": {
+        "amount": "0.00",
+        "currency": "USD"
+      },
+      "asOf": "2030-01-01T10:00:00Z"
+    }
+  },
+  {
+    "case": "missing_fx",
+    "schema": "MeasuredMoney",
+    "valid": true,
+    "instance": {
+      "state": "unavailable",
+      "reason": "missing_fx_fix"
+    }
+  },
+  {
+    "case": "validation_error",
+    "schema": "Problem",
+    "valid": true,
+    "instance": {
+      "code": "invalid_parameters",
+      "status": 422,
+      "message": "Check configuration",
+      "correlationId": "00000000-0000-4000-8000-000000000003",
+      "retryable": false,
+      "issues": [
+        {
+          "pointer": "/parameters/window",
+          "code": "out_of_range",
+          "message": "Window exceeds permitted range",
+          "action": "Choose a value in the advertised range"
+        }
+      ]
+    }
+  },
+  {
+    "case": "key_conflict",
+    "schema": "Problem",
+    "valid": true,
+    "instance": {
+      "code": "key_conflict",
+      "status": 409,
+      "message": "Key reused with changed payload",
+      "correlationId": "00000000-0000-4000-8000-000000000003",
+      "retryable": false,
+      "issues": []
+    }
+  },
+  {
+    "case": "empty_orders",
+    "schema": "OrderPage",
+    "valid": true,
+    "instance": {
+      "items": []
+    }
+  },
+  {
+    "case": "replay_experiment",
+    "schema": "Experiment",
+    "valid": true,
+    "instance": {
+      "datasetManifestId": "00000000-0000-4000-8000-000000000030",
+      "specId": "00000000-0000-4000-8000-000000000007",
+      "strategyVersionId": "00000000-0000-4000-8000-000000000008",
+      "parameters": {
+        "window": "20"
+      },
+      "timeframe": "1m",
+      "fromTime": "2029-01-01T00:00:00Z",
+      "toTime": "2030-01-01T10:00:00Z",
+      "seed": "42",
+      "simulatorVersion": "fixture-1",
+      "costModelId": "fixture-costs",
+      "benchmarkId": "fixture-benchmark",
+      "initialCapital": {
+        "amount": "1000",
+        "currency": "USD"
+      }
+    }
+  },
+  {
+    "case": "run_progress",
+    "schema": "Run",
+    "valid": true,
+    "instance": {
+      "runId": "00000000-0000-4000-8000-000000000031",
+      "scope": {
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "mode": "BACKTEST",
+        "accountId": "00000000-0000-4000-8000-000000000032"
+      },
+      "state": "running",
+      "progressPct": 45,
+      "experiment": {
+        "datasetManifestId": "00000000-0000-4000-8000-000000000030",
+        "specId": "00000000-0000-4000-8000-000000000007",
+        "strategyVersionId": "00000000-0000-4000-8000-000000000008",
+        "parameters": {
+          "window": "20"
+        },
+        "timeframe": "1m",
+        "fromTime": "2029-01-01T00:00:00Z",
+        "toTime": "2030-01-01T10:00:00Z",
+        "seed": "42",
+        "simulatorVersion": "fixture-1",
+        "costModelId": "fixture-costs",
+        "benchmarkId": "fixture-benchmark",
+        "initialCapital": {
+          "amount": "1000",
+          "currency": "USD"
+        }
+      },
+      "runHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "asOf": "2030-01-01T10:00:00Z"
+    }
+  },
+  {
+    "case": "risk_denial",
+    "schema": "RiskDecision",
+    "valid": true,
+    "instance": {
+      "riskDecisionId": "00000000-0000-4000-8000-000000000022",
+      "allowed": false,
+      "reason": "insufficient_capital",
+      "policyId": "00000000-0000-4000-8000-000000000010",
+      "policyRevision": "3",
+      "accountVersion": "10",
+      "snapshotHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "at": "2030-01-01T10:00:00Z"
+    }
+  },
+  {
+    "case": "live_mode",
+    "schema": "Scope",
+    "valid": false,
+    "instance": {
+      "tenantId": "00000000-0000-4000-8000-000000000001",
+      "mode": "LIVE",
+      "accountId": "00000000-0000-4000-8000-000000000002"
+    }
+  },
+  {
+    "case": "client_supplied_owner",
+    "schema": "BotDraft",
+    "valid": false,
+    "instance": {
+      "name": "Synthetic Trend Rider",
+      "specId": "00000000-0000-4000-8000-000000000007",
+      "strategyVersionId": "00000000-0000-4000-8000-000000000008",
+      "schemaRevision": "1",
+      "parameters": {
+        "window": "20"
+      },
+      "timeframe": "1m",
+      "targetLots": "3",
+      "risk": {
+        "policyId": "00000000-0000-4000-8000-000000000010",
+        "maxAllocation": {
+          "amount": "300",
+          "currency": "USD"
+        },
+        "maxLoss": {
+          "amount": "25",
+          "currency": "USD"
+        }
+      },
+      "capabilityId": "00000000-0000-4000-8000-000000000009",
+      "tenantId": "00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "case": "nan",
+    "schema": "Money",
+    "valid": false,
+    "instance": {
+      "amount": "NaN",
+      "currency": "USD"
+    }
+  },
+  {
+    "case": "infinity",
+    "schema": "Money",
+    "valid": false,
+    "instance": {
+      "amount": "Infinity",
+      "currency": "USD"
+    }
+  },
+  {
+    "case": "binary_number",
+    "schema": "Money",
+    "valid": false,
+    "instance": {
+      "amount": 0.25,
+      "currency": "USD"
+    }
+  },
+  {
+    "case": "fractional_lots",
+    "schema": "Order",
+    "valid": false,
+    "instance": {
+      "orderId": "00000000-0000-4000-8000-000000000020",
+      "intentId": "00000000-0000-4000-8000-000000000021",
+      "riskDecisionId": "00000000-0000-4000-8000-000000000022",
+      "clientId": "sim-order-1",
+      "specId": "00000000-0000-4000-8000-000000000007",
+      "leg": "NET",
+      "side": "buy",
+      "requestedLots": "1.5",
+      "filledLots": "1",
+      "remainingLots": "2",
+      "state": "partial",
+      "updatedAt": "2030-01-01T10:00:00Z"
+    }
+  },
+  {
+    "case": "stale_without_value",
+    "schema": "MeasuredMoney",
+    "valid": false,
+    "instance": {
+      "state": "stale",
+      "asOf": "2030-01-01T10:00:00Z"
+    }
+  },
+  {
+    "case": "fabricated_zero",
+    "schema": "MeasuredMoney",
+    "valid": false,
+    "instance": {
+      "state": "unavailable",
+      "value": {
+        "amount": "0.00",
+        "currency": "USD"
+      },
+      "reason": "missing"
+    }
+  },
+  {
+    "case": "untyped_topic",
+    "schema": "ServerFrame",
+    "valid": false,
+    "instance": {
+      "type": "event",
+      "schemaVersion": "1.0",
+      "topic": "global",
+      "subscriptionId": "00000000-0000-4000-8000-000000000027",
+      "scope": {
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "mode": "PAPER",
+        "accountId": "00000000-0000-4000-8000-000000000002"
+      },
+      "eventId": "00000000-0000-4000-8000-000000000028",
+      "correlationId": "00000000-0000-4000-8000-000000000003",
+      "sequence": "44",
+      "previousCursor": "fixture-cursor-39",
+      "cursor": "fixture-cursor-44",
+      "occurredAt": "2030-01-01T10:00:00Z",
+      "recordedAt": "2030-01-01T10:00:00Z",
+      "payload": {
+        "fillId": "00000000-0000-4000-8000-000000000023",
+        "orderId": "00000000-0000-4000-8000-000000000020",
+        "specId": "00000000-0000-4000-8000-000000000007",
+        "leg": "NET",
+        "side": "buy",
+        "lots": "1",
+        "price": "-5.00",
+        "feeStatus": "complete",
+        "occurredAt": "2030-01-01T10:00:00Z",
+        "recordedAt": "2030-01-01T10:00:00Z",
+        "fees": [
+          {
+            "amount": "0.01",
+            "currency": "USD"
+          }
+        ],
+        "allocations": [
+          {
+            "bucket": "child",
+            "childId": "00000000-0000-4000-8000-000000000024",
+            "botId": "00000000-0000-4000-8000-000000000025",
+            "lots": "1",
+            "fees": [
+              {
+                "amount": "0.01",
+                "currency": "USD"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "case": "wrong_payload",
+    "schema": "ServerFrame",
+    "valid": false,
+    "instance": {
+      "type": "event",
+      "schemaVersion": "1.0",
+      "topic": "order.changed",
+      "subscriptionId": "00000000-0000-4000-8000-000000000027",
+      "scope": {
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "mode": "PAPER",
+        "accountId": "00000000-0000-4000-8000-000000000002"
+      },
+      "eventId": "00000000-0000-4000-8000-000000000028",
+      "correlationId": "00000000-0000-4000-8000-000000000003",
+      "sequence": "44",
+      "previousCursor": "fixture-cursor-39",
+      "cursor": "fixture-cursor-44",
+      "occurredAt": "2030-01-01T10:00:00Z",
+      "recordedAt": "2030-01-01T10:00:00Z",
+      "payload": {
+        "fillId": "00000000-0000-4000-8000-000000000023",
+        "orderId": "00000000-0000-4000-8000-000000000020",
+        "specId": "00000000-0000-4000-8000-000000000007",
+        "leg": "NET",
+        "side": "buy",
+        "lots": "1",
+        "price": "-5.00",
+        "feeStatus": "complete",
+        "occurredAt": "2030-01-01T10:00:00Z",
+        "recordedAt": "2030-01-01T10:00:00Z",
+        "fees": [
+          {
+            "amount": "0.01",
+            "currency": "USD"
+          }
+        ],
+        "allocations": [
+          {
+            "bucket": "child",
+            "childId": "00000000-0000-4000-8000-000000000024",
+            "botId": "00000000-0000-4000-8000-000000000025",
+            "lots": "1",
+            "fees": [
+              {
+                "amount": "0.01",
+                "currency": "USD"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "case": "absent_proof",
+    "schema": "Preview",
+    "valid": false,
+    "instance": {
+      "scope": {
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "mode": "PAPER",
+        "accountId": "00000000-0000-4000-8000-000000000002"
+      },
+      "eligible": true,
+      "issues": [],
+      "estimate": {
+        "state": "known",
+        "value": {
+          "amount": "0.00",
+          "currency": "USD"
+        },
+        "asOf": "2030-01-01T10:00:00Z"
+      },
+      "accountVersion": "10",
+      "policyRevision": "3",
+      "capabilityRevision": "5",
+      "draftHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expiresAt": "2030-01-01T10:00:00Z"
+    }
+  },
+  {
+    "case": "paper_research",
+    "schema": "Run",
+    "valid": false,
+    "instance": {
+      "runId": "00000000-0000-4000-8000-000000000031",
+      "scope": {
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "mode": "PAPER",
+        "accountId": "00000000-0000-4000-8000-000000000002"
+      },
+      "state": "running",
+      "progressPct": 45,
+      "experiment": {
+        "datasetManifestId": "00000000-0000-4000-8000-000000000030",
+        "specId": "00000000-0000-4000-8000-000000000007",
+        "strategyVersionId": "00000000-0000-4000-8000-000000000008",
+        "parameters": {
+          "window": "20"
+        },
+        "timeframe": "1m",
+        "fromTime": "2029-01-01T00:00:00Z",
+        "toTime": "2030-01-01T10:00:00Z",
+        "seed": "42",
+        "simulatorVersion": "fixture-1",
+        "costModelId": "fixture-costs",
+        "benchmarkId": "fixture-benchmark",
+        "initialCapital": {
+          "amount": "1000",
+          "currency": "USD"
+        }
+      },
+      "runHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "asOf": "2030-01-01T10:00:00Z"
+    }
+  },
+  {
+    "case": "invalid_handoff",
+    "schema": "Disconnect",
+    "valid": false,
+    "instance": {
+      "disposition": "external_handoff",
+      "reason": "fixture"
+    }
+  },
+  {
+    "case": "limit_without_price",
+    "schema": "OrderInput",
+    "valid": false,
+    "instance": {
+      "type": "limit",
+      "specId": "00000000-0000-4000-8000-000000000007",
+      "lots": "1",
+      "side": "buy",
+      "leg": "NET",
+      "reduceOnly": false,
+      "capabilityId": "00000000-0000-4000-8000-000000000009"
+    }
+  }
+]

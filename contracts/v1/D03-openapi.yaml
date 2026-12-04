@@ -1,0 +1,3739 @@
+openapi: 3.1.0
+info:
+  title: TradeAstra proposed API
+  version: 1.0.0
+  description: D03 design. Only enabled phases and verified capabilities may be exposed. Selection of an account
+    path never grants authority.
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+servers:
+- url: /api/v1
+security:
+- SessionCookie: []
+paths:
+  /auth/login:
+    get:
+      operationId: beginLogin
+      summary: Begin same-origin identity-provider sign-in
+      x-phase: slice
+      x-permission: public
+      security: []
+      responses:
+        '303':
+          description: Begin same-origin identity-provider sign-in
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+  /auth/callback:
+    get:
+      operationId: finishLogin
+      summary: Complete code exchange and redirect to the application
+      x-phase: slice
+      x-permission: public
+      security: []
+      parameters:
+      - name: code
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: state
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      responses:
+        '303':
+          description: Complete code exchange and redirect to the application
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+  /session:
+    get:
+      operationId: getSession
+      summary: Read active principal and anti-forgery token
+      x-phase: slice
+      x-permission: authenticated
+      responses:
+        '200':
+          description: Read active principal and anti-forgery token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+          headers:
+            ETag:
+              required: true
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+  /session/renew:
+    post:
+      operationId: renewSession
+      summary: Rotate session and expiry
+      x-phase: slice
+      x-permission: authenticated
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NoInput'
+      responses:
+        '200':
+          description: Rotate session and expiry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+  /session/revoke:
+    post:
+      operationId: endSession
+      summary: End current session and close subscriptions
+      x-phase: slice
+      x-permission: authenticated
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NoInput'
+      responses:
+        '204':
+          description: End current session and close subscriptions
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+  /tenants:
+    get:
+      operationId: listTenants
+      summary: List authorized organizations
+      x-phase: slice
+      x-permission: authenticated
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: List authorized organizations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /session/tenant:
+    post:
+      operationId: switchTenant
+      summary: Activate membership and rotate session
+      x-phase: slice
+      x-permission: authenticated
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TenantChoice'
+      responses:
+        '200':
+          description: Activate membership and rotate session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+  /members:
+    get:
+      operationId: listMembers
+      summary: List tenant members
+      x-phase: extension
+      x-permission: tenant.admin
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: List tenant members
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /roles:
+    get:
+      operationId: listRoles
+      summary: Discover tenant roles and permissions
+      x-phase: extension
+      x-permission: tenant.admin
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Discover tenant roles and permissions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RolePage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /admin/role-changes:
+    post:
+      operationId: changeRole
+      summary: Audit and apply an authorized role assignment
+      x-phase: extension
+      x-permission: tenant.admin
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleChange'
+      responses:
+        '202':
+          description: Audit and apply an authorized role assignment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+          headers:
+            Location:
+              required: true
+              description: Tenant-scoped operation polling URL
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+  /operations/{operationId}:
+    get:
+      operationId: getOperation
+      summary: Poll command outcome and affected resource
+      x-phase: slice
+      x-permission: operation.read
+      parameters:
+      - name: operationId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Poll command outcome and affected resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/providers:
+    get:
+      operationId: listProviders
+      summary: Discover approved provider registrations
+      x-phase: slice
+      x-permission: catalog.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Discover approved provider registrations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/capabilities:
+    get:
+      operationId: listCapabilities
+      summary: Filter eligible provider products and limitations
+      x-phase: slice
+      x-permission: catalog.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: providerId
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: instrumentId
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: accountId
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Filter eligible provider products and limitations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CapabilityPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts:
+    get:
+      operationId: listAccounts
+      summary: Select a granted account in this mode
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Select a granted account in this mode
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}:
+    get:
+      operationId: getAccount
+      summary: Read canonical account and concurrency version
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Read canonical account and concurrency version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+          headers:
+            ETag:
+              required: true
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/connections:
+    get:
+      operationId: listConnections
+      summary: Show connection health and lifecycle
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Show connection health and lifecycle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+    post:
+      operationId: linkConnection
+      summary: Bind verified sandbox enrollment to canonical account
+      x-phase: beta
+      x-permission: connection.manage
+      x-version-source: account.version
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"[0-9]+"$
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LinkRequest'
+      responses:
+        '202':
+          description: Bind verified sandbox enrollment to canonical account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+          headers:
+            Location:
+              required: true
+              description: Tenant-scoped operation polling URL
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+        '412':
+          $ref: '#/components/responses/Failure'
+        '428':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/connections/{connectionId}/disconnect:
+    post:
+      operationId: disconnect
+      summary: Drain account and verify flat inventory or handoff
+      x-phase: beta
+      x-permission: connection.manage
+      x-version-source: account.version
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: connectionId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"[0-9]+"$
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Disconnect'
+      responses:
+        '202':
+          description: Drain account and verify flat inventory or handoff
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+          headers:
+            Location:
+              required: true
+              description: Tenant-scoped operation polling URL
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+        '412':
+          $ref: '#/components/responses/Failure'
+        '428':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/instruments:
+    get:
+      operationId: findInstruments
+      summary: Search multi-asset instrument catalogue
+      x-phase: slice
+      x-permission: catalog.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: q
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Text'
+      - name: market
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Market'
+      - name: providerId
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      responses:
+        '200':
+          description: Search multi-asset instrument catalogue
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InstrumentPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/watchlists:
+    get:
+      operationId: listWatchlists
+      summary: List member watchlists
+      x-phase: competition
+      x-permission: watchlist.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: List member watchlists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WatchlistPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+    post:
+      operationId: createWatchlist
+      summary: Create a personal watchlist
+      x-phase: competition
+      x-permission: watchlist.write
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WatchInput'
+      responses:
+        '201':
+          description: Create a personal watchlist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Watchlist'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/watchlists/{watchlistId}:
+    get:
+      operationId: getWatchlist
+      summary: Read watchlist version
+      x-phase: competition
+      x-permission: watchlist.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: watchlistId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Read watchlist version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Watchlist'
+          headers:
+            ETag:
+              required: true
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+    put:
+      operationId: replaceWatchlist
+      summary: Replace the selected instruments
+      x-phase: competition
+      x-permission: watchlist.write
+      x-version-source: watchlist.version
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: watchlistId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"[0-9]+"$
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WatchInput'
+      responses:
+        '200':
+          description: Replace the selected instruments
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Watchlist'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+        '412':
+          $ref: '#/components/responses/Failure'
+        '428':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/bars:
+    get:
+      operationId: readBars
+      summary: Read bounded chart history with quality and provenance
+      x-phase: slice
+      x-permission: market.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: specId
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: sourceId
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: timeframe
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Timeframe'
+      - name: from
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Utc'
+      - name: to
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Utc'
+      responses:
+        '200':
+          description: Read bounded chart history with quality and provenance
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bars'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/indicators:
+    get:
+      operationId: listIndicators
+      summary: Discover supported indicator units and warm-up
+      x-phase: competition
+      x-permission: market.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Discover supported indicator units and warm-up
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndicatorPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/analysis:
+    get:
+      operationId: readAnalysis
+      summary: Synchronize indicators, signals and chart annotations
+      x-phase: competition
+      x-permission: market.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: specId
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: sourceId
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: timeframe
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Timeframe'
+      - name: from
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Utc'
+      - name: to
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Utc'
+      - name: indicatorId
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      responses:
+        '200':
+          description: Synchronize indicators, signals and chart annotations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Analysis'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/strategies:
+    get:
+      operationId: listStrategies
+      summary: Browse strategy families and evidence
+      x-phase: slice
+      x-permission: strategy.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Browse strategy families and evidence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StrategyPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/strategies/{strategyVersionId}:
+    get:
+      operationId: getStrategy
+      summary: Read immutable version and parameter descriptors
+      x-phase: slice
+      x-permission: strategy.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: strategyVersionId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Read immutable version and parameter descriptors
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Strategy'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/strategies/{strategyVersionId}/eligibility:
+    get:
+      operationId: getEligibility
+      summary: Check exact instrument and strategy eligibility
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: strategyVersionId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: specId
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: timeframe
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Timeframe'
+      responses:
+        '200':
+          description: Check exact instrument and strategy eligibility
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Eligibility'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+  /backtests:
+    post:
+      operationId: submitBacktest
+      summary: Allocate isolated BACKTEST wallet and enqueue experiment
+      x-phase: slice
+      x-permission: research.run
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Experiment'
+      responses:
+        '202':
+          description: Allocate isolated BACKTEST wallet and enqueue experiment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+          headers:
+            Location:
+              required: true
+              description: Tenant-scoped operation polling URL
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+  /backtests/{runId}:
+    get:
+      operationId: getRun
+      summary: Read research progress and run scope
+      x-phase: slice
+      x-permission: research.read
+      parameters:
+      - name: runId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Read research progress and run scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Run'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+  /backtests/{runId}/cancel:
+    post:
+      operationId: cancelRun
+      summary: Request cancellation at a checkpoint
+      x-phase: slice
+      x-permission: research.run
+      parameters:
+      - name: runId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reason'
+      responses:
+        '202':
+          description: Request cancellation at a checkpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+          headers:
+            Location:
+              required: true
+              description: Tenant-scoped operation polling URL
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+  /backtests/{runId}/result:
+    get:
+      operationId: getRunResult
+      summary: Page aligned equity, benchmark and drawdown samples
+      x-phase: slice
+      x-permission: research.read
+      parameters:
+      - name: runId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Page aligned equity, benchmark and drawdown samples
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunResult'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /backtests/{runId}/fills:
+    get:
+      operationId: getRunFills
+      summary: Inspect simulated trade history
+      x-phase: slice
+      x-permission: research.read
+      parameters:
+      - name: runId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Inspect simulated trade history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FillPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/bot-previews:
+    post:
+      operationId: previewBot
+      summary: Validate configuration, policy and indicative risk
+      x-phase: slice
+      x-permission: bot.manage
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: botId
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BotDraft'
+      responses:
+        '200':
+          description: Validate configuration, policy and indicative risk
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Preview'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/bots:
+    post:
+      operationId: confirmBot
+      summary: Consume valid preview and create a stopped bot
+      x-phase: slice
+      x-permission: bot.manage
+      x-version-source: account.version
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"[0-9]+"$
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Confirm'
+      responses:
+        '202':
+          description: Consume valid preview and create a stopped bot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+          headers:
+            Location:
+              required: true
+              description: Tenant-scoped operation polling URL
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+        '412':
+          $ref: '#/components/responses/Failure'
+        '428':
+          $ref: '#/components/responses/Failure'
+    get:
+      operationId: listBots
+      summary: Page account bots
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Page account bots
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BotPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/bots/{botId}:
+    get:
+      operationId: getBot
+      summary: Read configuration and desired and runtime state
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: botId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Read configuration and desired and runtime state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bot'
+          headers:
+            ETag:
+              required: true
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/bots/{botId}/configuration:
+    post:
+      operationId: replaceBotConfig
+      summary: Apply scoped preview to a stopped bot
+      x-phase: slice
+      x-permission: bot.manage
+      x-version-source: bot.revision
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: botId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"[0-9]+"$
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Confirm'
+      responses:
+        '202':
+          description: Apply scoped preview to a stopped bot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+          headers:
+            Location:
+              required: true
+              description: Tenant-scoped operation polling URL
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+        '412':
+          $ref: '#/components/responses/Failure'
+        '428':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/bots/{botId}/lifecycle:
+    post:
+      operationId: setBotState
+      summary: Request start, pause or stop
+      x-phase: slice
+      x-permission: bot.manage
+      x-version-source: bot.revision
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: botId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"[0-9]+"$
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Lifecycle'
+      responses:
+        '202':
+          description: Request start, pause or stop
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+          headers:
+            Location:
+              required: true
+              description: Tenant-scoped operation polling URL
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+        '412':
+          $ref: '#/components/responses/Failure'
+        '428':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/overview:
+    get:
+      operationId: getOverview
+      summary: Read one consistent command-center and shell snapshot
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Read one consistent command-center and shell snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Overview'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/portfolio:
+    get:
+      operationId: getPortfolio
+      summary: Read scoped balances and valuation
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Read scoped balances and valuation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Portfolio'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/positions:
+    get:
+      operationId: listPositions
+      summary: Inspect positions by instrument and net or hedge leg
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Inspect positions by instrument and net or hedge leg
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PositionPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/bots/{botId}/pnl:
+    get:
+      operationId: getAttributedPnl
+      summary: Read fill-attributed bot performance
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: botId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Read fill-attributed bot performance
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Pnl'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/orders:
+    get:
+      operationId: listOrders
+      summary: Page order history
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: state
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/OrderState'
+      responses:
+        '200':
+          description: Page order history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/fills:
+    get:
+      operationId: listFills
+      summary: Page confirmed executions and child allocations
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: orderId
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: botId
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Page confirmed executions and child allocations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FillPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/order-intents:
+    post:
+      operationId: submitIntent
+      summary: Submit a manual intent to account risk and reservation
+      x-phase: competition
+      x-permission: order.create
+      x-version-source: account.version
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"[0-9]+"$
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderInput'
+      responses:
+        '202':
+          description: Submit a manual intent to account risk and reservation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+          headers:
+            Location:
+              required: true
+              description: Tenant-scoped operation polling URL
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+        '412':
+          $ref: '#/components/responses/Failure'
+        '428':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/risk/policy:
+    get:
+      operationId: getRiskPolicy
+      summary: Read effective account limits
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Read effective account limits
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/risk/decisions:
+    get:
+      operationId: listRiskDecisions
+      summary: Inspect account policy decisions
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Inspect account policy decisions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskDecisionPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/risk/reservations:
+    get:
+      operationId: listReservations
+      summary: Inspect monetary and exit-lot reservations
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Inspect monetary and exit-lot reservations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/risk/protection:
+    get:
+      operationId: getProtection
+      summary: Read current coverage and source age
+      x-phase: slice
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Read current coverage and source age
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Protection'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/emergency-pause:
+    post:
+      operationId: pauseAccount
+      summary: Fence new exposure and continue protection monitoring
+      x-phase: slice
+      x-permission: risk.pause
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reason'
+      responses:
+        '202':
+          description: Fence new exposure and continue protection monitoring
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+          headers:
+            Location:
+              required: true
+              description: Tenant-scoped operation polling URL
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/orders/{orderId}/cancel:
+    post:
+      operationId: cancelOrder
+      summary: Request one scoped order cancellation
+      x-phase: slice
+      x-permission: order.cancel
+      x-version-source: account.version
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: orderId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"[0-9]+"$
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reason'
+      responses:
+        '202':
+          description: Request one scoped order cancellation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+          headers:
+            Location:
+              required: true
+              description: Tenant-scoped operation polling URL
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+        '412':
+          $ref: '#/components/responses/Failure'
+        '428':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/cancel-open-orders:
+    post:
+      operationId: cancelOpenOrders
+      summary: Cancel scoped working entries and preserve protective orders
+      x-phase: competition
+      x-permission: order.cancel
+      x-version-source: account.version
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"[0-9]+"$
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reason'
+      responses:
+        '202':
+          description: Cancel scoped working entries and preserve protective orders
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+          headers:
+            Location:
+              required: true
+              description: Tenant-scoped operation polling URL
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+        '412':
+          $ref: '#/components/responses/Failure'
+        '428':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/flatten:
+    post:
+      operationId: flattenPosition
+      summary: Request explicitly authorized reduce-only position closure
+      x-phase: competition
+      x-permission: position.flatten
+      x-version-source: account.version
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^"[0-9]+"$
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Flatten'
+      responses:
+        '202':
+          description: Request explicitly authorized reduce-only position closure
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+          headers:
+            Location:
+              required: true
+              description: Tenant-scoped operation polling URL
+              schema:
+                type: string
+                format: uri-reference
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+        '412':
+          $ref: '#/components/responses/Failure'
+        '428':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/audit:
+    get:
+      operationId: getFlightRecorder
+      summary: Page sanitized decisions and operations
+      x-phase: slice
+      x-permission: audit.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: correlationId
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Id'
+      responses:
+        '200':
+          description: Page sanitized decisions and operations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /notifications:
+    get:
+      operationId: listNotifications
+      summary: Read private delivery inbox
+      x-phase: extension
+      x-permission: notification.read
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Read private delivery inbox
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/advice:
+    post:
+      operationId: getAdvice
+      summary: Request optional advisory proposal
+      x-phase: extension
+      x-permission: advice.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdviceRequest'
+      responses:
+        '200':
+          description: Request optional advisory proposal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Advice'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+  /ws-tickets:
+    post:
+      operationId: issueTicket
+      summary: Issue single-use short-lived socket ticket
+      x-phase: slice
+      x-permission: authenticated
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NoInput'
+      responses:
+        '200':
+          description: Issue single-use short-lived socket ticket
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WsTicket'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+  /snapshots:
+    post:
+      operationId: createSnapshot
+      summary: Pin authorized stream snapshot and resume cursor
+      x-phase: slice
+      x-permission: stream.read
+      parameters:
+      - name: X-CSRF-Token
+        in: header
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SnapshotRequest'
+      responses:
+        '200':
+          description: Pin authorized stream snapshot and resume cursor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Snapshot'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /snapshots/{snapshotId}:
+    get:
+      operationId: getSnapshotPage
+      summary: Read a bounded page of pinned initial state
+      x-phase: slice
+      x-permission: stream.read
+      parameters:
+      - name: snapshotId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Read a bounded page of pinned initial state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/chart-annotations:
+    get:
+      operationId: getAnnotations
+      summary: Overlay only scoped confirmed entry and exit facts
+      x-phase: competition
+      x-permission: account.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: specId
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: sourceId
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: timeframe
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Timeframe'
+      - name: from
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Utc'
+      - name: to
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Utc'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Overlay only scoped confirmed entry and exit facts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChartAnnotations'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/connections/{connectionId}/handoffs:
+    get:
+      operationId: listHandoffs
+      summary: Select an independently verified external supervision receipt
+      x-phase: beta
+      x-permission: connection.manage
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: connectionId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: Select an independently verified external supervision receipt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerifiedHandoffPage'
+        default:
+          $ref: '#/components/responses/Failure'
+        '400':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+        '503':
+          $ref: '#/components/responses/Failure'
+        '401':
+          $ref: '#/components/responses/Failure'
+        '403':
+          $ref: '#/components/responses/Failure'
+        '404':
+          $ref: '#/components/responses/Failure'
+        '410':
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/expert-picks:
+    get:
+      operationId: listExpertPicks
+      x-phase: extension
+      x-profile: expert-picks.v1
+      x-enabled-by-default: false
+      x-permission: picks.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      responses:
+        '200':
+          description: Entitled scoped read projection
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - asOf
+                - counts
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: D03-contracts-v1.schema.json#/$defs/PickProjection
+                  nextCursor:
+                    type: string
+                  asOf:
+                    type: string
+                    format: date-time
+                  counts:
+                    type: object
+                    additionalProperties: false
+                    required:
+                    - active
+                    - buy
+                    - sell
+                    properties:
+                      active:
+                        type: integer
+                        minimum: 0
+                      buy:
+                        type: integer
+                        minimum: 0
+                      sell:
+                        type: integer
+                        minimum: 0
+        default:
+          $ref: '#/components/responses/Failure'
+  /modes/{mode}/accounts/{accountId}/pick-notices:
+    get:
+      operationId: listPickNotices
+      x-phase: extension
+      x-profile: expert-picks.v1
+      x-enabled-by-default: false
+      x-permission: notification.read
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Mode'
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Token'
+      responses:
+        '200':
+          description: Entitled scoped read projection
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: D03-contracts-v1.schema.json#/$defs/PickNoticeProjection
+                  nextCursor:
+                    type: string
+        default:
+          $ref: '#/components/responses/Failure'
+components:
+  securitySchemes:
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-ta_session
+  responses:
+    Failure:
+      description: Structured domain or transport error. See D03-api-contracts for status mapping. Retry-After accompanies
+        throttling.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 0
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    Account:
+      $ref: D03-contracts-v1.schema.json#/$defs/Account
+    AccountPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/AccountPage
+    Advice:
+      $ref: D03-contracts-v1.schema.json#/$defs/Advice
+    AdviceRequest:
+      $ref: D03-contracts-v1.schema.json#/$defs/AdviceRequest
+    Allocation:
+      $ref: D03-contracts-v1.schema.json#/$defs/Allocation
+    Analysis:
+      $ref: D03-contracts-v1.schema.json#/$defs/Analysis
+    Annotation:
+      $ref: D03-contracts-v1.schema.json#/$defs/Annotation
+    Audit:
+      $ref: D03-contracts-v1.schema.json#/$defs/Audit
+    AuditPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/AuditPage
+    Balance:
+      $ref: D03-contracts-v1.schema.json#/$defs/Balance
+    Bar:
+      $ref: D03-contracts-v1.schema.json#/$defs/Bar
+    Bars:
+      $ref: D03-contracts-v1.schema.json#/$defs/Bars
+    Bool:
+      $ref: D03-contracts-v1.schema.json#/$defs/Bool
+    Bot:
+      $ref: D03-contracts-v1.schema.json#/$defs/Bot
+    BotDraft:
+      $ref: D03-contracts-v1.schema.json#/$defs/BotDraft
+    BotPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/BotPage
+    Capability:
+      $ref: D03-contracts-v1.schema.json#/$defs/Capability
+    CapabilityPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/CapabilityPage
+    Ccy:
+      $ref: D03-contracts-v1.schema.json#/$defs/Ccy
+    ChartAnnotations:
+      $ref: D03-contracts-v1.schema.json#/$defs/ChartAnnotations
+    ChartContext:
+      $ref: D03-contracts-v1.schema.json#/$defs/ChartContext
+    ClientFrame:
+      $ref: D03-contracts-v1.schema.json#/$defs/ClientFrame
+    Confirm:
+      $ref: D03-contracts-v1.schema.json#/$defs/Confirm
+    Connection:
+      $ref: D03-contracts-v1.schema.json#/$defs/Connection
+    ConnectionPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/ConnectionPage
+    Correction:
+      $ref: D03-contracts-v1.schema.json#/$defs/Correction
+    Decimal:
+      $ref: D03-contracts-v1.schema.json#/$defs/Decimal
+    Disconnect:
+      $ref: D03-contracts-v1.schema.json#/$defs/Disconnect
+    Eligibility:
+      $ref: D03-contracts-v1.schema.json#/$defs/Eligibility
+    EquitySample:
+      $ref: D03-contracts-v1.schema.json#/$defs/EquitySample
+    Event:
+      $ref: D03-contracts-v1.schema.json#/$defs/Event
+    EventBacktestProgress:
+      $ref: D03-contracts-v1.schema.json#/$defs/EventBacktestProgress
+    EventBotLifecycle:
+      $ref: D03-contracts-v1.schema.json#/$defs/EventBotLifecycle
+    EventFillConfirmed:
+      $ref: D03-contracts-v1.schema.json#/$defs/EventFillConfirmed
+    EventFillCorrected:
+      $ref: D03-contracts-v1.schema.json#/$defs/EventFillCorrected
+    EventMarketBar:
+      $ref: D03-contracts-v1.schema.json#/$defs/EventMarketBar
+    EventOrderChanged:
+      $ref: D03-contracts-v1.schema.json#/$defs/EventOrderChanged
+    EventPortfolioChanged:
+      $ref: D03-contracts-v1.schema.json#/$defs/EventPortfolioChanged
+    EventRiskDecision:
+      $ref: D03-contracts-v1.schema.json#/$defs/EventRiskDecision
+    EventRiskProtection:
+      $ref: D03-contracts-v1.schema.json#/$defs/EventRiskProtection
+    Evidence:
+      $ref: D03-contracts-v1.schema.json#/$defs/Evidence
+    Experiment:
+      $ref: D03-contracts-v1.schema.json#/$defs/Experiment
+    Fill:
+      $ref: D03-contracts-v1.schema.json#/$defs/Fill
+    FillPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/FillPage
+    Flatten:
+      $ref: D03-contracts-v1.schema.json#/$defs/Flatten
+    Hash:
+      $ref: D03-contracts-v1.schema.json#/$defs/Hash
+    Id:
+      $ref: D03-contracts-v1.schema.json#/$defs/Id
+    Indicator:
+      $ref: D03-contracts-v1.schema.json#/$defs/Indicator
+    IndicatorPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/IndicatorPage
+    Instrument:
+      $ref: D03-contracts-v1.schema.json#/$defs/Instrument
+    InstrumentPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/InstrumentPage
+    Issue:
+      $ref: D03-contracts-v1.schema.json#/$defs/Issue
+    Lifecycle:
+      $ref: D03-contracts-v1.schema.json#/$defs/Lifecycle
+    LinkRequest:
+      $ref: D03-contracts-v1.schema.json#/$defs/LinkRequest
+    Lots:
+      $ref: D03-contracts-v1.schema.json#/$defs/Lots
+    Market:
+      $ref: D03-contracts-v1.schema.json#/$defs/Market
+    MeasuredMoney:
+      $ref: D03-contracts-v1.schema.json#/$defs/MeasuredMoney
+    Member:
+      $ref: D03-contracts-v1.schema.json#/$defs/Member
+    MemberPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/MemberPage
+    Mode:
+      $ref: D03-contracts-v1.schema.json#/$defs/Mode
+    Money:
+      $ref: D03-contracts-v1.schema.json#/$defs/Money
+    NoInput:
+      $ref: D03-contracts-v1.schema.json#/$defs/NoInput
+    Notification:
+      $ref: D03-contracts-v1.schema.json#/$defs/Notification
+    NotificationPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/NotificationPage
+    Operation:
+      $ref: D03-contracts-v1.schema.json#/$defs/Operation
+    Order:
+      $ref: D03-contracts-v1.schema.json#/$defs/Order
+    OrderInput:
+      $ref: D03-contracts-v1.schema.json#/$defs/OrderInput
+    OrderPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/OrderPage
+    OrderState:
+      $ref: D03-contracts-v1.schema.json#/$defs/OrderState
+    Overview:
+      $ref: D03-contracts-v1.schema.json#/$defs/Overview
+    Param:
+      $ref: D03-contracts-v1.schema.json#/$defs/Param
+    Percent:
+      $ref: D03-contracts-v1.schema.json#/$defs/Percent
+    Pnl:
+      $ref: D03-contracts-v1.schema.json#/$defs/Pnl
+    Point:
+      $ref: D03-contracts-v1.schema.json#/$defs/Point
+    Policy:
+      $ref: D03-contracts-v1.schema.json#/$defs/Policy
+    Portfolio:
+      $ref: D03-contracts-v1.schema.json#/$defs/Portfolio
+    Position:
+      $ref: D03-contracts-v1.schema.json#/$defs/Position
+    PositionPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/PositionPage
+    Preview:
+      $ref: D03-contracts-v1.schema.json#/$defs/Preview
+    Problem:
+      $ref: D03-contracts-v1.schema.json#/$defs/Problem
+    Protection:
+      $ref: D03-contracts-v1.schema.json#/$defs/Protection
+    Provenance:
+      $ref: D03-contracts-v1.schema.json#/$defs/Provenance
+    Provider:
+      $ref: D03-contracts-v1.schema.json#/$defs/Provider
+    ProviderPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/ProviderPage
+    Reason:
+      $ref: D03-contracts-v1.schema.json#/$defs/Reason
+    Reservation:
+      $ref: D03-contracts-v1.schema.json#/$defs/Reservation
+    ReservationPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/ReservationPage
+    Resource:
+      $ref: D03-contracts-v1.schema.json#/$defs/Resource
+    RiskDecision:
+      $ref: D03-contracts-v1.schema.json#/$defs/RiskDecision
+    RiskDecisionPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/RiskDecisionPage
+    RiskSettings:
+      $ref: D03-contracts-v1.schema.json#/$defs/RiskSettings
+    Role:
+      $ref: D03-contracts-v1.schema.json#/$defs/Role
+    RoleChange:
+      $ref: D03-contracts-v1.schema.json#/$defs/RoleChange
+    RolePage:
+      $ref: D03-contracts-v1.schema.json#/$defs/RolePage
+    Run:
+      $ref: D03-contracts-v1.schema.json#/$defs/Run
+    RunResult:
+      $ref: D03-contracts-v1.schema.json#/$defs/RunResult
+    Scope:
+      $ref: D03-contracts-v1.schema.json#/$defs/Scope
+    Seq:
+      $ref: D03-contracts-v1.schema.json#/$defs/Seq
+    Series:
+      $ref: D03-contracts-v1.schema.json#/$defs/Series
+    ServerFrame:
+      $ref: D03-contracts-v1.schema.json#/$defs/ServerFrame
+    Session:
+      $ref: D03-contracts-v1.schema.json#/$defs/Session
+    Signal:
+      $ref: D03-contracts-v1.schema.json#/$defs/Signal
+    SignedLots:
+      $ref: D03-contracts-v1.schema.json#/$defs/SignedLots
+    Snapshot:
+      $ref: D03-contracts-v1.schema.json#/$defs/Snapshot
+    SnapshotPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/SnapshotPage
+    SnapshotRequest:
+      $ref: D03-contracts-v1.schema.json#/$defs/SnapshotRequest
+    Strategy:
+      $ref: D03-contracts-v1.schema.json#/$defs/Strategy
+    StrategyPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/StrategyPage
+    StudyMetric:
+      $ref: D03-contracts-v1.schema.json#/$defs/StudyMetric
+    Subscription:
+      $ref: D03-contracts-v1.schema.json#/$defs/Subscription
+    Tenant:
+      $ref: D03-contracts-v1.schema.json#/$defs/Tenant
+    TenantChoice:
+      $ref: D03-contracts-v1.schema.json#/$defs/TenantChoice
+    TenantPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/TenantPage
+    Text:
+      $ref: D03-contracts-v1.schema.json#/$defs/Text
+    Timeframe:
+      $ref: D03-contracts-v1.schema.json#/$defs/Timeframe
+    Token:
+      $ref: D03-contracts-v1.schema.json#/$defs/Token
+    TraceLink:
+      $ref: D03-contracts-v1.schema.json#/$defs/TraceLink
+    Utc:
+      $ref: D03-contracts-v1.schema.json#/$defs/Utc
+    Values:
+      $ref: D03-contracts-v1.schema.json#/$defs/Values
+    VerifiedHandoff:
+      $ref: D03-contracts-v1.schema.json#/$defs/VerifiedHandoff
+    VerifiedHandoffPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/VerifiedHandoffPage
+    WatchInput:
+      $ref: D03-contracts-v1.schema.json#/$defs/WatchInput
+    Watchlist:
+      $ref: D03-contracts-v1.schema.json#/$defs/Watchlist
+    WatchlistPage:
+      $ref: D03-contracts-v1.schema.json#/$defs/WatchlistPage
+    WsTicket:
+      $ref: D03-contracts-v1.schema.json#/$defs/WsTicket

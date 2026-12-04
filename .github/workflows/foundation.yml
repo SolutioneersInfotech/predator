@@ -1,0 +1,20 @@
+name: Contract foundation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  offline-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - run: npm ci --ignore-scripts --no-audit
+      - run: npm exec -- tsc --noEmit
+      - run: npm run build
+      - run: npm test
+      - run: node scripts/check-generation.mjs
+      - run: python3 scripts/scan-secrets.py dist
