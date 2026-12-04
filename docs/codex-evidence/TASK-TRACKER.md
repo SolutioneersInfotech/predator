@@ -56,8 +56,8 @@ All R tasks are **Pending**. Start, merge and release gates are maintained in th
 
 | ID | Priority | Status | Dependencies | Planning evidence |
 |---|---|---|---|---|
-| R01 | P0 | Pending — security containment/rotation/history response not evidenced complete | [Graph](02-plan/P03-dependencies.json), R01 | [P03 R01](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R02 | P0 | Pending — public test-order path containment not evidenced complete | [Graph](02-plan/P03-dependencies.json), R02 | [P03 R02](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R01 | P0 | B01 code verified; issuer revocation, historical exposure and deployment containment open | [Graph](02-plan/P03-dependencies.json), R01 | [P03 R01](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R02 | P0 | B01 code verified; external execution denied; deployed route-owner verification open | [Graph](02-plan/P03-dependencies.json), R02 | [P03 R02](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R03 | P0 | Pending — shared contract freeze | [Graph](02-plan/P03-dependencies.json), R03 | [P03 R03](02-plan/P03-engineering-roadmap.md#3-shared-interfaces-to-freeze-before-parallel-implementation) |
 | R04 | P0 | Pending — tenant/REST/WS/log containment | [Graph](02-plan/P03-dependencies.json), R04 | [P03 R04](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R05 | P1 | Pending — typed persistence/migrations | [Graph](02-plan/P03-dependencies.json), R05 | [P03 R05](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
@@ -84,3 +84,5 @@ All R tasks are **Pending**. Start, merge and release gates are maintained in th
 Do not change a task to complete because a plan exists. Require merged implementation commit, exact test commands/results, independent review for critical paths, known limitations and linked evidence. Security containment status distinguishes: secret revocation/rotation (owner evidence), current-tree scan, Git-history scan, log exposure review, and any authorized history remediation. Never place secret values in tracker.
 
 **D06-B-R — design delivered.** [Opportunity feed and scope](03-design/D06-B-R-expert-picks-design.md). Expert Picks and the private in-app inbox enter competition after the first slice. Implementation, external delivery and owner UX sign-off are pending. B01 proceeds independently.
+
+[B01 implementation and operational gates](04-implementation/B01-security-containment.md) · Code 20b5fb22. B02 offline work can proceed.

@@ -94,3 +94,5 @@ Classic stays functional and selected by default. An optional lazy renderer shar
 Astra Terminal identity, palette, density and visual concepts remain proposed. D03 extension requests, observed data rights, provider conformance, release authority, commercial eligibility and empirical qualification remain open. Stage 3 evidence enables the bounded synthetic Build path. [Visual decisions for review](03-design/D06-B-ux02-visual-concepts.md)
 
 **D06-B-R.** Preserve the protected Workspace route and a deterministic, broker-independent read model. Bind historical observations to immutable plans. Deliver member-scoped notifications through existing outbox/jobs. Competition prioritizes the in-app inbox. [Design and gates](03-design/D06-B-R-expert-picks-design.md)
+
+B01 quarantines external execution and legacy signed account paths at HTTP, worker and adapter entrypoints until separately reviewed controls exist. The allowlist is empty. Existing ciphertext retains its legacy authenticated format. [B01 evidence](04-implementation/B01-security-containment.md)

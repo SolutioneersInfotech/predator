@@ -1,0 +1,38 @@
+# B01 · External trading quarantine
+
+Predator baseline `e4517a58d94b0cdaa336edb461092d8457f20cc1`. The clean evidence-branch HEAD matched the requested baseline and passed the ancestry check before branch creation. Implementation commit `20b5fb223a28662904736b83523bb7f2b1bd9ed2` contains the application, configuration and tests. Use `git diff --name-only e4517a58 20b5fb22` for the exact modified-file manifest. Scope derives from U05’s key, logging and execution findings, D05 environment isolation and D06-A security, testing and B01 readiness gates.
+
+## Entrypoint inventory
+
+| Entry | Boundary in the candidate |
+|---|---|
+| Mounted public test router | `src/index.ts` still mounts the product lookup in `src/routes/testdelta.routes.ts`. The test order POST registration and implementation were removed. A request falls through to 404. |
+| Manual POST /api/trade/execute | `src/routes/trade.routes.ts` rejects immediately with 403, before product discovery, credential lookup or trade-log insertion. Direct `src/services/tradeExecutor.ts` also denies before accessing the order. |
+| New bot, restart/status, existing stop | `src/routes/botRoutes.ts` blocks create-and-start, and accepts only stopped on the status mutation. The explicit stop route remains available. `src/Bot/botManager.ts` denies start before persistence and skips startup resumption. Existing database status may still say running; owner reconciliation is required. |
+| Timers, entry/exit and profit-related writes | Direct `src/Bot/tradingBot.ts` start fails before scheduling or candle fetch. Both legacy entry and exit paths converge on the independently guarded `src/services/orderExecutor.ts`, before credentials, retries or CCXT construction. |
+| Adapters and factory | `src/exchanges/{exchangeFactory,delta,bybit,okx}.ts` guard CCXT construction, direct order functions and Delta bulk cancellation. Binance's native module consists of commented examples; factory construction is denied. The policy in `src/security/executionContainment.ts` unconditionally throws and exports a frozen empty externalTradingAllowlist. No environment, endpoint, mode or HTTP input can open it. |
+| Signed reads and enrollment | Temporarily quarantine connect, active trades, balances, equity and order/fill history because their legacy paths use mixed private endpoints or trading-capable clients. REST, private controller exports, credential verifier and signed Delta functions are covered. Existing sanitized connection listing, public product discovery, market analysis and bot inspection remain separate. Only synthetic product discovery received a positive runtime fixture here. |
+| Development | `src/scripts/{devSmokeTest,marketAnalysisSmokeTest,marketSummarySmokeTest}.ts` call read-only analysis endpoints. Their dynamic diagnostic payloads were removed. Development and compiled entrypoints share the same guard. No development command can enable LIVE. |
+
+## Keys, logging and artifacts
+
+`src/utils/crypto.ts` accepts an injected 32-byte hex key, requires canonical Base64 for stored records, preserves the existing AES-256-GCM 12-byte IV / 16-byte tag / ciphertext format and rejects altered or wrong-key data. Bootstrap validates configuration before connecting to MongoDB; the implicit database URI and RSI provider-key fallback were removed. Only issuer-approved operators may recover an existing record with its original key in a restricted recovery context. A freshly generated key cannot decrypt it. If the original key is unavailable or compromised, revoke the affected credentials, obtain fresh user authorization and re-enroll with new key material through a separately approved process. No record was read, re-encrypted or migrated here.
+
+The source logging changes cover bootstrap, controllers, routes, bot workers, exchange services, provider failures, helpers and developer scripts. During quarantine application console/Pino call sites use static messages, discarding exception objects, nested request data, signing inputs and provider responses. The final Express error handler discards parser payloads and nested causes. Git and Docker exclusions cover local configuration, key files, logs and generated artifacts. Docker build context also excludes Git metadata and evidence. These edits do not remove material from previously published images, logs or clones.
+
+## Executed checks and review
+
+- Installed lockfile dependencies with lifecycle scripts disabled. TypeScript no-emit check and npm build passed. Six Node tests passed, zero skipped. Tests dispatch actual Express routers with synthetic auth, invoke manual/worker/adapter/controller exports under five mode inputs and fake enabling variables, and record zero credential lookups, adapter constructions and transport calls. Public product listing used fake transport. No external broker endpoint was contacted.
+- Startup with invalid configuration failed before mocked database connect. Cipher tests exercised synthetic legacy compatibility, distinct IVs, malformed records, wrong key and tampering with IV/tag/ciphertext. A nested error sentinel was absent from captured output. A TypeScript AST regression check rejected dynamic diagnostic arguments in active application logging calls.
+- Ran detect-secrets 1.5.0 offline with verification disabled over tracked files and compiler output. Reviewed entropy hits in design evidence as fixture hashes/commit IDs and keyword hits in generated .d.ts files as parameter declarations. Separately compared current files/build and extracted evidence ZIP members against both removed baseline literals without reporting their values. Ignore checks passed. Scans provide bounded evidence; hosted artifacts and historical clones require separate inspection.
+- Independent read-only security review by the containment_review agent covered alternate paths, controller exports, framework exception handling and logging. Resolved its findings on parser errors, private controller calls, the RSI fallback, provider error excerpts and nested build exclusions. The reviewer also confirmed synthetic legacy-format decryption independently. No remaining in-scope order bypass was identified by the review. Owner release approval remains open.
+
+## Owner containment checklist · open
+
+- [ ] Restrict the incident, evidence, logs, task transcript and artifacts. A legacy provider fallback appeared in diagnostic output during inspection. Treat it as exposed independently of issuer status.
+- [ ] Establish which refs/images, deployments, forks, caches, log sinks, backups and key versions were exposed. Preserve restricted evidence and assess affected encrypted records and broker accounts.
+- [ ] Disable exposed deployments, scheduled workers and outbound trading permissions under separate operational authority. Check live venue open orders and positions through authorized owner procedures. Disabling this code does not cancel working orders, flatten positions or protect an existing open position.
+- [ ] Obtain issuer-side revocation/rotation evidence for affected broker and data-provider credentials and any other exposed secrets. Assess master-key compromise and coordinate restricted recovery or re-enrollment. Supply fresh secret-manager configuration before an approved restart.
+- [ ] Obtain deployment/route owner sign-off, deployed negative egress verification and a separate historical exposure assessment. History remediation requires explicit authorization. No deployment, credential rotation, history rewrite or tenant/risk gateway implementation occurred in B01.
+
+B02 may begin its independently authorized offline scope from this branch. Public rollout, private exchange access and LIVE remain blocked.
