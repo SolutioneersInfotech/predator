@@ -1,0 +1,10 @@
+{
+  "name": "@tradeastra/contracts",
+  "version": "1.0.0",
+  "private": true,
+  "exports": {
+    "./openapi": "./D03-openapi.yaml",
+    "./schema": "./D03-contracts-v1.schema.json",
+    "./fixtures": "./D03-fixtures-v1.json"
+  }
+}
