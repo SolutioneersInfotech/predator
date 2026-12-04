@@ -58,7 +58,7 @@ All R tasks are **Pending**. Start, merge and release gates are maintained in th
 |---|---|---|---|---|
 | R01 | P0 | B01 code verified; issuer revocation, historical exposure and deployment containment open | [Graph](02-plan/P03-dependencies.json), R01 | [P03 R01](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R02 | P0 | B01 code verified; external execution denied; deployed route-owner verification open | [Graph](02-plan/P03-dependencies.json), R02 | [P03 R02](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R03 | P0 | Pending — shared contract freeze | [Graph](02-plan/P03-dependencies.json), R03 | [P03 R03](02-plan/P03-engineering-roadmap.md#3-shared-interfaces-to-freeze-before-parallel-implementation) |
+| R03 | P0 | B02 first-slice package and consumer frozen; owner release sign-off open | [Graph](02-plan/P03-dependencies.json), R03 | [P03 R03](02-plan/P03-engineering-roadmap.md#3-shared-interfaces-to-freeze-before-parallel-implementation) |
 | R04 | P0 | Pending — tenant/REST/WS/log containment | [Graph](02-plan/P03-dependencies.json), R04 | [P03 R04](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R05 | P1 | Pending — typed persistence/migrations | [Graph](02-plan/P03-dependencies.json), R05 | [P03 R05](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R06 | P1 | Pending — API/frontend contracts | [Graph](02-plan/P03-dependencies.json), R06 | [P03 R06](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
@@ -74,8 +74,8 @@ All R tasks are **Pending**. Start, merge and release gates are maintained in th
 | R16 | P2 | Pending — research references/candidate briefs | [Graph](02-plan/P03-dependencies.json), R16 | [P03 R16](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks), [P02 research protocol](02-plan/P02-validation-protocol.md#10-primary-research-references--required-research-deliverable) |
 | R17 | P2 | Pending — competition UI/e2e slice | [Graph](02-plan/P03-dependencies.json), R17 | [P03 R17](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R18 | P3 | Pending — early TradeAstra visible rebrand; auth identity separately gated | [Graph](02-plan/P03-dependencies.json), R18 | [P03 R18](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R19 | P3 | Pending — observability/DR; scaffolding starts at M0 | [Graph](02-plan/P03-dependencies.json), R19 | [P03 R19](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R20 | P3 | Pending — early CI/test infrastructure, delivery/migrations | [Graph](02-plan/P03-dependencies.json), R20 | [P03 R20](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R19 | P3 | Partial — B02 correlation and diagnostic interfaces; observability/DR pending | [Graph](02-plan/P03-dependencies.json), R19 | [P03 R19](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R20 | P3 | Partial — B02 lockfile CI and contract drift checks; delivery/migrations pending | [Graph](02-plan/P03-dependencies.json), R20 | [P03 R20](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R21 | P3 | Pending — incremental performance/capacity validation | [Graph](02-plan/P03-dependencies.json), R21 | [P03 R21](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R22 | P3 | Pending — remaining families/candidates, must not block R21 competition tests | [Graph](02-plan/P03-dependencies.json), R22 | [P03 R22](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 
@@ -86,3 +86,5 @@ Do not change a task to complete because a plan exists. Require merged implement
 **D06-B-R — design delivered.** [Opportunity feed and scope](03-design/D06-B-R-expert-picks-design.md). Expert Picks and the private in-app inbox enter competition after the first slice. Implementation, external delivery and owner UX sign-off are pending. B01 proceeds independently.
 
 [B01 implementation and operational gates](04-implementation/B01-security-containment.md) · Code 20b5fb22. B02 offline work can proceed.
+
+[B02 implementation and checks](04-implementation/B02-contract-foundation.md). No dependency graph changes.

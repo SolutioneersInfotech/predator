@@ -24,3 +24,5 @@ P03's suggested implementation models/reasoning levels are planning recommendati
 D06-B-R used Codex (GPT-6 family); serving variant, reasoning effort and session reference unavailable. Source inspection, offline Chromium and independent contract review informed the design. Review led to a scoped inbox list and explicit inference-egress controls.
 
 B01 used Codex, GPT-6 family. Exact serving variant, reasoning effort and session reference unavailable. Shell/Git, Node recording fakes, offline scanning and a separate read-only security agent verified the quarantine. Implementation 20b5fb22. [B01 evidence](04-implementation/B01-security-containment.md)
+
+B02 used Codex (GPT-6 family); exact serving variant, reasoning effort and session reference unavailable. Local Git/Node/TypeScript, offline fixtures, frontend worktree analysis, an independent contract review and GitHub Actions provided verification. [B02 evidence](04-implementation/B02-contract-foundation.md)
