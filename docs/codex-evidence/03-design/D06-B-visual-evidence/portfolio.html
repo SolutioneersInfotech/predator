@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
+    />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Portfolio · TradeAstra design review</title>
+    <link rel="stylesheet" href="terminal.css" />
+    <script defer src="review.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <aside aria-label="Workspace navigation">
+      <a class="brand" href="index.html" aria-label="TradeAstra home"
+        ><svg class="emblem" viewBox="0 0 34 34" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M3 27 16 4h7l-5 9H15L7 27zm9 0 9-16 10 16h-7l-4-7-4 7z"
+          /></svg
+        ><span class="label">TradeAstra</span></a
+      ><button class="mobile-only close-nav" type="button">
+        Close navigation
+      </button>
+      <nav>
+        <div class="group">WORKSPACE</div>
+        <a
+          class="navlink"
+          aria-label="Command Center"
+          title="Command Center"
+          href="index.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"
+            /></svg
+          ><span class="label">Command Center</span></a
+        ><a
+          class="navlink"
+          aria-label="Markets"
+          title="Markets"
+          href="markets.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 18V6m5 12V9m5 9V4m5 14v-7" /></svg
+          ><span class="label">Markets</span></a
+        ><a
+          class="navlink"
+          aria-label="Market Intelligence"
+          title="Market Intelligence"
+          href="analysis.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 5v14h18 M5 15l4-5 4 2 6-7" /></svg
+          ><span class="label">Market Intelligence</span></a
+        >
+        <div class="group">RESEARCH</div>
+        <a
+          class="navlink"
+          aria-label="Alpha Lab"
+          title="Alpha Lab"
+          href="lab.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M9 3h6m-5 1v6L4 19q0 2 2 2h12q2 0 2-2l-6-9V4M8 15h8"
+            /></svg
+          ><span class="label">Alpha Lab</span></a
+        ><a
+          class="navlink"
+          aria-label="Strategy Marketplace"
+          title="Strategy Marketplace"
+          href="strategies.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 8l9-5 9 5-9 5z M3 12l9 5 9-5 M3 16l9 5 9-5" /></svg
+          ><span class="label">Strategy Marketplace</span></a
+        >
+        <div class="group">TRADING</div>
+        <a
+          class="navlink"
+          aria-label="Automation Studio"
+          title="Automation Studio"
+          href="automation.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M4 8h16v12H4z M12 4v4 M8 13h1m6 0h1m-8 4h8" /></svg
+          ><span class="label">Automation Studio</span></a
+        ><a
+          class="navlink current"
+          aria-label="Portfolio"
+          title="Portfolio"
+          href="portfolio.html"
+          aria-current="page"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 8h18v12H3z M8 8V5h8v3 M3 12q9 5 18 0" /></svg
+          ><span class="label">Portfolio</span></a
+        ><a
+          class="navlink"
+          aria-label="Risk Guardian"
+          title="Risk Guardian"
+          href="risk.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3l8 3v6q0 6-8 10-8-4-8-10V6z M8 12l3 3 5-6" /></svg
+          ><span class="label">Risk Guardian</span></a
+        >
+        <div class="group">SYSTEM</div>
+        <a
+          class="navlink"
+          aria-label="Integrations Marketplace"
+          title="Integrations Marketplace"
+          href="integrations.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M6 4v6m6-6v6 M4 10h10v2a5 5 0 01-5 5v4 M16 7h4v10h-4"
+            /></svg
+          ><span class="label">Integrations Marketplace</span></a
+        ><a
+          class="navlink"
+          aria-label="Trading Flight Recorder"
+          title="Trading Flight Recorder"
+          href="recorder.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 5h18v14H3z M5 12h3l2-5 3 9 2-4h4" /></svg
+          ><span class="label">Trading Flight Recorder</span></a
+        ><a
+          class="navlink"
+          aria-label="Notifications"
+          title="Notifications"
+          href="notifications.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 16l2-3V9a5 5 0 0110 0v4l2 3z M10 20h4" /></svg
+          ><span class="label">Notifications</span></a
+        ><a
+          class="navlink"
+          aria-label="Settings"
+          title="Settings"
+          href="settings.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M3 6h8m4 0h6M3 12h3m5 0h10M3 18h10m5 0h3 M11 3v6M7 9v6m7 0v6"
+            /></svg
+          ><span class="label">Settings</span></a
+        >
+      </nav>
+      <div class="profile">
+        <span class="avatar">DR</span>
+        <div><strong>Design review</strong><small>Local workspace</small></div>
+      </div>
+    </aside>
+    <div class="scrim"></div>
+    <div class="content">
+      <header class="top">
+        <button
+          class="menu"
+          aria-label="Toggle navigation"
+          aria-expanded="true"
+        >
+          <svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 5h18M3 12h18M3 19h18" />
+          </svg></button
+        ><span class="crumb">Workspace　/　Portfolio</span
+        ><span class="grow"></span
+        ><span class="health"
+          ><span class="mark"></span>Fixture feed · 16:00 UTC</span
+        ><a
+          class="searchbar"
+          aria-label="Search instruments"
+          href="markets.html#market-filter"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M16 16l5 5 M17 10a7 7 0 11-14 0 7 7 0 1114 0" /></svg
+          ><span>Find instrument</span></a
+        ><span class="mode">PAPER</span
+        ><span class="account">Paper wallet A</span
+        ><a href="notifications.html" aria-label="Notifications"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 16l2-3V9a5 5 0 0110 0v4l2 3z M10 20h4" /></svg
+        ></a>
+      </header>
+      <main id="main">
+        <div class="headline">
+          <div>
+            <h1>Portfolio</h1>
+            <div class="sub">Confirmed simulated holdings · Paper wallet A</div>
+          </div>
+          <a class="action" href="recorder.html">Inspect postings ›</a>
+        </div>
+        <div class="metrics">
+          <div class="metric">
+            <label>Account equity</label><b>$12,020.00</b
+            ><small>USD · synthetic wallet</small>
+          </div>
+          <div class="metric">
+            <label>Available capital</label><b>$9,020.80</b
+            ><small>After active holds</small>
+          </div>
+          <div class="metric">
+            <label>Reserved capital</label><b>$500.00</b
+            ><small>One entry reservation</small>
+          </div>
+          <div class="metric">
+            <label>Unrealized P&L</label><b>+$20.00</b
+            ><small>Marked at 16:00 UTC</small>
+          </div>
+        </div>
+        <section class="panel">
+          <div class="head"><h2>Positions</h2></div>
+          <div class="scroll" tabindex="0" aria-label="Scrollable data table">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Instrument</th>
+                  <th scope="col">Confirmed quantity</th>
+                  <th scope="col">FIFO basis</th>
+                  <th scope="col">Mark</th>
+                  <th scope="col">Unrealized P&L</th>
+                  <th scope="col">Attribution</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>BTC / USD</td>
+                  <td>0.040 BTC</td>
+                  <td>61,980.00 USD</td>
+                  <td>62,480.00 USD</td>
+                  <td>+20.00 USD</td>
+                  <td>BTC trend study</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="head"><h2>Orders and fills</h2></div>
+          <div class="scroll" tabindex="0" aria-label="Scrollable data table">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Time (UTC)</th>
+                  <th scope="col">Order</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Filled</th>
+                  <th scope="col">Execution</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>14:30</td>
+                  <td>Sim buy 01</td>
+                  <td><span class="tag pos">Filled</span></td>
+                  <td>0.040 BTC</td>
+                  <td>$61,980.00</td>
+                </tr>
+                <tr>
+                  <td>15:50</td>
+                  <td>Sim buy 02</td>
+                  <td><span class="tag">Open</span></td>
+                  <td>0.000 BTC</td>
+                  <td>Awaiting liquidity</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <footer class="foot">
+          <span>Synthetic fixture A · proposed visual design</span
+          ><span>Offline review · LIVE disabled</span>
+        </footer>
+      </main>
+    </div>
+  </body>
+</html>

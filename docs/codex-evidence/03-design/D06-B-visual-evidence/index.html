@@ -1,0 +1,1395 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
+    />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Command Center · TradeAstra design review</title>
+    <link rel="stylesheet" href="terminal.css" />
+    <script defer src="review.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <aside aria-label="Workspace navigation">
+      <a class="brand" href="index.html" aria-label="TradeAstra home"
+        ><svg class="emblem" viewBox="0 0 34 34" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M3 27 16 4h7l-5 9H15L7 27zm9 0 9-16 10 16h-7l-4-7-4 7z"
+          /></svg
+        ><span class="label">TradeAstra</span></a
+      ><button class="mobile-only close-nav" type="button">
+        Close navigation
+      </button>
+      <nav>
+        <div class="group">WORKSPACE</div>
+        <a
+          class="navlink current"
+          aria-label="Command Center"
+          title="Command Center"
+          href="index.html"
+          aria-current="page"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"
+            /></svg
+          ><span class="label">Command Center</span></a
+        ><a
+          class="navlink"
+          aria-label="Markets"
+          title="Markets"
+          href="markets.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 18V6m5 12V9m5 9V4m5 14v-7" /></svg
+          ><span class="label">Markets</span></a
+        ><a
+          class="navlink"
+          aria-label="Market Intelligence"
+          title="Market Intelligence"
+          href="analysis.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 5v14h18 M5 15l4-5 4 2 6-7" /></svg
+          ><span class="label">Market Intelligence</span></a
+        >
+        <div class="group">RESEARCH</div>
+        <a
+          class="navlink"
+          aria-label="Alpha Lab"
+          title="Alpha Lab"
+          href="lab.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M9 3h6m-5 1v6L4 19q0 2 2 2h12q2 0 2-2l-6-9V4M8 15h8"
+            /></svg
+          ><span class="label">Alpha Lab</span></a
+        ><a
+          class="navlink"
+          aria-label="Strategy Marketplace"
+          title="Strategy Marketplace"
+          href="strategies.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 8l9-5 9 5-9 5z M3 12l9 5 9-5 M3 16l9 5 9-5" /></svg
+          ><span class="label">Strategy Marketplace</span></a
+        >
+        <div class="group">TRADING</div>
+        <a
+          class="navlink"
+          aria-label="Automation Studio"
+          title="Automation Studio"
+          href="automation.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M4 8h16v12H4z M12 4v4 M8 13h1m6 0h1m-8 4h8" /></svg
+          ><span class="label">Automation Studio</span></a
+        ><a
+          class="navlink"
+          aria-label="Portfolio"
+          title="Portfolio"
+          href="portfolio.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 8h18v12H3z M8 8V5h8v3 M3 12q9 5 18 0" /></svg
+          ><span class="label">Portfolio</span></a
+        ><a
+          class="navlink"
+          aria-label="Risk Guardian"
+          title="Risk Guardian"
+          href="risk.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3l8 3v6q0 6-8 10-8-4-8-10V6z M8 12l3 3 5-6" /></svg
+          ><span class="label">Risk Guardian</span></a
+        >
+        <div class="group">SYSTEM</div>
+        <a
+          class="navlink"
+          aria-label="Integrations Marketplace"
+          title="Integrations Marketplace"
+          href="integrations.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M6 4v6m6-6v6 M4 10h10v2a5 5 0 01-5 5v4 M16 7h4v10h-4"
+            /></svg
+          ><span class="label">Integrations Marketplace</span></a
+        ><a
+          class="navlink"
+          aria-label="Trading Flight Recorder"
+          title="Trading Flight Recorder"
+          href="recorder.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 5h18v14H3z M5 12h3l2-5 3 9 2-4h4" /></svg
+          ><span class="label">Trading Flight Recorder</span></a
+        ><a
+          class="navlink"
+          aria-label="Notifications"
+          title="Notifications"
+          href="notifications.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 16l2-3V9a5 5 0 0110 0v4l2 3z M10 20h4" /></svg
+          ><span class="label">Notifications</span></a
+        ><a
+          class="navlink"
+          aria-label="Settings"
+          title="Settings"
+          href="settings.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M3 6h8m4 0h6M3 12h3m5 0h10M3 18h10m5 0h3 M11 3v6M7 9v6m7 0v6"
+            /></svg
+          ><span class="label">Settings</span></a
+        >
+      </nav>
+      <div class="profile">
+        <span class="avatar">DR</span>
+        <div><strong>Design review</strong><small>Local workspace</small></div>
+      </div>
+    </aside>
+    <div class="scrim"></div>
+    <div class="content">
+      <header class="top">
+        <button
+          class="menu"
+          aria-label="Toggle navigation"
+          aria-expanded="true"
+        >
+          <svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 5h18M3 12h18M3 19h18" />
+          </svg></button
+        ><span class="crumb">Workspace　/　Command Center</span
+        ><span class="grow"></span
+        ><span class="health"
+          ><span class="mark"></span>Fixture feed · 16:00 UTC</span
+        ><a
+          class="searchbar"
+          aria-label="Search instruments"
+          href="markets.html#market-filter"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M16 16l5 5 M17 10a7 7 0 11-14 0 7 7 0 1114 0" /></svg
+          ><span>Find instrument</span></a
+        ><span class="mode">PAPER</span
+        ><span class="account">Paper wallet A</span
+        ><a href="notifications.html" aria-label="Notifications"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 16l2-3V9a5 5 0 0110 0v4l2 3z M10 20h4" /></svg
+        ></a>
+      </header>
+      <main id="main">
+        <div class="headline">
+          <div>
+            <h1>Command Center</h1>
+            <div class="sub">Friday, 4 December 2026 · 16:00 UTC</div>
+          </div>
+          <a class="action primary" href="wizard.html">Create bot ›</a>
+        </div>
+        <div class="metrics">
+          <div class="metric">
+            <label>Account equity</label><b>$12,020.00</b
+            ><small>USD · synthetic wallet</small>
+          </div>
+          <div class="metric">
+            <label>Available capital</label><b>$9,020.80</b
+            ><small>After active holds</small>
+          </div>
+          <div class="metric">
+            <label>Reserved capital</label><b>$500.00</b
+            ><small>One entry reservation</small>
+          </div>
+          <div class="metric">
+            <label>Unrealized P&L</label><b>+$20.00</b
+            ><small>Marked at 16:00 UTC</small>
+          </div>
+        </div>
+        <div class="split">
+          <div>
+            <section class="panel">
+              <div class="head">
+                <h2>BTC / USD</h2>
+                <a href="analysis.html">Expand chart ›</a>
+              </div>
+              <div class="charttitle">
+                <div class="row">
+                  <b>62,480.00</b><span class="muted">USD</span
+                  ><span class="tag">15 min · closed</span>
+                </div>
+                <small>Synthetic spot · 04 Dec 2026, 16:00 UTC</small>
+              </div>
+              <svg
+                class="plot"
+                viewBox="0 0 740 245"
+                role="img"
+                aria-label="Synthetic Bitcoin OHLC series, closing at 62,480 US dollars. Each candle spans 15 minutes."
+              >
+                <path d="M10 173.3h660" stroke="var(--grid)" />
+                <text x="675" y="176.3">61,700</text>
+                <path d="M10 136.2h660" stroke="var(--grid)" />
+                <text x="675" y="139.2">61,900</text>
+                <path d="M10 99.0h660" stroke="var(--grid)" />
+                <text x="675" y="102.0">62,100</text>
+                <path d="M10 61.9h660" stroke="var(--grid)" />
+                <text x="675" y="64.9">62,300</text>
+                <path d="M10 24.8h660" stroke="var(--grid)" />
+                <text x="675" y="27.8">62,500</text>
+                <path d="M16.0 165.8V184.8" stroke="var(--neg)" />
+                <rect
+                  x="12.6"
+                  y="169.6"
+                  width="6.8"
+                  height="7.6"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="12.6"
+                  y="209.1"
+                  width="6.8"
+                  height="8.9"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M27.6 162.3V182.5" stroke="var(--pos)" />
+                <rect
+                  x="24.2"
+                  y="172.7"
+                  width="6.8"
+                  height="4.5"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="24.2"
+                  y="211.1"
+                  width="6.8"
+                  height="6.9"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M39.1 141.0V179.6" stroke="var(--pos)" />
+                <rect
+                  x="35.7"
+                  y="150.6"
+                  width="6.8"
+                  height="22.1"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="35.7"
+                  y="199.7"
+                  width="6.8"
+                  height="18.3"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M50.7 143.8V158.8" stroke="var(--neg)" />
+                <rect
+                  x="47.3"
+                  y="150.6"
+                  width="6.8"
+                  height="2.4"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="47.3"
+                  y="212.4"
+                  width="6.8"
+                  height="5.6"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M62.2 141.7V161.6" stroke="var(--pos)" />
+                <rect
+                  x="58.8"
+                  y="153.0"
+                  width="6.8"
+                  height="1.0"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="58.8"
+                  y="214.0"
+                  width="6.8"
+                  height="4.0"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M73.8 132.4V160.6" stroke="var(--pos)" />
+                <rect
+                  x="70.3"
+                  y="144.1"
+                  width="6.8"
+                  height="8.9"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="70.3"
+                  y="208.2"
+                  width="6.8"
+                  height="9.8"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M85.3 119.1V154.3" stroke="var(--pos)" />
+                <rect
+                  x="81.9"
+                  y="123.9"
+                  width="6.8"
+                  height="20.2"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="81.9"
+                  y="200.9"
+                  width="6.8"
+                  height="17.1"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M96.9 112.0V129.8" stroke="var(--neg)" />
+                <rect
+                  x="93.5"
+                  y="123.9"
+                  width="6.8"
+                  height="2.4"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="93.5"
+                  y="212.4"
+                  width="6.8"
+                  height="5.6"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M108.4 121.7V137.1" stroke="var(--neg)" />
+                <rect
+                  x="105.0"
+                  y="126.3"
+                  width="6.8"
+                  height="1.1"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="105.0"
+                  y="213.3"
+                  width="6.8"
+                  height="4.7"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M120.0 119.8V131.3" stroke="var(--pos)" />
+                <rect
+                  x="116.5"
+                  y="124.3"
+                  width="6.8"
+                  height="3.2"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="116.5"
+                  y="212.0"
+                  width="6.8"
+                  height="6.0"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M131.5 118.3V131.0" stroke="var(--pos)" />
+                <rect
+                  x="128.1"
+                  y="124.3"
+                  width="6.8"
+                  height="1.0"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="128.1"
+                  y="214.0"
+                  width="6.8"
+                  height="4.0"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M143.1 115.7V145.4" stroke="var(--neg)" />
+                <rect
+                  x="139.7"
+                  y="124.3"
+                  width="6.8"
+                  height="15.2"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="139.7"
+                  y="204.2"
+                  width="6.8"
+                  height="13.8"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M154.6 133.0V147.8" stroke="var(--neg)" />
+                <rect
+                  x="151.2"
+                  y="139.5"
+                  width="6.8"
+                  height="2.8"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="151.2"
+                  y="212.2"
+                  width="6.8"
+                  height="5.8"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M166.2 131.0V151.4" stroke="var(--neg)" />
+                <rect
+                  x="162.8"
+                  y="142.3"
+                  width="6.8"
+                  height="1.0"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="162.8"
+                  y="213.6"
+                  width="6.8"
+                  height="4.4"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M177.7 135.2V146.2" stroke="var(--pos)" />
+                <rect
+                  x="174.3"
+                  y="138.6"
+                  width="6.8"
+                  height="4.3"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="174.3"
+                  y="211.2"
+                  width="6.8"
+                  height="6.8"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M189.2 134.5V155.6" stroke="var(--neg)" />
+                <rect
+                  x="185.8"
+                  y="138.6"
+                  width="6.8"
+                  height="9.5"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="185.8"
+                  y="207.9"
+                  width="6.8"
+                  height="10.1"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M200.8 136.0V153.4" stroke="var(--pos)" />
+                <rect
+                  x="197.4"
+                  y="141.2"
+                  width="6.8"
+                  height="6.9"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="197.4"
+                  y="209.6"
+                  width="6.8"
+                  height="8.4"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M212.4 130.8V149.1" stroke="var(--neg)" />
+                <rect
+                  x="209.0"
+                  y="141.2"
+                  width="6.8"
+                  height="1.7"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="209.0"
+                  y="212.9"
+                  width="6.8"
+                  height="5.1"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M223.9 130.4V154.2" stroke="var(--pos)" />
+                <rect
+                  x="220.5"
+                  y="139.3"
+                  width="6.8"
+                  height="3.5"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="220.5"
+                  y="211.7"
+                  width="6.8"
+                  height="6.3"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M235.5 134.5V150.3" stroke="var(--neg)" />
+                <rect
+                  x="232.1"
+                  y="139.3"
+                  width="6.8"
+                  height="2.6"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="232.1"
+                  y="212.3"
+                  width="6.8"
+                  height="5.7"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M247.0 132.8V154.5" stroke="var(--neg)" />
+                <rect
+                  x="243.6"
+                  y="141.9"
+                  width="6.8"
+                  height="1.9"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="243.6"
+                  y="212.8"
+                  width="6.8"
+                  height="5.2"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M258.6 138.4V160.8" stroke="var(--neg)" />
+                <rect
+                  x="255.2"
+                  y="143.8"
+                  width="6.8"
+                  height="6.7"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="255.2"
+                  y="209.7"
+                  width="6.8"
+                  height="8.3"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M270.1 115.6V160.6" stroke="var(--pos)" />
+                <rect
+                  x="266.7"
+                  y="120.6"
+                  width="6.8"
+                  height="29.9"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="266.7"
+                  y="194.7"
+                  width="6.8"
+                  height="23.3"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M281.7 114.8V132.6" stroke="var(--neg)" />
+                <rect
+                  x="278.3"
+                  y="120.6"
+                  width="6.8"
+                  height="8.0"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="278.3"
+                  y="208.8"
+                  width="6.8"
+                  height="9.2"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M293.2 97.0V137.6" stroke="var(--pos)" />
+                <rect
+                  x="289.8"
+                  y="104.4"
+                  width="6.8"
+                  height="24.1"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="289.8"
+                  y="198.4"
+                  width="6.8"
+                  height="19.6"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M304.8 100.7V121.3" stroke="var(--neg)" />
+                <rect
+                  x="301.4"
+                  y="104.4"
+                  width="6.8"
+                  height="10.2"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="301.4"
+                  y="207.4"
+                  width="6.8"
+                  height="10.6"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M316.3 83.6V121.9" stroke="var(--pos)" />
+                <rect
+                  x="312.9"
+                  y="91.2"
+                  width="6.8"
+                  height="23.4"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="312.9"
+                  y="198.9"
+                  width="6.8"
+                  height="19.1"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M327.9 83.4V98.1" stroke="var(--pos)" />
+                <rect
+                  x="324.5"
+                  y="88.6"
+                  width="6.8"
+                  height="2.6"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="324.5"
+                  y="212.3"
+                  width="6.8"
+                  height="5.7"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M339.4 77.5V95.7" stroke="var(--pos)" />
+                <rect
+                  x="336.0"
+                  y="81.6"
+                  width="6.8"
+                  height="7.1"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="336.0"
+                  y="209.4"
+                  width="6.8"
+                  height="8.6"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M351.0 72.3V92.9" stroke="var(--neg)" />
+                <rect
+                  x="347.6"
+                  y="81.6"
+                  width="6.8"
+                  height="8.2"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="347.6"
+                  y="208.7"
+                  width="6.8"
+                  height="9.3"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M362.5 82.5V100.0" stroke="var(--neg)" />
+                <rect
+                  x="359.1"
+                  y="89.8"
+                  width="6.8"
+                  height="3.5"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="359.1"
+                  y="211.7"
+                  width="6.8"
+                  height="6.3"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M374.1 74.0V99.0" stroke="var(--pos)" />
+                <rect
+                  x="370.7"
+                  y="81.6"
+                  width="6.8"
+                  height="11.7"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="370.7"
+                  y="206.4"
+                  width="6.8"
+                  height="11.6"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M385.6 73.1V87.2" stroke="var(--pos)" />
+                <rect
+                  x="382.2"
+                  y="76.8"
+                  width="6.8"
+                  height="4.8"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="382.2"
+                  y="210.9"
+                  width="6.8"
+                  height="7.1"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M397.2 67.5V103.9" stroke="var(--neg)" />
+                <rect
+                  x="393.8"
+                  y="76.8"
+                  width="6.8"
+                  height="15.6"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="393.8"
+                  y="203.9"
+                  width="6.8"
+                  height="14.1"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M408.7 62.8V99.6" stroke="var(--pos)" />
+                <rect
+                  x="405.3"
+                  y="72.3"
+                  width="6.8"
+                  height="20.0"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="405.3"
+                  y="201.0"
+                  width="6.8"
+                  height="17.0"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M420.2 64.1V96.4" stroke="var(--neg)" />
+                <rect
+                  x="416.9"
+                  y="72.3"
+                  width="6.8"
+                  height="20.6"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="416.9"
+                  y="200.7"
+                  width="6.8"
+                  height="17.3"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M431.8 64.5V104.0" stroke="var(--pos)" />
+                <rect
+                  x="428.4"
+                  y="74.9"
+                  width="6.8"
+                  height="18.0"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="428.4"
+                  y="202.4"
+                  width="6.8"
+                  height="15.6"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M443.4 67.9V108.5" stroke="var(--neg)" />
+                <rect
+                  x="440.0"
+                  y="74.9"
+                  width="6.8"
+                  height="22.8"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="440.0"
+                  y="199.2"
+                  width="6.8"
+                  height="18.8"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M454.9 82.3V108.3" stroke="var(--pos)" />
+                <rect
+                  x="451.5"
+                  y="94.0"
+                  width="6.8"
+                  height="3.7"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="451.5"
+                  y="211.6"
+                  width="6.8"
+                  height="6.4"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M466.5 77.7V96.8" stroke="var(--pos)" />
+                <rect
+                  x="463.1"
+                  y="89.4"
+                  width="6.8"
+                  height="4.6"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="463.1"
+                  y="211.0"
+                  width="6.8"
+                  height="7.0"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M478.0 85.3V118.5" stroke="var(--neg)" />
+                <rect
+                  x="474.6"
+                  y="89.4"
+                  width="6.8"
+                  height="19.9"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="474.6"
+                  y="201.2"
+                  width="6.8"
+                  height="16.8"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M489.6 92.2V115.0" stroke="var(--pos)" />
+                <rect
+                  x="486.2"
+                  y="97.9"
+                  width="6.8"
+                  height="11.3"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="486.2"
+                  y="206.7"
+                  width="6.8"
+                  height="11.3"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M501.1 87.7V105.5" stroke="var(--pos)" />
+                <rect
+                  x="497.7"
+                  y="97.2"
+                  width="6.8"
+                  height="1.0"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="497.7"
+                  y="213.5"
+                  width="6.8"
+                  height="4.5"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M512.7 84.6V106.6" stroke="var(--pos)" />
+                <rect
+                  x="509.3"
+                  y="87.9"
+                  width="6.8"
+                  height="9.3"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="509.3"
+                  y="208.0"
+                  width="6.8"
+                  height="10.0"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M524.2 79.4V104.4" stroke="var(--neg)" />
+                <rect
+                  x="520.8"
+                  y="87.9"
+                  width="6.8"
+                  height="6.7"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="520.8"
+                  y="209.7"
+                  width="6.8"
+                  height="8.3"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M535.8 86.8V105.7" stroke="var(--pos)" />
+                <rect
+                  x="532.4"
+                  y="90.7"
+                  width="6.8"
+                  height="3.9"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="532.4"
+                  y="211.5"
+                  width="6.8"
+                  height="6.5"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M547.3 63.2V100.0" stroke="var(--pos)" />
+                <rect
+                  x="543.9"
+                  y="71.9"
+                  width="6.8"
+                  height="18.7"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="543.9"
+                  y="201.9"
+                  width="6.8"
+                  height="16.1"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M558.9 60.1V84.0" stroke="var(--neg)" />
+                <rect
+                  x="555.5"
+                  y="71.9"
+                  width="6.8"
+                  height="3.9"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="555.5"
+                  y="211.5"
+                  width="6.8"
+                  height="6.5"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M570.4 43.9V83.8" stroke="var(--pos)" />
+                <rect
+                  x="567.0"
+                  y="53.4"
+                  width="6.8"
+                  height="22.5"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="567.0"
+                  y="199.5"
+                  width="6.8"
+                  height="18.5"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M582.0 49.3V82.5" stroke="var(--neg)" />
+                <rect
+                  x="578.6"
+                  y="53.4"
+                  width="6.8"
+                  height="17.8"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="578.6"
+                  y="202.5"
+                  width="6.8"
+                  height="15.5"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M593.5 41.5V75.5" stroke="var(--pos)" />
+                <rect
+                  x="590.1"
+                  y="50.2"
+                  width="6.8"
+                  height="21.0"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="590.1"
+                  y="200.4"
+                  width="6.8"
+                  height="17.6"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M605.1 33.9V59.3" stroke="var(--pos)" />
+                <rect
+                  x="601.7"
+                  y="44.5"
+                  width="6.8"
+                  height="5.8"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="601.7"
+                  y="210.3"
+                  width="6.8"
+                  height="7.7"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M616.6 38.4V49.7" stroke="var(--pos)" />
+                <rect
+                  x="613.2"
+                  y="41.9"
+                  width="6.8"
+                  height="2.6"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="613.2"
+                  y="212.3"
+                  width="6.8"
+                  height="5.7"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M628.2 16.6V53.4" stroke="var(--pos)" />
+                <rect
+                  x="624.8"
+                  y="27.6"
+                  width="6.8"
+                  height="14.3"
+                  fill="var(--pos)"
+                />
+                <rect
+                  x="624.8"
+                  y="204.8"
+                  width="6.8"
+                  height="13.2"
+                  fill="var(--pos)"
+                  opacity=".35"
+                />
+                <path d="M639.7 17.9V36.9" stroke="var(--neg)" />
+                <rect
+                  x="636.3"
+                  y="27.6"
+                  width="6.8"
+                  height="1.0"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="636.3"
+                  y="213.5"
+                  width="6.8"
+                  height="4.5"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <path d="M651.2 17.8V34.8" stroke="var(--neg)" />
+                <rect
+                  x="647.9"
+                  y="28.3"
+                  width="6.8"
+                  height="1.0"
+                  fill="var(--neg)"
+                />
+                <rect
+                  x="647.9"
+                  y="213.9"
+                  width="6.8"
+                  height="4.1"
+                  fill="var(--neg)"
+                  opacity=".35"
+                />
+                <polyline
+                  id="sma-line"
+                  points="96.9,150.1 108.4,143.9 120.0,137.8 131.5,134.6 143.1,132.9 154.6,131.5 166.2,131.3 177.7,133.2 189.2,135.9 200.8,137.6 212.4,139.9 223.9,141.8 235.5,142.1 247.0,142.3 258.6,143.2 270.1,141.0 281.7,138.6 293.2,134.0 304.8,130.4 316.3,124.4 327.9,117.8 339.4,110.0 351.0,102.4 362.5,99.0 374.1,93.1 385.6,89.7 397.2,86.9 408.7,84.5 420.2,85.1 431.8,84.2 443.4,85.2 454.9,85.3 466.5,86.3 478.0,90.4 489.6,91.1 501.1,94.2 512.7,93.5 524.2,96.0 535.8,95.1 547.3,92.4 558.9,90.7 570.4,83.7 582.0,80.3 593.5,74.5 605.1,69.0 616.6,62.5 628.2,54.6 639.7,49.1 651.2,43.2"
+                  fill="none"
+                  stroke="var(--accent)"
+                  stroke-width="1.8"
+                />
+                <text x="16.0" y="237">02:15</text>
+                <text x="143.1" y="237">05:00</text>
+                <text x="281.7" y="237">08:00</text>
+                <text x="420.2" y="237">11:00</text>
+                <text x="558.9" y="237">14:00</text>
+                <text x="651.2" y="237">16:00</text>
+              </svg>
+              <div class="legend">
+                <span><i></i> SMA (8) · fixture</span
+                ><span>Volume · synthetic units</span>
+              </div>
+            </section>
+            <section class="panel">
+              <div class="head">
+                <h2>Automation</h2>
+                <a href="automation.html">View studio ›</a>
+              </div>
+              <div
+                class="scroll"
+                tabindex="0"
+                aria-label="Scrollable data table"
+              >
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">Bot / strategy</th>
+                      <th scope="col">Desired</th>
+                      <th scope="col">Runtime</th>
+                      <th scope="col">Last decision</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>
+                        <a class="txt" href="automation.html#detail"
+                          >BTC trend study ›</a
+                        >
+                      </td>
+                      <td>Running</td>
+                      <td><span class="tag pos">Running</span></td>
+                      <td>15:45 UTC</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+          <div>
+            <section class="panel">
+              <div class="head">
+                <h2>Market watch</h2>
+                <a href="markets.html">View all ›</a>
+              </div>
+              <div class="assetrow">
+                <span class="coin tone0">₿</span
+                ><span class="info"
+                  ><strong>Bitcoin</strong><small>Crypto · USD</small></span
+                ><b>62,480.00</b>
+              </div>
+              <div class="assetrow">
+                <span class="coin tone1">Au</span
+                ><span class="info"
+                  ><strong>Gold</strong><small>Metals · USD/oz</small></span
+                ><b>2,350.40</b>
+              </div>
+              <div class="assetrow">
+                <span class="coin tone2">WT</span
+                ><span class="info"
+                  ><strong>WTI crude</strong><small>Oil · USD/bbl</small></span
+                ><b>78.15</b>
+              </div>
+              <div class="assetrow">
+                <span class="coin tone3">SP</span
+                ><span class="info"
+                  ><strong>S&P 500</strong
+                  ><small>US index · points</small></span
+                ><b>5,240.60</b>
+              </div>
+              <div class="assetrow">
+                <span class="coin tone4">SX</span
+                ><span class="info"
+                  ><strong>SENSEX</strong
+                  ><small>India index · points</small></span
+                ><b>74,112.30</b>
+              </div>
+            </section>
+            <section class="panel">
+              <div class="head">
+                <h2>Recent activity</h2>
+                <a href="recorder.html">Timeline ›</a>
+              </div>
+              <div class="event">
+                <span class="pin"></span>
+                <div class="info">
+                  <strong>Portfolio marked</strong
+                  ><small>BTC / USD · synthetic close</small>
+                </div>
+                <time>16:00</time>
+              </div>
+              <div class="event">
+                <span class="pin"></span>
+                <div class="info">
+                  <strong>Decision recorded</strong
+                  ><small>Trend Rider · hold position</small>
+                </div>
+                <time>15:45</time>
+              </div>
+              <div class="event">
+                <span class="pin"></span>
+                <div class="info">
+                  <strong>Simulated fill confirmed</strong
+                  ><small>0.040 BTC · ledger posted</small>
+                </div>
+                <time>14:30</time>
+              </div>
+            </section>
+          </div>
+        </div>
+        <footer class="foot">
+          <span>Synthetic fixture A · proposed visual design</span
+          ><span>Offline review · LIVE disabled</span>
+        </footer>
+      </main>
+    </div>
+  </body>
+</html>

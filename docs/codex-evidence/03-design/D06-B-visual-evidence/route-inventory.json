@@ -1,0 +1,167 @@
+{
+  "version": "D06-B.1",
+  "pathsAreDesignTargets": true,
+  "routes": [
+    {
+      "label": "Command Center",
+      "proposedPath": "/workspace",
+      "prototype": "index.html",
+      "group": "Workspace",
+      "legacyRedirects": [
+        "/"
+      ],
+      "referenceOperation": "getOverview",
+      "earliestPhase": "slice",
+      "requiresSession": true
+    },
+    {
+      "label": "Markets",
+      "proposedPath": "/markets",
+      "prototype": "markets.html",
+      "group": "Workspace",
+      "legacyRedirects": [],
+      "referenceOperation": "findInstruments",
+      "earliestPhase": "slice",
+      "requiresSession": true
+    },
+    {
+      "label": "Market Intelligence",
+      "proposedPath": "/markets/analysis",
+      "prototype": "analysis.html",
+      "group": "Workspace",
+      "legacyRedirects": [
+        "/analysis"
+      ],
+      "referenceOperation": "readBars",
+      "earliestPhase": "slice",
+      "requiresSession": true
+    },
+    {
+      "label": "Alpha Lab",
+      "proposedPath": "/research/runs",
+      "prototype": "lab.html",
+      "group": "Research",
+      "legacyRedirects": [],
+      "referenceOperation": "submitBacktest",
+      "earliestPhase": "slice",
+      "requiresSession": true
+    },
+    {
+      "label": "Strategy Marketplace",
+      "proposedPath": "/research/strategies",
+      "prototype": "strategies.html",
+      "group": "Research",
+      "legacyRedirects": [
+        "/strategies"
+      ],
+      "referenceOperation": "listStrategies",
+      "earliestPhase": "slice",
+      "requiresSession": true
+    },
+    {
+      "label": "Automation Studio",
+      "proposedPath": "/automation",
+      "prototype": "automation.html",
+      "group": "Trading",
+      "legacyRedirects": [
+        "/Automation-page"
+      ],
+      "referenceOperation": "listBots",
+      "earliestPhase": "slice",
+      "requiresSession": true
+    },
+    {
+      "label": "Portfolio",
+      "proposedPath": "/portfolio",
+      "prototype": "portfolio.html",
+      "group": "Trading",
+      "legacyRedirects": [],
+      "referenceOperation": "getPortfolio",
+      "earliestPhase": "slice",
+      "requiresSession": true
+    },
+    {
+      "label": "Risk Guardian",
+      "proposedPath": "/risk",
+      "prototype": "risk.html",
+      "group": "Trading",
+      "legacyRedirects": [],
+      "referenceOperation": "getProtection",
+      "earliestPhase": "slice",
+      "requiresSession": true
+    },
+    {
+      "label": "Integrations Marketplace",
+      "proposedPath": "/integrations",
+      "prototype": "integrations.html",
+      "group": "System",
+      "legacyRedirects": [],
+      "referenceOperation": "listProviders",
+      "earliestPhase": "competition",
+      "requiresSession": true
+    },
+    {
+      "label": "Trading Flight Recorder",
+      "proposedPath": "/audit",
+      "prototype": "recorder.html",
+      "group": "System",
+      "legacyRedirects": [],
+      "referenceOperation": "getFlightRecorder",
+      "earliestPhase": "slice",
+      "requiresSession": true
+    },
+    {
+      "label": "Notifications",
+      "proposedPath": "/notifications",
+      "prototype": "notifications.html",
+      "group": "System",
+      "legacyRedirects": [],
+      "referenceOperation": "listNotifications",
+      "earliestPhase": "later",
+      "requiresSession": true
+    },
+    {
+      "label": "Settings",
+      "proposedPath": "/settings",
+      "prototype": "settings.html",
+      "group": "System",
+      "legacyRedirects": [],
+      "referenceOperation": "getSession",
+      "earliestPhase": "slice",
+      "requiresSession": true
+    },
+    {
+      "label": "Authentication",
+      "proposedPath": "/auth",
+      "prototype": "auth.html",
+      "group": null,
+      "legacyRedirects": [],
+      "referenceOperation": "beginLogin",
+      "earliestPhase": "slice",
+      "requiresSession": false
+    },
+    {
+      "label": "Create bot",
+      "proposedPath": "/automation/new",
+      "prototype": "wizard.html",
+      "group": null,
+      "legacyRedirects": [],
+      "referenceOperation": "previewBot",
+      "earliestPhase": "slice",
+      "requiresSession": true
+    },
+    {
+      "label": "Expert Picks",
+      "proposedPath": "/research/advice",
+      "prototype": null,
+      "group": null,
+      "legacyRedirects": [
+        "/expert-picks"
+      ],
+      "referenceOperation": "getAdvice",
+      "earliestPhase": "later",
+      "requiresSession": true
+    }
+  ],
+  "fallback": "not-found; never default an unauthorized route to another account"
+}

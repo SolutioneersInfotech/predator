@@ -1,0 +1,629 @@
+{
+  "schemaVersion": "D06-B.1",
+  "repository": "BitbotUI",
+  "commit": "25e72248d69781959275aae2b3011d4c3c9619b5",
+  "method": "Static source inspection of application routes and key components. Proposed dispositions apply to implementation work. References are one-based line anchors at this commit. Runtime and visual parity need separate evidence.",
+  "components": [
+    {
+      "id": "route-shell",
+      "disposition": "refactor",
+      "references": [
+        {
+          "path": "client/src/App.tsx",
+          "line": 23
+        },
+        {
+          "path": "client/src/main.tsx",
+          "line": 8
+        },
+        {
+          "path": "client/src/pages/home-page.tsx",
+          "line": 1
+        },
+        {
+          "path": "client/src/pages/analysis-page.tsx",
+          "line": 283
+        },
+        {
+          "path": "client/src/pages/portfolio-page.tsx",
+          "line": 39
+        },
+        {
+          "path": "client/src/pages/strategies-page.tsx",
+          "line": 106
+        }
+      ],
+      "sourceObservation": "Route switch uses Wouter; React Router context wraps it. Dashboard uses its own sidebar and other pages their own headers.",
+      "designDecision": "Keep route aliases and back/forward semantics; centralize navigation in the common shell and leave authentication identity migration separate.",
+      "acceptance": "Deep links retain instrument/timeframe; active nav matches URL and keyboard focus arrives at heading."
+    },
+    {
+      "id": "radix-primitives",
+      "disposition": "retain-unchanged",
+      "references": [
+        {
+          "path": "client/src/components/ui/label.tsx",
+          "line": 24
+        },
+        {
+          "path": "client/src/components/ui/dialog.tsx",
+          "line": 111
+        },
+        {
+          "path": "client/src/components/ui/tooltip.tsx",
+          "line": 30
+        },
+        {
+          "path": "client/src/components/ui/table.tsx",
+          "line": 108
+        },
+        {
+          "path": "client/src/components/ui/pagination.tsx",
+          "line": 109
+        },
+        {
+          "path": "client/src/components/ui/skeleton.tsx",
+          "line": 15
+        }
+      ],
+      "sourceObservation": "Existing semantic primitives and exports are available.",
+      "designDecision": "Keep behaviors and exports; use semantic tokens and composition at call sites.",
+      "acceptance": "Keyboard dialog trap, focus return, table semantics and loading state integration pass in actual consumers."
+    },
+    {
+      "id": "brand-actions",
+      "disposition": "enhance",
+      "references": [
+        {
+          "path": "client/src/components/ui/button.tsx",
+          "line": 36
+        },
+        {
+          "path": "client/src/components/ui/drawer.tsx",
+          "line": 107
+        },
+        {
+          "path": "client/src/index.css",
+          "line": 1
+        }
+      ],
+      "sourceObservation": "Reusable variants and drawers already exist alongside global theme rules.",
+      "designDecision": "Add token roles, size/density and reduced-motion variants through shared classes.",
+      "acceptance": "All button states meet contrast, focus, responsive and disabled-reason checks."
+    },
+    {
+      "id": "identity",
+      "disposition": "refactor",
+      "references": [
+        {
+          "path": "client/src/pages/auth-page.tsx",
+          "line": 21
+        },
+        {
+          "path": "client/src/pages/auth-page.tsx",
+          "line": 252
+        },
+        {
+          "path": "client/src/pages/auth-page.tsx",
+          "line": 285
+        },
+        {
+          "path": "client/src/pages/auth-page.tsx",
+          "line": 295
+        },
+        {
+          "path": "client/src/hooks/use-auth.tsx",
+          "line": 90
+        },
+        {
+          "path": "client/src/hooks/use-auth.tsx",
+          "line": 100
+        }
+      ],
+      "sourceObservation": "Authentication has a separate navigation hook, legacy token storage and literal AI/security marketing claims.",
+      "designDecision": "Retain useful form and onboarding structure. Adopt server-origin session workflow, remove unsupported claims and preserve issuer identity.",
+      "acceptance": "Other-tenant sessions never see cached private values; no authentication secret is retained by client script."
+    },
+    {
+      "id": "account-dashboard",
+      "disposition": "refactor",
+      "references": [
+        {
+          "path": "client/src/components/trading/dashboard.tsx",
+          "line": 77
+        },
+        {
+          "path": "client/src/components/trading/dashboard.tsx",
+          "line": 194
+        },
+        {
+          "path": "client/src/components/trading/dashboard.tsx",
+          "line": 312
+        },
+        {
+          "path": "client/src/components/trading/dashboard.tsx",
+          "line": 347
+        },
+        {
+          "path": "client/src/components/trading/dashboard.tsx",
+          "line": 358
+        },
+        {
+          "path": "client/src/components/trading/dashboard.tsx",
+          "line": 400
+        }
+      ],
+      "sourceObservation": "Balance derives from legacy data with zero fallback. The win-rate expression can format undefined × 100 as NaN. The percentage change uses current balance as divisor. The same page mounts BrokerAccounts beneath analysis.",
+      "designDecision": "Use canonical scoped overview and value validity; relocate account management to Integrations. Compress repeated KPI cards into a summary strip and a detail view.",
+      "acceptance": "Unknown metrics show unavailable, known zero displays zero, no divide-by-zero result, and no broker credential form on dashboard."
+    },
+    {
+      "id": "market-selection",
+      "disposition": "refactor",
+      "references": [
+        {
+          "path": "client/src/components/trading/sidebar.tsx",
+          "line": 19
+        },
+        {
+          "path": "client/src/components/trading/sidebar.tsx",
+          "line": 47
+        },
+        {
+          "path": "client/src/components/trading/sidebar.tsx",
+          "line": 131
+        },
+        {
+          "path": "client/src/components/trading/sidebar.tsx",
+          "line": 143
+        },
+        {
+          "path": "client/src/context/Commoditycontext.tsx",
+          "line": 1
+        },
+        {
+          "path": "client/src/pages/analysis-page.tsx",
+          "line": 127
+        }
+      ],
+      "sourceObservation": "The commodity list is fetched, but rows sit under Commodities, known crypto IDs are remapped locally and an unknown symbol is rewritten to USDT. Analysis falls back to BTCUSD.",
+      "designDecision": "Use D04 canonical instrument, category, rights, contract revision and provider identifier. Separate price source and execution eligibility.",
+      "acceptance": "Crypto is not labelled a metal/commodity, US/India indexes are never treated as directly executable, and unknown instruments remain unresolved."
+    },
+    {
+      "id": "manual-order-widget",
+      "disposition": "retire-only-after-approval-and-parity",
+      "references": [
+        {
+          "path": "client/src/components/trading/sidebar.tsx",
+          "line": 64
+        },
+        {
+          "path": "client/src/components/trading/sidebar.tsx",
+          "line": 76
+        },
+        {
+          "path": "client/src/components/trading/sidebar.tsx",
+          "line": 89
+        }
+      ],
+      "sourceObservation": "Legacy submission fixes the exchange and maps response success to executed.",
+      "designDecision": "Gate the unsafe command path immediately. Retain source pending owner-approved migration; expose a D03 permissioned intent workflow only after server gates.",
+      "acceptance": "Unauthorized submit sends zero requests; accepted intent stays distinct from a fill; replacement rollback cannot enable legacy execution."
+    },
+    {
+      "id": "analysis-route",
+      "disposition": "enhance",
+      "references": [
+        {
+          "path": "client/src/pages/analysis-page.tsx",
+          "line": 120
+        },
+        {
+          "path": "client/src/pages/analysis-page.tsx",
+          "line": 196
+        },
+        {
+          "path": "client/src/pages/analysis-page.tsx",
+          "line": 200
+        },
+        {
+          "path": "client/src/pages/analysis-page.tsx",
+          "line": 204
+        },
+        {
+          "path": "client/src/pages/analysis-page.tsx",
+          "line": 272
+        },
+        {
+          "path": "client/src/pages/analysis-page.tsx",
+          "line": 422
+        },
+        {
+          "path": "client/src/pages/analysis-page.tsx",
+          "line": 471
+        }
+      ],
+      "sourceObservation": "Chart, technical data, signals and symbol-only summary use separate requests. Missing selected timeframe can show the first signal row; score can fall back to zero. Summary has a fallback badge.",
+      "designDecision": "Preserve the controlled analysis workspace. Bind each panel to typed source/spec/cut/timeframe. Show independent unavailable/stale states and retain known fallback provenance.",
+      "acceptance": "No 4h signal appears as a 1h observation; absence cannot become neutral, zero or a prediction."
+    },
+    {
+      "id": "classic-technical-chart",
+      "disposition": "enhance",
+      "references": [
+        {
+          "path": "client/src/components/chart/stratigy-chart.tsx",
+          "line": 53
+        },
+        {
+          "path": "client/src/components/chart/stratigy-chart.tsx",
+          "line": 105
+        },
+        {
+          "path": "client/src/components/chart/stratigy-chart.tsx",
+          "line": 131
+        },
+        {
+          "path": "client/src/components/chart/stratigy-chart.tsx",
+          "line": 170
+        },
+        {
+          "path": "client/src/components/chart/stratigy-chart.tsx",
+          "line": 604
+        },
+        {
+          "path": "client/src/components/chart/stratigy-chart.tsx",
+          "line": 795
+        }
+      ],
+      "sourceObservation": "The existing candlestick implementation has independent pane DOM roots, a fixed 600px price canvas, hover data, resizing and teardown. Grid weight on the main chart is a library default.",
+      "designDecision": "Retain the working implementation by name and default; extract shared frame ingress and reusable gesture/state owner before changing layout.",
+      "acceptance": "Pass all seven-family/six-offered-timeframe parity tests and scoped cleanup before visual or default promotion."
+    },
+    {
+      "id": "chart-controls",
+      "disposition": "enhance",
+      "references": [
+        {
+          "path": "client/src/components/chart/TimeframeSelector.tsx",
+          "line": 8
+        },
+        {
+          "path": "client/src/components/chart/IndicatorToggleBar.tsx",
+          "line": 16
+        },
+        {
+          "path": "client/src/components/chart/IndicatorToggleBar.tsx",
+          "line": 28
+        },
+        {
+          "path": "client/src/components/chart/IndicatorToggleBar.tsx",
+          "line": 71
+        },
+        {
+          "path": "client/src/types/chart-types.ts",
+          "line": 24
+        },
+        {
+          "path": "client/src/hooks/useIndicatorSeries.ts",
+          "line": 54
+        }
+      ],
+      "sourceObservation": "Button labels refer to configured EMA-slow for SMA; request does not carry its period. Help is hover-only.",
+      "designDecision": "Require effective metadata, keyboard toggles, accessible help and explicit overlays/panes; keep same offered choices.",
+      "acceptance": "Assert effective period, pressed state, warmup label, readout and numeric zero under every supported timeframe."
+    },
+    {
+      "id": "astra-renderer",
+      "disposition": "introduce-alternative",
+      "references": [
+        {
+          "path": "client/src/components/chart/stratigy-chart.tsx",
+          "line": 131
+        },
+        {
+          "path": "client/src/lib/chartHelper.ts",
+          "line": 38
+        }
+      ],
+      "sourceObservation": "Classic and helper are available as seams; Astra is a proposed presentation experiment.",
+      "designDecision": "Lazy-load optional adapter, default to Classic and share immutable frame/state/cursor. Never instantiate an execution port.",
+      "acceptance": "Record frame hash, draw-model parity, heap and subscription counts; owner approves promotion separately."
+    },
+    {
+      "id": "sample-line-chart",
+      "disposition": "retire-only-after-approval-and-parity",
+      "references": [
+        {
+          "path": "client/src/components/trading/chart.tsx",
+          "line": 15
+        },
+        {
+          "path": "client/src/components/trading/chart.tsx",
+          "line": 25
+        },
+        {
+          "path": "client/src/components/trading/chart.tsx",
+          "line": 36
+        },
+        {
+          "path": "client/src/components/trading/chart.tsx",
+          "line": 76
+        },
+        {
+          "path": "client/src/components/trading/chart.tsx",
+          "line": 97
+        }
+      ],
+      "sourceObservation": "Chart.js sample arrays and fallback to gold are present in this path. Active dashboard imports a different renderer.",
+      "designDecision": "Preserve source and restrict synthetic use to labelled fixture mode until verified adapter is available; retirement is optional and requires owner approval.",
+      "acceptance": "Missing live series is unavailable. Visual specimen identifies synthetic origin; disclose any future loss of controls before retirement."
+    },
+    {
+      "id": "report-chart-primitive",
+      "disposition": "retain-unchanged",
+      "references": [
+        {
+          "path": "client/src/components/ui/chart.tsx",
+          "line": 37
+        },
+        {
+          "path": "client/src/components/ui/chart.tsx",
+          "line": 68
+        }
+      ],
+      "sourceObservation": "Recharts container and supporting presentation primitives exist.",
+      "designDecision": "Reuse for research reports if units, accessibility and footprint pass. Keep isolated from the shared strategy calculation.",
+      "acceptance": "Performance chart has a scoped source, accessible table and no financial calculation imports."
+    },
+    {
+      "id": "summary-and-recommendations",
+      "disposition": "refactor",
+      "references": [
+        {
+          "path": "client/src/components/analysis/MarketAnalysisSummaryCard.tsx",
+          "line": 113
+        },
+        {
+          "path": "client/src/components/analysis/IndicatorVisualCards.tsx",
+          "line": 31
+        },
+        {
+          "path": "client/src/components/analysis/TradeSuggestionPanel.tsx",
+          "line": 59
+        },
+        {
+          "path": "client/src/components/trading/technical-analysis.tsx",
+          "line": 54
+        }
+      ],
+      "sourceObservation": "A displayed confidence score is clamped and a suggestion computes candidate target/stop estimates locally. Some numeric strings bypass fixed precision.",
+      "designDecision": "Preserve layout primitives. Treat legacy analysis as attributed research only. Obtain real protection coverage and risk decisions from server; format by unit/precision without inventing estimates.",
+      "acceptance": "A suggestion never implies actual order, open position or armed protection; missing confidence/lineage remains unavailable."
+    },
+    {
+      "id": "strategy-marketplace",
+      "disposition": "refactor",
+      "references": [
+        {
+          "path": "client/src/pages/strategies-page.tsx",
+          "line": 35
+        },
+        {
+          "path": "client/src/pages/strategies-page.tsx",
+          "line": 54
+        },
+        {
+          "path": "client/src/pages/strategies-page.tsx",
+          "line": 74
+        },
+        {
+          "path": "client/src/pages/strategies-page.tsx",
+          "line": 186
+        },
+        {
+          "path": "client/src/pages/strategies-page.tsx",
+          "line": 189
+        },
+        {
+          "path": "client/src/pages/strategies-page.tsx",
+          "line": 204
+        },
+        {
+          "path": "client/src/pages/strategies-page.tsx",
+          "line": 207
+        },
+        {
+          "path": "client/src/components/trading/stratigylist.tsx",
+          "line": 25
+        }
+      ],
+      "sourceObservation": "Strategy data/signals are fetched; the legacy list also uses local entries. Strategy win rate 68%, profit $2,450 and both week/month changes are literal JSX values.",
+      "designDecision": "Replace unsupported metrics with qualified scope, family/candidate version, evidence and availability. Keep useful list and detail interactions.",
+      "acceptance": "All 50 research candidates marked unqualified; no sample win rate/return is presented as historical evidence."
+    },
+    {
+      "id": "expert-picks",
+      "disposition": "retire-only-after-approval-and-parity",
+      "references": [
+        {
+          "path": "client/src/pages/expert-picks-page.tsx",
+          "line": 14
+        },
+        {
+          "path": "client/src/pages/expert-picks-page.tsx",
+          "line": 18
+        },
+        {
+          "path": "client/src/pages/expert-picks-page.tsx",
+          "line": 104
+        },
+        {
+          "path": "client/src/pages/expert-picks-page.tsx",
+          "line": 264
+        }
+      ],
+      "sourceObservation": "The page requests a legacy picks endpoint and derives active picks from expiry. Its ROE summary depends on payload rather than verified realized fills.",
+      "designDecision": "Preserve route compatibility. Hide unimplemented advice; move any qualified read-only explanation to Market Intelligence with source/expiry and mandate.",
+      "acceptance": "Expired/empty/unavailable rendered distinctly; empty action goes to market discovery; no investment outcome claim."
+    },
+    {
+      "id": "portfolio-and-fills",
+      "disposition": "refactor",
+      "references": [
+        {
+          "path": "client/src/pages/portfolio-page.tsx",
+          "line": 28
+        },
+        {
+          "path": "client/src/pages/portfolio-page.tsx",
+          "line": 35
+        },
+        {
+          "path": "client/src/pages/portfolio-page.tsx",
+          "line": 91
+        },
+        {
+          "path": "client/src/pages/portfolio-page.tsx",
+          "line": 227
+        },
+        {
+          "path": "client/src/pages/portfolio-page.tsx",
+          "line": 229
+        },
+        {
+          "path": "client/src/pages/portfolio-page.tsx",
+          "line": 253
+        },
+        {
+          "path": "client/src/components/trading/tradehistory.tsx",
+          "line": 25
+        },
+        {
+          "path": "client/src/components/trading/active-trades.tsx",
+          "line": 210
+        }
+      ],
+      "sourceObservation": "Legacy cash/P&L can be defaulted to zero. Today % divides by zero on missing total value. Allocation fractions for gold/silver/oil/gas are literals; trading history and active tables are separate surfaces.",
+      "designDecision": "Keep table interactions; display server-confirmed asset units, cost, currency, as-of, provenance and fill status. Tag open/closed/reserved separately.",
+      "acceptance": "Unknown total/FX produces unavailable with explanation; no fake allocation. Late/partial fill never looks fully settled."
+    },
+    {
+      "id": "automation",
+      "disposition": "enhance",
+      "references": [
+        {
+          "path": "client/src/pages/Automation-page.tsx",
+          "line": 36
+        },
+        {
+          "path": "client/src/pages/Automation-page.tsx",
+          "line": 119
+        },
+        {
+          "path": "client/src/pages/Automation-page.tsx",
+          "line": 220
+        },
+        {
+          "path": "client/src/pages/Automation-page.tsx",
+          "line": 230
+        },
+        {
+          "path": "client/src/components/trading/BotCard.tsx",
+          "line": 112
+        },
+        {
+          "path": "client/src/components/trading/BotCard.tsx",
+          "line": 235
+        }
+      ],
+      "sourceObservation": "Automation sums bot P&L with zero fallbacks. Realized styling checks unrealized value, and trade price is interpolated raw in BotCard.",
+      "designDecision": "Reuse card drilling and health/status concepts. Format fills using spec ticks and separate actual/desired state, realized/unrealized attribution and protection gaps.",
+      "acceptance": "Mode/owner switch clears stale cards, long precision displays with appropriate tick and exact value in detail, conflicting signs have correct text/icon."
+    },
+    {
+      "id": "bot-wizard",
+      "disposition": "enhance",
+      "references": [
+        {
+          "path": "client/src/components/trading/CreateBotModal.tsx",
+          "line": 19
+        },
+        {
+          "path": "client/src/components/trading/CreateBotModal.tsx",
+          "line": 98
+        },
+        {
+          "path": "client/src/components/trading/CreateBotModal.tsx",
+          "line": 188
+        },
+        {
+          "path": "client/src/components/trading/CreateBotModal.tsx",
+          "line": 380
+        },
+        {
+          "path": "client/src/components/trading/CreateBotModal.tsx",
+          "line": 537
+        }
+      ],
+      "sourceObservation": "Real step state currently covers strategy/configuration/broker and includes a Custom path.",
+      "designDecision": "Retain multistep interaction; add capability-driven six-stage flow, server preview, validation, distinct create-then-start and unsupported-state explanations.",
+      "acceptance": "Changed input invalidates prior preview; final create returns a stopped bot. No order or start from a creation response."
+    },
+    {
+      "id": "integrations",
+      "disposition": "refactor",
+      "references": [
+        {
+          "path": "client/src/components/trading/BrokerAccount.tsx",
+          "line": 354
+        },
+        {
+          "path": "client/src/components/trading/BrokerAccount.tsx",
+          "line": 373
+        },
+        {
+          "path": "client/src/components/trading/BrokerAccount.tsx",
+          "line": 389
+        },
+        {
+          "path": "client/src/components/trading/BrokerAccount.tsx",
+          "line": 437
+        },
+        {
+          "path": "client/src/components/trading/BrokerAccount.tsx",
+          "line": 524
+        }
+      ],
+      "sourceObservation": "Broker accounts are a real management form with credential fields in component state and request serialization; file also contains old commented definitions.",
+      "designDecision": "Move account summaries and scoped safe disconnect to Integrations. Enrollment follows verified provider-hosted or hardened server flow, no secret state in general-purpose UI.",
+      "acceptance": "Internal PAPER never requests an external credential and disabled SANDBOX never switches to LIVE. Empty account state offers approved enrollment or internal wallet."
+    },
+    {
+      "id": "transport-and-cache",
+      "disposition": "refactor",
+      "references": [
+        {
+          "path": "client/src/hooks/useBotWs.ts",
+          "line": 4
+        },
+        {
+          "path": "client/src/hooks/useMarketSummary.ts",
+          "line": 22
+        },
+        {
+          "path": "client/src/lib/queryClient.ts",
+          "line": 1
+        },
+        {
+          "path": "client/src/hooks/useIndicatorSeries.ts",
+          "line": 82
+        }
+      ],
+      "sourceObservation": "Dedicated WS, chart, market summary and query helpers coexist; some call transport/read bearer from storage directly.",
+      "designDecision": "Single typed contract client, isolated private query keys and one scoped stream owner with D03 ticket, snapshot and replay.",
+      "acceptance": "Verified private-event revocation, cleanup before context switch, cursor recovery and zero scope leakage in tests."
+    }
+  ]
+}

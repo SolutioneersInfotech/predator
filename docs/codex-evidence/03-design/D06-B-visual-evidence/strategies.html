@@ -1,0 +1,2047 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
+    />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Strategy Marketplace · TradeAstra design review</title>
+    <link rel="stylesheet" href="terminal.css" />
+    <script defer src="review.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <aside aria-label="Workspace navigation">
+      <a class="brand" href="index.html" aria-label="TradeAstra home"
+        ><svg class="emblem" viewBox="0 0 34 34" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M3 27 16 4h7l-5 9H15L7 27zm9 0 9-16 10 16h-7l-4-7-4 7z"
+          /></svg
+        ><span class="label">TradeAstra</span></a
+      ><button class="mobile-only close-nav" type="button">
+        Close navigation
+      </button>
+      <nav>
+        <div class="group">WORKSPACE</div>
+        <a
+          class="navlink"
+          aria-label="Command Center"
+          title="Command Center"
+          href="index.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"
+            /></svg
+          ><span class="label">Command Center</span></a
+        ><a
+          class="navlink"
+          aria-label="Markets"
+          title="Markets"
+          href="markets.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 18V6m5 12V9m5 9V4m5 14v-7" /></svg
+          ><span class="label">Markets</span></a
+        ><a
+          class="navlink"
+          aria-label="Market Intelligence"
+          title="Market Intelligence"
+          href="analysis.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 5v14h18 M5 15l4-5 4 2 6-7" /></svg
+          ><span class="label">Market Intelligence</span></a
+        >
+        <div class="group">RESEARCH</div>
+        <a
+          class="navlink"
+          aria-label="Alpha Lab"
+          title="Alpha Lab"
+          href="lab.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M9 3h6m-5 1v6L4 19q0 2 2 2h12q2 0 2-2l-6-9V4M8 15h8"
+            /></svg
+          ><span class="label">Alpha Lab</span></a
+        ><a
+          class="navlink current"
+          aria-label="Strategy Marketplace"
+          title="Strategy Marketplace"
+          href="strategies.html"
+          aria-current="page"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 8l9-5 9 5-9 5z M3 12l9 5 9-5 M3 16l9 5 9-5" /></svg
+          ><span class="label">Strategy Marketplace</span></a
+        >
+        <div class="group">TRADING</div>
+        <a
+          class="navlink"
+          aria-label="Automation Studio"
+          title="Automation Studio"
+          href="automation.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M4 8h16v12H4z M12 4v4 M8 13h1m6 0h1m-8 4h8" /></svg
+          ><span class="label">Automation Studio</span></a
+        ><a
+          class="navlink"
+          aria-label="Portfolio"
+          title="Portfolio"
+          href="portfolio.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 8h18v12H3z M8 8V5h8v3 M3 12q9 5 18 0" /></svg
+          ><span class="label">Portfolio</span></a
+        ><a
+          class="navlink"
+          aria-label="Risk Guardian"
+          title="Risk Guardian"
+          href="risk.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3l8 3v6q0 6-8 10-8-4-8-10V6z M8 12l3 3 5-6" /></svg
+          ><span class="label">Risk Guardian</span></a
+        >
+        <div class="group">SYSTEM</div>
+        <a
+          class="navlink"
+          aria-label="Integrations Marketplace"
+          title="Integrations Marketplace"
+          href="integrations.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M6 4v6m6-6v6 M4 10h10v2a5 5 0 01-5 5v4 M16 7h4v10h-4"
+            /></svg
+          ><span class="label">Integrations Marketplace</span></a
+        ><a
+          class="navlink"
+          aria-label="Trading Flight Recorder"
+          title="Trading Flight Recorder"
+          href="recorder.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 5h18v14H3z M5 12h3l2-5 3 9 2-4h4" /></svg
+          ><span class="label">Trading Flight Recorder</span></a
+        ><a
+          class="navlink"
+          aria-label="Notifications"
+          title="Notifications"
+          href="notifications.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 16l2-3V9a5 5 0 0110 0v4l2 3z M10 20h4" /></svg
+          ><span class="label">Notifications</span></a
+        ><a
+          class="navlink"
+          aria-label="Settings"
+          title="Settings"
+          href="settings.html"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M3 6h8m4 0h6M3 12h3m5 0h10M3 18h10m5 0h3 M11 3v6M7 9v6m7 0v6"
+            /></svg
+          ><span class="label">Settings</span></a
+        >
+      </nav>
+      <div class="profile">
+        <span class="avatar">DR</span>
+        <div><strong>Design review</strong><small>Local workspace</small></div>
+      </div>
+    </aside>
+    <div class="scrim"></div>
+    <div class="content">
+      <header class="top">
+        <button
+          class="menu"
+          aria-label="Toggle navigation"
+          aria-expanded="true"
+        >
+          <svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 5h18M3 12h18M3 19h18" />
+          </svg></button
+        ><span class="crumb">Workspace　/　Strategy Marketplace</span
+        ><span class="grow"></span
+        ><span class="health"
+          ><span class="mark"></span>Fixture feed · 16:00 UTC</span
+        ><a
+          class="searchbar"
+          aria-label="Search instruments"
+          href="markets.html#market-filter"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M16 16l5 5 M17 10a7 7 0 11-14 0 7 7 0 1114 0" /></svg
+          ><span>Find instrument</span></a
+        ><span class="mode">PAPER</span
+        ><span class="account">Paper wallet A</span
+        ><a href="notifications.html" aria-label="Notifications"
+          ><svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 16l2-3V9a5 5 0 0110 0v4l2 3z M10 20h4" /></svg
+        ></a>
+      </header>
+      <main id="main">
+        <div class="headline">
+          <div>
+            <h1>Strategy Marketplace</h1>
+            <div class="sub">15 reusable families · 50 research candidates</div>
+          </div>
+          <a class="action" href="lab.html">Open Alpha Lab ›</a>
+        </div>
+        <section class="panel">
+          <div class="head"><h2>Research catalogue</h2></div>
+          <div class="toolbar">
+            <label
+              >Filter
+              <input
+                class="filter"
+                id="candidate-filter"
+                type="search"
+                placeholder="Family, market or ID" /></label
+            ><span id="results" role="status">50 candidates</span>
+          </div>
+        </section>
+        <div class="catalog">
+          <article
+            class="candidate"
+            data-search="cr-01 ta-001 trend rider cryptocurrency"
+          >
+            <div class="row">
+              <small>CR-01</small><span class="tag">Cryptocurrency</span>
+            </div>
+            <h3>Trend Rider</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Persistent directional returns.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Persistent directional returns; enter when k-bar log return and
+                fast/slow trend agree; exit on trend reversal or risk stop.
+              </p>
+              <p>
+                <b>Parameters</b> lookback 20–120 bars, EMA 10–50/40–200; warmup
+                max slow EMA.
+              </p>
+              <p>
+                <b>Risk and exits</b> Long/short only on verified spot/perp;
+                trend regime; volatility-scaled size under leverage cap; ATR
+                trail/time exit; fees, spread, slippage, funding.
+              </p>
+              <p>
+                Whipsaw/gap/bear markets; return+EMA features O(n); compare
+                benchmark and cost stress.
+              </p>
+              <small
+                >TA-001 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="mt-02 ta-002 channel breaker metals"
+          >
+            <div class="row">
+              <small>MT-02</small><span class="tag">Metals</span>
+            </div>
+            <h3>Channel Breaker</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Metals break established price ranges.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Metals break established price ranges; close beyond prior
+                Donchian high/low.
+              </p>
+              <p>
+                <b>Parameters</b> entry 20–100 bars, exit 10–50; warmup
+                channel+ATR.
+              </p>
+              <p>
+                <b>Risk and exits</b> Long/short only if allowed;
+                trend/expansion; tick/contract risk sizing; channel/ATR exit;
+                fees/roll/slippage.
+              </p>
+              <p>
+                False break and overnight gaps; extrema feature; validate
+                session and contract roll continuity.
+              </p>
+              <small
+                >TA-002 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="sp-02 ta-003 volatility shield s&amp;p 500"
+          >
+            <div class="row">
+              <small>SP-02</small><span class="tag">S&P 500</span>
+            </div>
+            <h3>Volatility Shield</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Reduce exposure as realized volatility rises.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Reduce exposure as realized volatility rises; target volatility
+                divided by lagged realized vol, bounded by max exposure.
+              </p>
+              <p>
+                <b>Parameters</b> RV 20–60 sessions, target vol hypothesis
+                5–15%, cap &lt;=1x initial research; warmup 60.
+              </p>
+              <p>
+                <b>Risk and exits</b> Portfolio sizing; long exposure only
+                baseline; leverage disabled unless separately approved;
+                rebalance/time exit; fees, spread, dividend.
+              </p>
+              <p>
+                Volatility clustering and lag; RV feature; cap/lag sensitivity
+                and crash stress.
+              </p>
+              <small
+                >TA-003 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="cr-08 ta-004 range master cryptocurrency"
+          >
+            <div class="row">
+              <small>CR-08</small><span class="tag">Cryptocurrency</span>
+            </div>
+            <h3>Range Master</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Range-bound markets mean-revert.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Range-bound markets mean-revert; fade standardized deviation
+                from rolling center only when trend strength below cap.
+              </p>
+              <p>
+                <b>Parameters</b> center 20–100, z entry 1.5–2.5, exit 0–0.5;
+                warmup window.
+              </p>
+              <p>
+                <b>Risk and exits</b> Long/short if venue supports; range regime
+                only; strict stop/max holding time; mean-convergence/opposing
+                trend exit; costs/funding.
+              </p>
+              <p>
+                Regime break causes large losses; shared z-score/ADX; test trend
+                transition and tail loss limits.
+              </p>
+              <small
+                >TA-004 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="oi-05 ta-002 channel breaker oil"
+          >
+            <div class="row">
+              <small>OI-05</small><span class="tag">Oil</span>
+            </div>
+            <h3>Channel Breaker</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Oil trend expansions break ranges.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Oil trend expansions break ranges; close outside Donchian
+                channel.
+              </p>
+              <p>
+                <b>Parameters</b> 20–100 entry, 10–50 exit; channel+ATR warmup.
+              </p>
+              <p>
+                <b>Risk and exits</b> Futures; roll-adjusted price but contract
+                execution; risk per contract; channel/ATR exits; fees, spread,
+                roll.
+              </p>
+              <p>
+                Price limits/gaps and roll discontinuities; extrema reuse;
+                raw-contract execution mapping test.
+              </p>
+              <small
+                >TA-002 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="in-05 ta-002 channel breaker sensex"
+          >
+            <div class="row">
+              <small>IN-05</small><span class="tag">SENSEX</span>
+            </div>
+            <h3>Channel Breaker</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>
+              Breakout in constituent/index closes beyond prior Donchian band.
+            </p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Breakout in constituent/index closes beyond prior Donchian band.
+              </p>
+              <p>
+                <b>Parameters</b> entry 20–100 sessions, exit 10–50; warmup+ATR.
+              </p>
+              <p>
+                <b>Risk and exits</b> Long-only unless short eligibility
+                verified; liquidity and circuit filters; per-name risk;
+                channel/time exits; all statutory costs.
+              </p>
+              <p>
+                Price limits/overnight gaps; extrema; circuit/no-fill and
+                delisted name tests.
+              </p>
+              <small
+                >TA-002 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="cr-02 ta-006 basis hunter cryptocurrency"
+          >
+            <div class="row">
+              <small>CR-02</small><span class="tag">Cryptocurrency</span>
+            </div>
+            <h3>Basis Hunter</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>
+              Dated-futures cash-and-carry is distinct from perpetual funding
+              arbitrage: estimate annualized dated futures premium to spot net
+              of financing, storage/insurance where relevant, execution and
+              expiry convergence.
+            </p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Dated-futures cash-and-carry is distinct from perpetual funding
+                arbitrage: estimate annualized dated futures premium to spot net
+                of financing, storage/insurance where relevant, execution and
+                expiry convergence; enter hedged spot-long/futures-short only
+                when net carry exceeds a pre-registered hurdle, and close on
+                convergence, expiry or risk breach. Do not use perp funding as a
+                proxy for dated carry.
+              </p>
+              <p>
+                <b>Parameters</b> dated maturity 1–12 months where available;
+                carry hurdle and max basis risk set per instrument; require
+                synchronized dated futures/spot history, financing and expiry
+                calendar.
+              </p>
+              <p>
+                <b>Risk and exits</b> Two-leg spot/fixed-expiry futures hedge;
+                no implicit leverage; funding is not the thesis; exit
+                convergence/stop/expiry with delivery-safe unwind; fees,
+                financing, storage if applicable, FX, roll/expiry and leg
+                slippage.
+              </p>
+              <p>
+                Curve/basis regime change, financing mismatch, delivery and
+                legging risk; reuse dated-curve and carry features O(m);
+                simulate lost leg, expiry and financing stress. Perpetual
+                funding arbitrage is CR-03.
+              </p>
+              <small
+                >TA-006 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="cr-03 ta-005 funding hunter cryptocurrency"
+          >
+            <div class="row">
+              <small>CR-03</small><span class="tag">Cryptocurrency</span>
+            </div>
+            <h3>Funding Hunter</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Funding payments may compensate hedged exposure.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Funding payments may compensate hedged exposure; rank
+                predicted/realized funding net of basis/fees and enter only
+                positive risk-adjusted carry.
+              </p>
+              <p>
+                <b>Parameters</b> funding history 30–180d, hurdle net
+                bps/period; warmup history and schedule.
+              </p>
+              <p>
+                <b>Risk and exits</b> Perp plus spot/hedge legs; only verified
+                funding timestamps; cap margin and venue concentration; exit
+                funding deterioration, basis or risk breach; include
+                fees/funding/borrow.
+              </p>
+              <p>
+                Forecast reversals and funding timestamp mismatch; funding
+                feature O(1); event-time backtest with actual historical
+                funding.
+              </p>
+              <small
+                >TA-005 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="cr-04 ta-002 channel breaker cryptocurrency"
+          >
+            <div class="row">
+              <small>CR-04</small><span class="tag">Cryptocurrency</span>
+            </div>
+            <h3>Channel Breaker</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Directional expansion.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Directional expansion; close crosses prior Donchian high/low,
+                exit opposite channel or trailing stop.
+              </p>
+              <p>
+                <b>Parameters</b> channel 20–100 bars, exit 10–50; warmup
+                channel+ATR.
+              </p>
+              <p>
+                <b>Risk and exits</b> Direction allowed by venue;
+                trend/expansion; size via risk budget and contract specs;
+                ATR/Donchian exit; fees/spread/slippage/funding.
+              </p>
+              <p>
+                False breakouts and gap fills; extrema O(1) deque; test intrabar
+                ambiguity and delayed fills.
+              </p>
+              <small
+                >TA-002 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="cr-05 ta-008 relative strength cryptocurrency"
+          >
+            <div class="row">
+              <small>CR-05</small><span class="tag">Cryptocurrency</span>
+            </div>
+            <h3>Relative Strength</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Cross-sectional winners may persist.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Cross-sectional winners may persist; rank trailing risk-adjusted
+                returns and hold top quantile versus benchmark/neutral
+                allocation.
+              </p>
+              <p>
+                <b>Parameters</b> 20–120d momentum, rebalance daily/weekly, top
+                10–30%; warmup+universe history.
+              </p>
+              <p>
+                <b>Risk and exits</b> Portfolio allocation; only point-in-time
+                eligible/liquid universe; concentration and turnover caps; rank
+                exit/rebalance; fees, spread, delistings and funding.
+              </p>
+              <p>
+                Survivorship/universe churn; ranks O(m log m); point-in-time
+                universe and delisted assets required.
+              </p>
+              <small
+                >TA-008 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="cr-06 ta-012 leadlag cryptocurrency"
+          >
+            <div class="row">
+              <small>CR-06</small><span class="tag">Cryptocurrency</span>
+            </div>
+            <h3>LeadLag</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Asynchronous price discovery may propagate.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Asynchronous price discovery may propagate; lagged leader return
+                predicts follower residual conditional on synchronized
+                timestamps.
+              </p>
+              <p>
+                <b>Parameters</b> lags 1–30 bars, rolling window 30–180d,
+                significance threshold; warmup window.
+              </p>
+              <p>
+                <b>Risk and exits</b> Two instruments/venues, latency-aware;
+                only stable validated regime; hedge ratio and basis cap; signal
+                decay/time exit; fees, latency/slippage.
+              </p>
+              <p>
+                Spurious correlation, clock skew, unavailable timestamps;
+                rolling regression O(window); out-of-sample lag stability test.
+              </p>
+              <small
+                >TA-012 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="cr-07 ta-011 squeeze hunter cryptocurrency"
+          >
+            <div class="row">
+              <small>CR-07</small><span class="tag">Cryptocurrency</span>
+            </div>
+            <h3>Squeeze Hunter</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Volatility compression can precede expansion.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Volatility compression can precede expansion; enter on close
+                outside prior range after bandwidth/ATR percentile below
+                threshold.
+              </p>
+              <p>
+                <b>Parameters</b> BB 20/2, squeeze percentile 10–25%, breakout
+                window 10–40; warmup 100+.
+              </p>
+              <p>
+                <b>Risk and exits</b> Directional breakout; reject
+                stale/low-liquidity; size by ATR risk cap; channel/ATR trail;
+                fees, spread, funding and gap slippage.
+              </p>
+              <p>
+                Squeeze can persist/false break; reuse volatility/channel
+                features; test close-only causality and stressed spreads.
+              </p>
+              <small
+                >TA-011 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="cr-09 ta-010 pairsync cryptocurrency"
+          >
+            <div class="row">
+              <small>CR-09</small><span class="tag">Cryptocurrency</span>
+            </div>
+            <h3>PairSync</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Related tokens may diverge temporarily.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Related tokens may diverge temporarily; trade residual z-score
+                of rolling hedge regression after stationarity gate.
+              </p>
+              <p>
+                <b>Parameters</b> lookback 60–250d, entry z 2–3, exit z 0–0.5;
+                warmup+cointegration sample.
+              </p>
+              <p>
+                <b>Risk and exits</b> Paired long/short; hedge ratio bounded,
+                both legs liquid and synchronized; stop on residual break; fees,
+                borrow, funding, leg slippage.
+              </p>
+              <p>
+                Unstable relationships; cointegration O(window) fit; rolling
+                out-of-sample stability and leg failure tests.
+              </p>
+              <small
+                >TA-010 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="cr-10 ta-004 range master cryptocurrency"
+          >
+            <div class="row">
+              <small>CR-10</small><span class="tag">Cryptocurrency</span>
+            </div>
+            <h3>Range Master</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Liquidation cascade may overshoot fair value.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Liquidation cascade may overshoot fair value; detect abnormal
+                volume/price impulse then fade only after reversal confirmation
+                and liquidity recovery.
+              </p>
+              <p>
+                <b>Parameters</b> impulse 3–10 sigma, volume 2–5x, reversal bars
+                1–5; warmup rolling distribution.
+              </p>
+              <p>
+                <b>Risk and exits</b> High-risk countertrend; NO_TRADE if book
+                stale/spread wide; tiny capped risk/no leverage; hard stop/time
+                exit; taker fees and impact.
+              </p>
+              <p>
+                Event feed incomplete, cascading liquidation continues; requires
+                liquidation/volume feed; event replay with extreme gap stress.
+              </p>
+              <small
+                >TA-004 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="in-01 ta-008 relative strength sensex"
+          >
+            <div class="row">
+              <small>IN-01</small><span class="tag">SENSEX</span>
+            </div>
+            <h3>Relative Strength</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Stronger constituents may persist.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Stronger constituents may persist; rank point-in-time
+                constituents by 6–12m momentum and hold diversified top group.
+              </p>
+              <p>
+                <b>Parameters</b> 126–252 sessions, top 10–30%, rebalance
+                monthly; universe history.
+              </p>
+              <p>
+                <b>Risk and exits</b> Equity portfolio; eligible/liquid
+                constituents only; sector/issuer caps; rank/stop exit;
+                brokerage, taxes/levies, spread, impact, FX if applicable.
+              </p>
+              <p>
+                Survivorship and corporate actions; rank/breadth; point-in-time
+                constituent and delisting dataset required.
+              </p>
+              <small
+                >TA-008 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="in-02 ta-001 trend rider sensex"
+          >
+            <div class="row">
+              <small>IN-02</small><span class="tag">SENSEX</span>
+            </div>
+            <h3>Trend Rider</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Long-term trend filter.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Long-term trend filter; index/stock above slow moving average
+                permits long exposure.
+              </p>
+              <p><b>Parameters</b> MA 150–250 sessions; warmup slow MA.</p>
+              <p>
+                <b>Risk and exits</b> Cash equity/index instrument as verified;
+                no implicit shorting; concentration cap; trend/time exit; costs,
+                dividends/corporate actions.
+              </p>
+              <p>
+                Whipsaw and gap; trend feature; total-return and split/dividend
+                adjustment tests.
+              </p>
+              <small
+                >TA-001 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="in-03 ta-008 relative strength sensex"
+          >
+            <div class="row">
+              <small>IN-03</small><span class="tag">SENSEX</span>
+            </div>
+            <h3>Relative Strength</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Combine absolute momentum with cross-sectional rank.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Combine absolute momentum with cross-sectional rank; select
+                assets with positive trend and top relative rank.
+              </p>
+              <p>
+                <b>Parameters</b> 3–12m absolute; 6–12m relative; monthly;
+                warmup 252.
+              </p>
+              <p>
+                <b>Risk and exits</b> Portfolio rotation, eligible universe,
+                liquidity/sector caps; threshold/rank exit; brokerage, taxes,
+                spread, impact.
+              </p>
+              <p>
+                Selection bias/turnover; momentum+rank; point-in-time
+                membership, delisting and cost sensitivity.
+              </p>
+              <small
+                >TA-008 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="in-04 ta-003 volatility shield sensex"
+          >
+            <div class="row">
+              <small>IN-04</small><span class="tag">SENSEX</span>
+            </div>
+            <h3>Volatility Shield</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Scale allocation inversely with lagged volatility.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Scale allocation inversely with lagged volatility; cap each name
+                and portfolio risk.
+              </p>
+              <p>
+                <b>Parameters</b> RV 20–60 sessions; target risk hypothesis
+                5–15%; warmup 60.
+              </p>
+              <p>
+                <b>Risk and exits</b> Portfolio sizing; leverage off by default;
+                correlation/concentration caps; rebalance/drawdown exit;
+                fees/taxes/impact.
+              </p>
+              <p>
+                Volatility rises after gap; RV/correlation; stress target/cap
+                and realized risk overshoot.
+              </p>
+              <small
+                >TA-003 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="in-06 ta-008 relative strength sensex"
+          >
+            <div class="row">
+              <small>IN-06</small><span class="tag">SENSEX</span>
+            </div>
+            <h3>Relative Strength</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Breadth expansion confirms participation.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Breadth expansion confirms participation; aggregate advancing
+                share/new highs and enter index trend only above threshold.
+              </p>
+              <p>
+                <b>Parameters</b> breadth window 20–60 sessions, threshold
+                55–70%; point-in-time universe.
+              </p>
+              <p>
+                <b>Risk and exits</b> Index exposure; breadth data and
+                constituent history; drawdown cap; trend/breadth exit;
+                costs/roll.
+              </p>
+              <p>
+                Breadth data quality/universe changes; breadth features;
+                validate point-in-time data and compare price-only baseline.
+              </p>
+              <small
+                >TA-008 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="in-07 ta-009 session alpha sensex"
+          >
+            <div class="row">
+              <small>IN-07</small><span class="tag">SENSEX</span>
+            </div>
+            <h3>Session Alpha</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Opening range breakout on index or liquid eligible equity.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>Opening range breakout on index or liquid eligible equity.</p>
+              <p><b>Parameters</b> OR 15–60m, volume/RV filter; 60 sessions.</p>
+              <p>
+                <b>Risk and exits</b> Intraday only; no stale/pre-open bar,
+                order type capability; max daily loss; time/stop exit; impact,
+                taxes/fees and spread.
+              </p>
+              <p>
+                Session gaps/circuit restrictions; session channel;
+                holiday/DST/calendar and opening-fill simulation.
+              </p>
+              <small
+                >TA-009 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article class="candidate" data-search="in-08 ta-012 leadlag sensex">
+            <div class="row">
+              <small>IN-08</small><span class="tag">SENSEX</span>
+            </div>
+            <h3>LeadLag</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Global market move may lead local open.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Global market move may lead local open; lagged global return
+                predicts local residual with time-zone aligned closes.
+              </p>
+              <p>
+                <b>Parameters</b> lag 1 session, rolling beta 60–250 sessions;
+                warmup 250.
+              </p>
+              <p>
+                <b>Risk and exits</b> Cross-market timing; only synchronized,
+                legal data and local-session orders; exposure cap; signal
+                decay/time exit; FX, fees, overnight gap.
+              </p>
+              <p>
+                Time-zone/calendar mismatch, common-factor spuriousness; rolling
+                regression; timestamp-alignment and placebo lead tests.
+              </p>
+              <small
+                >TA-012 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="in-09 ta-001 trend rider sensex"
+          >
+            <div class="row">
+              <small>IN-09</small><span class="tag">SENSEX</span>
+            </div>
+            <h3>Trend Rider</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Pullback entry within established trend.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Pullback entry within established trend; price retraces to
+                moving average then closes back above it.
+              </p>
+              <p>
+                <b>Parameters</b> trend MA 100–200, pullback band 0.5–2 ATR;
+                warmup slow MA+ATR.
+              </p>
+              <p>
+                <b>Risk and exits</b> Long-only baseline; liquid eligible
+                stock/index; issuer/sector limits; trend invalidation/ATR exit;
+                taxes, spread and gaps.
+              </p>
+              <p>
+                Trend failure and event gap; MA/ATR features; stop gap,
+                corporate action and regime transition test.
+              </p>
+              <small
+                >TA-001 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="in-10 ta-004 range master sensex"
+          >
+            <div class="row">
+              <small>IN-10</small><span class="tag">SENSEX</span>
+            </div>
+            <h3>Range Master</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>VWAP deviation may revert intraday.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                VWAP deviation may revert intraday; fade z-distance only with
+                low trend/volume imbalance and session time remaining.
+              </p>
+              <p>
+                <b>Parameters</b> VWAP session; z 1–2.5; trend filter; intraday
+                history 60 sessions.
+              </p>
+              <p>
+                <b>Risk and exits</b> Intraday eligible instruments; avoid
+                illiquid periods; max daily loss and no overnight; VWAP/time
+                stop; brokerage/taxes/impact.
+              </p>
+              <p>
+                Trend days and VWAP calculation/data gaps; VWAP/z feature;
+                trend-day exclusion and conservative market impact.
+              </p>
+              <small
+                >TA-004 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="mt-01 ta-001 trend rider metals"
+          >
+            <div class="row">
+              <small>MT-01</small><span class="tag">Metals</span>
+            </div>
+            <h3>Trend Rider</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Multi-horizon directional persistence.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Multi-horizon directional persistence; require 20/60/120-bar
+                returns same sign plus trend filter.
+              </p>
+              <p>
+                <b>Parameters</b> horizons 20/60/120; trend MA 50/200; warmup
+                200+.
+              </p>
+              <p>
+                <b>Risk and exits</b> Instrument/venue specific; trend regime;
+                commodity exposure cap; ATR trail and time exit; fees, spread,
+                financing/roll, FX.
+              </p>
+              <p>
+                Macro reversals and session gaps; common trend stack; test
+                gold/silver independently and combined exposure.
+              </p>
+              <small
+                >TA-001 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="mt-03 ta-001 trend rider metals"
+          >
+            <div class="row">
+              <small>MT-03</small><span class="tag">Metals</span>
+            </div>
+            <h3>Trend Rider</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>MA alignment proxies trend.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                MA alignment proxies trend; fast MA above/below slow MA,
+                optional slope confirmation.
+              </p>
+              <p>
+                <b>Parameters</b> SMA/EMA 20–50 vs 100–250; warmup slow period.
+              </p>
+              <p>
+                <b>Risk and exits</b> Single instrument; trend only; portfolio
+                metals cap; reversal/ATR exit; fees, spread, carry.
+              </p>
+              <p>
+                Lag and whipsaw; reuse EMA/slope; compare RSI/MA baseline with
+                walk-forward splits.
+              </p>
+              <small
+                >TA-001 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="mt-04 ta-009 session alpha metals"
+          >
+            <div class="row">
+              <small>MT-04</small><span class="tag">Metals</span>
+            </div>
+            <h3>Session Alpha</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>
+              Session liquidity/participant changes create directional
+              continuation.
+            </p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Session liquidity/participant changes create directional
+                continuation; session-open return plus range expansion
+                threshold.
+              </p>
+              <p>
+                <b>Parameters</b> session windows provider-specific; impulse
+                0.5–2 ATR; warmup 60 sessions.
+              </p>
+              <p>
+                <b>Risk and exits</b> Session calendar required; no trading
+                outside eligible hours; size by session gap risk; time/ATR exit;
+                spread and session slippage.
+              </p>
+              <p>
+                DST/time-zone changes and holidays; session features O(1);
+                calendar perturbation and gap tests.
+              </p>
+              <small
+                >TA-009 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article class="candidate" data-search="mt-05 ta-010 pairsync metals">
+            <div class="row">
+              <small>MT-05</small><span class="tag">Metals</span>
+            </div>
+            <h3>PairSync</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Gold-silver spread may mean revert.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Gold-silver spread may mean revert; rolling hedge residual
+                z-score with stability gate.
+              </p>
+              <p>
+                <b>Parameters</b> window 60–250d, entry z 1.5–3, exit 0–0.5;
+                warmup+regression.
+              </p>
+              <p>
+                <b>Risk and exits</b> Two legs; beta/units matched via
+                instrument metadata; aggregate risk cap;
+                convergence/stop/timeout; both leg fees, FX/roll.
+              </p>
+              <p>
+                Relationship regime shift and unmatched trading hours; pair
+                regression; spread break/legging stress.
+              </p>
+              <small
+                >TA-010 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="mt-06 ta-007 curvetrend metals"
+          >
+            <div class="row">
+              <small>MT-06</small><span class="tag">Metals</span>
+            </div>
+            <h3>CurveTrend</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Futures curve carry/roll yield contributes to returns.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Futures curve carry/roll yield contributes to returns; rank
+                contract curve slope, combine with trend gate.
+              </p>
+              <p>
+                <b>Parameters</b> 2–6 maturities, curve slope windows 20–120d;
+                require contract chain.
+              </p>
+              <p>
+                <b>Risk and exits</b> Futures strip/roll calendar; margin and
+                expiry cap; exit roll window/curve reversal; fees, bid-ask, roll
+                and collateral.
+              </p>
+              <p>
+                Continuous-contract construction bias; curve features O(m);
+                point-in-time contract chain and roll accounting.
+              </p>
+              <small
+                >TA-007 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="mt-07 ta-014 macrotrend metals"
+          >
+            <div class="row">
+              <small>MT-07</small><span class="tag">Metals</span>
+            </div>
+            <h3>MacroTrend</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Macro drivers confirm trend.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Macro drivers confirm trend; trend signal allowed only when
+                timestamped real-rate/USD/inflation features agree.
+              </p>
+              <p>
+                <b>Parameters</b> trend windows 50–200, macro z window 60–250d;
+                revised-data history needed.
+              </p>
+              <p>
+                <b>Risk and exits</b> Directional; macro regime filter; risk
+                capped through release windows; ATR/time exit; fees, FX and
+                event slippage.
+              </p>
+              <p>
+                Revisions/look-ahead, proxy instability; macro alignment;
+                vintage data and release-time leakage tests.
+              </p>
+              <small
+                >TA-014 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="mt-08 ta-011 squeeze hunter metals"
+          >
+            <div class="row">
+              <small>MT-08</small><span class="tag">Metals</span>
+            </div>
+            <h3>Squeeze Hunter</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Low realized volatility may precede breakout.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Low realized volatility may precede breakout; percentile
+                compression plus channel close break.
+              </p>
+              <p>
+                <b>Parameters</b> RV window 20–60, percentile 10–25%, channel
+                20–60; warmup 100.
+              </p>
+              <p>
+                <b>Risk and exits</b> Directional, instrument-specific session;
+                liquidity filter; ATR risk/exit; spread, roll and gap costs.
+              </p>
+              <p>
+                Compression without expansion; reuse RV/channel; out-of-sample
+                squeeze threshold sensitivity.
+              </p>
+              <small
+                >TA-011 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="mt-09 ta-004 range master metals"
+          >
+            <div class="row">
+              <small>MT-09</small><span class="tag">Metals</span>
+            </div>
+            <h3>Range Master</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Metal price returns to range center under low trend strength.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Metal price returns to range center under low trend strength;
+                fade z extremes.
+              </p>
+              <p>
+                <b>Parameters</b> window 20–100, z 1.5–2.5, trend cap calibrated
+                only in training; warmup max window.
+              </p>
+              <p>
+                <b>Risk and exits</b> Range regime only; small risk, no
+                averaging down; stop/time/mean-convergence exit; costs,
+                financing.
+              </p>
+              <p>
+                Macro shock destroys range; z/ADX reuse; transition stress with
+                circuit-break condition.
+              </p>
+              <small
+                >TA-004 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="mt-10 ta-013 event pulse metals"
+          >
+            <div class="row">
+              <small>MT-10</small><span class="tag">Metals</span>
+            </div>
+            <h3>Event Pulse</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>
+              Post-release continuation when surprise aligns with price
+              confirmation.
+            </p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Post-release continuation when surprise aligns with price
+                confirmation; signed standardized surprise + post-event close
+                trend.
+              </p>
+              <p>
+                <b>Parameters</b> event list and surprise z threshold 1–2;
+                require timestamped actual/consensus history.
+              </p>
+              <p>
+                <b>Risk and exits</b> Event-driven and session-aware; no order
+                before verified release; gap-risk cap; time/ATR exit;
+                spread/impact.
+              </p>
+              <p>
+                Revised/missing consensus, leakage, event crowding; event
+                feature; release timestamp/vintage audit.
+              </p>
+              <small
+                >TA-013 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article class="candidate" data-search="oi-01 ta-007 curvetrend oil">
+            <div class="row">
+              <small>OI-01</small><span class="tag">Oil</span>
+            </div>
+            <h3>CurveTrend</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Trend and curve carry jointly shape oil futures returns.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Trend and curve carry jointly shape oil futures returns; trend
+                sign times curve-slope rank.
+              </p>
+              <p>
+                <b>Parameters</b> trend 20–120d; 2–6 maturities, slope z
+                60–250d; contract chain.
+              </p>
+              <p>
+                <b>Risk and exits</b> Futures contracts; roll/expiry and margin
+                rules; combined exposure cap; trend/curve exit; fees, roll,
+                spread, collateral.
+              </p>
+              <p>
+                Curve construction/roll artifacts; trend+curve shared;
+                point-in-time chain and expiry simulation.
+              </p>
+              <small
+                >TA-007 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article class="candidate" data-search="oi-02 ta-001 trend rider oil">
+            <div class="row">
+              <small>OI-02</small><span class="tag">Oil</span>
+            </div>
+            <h3>Trend Rider</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Persistent crude-price moves.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Persistent crude-price moves; multi-horizon return alignment
+                with trend filter.
+              </p>
+              <p><b>Parameters</b> 20–120d, MA 50/200; warmup 200.</p>
+              <p>
+                <b>Risk and exits</b> Long/short eligible futures; session/gap
+                limits; ATR risk; trailing/time exit; commissions, spread, roll,
+                FX.
+              </p>
+              <p>
+                Geopolitical jumps and mean shifts; trend stack; stress gap
+                scenarios and roll-aware returns.
+              </p>
+              <small
+                >TA-001 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="oi-03 ta-006 basis hunter oil"
+          >
+            <div class="row">
+              <small>OI-03</small><span class="tag">Oil</span>
+            </div>
+            <h3>Basis Hunter</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Calendar spread reflects storage/seasonal scarcity.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Calendar spread reflects storage/seasonal scarcity; trade spread
+                z-score against maturity-specific history.
+              </p>
+              <p>
+                <b>Parameters</b> front/back pairs 1–6 months; z 1.5–3, window
+                60–250 sessions.
+              </p>
+              <p>
+                <b>Risk and exits</b> Two futures legs; contract/expiry
+                synchronization and margin; max spread loss; convergence/roll
+                exit; both fees, leg slippage, roll.
+              </p>
+              <p>
+                Delivery constraints and curve regime change; curve stats;
+                legging and delivery cut-off tests.
+              </p>
+              <small
+                >TA-006 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article class="candidate" data-search="oi-04 ta-013 event pulse oil">
+            <div class="row">
+              <small>OI-04</small><span class="tag">Oil</span>
+            </div>
+            <h3>Event Pulse</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>EIA inventory surprise can move price.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                EIA inventory surprise can move price; signed surprise vs
+                consensus with post-release price confirmation.
+              </p>
+              <p>
+                <b>Parameters</b> surprise z 1–2, confirmation 1–5 bars; event
+                timestamp dataset.
+              </p>
+              <p>
+                <b>Risk and exits</b> Event-window execution; no pre-release
+                leakage; gap-risk and inventory max; time/ATR exit;
+                spread/impact.
+              </p>
+              <p>
+                Revisions, expectations quality, release latency; event data;
+                use vintage release values and realistic event fills.
+              </p>
+              <small
+                >TA-013 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article class="candidate" data-search="oi-06 ta-010 pairsync oil">
+            <div class="row">
+              <small>OI-06</small><span class="tag">Oil</span>
+            </div>
+            <h3>PairSync</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Brent-WTI differential may revert/shift.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Brent-WTI differential may revert/shift; residual z-score with
+                structural stability/cointegration gate.
+              </p>
+              <p>
+                <b>Parameters</b> window 60–250 sessions, z 1.5–3; pair
+                regression warmup.
+              </p>
+              <p>
+                <b>Risk and exits</b> Two contracts; synchronized calendar/roll;
+                combined margin and leg risk; spread stop/convergence; both legs
+                costs.
+              </p>
+              <p>
+                Structural supply/geography changes; pair stats; regime break,
+                rolls and one-leg failure tests.
+              </p>
+              <small
+                >TA-010 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="oi-07 ta-009 session alpha oil"
+          >
+            <div class="row">
+              <small>OI-07</small><span class="tag">Oil</span>
+            </div>
+            <h3>Session Alpha</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Energy session flows create intraday momentum.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Energy session flows create intraday momentum; opening impulse
+                break with volume confirmation.
+              </p>
+              <p>
+                <b>Parameters</b> opening range 15–60m, impulse 0.5–2 ATR; 60
+                sessions warmup.
+              </p>
+              <p>
+                <b>Risk and exits</b> Session futures; calendar/holiday aware;
+                strict overnight exposure rule; time/ATR exit; intraday
+                spread/impact.
+              </p>
+              <p>
+                DST/news shocks and overnight gaps; session features; session
+                boundary and holiday tests.
+              </p>
+              <small
+                >TA-009 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article class="candidate" data-search="oi-08 ta-001 trend rider oil">
+            <div class="row">
+              <small>OI-08</small><span class="tag">Oil</span>
+            </div>
+            <h3>Trend Rider</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Seasonal demand/supply patterns may bias returns.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Seasonal demand/supply patterns may bias returns;
+                calendar-conditioned momentum only if seasonality estimate is
+                stable out of sample.
+              </p>
+              <p>
+                <b>Parameters</b> seasonal window 5–20 years; momentum 20–120d;
+                requires long history.
+              </p>
+              <p>
+                <b>Risk and exits</b> Futures portfolio across expiry months;
+                roll/contract cap; trend stop; fees, roll and storage effects.
+              </p>
+              <p>
+                Small sample, structural shifts, selection bias; calendar
+                features; placebo years and seasonality stability tests.
+              </p>
+              <small
+                >TA-001 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="oi-09 ta-004 range master oil"
+          >
+            <div class="row">
+              <small>OI-09</small><span class="tag">Oil</span>
+            </div>
+            <h3>Range Master</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Inventory surprise may overshoot then revert.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Inventory surprise may overshoot then revert; fade only after
+                post-release reversal and volatility normalization.
+              </p>
+              <p>
+                <b>Parameters</b> reversal 1–5 bars, RV percentile recovery;
+                event history.
+              </p>
+              <p>
+                <b>Risk and exits</b> Event-driven countertrend; minimal risk,
+                no entry during disorderly book; hard stop/time exit; event
+                spread/impact.
+              </p>
+              <p>
+                Trend continuation/limit moves; event+range features; worst-case
+                gap and no-fill simulations.
+              </p>
+              <small
+                >TA-004 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="oi-10 ta-011 squeeze hunter oil"
+          >
+            <div class="row">
+              <small>OI-10</small><span class="tag">Oil</span>
+            </div>
+            <h3>Squeeze Hunter</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Compression before energy breakout.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Compression before energy breakout; RV/ATR compression then
+                channel break.
+              </p>
+              <p>
+                <b>Parameters</b> RV 20–60, percentile 10–25, channel 20–60.
+              </p>
+              <p>
+                <b>Risk and exits</b> Directional futures; contract roll and
+                event calendar filters; ATR exposure cap; trailing exit;
+                costs/roll.
+              </p>
+              <p>
+                EIA/OPEC jumps dominate; shared squeeze/channel; event overlap
+                stress and threshold sensitivity.
+              </p>
+              <small
+                >TA-011 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="sp-01 ta-001 trend rider s&amp;p 500"
+          >
+            <div class="row">
+              <small>SP-01</small><span class="tag">S&P 500</span>
+            </div>
+            <h3>Trend Rider</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Long-term trend filter avoids some prolonged drawdowns.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Long-term trend filter avoids some prolonged drawdowns; exposure
+                long when close above slow MA, otherwise cash/hedge per policy.
+              </p>
+              <p><b>Parameters</b> MA 150–250 sessions; warmup slow MA.</p>
+              <p>
+                <b>Risk and exits</b> Index ETF/future only if verified;
+                long-only baseline; exposure cap; trend exit; fees, dividends,
+                roll, financing.
+              </p>
+              <p>
+                Whipsaw and overnight gaps; trend feature; benchmark
+                total-return and turnover tests.
+              </p>
+              <small
+                >TA-001 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="sp-03 ta-001 trend rider s&amp;p 500"
+          >
+            <div class="row">
+              <small>SP-03</small><span class="tag">S&P 500</span>
+            </div>
+            <h3>Trend Rider</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Multi-horizon time-series momentum.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Multi-horizon time-series momentum; sign agreement of
+                1/3/6/12-month returns with volatility scaling.
+              </p>
+              <p>
+                <b>Parameters</b> horizons 21/63/126/252 sessions; warmup 252.
+              </p>
+              <p>
+                <b>Risk and exits</b> Index exposure instrument verified; net
+                exposure limits; signal reversal/ATR exit; fees, financing,
+                dividend and roll.
+              </p>
+              <p>
+                Momentum crash/reversal; return stack; holdout by era and
+                doubled cost stress.
+              </p>
+              <small
+                >TA-001 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="sp-04 ta-009 session alpha s&amp;p 500"
+          >
+            <div class="row">
+              <small>SP-04</small><span class="tag">S&P 500</span>
+            </div>
+            <h3>Session Alpha</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>
+              Primary hypothesis: opening-period return predicts the
+              final-half-hour return. Compute opening-session return on
+              information available after the opening window.
+            </p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Primary hypothesis: opening-period return predicts the
+                final-half-hour return. Compute opening-session return on
+                information available after the opening window; estimate
+                direction/strength using training-only calibration; enter only
+                for the final-half-hour horizon. Late-session auction momentum
+                may be tested as a separately labelled experimental variant, not
+                as a replacement for the primary hypothesis.
+              </p>
+              <p>
+                <b>Parameters</b> opening window 30–90m; predict final 30m
+                return; rolling calibration 60–250 sessions; warmup includes
+                feature and model window; auction imbalance only for
+                experimental variant.
+              </p>
+              <p>
+                <b>Risk and exits</b> Intraday index/equity exposure; no
+                overnight position; execute at final-half-hour eligible prices;
+                cap by closing liquidity; time exit at session end; include
+                spread, impact, closing auction fees and missed fills.
+              </p>
+              <p>
+                Opening/closing auction data gaps, unstable cross-session
+                relationship and closing liquidity impact; session return
+                features O(1); test opening-to-final-half-hour relation in
+                chronological holdouts and simulate conservative closing fills.
+                Auction-momentum variant is separately registered.
+              </p>
+              <small
+                >TA-009 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="sp-05 ta-004 range master s&amp;p 500"
+          >
+            <div class="row">
+              <small>SP-05</small><span class="tag">S&P 500</span>
+            </div>
+            <h3>Range Master</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Short-term pullback reverts in stable trend.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Short-term pullback reverts in stable trend; fade normalized
+                deviation only with long-term trend filter.
+              </p>
+              <p>
+                <b>Parameters</b> deviation 2–10 sessions, z 1–2.5; trend MA
+                100–200; warmup 200.
+              </p>
+              <p>
+                <b>Risk and exits</b> Long-only baseline; bounded risk, no
+                martingale; mean/trend invalidation/time exit; fees and gap
+                slippage.
+              </p>
+              <p>
+                Falling knife/volatility shock; z+trend; crash and
+                regime-transition test.
+              </p>
+              <small
+                >TA-004 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="sp-06 ta-004 range master s&amp;p 500"
+          >
+            <div class="row">
+              <small>SP-06</small><span class="tag">S&P 500</span>
+            </div>
+            <h3>Range Master</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Overnight gap may partially reverse.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Overnight gap may partially reverse; prior close-to-open gap
+                z-score, fade only after open confirmation.
+              </p>
+              <p>
+                <b>Parameters</b> gap history 20–100 sessions, z 1.5–3; warmup
+                window.
+              </p>
+              <p>
+                <b>Risk and exits</b> Session-only, no order before opening
+                liquidity; gap/auction risk cap; close/time stop;
+                spread/impact/borrow if short.
+              </p>
+              <p>
+                News gaps continue; event filter; exclude look-ahead and model
+                opening fills conservatively.
+              </p>
+              <small
+                >TA-004 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="sp-07 ta-002 channel breaker s&amp;p 500"
+          >
+            <div class="row">
+              <small>SP-07</small><span class="tag">S&P 500</span>
+            </div>
+            <h3>Channel Breaker</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Breakout from prior range.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Breakout from prior range; close above/below Donchian channel.
+              </p>
+              <p><b>Parameters</b> entry 20–100, exit 10–50; warmup+ATR.</p>
+              <p>
+                <b>Risk and exits</b> Index ETF/future; short only if permitted;
+                volatility sizing and overnight cap; channel/ATR exit; fees,
+                dividend/roll.
+              </p>
+              <p>
+                False break and gap risk; extrema reuse; gap-fill slippage
+                stress.
+              </p>
+              <small
+                >TA-002 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="sp-08 ta-009 session alpha s&amp;p 500"
+          >
+            <div class="row">
+              <small>SP-08</small><span class="tag">S&P 500</span>
+            </div>
+            <h3>Session Alpha</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>Opening range breakout.</p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Opening range breakout; trade close beyond first 15–60m range
+                with volatility/volume confirmation.
+              </p>
+              <p>
+                <b>Parameters</b> OR 15–60m, RV/volume filter; session history
+                60+.
+              </p>
+              <p>
+                <b>Risk and exits</b> Intraday; one entry/session; no stale
+                pre-open bar; time/stop exit; spread, impact, auction fees.
+              </p>
+              <p>
+                News/open volatility fakeouts; session+channel features;
+                realistic opening fills and no-lookahead test.
+              </p>
+              <small
+                >TA-009 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="sp-09 ta-014 macrotrend s&amp;p 500"
+          >
+            <div class="row">
+              <small>SP-09</small><span class="tag">S&P 500</span>
+            </div>
+            <h3>MacroTrend</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>
+              Recovery after high volatility conditional on vol normalization
+              and trend reversal.
+            </p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Recovery after high volatility conditional on vol normalization
+                and trend reversal; require VIX proxy percentile drop and price
+                confirmation.
+              </p>
+              <p>
+                <b>Parameters</b> vol percentile 80–95 entry context; recovery
+                5–20 sessions; data alignment.
+              </p>
+              <p>
+                <b>Risk and exits</b> Index exposure; no short-vol by default;
+                drawdown/exposure cap; trailing/time exit; options/futures costs
+                if used.
+              </p>
+              <p>
+                VIX products basis/roll; proxy mismatch; use index volatility
+                series provenance and crisis holdout.
+              </p>
+              <small
+                >TA-014 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+          <article
+            class="candidate"
+            data-search="sp-10 ta-015 volatility premium s&amp;p 500"
+          >
+            <div class="row">
+              <small>SP-10</small><span class="tag">S&P 500</span>
+            </div>
+            <h3>Volatility Premium</h3>
+            <span class="tag warn">Unqualified</span>
+            <p>
+              Defined-risk option premium when implied exceeds realized after
+              risk premium hurdle.
+            </p>
+            <details>
+              <summary>Candidate detail</summary>
+              <p>
+                Defined-risk option premium when implied exceeds realized after
+                risk premium hurdle; use capped spread structures only.
+              </p>
+              <p>
+                <b>Parameters</b> DTE 20–60, delta 0.1–0.3, IV-RV hurdle;
+                options chain required.
+              </p>
+              <p>
+                <b>Risk and exits</b> Multi-leg defined-risk options;
+                Greeks/margin/assignment controls; max loss known at entry;
+                expiry/hedge exits; fees, bid-ask, skew/vol surface.
+              </p>
+              <p>
+                Tail gaps, volatility surface and assignment; Greeks/curve; full
+                payoff, margin and jump stress before research qualification.
+              </p>
+              <small
+                >TA-015 · P02 research revision · execution unavailable</small
+              >
+            </details>
+          </article>
+        </div>
+        <footer class="foot">
+          <span>Synthetic fixture A · proposed visual design</span
+          ><span>Offline review · LIVE disabled</span>
+        </footer>
+      </main>
+    </div>
+  </body>
+</html>
