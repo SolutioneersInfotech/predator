@@ -1,0 +1,32 @@
+name: PostgreSQL foundation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  disposable-databases:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - run: npm ci --ignore-scripts --no-audit
+      - name: Rehearse installation and recovery on two isolated databases
+        shell: bash
+        run: |
+          set -eu
+          export B03_HOST=127.0.0.1 B03_PORT=55439
+          B03_ADMIN_PASSWORD=$(openssl rand -hex 32)
+          B03_PAPER_PASSWORD=$(openssl rand -hex 32)
+          B03_BACKTEST_PASSWORD=$(openssl rand -hex 32)
+          export B03_ADMIN_PASSWORD B03_PAPER_PASSWORD B03_BACKTEST_PASSWORD
+          trap 'docker compose -f compose.postgres.yml down -v' EXIT
+          docker compose -f compose.postgres.yml up -d --wait
+          node db/scripts/admin.mjs provision
+          node db/scripts/admin.mjs provision
+          node db/scripts/rehearse.mjs
+          node db/scripts/seed-fixtures.mjs
+          node --import tsx --test integration/*.test.mjs

@@ -1,0 +1,30 @@
+# Disposable operational databases
+
+Use the project Node version, Docker with Compose v2, and a fresh checkout. These commands create a local PostgreSQL 16.11 cluster with two databases, then install the foundation. Run from the repository root in Bash. Supply separate random values and keep them in this shell while the volume is in use.
+
+```sh
+npm ci --ignore-scripts --no-audit
+export B03_HOST=127.0.0.1 B03_PORT=55439
+B03_ADMIN_PASSWORD=$(openssl rand -hex 32)
+B03_PAPER_PASSWORD=$(openssl rand -hex 32)
+B03_BACKTEST_PASSWORD=$(openssl rand -hex 32)
+export B03_ADMIN_PASSWORD B03_PAPER_PASSWORD B03_BACKTEST_PASSWORD
+docker compose -f compose.postgres.yml up -d --wait
+node db/scripts/admin.mjs provision
+node db/scripts/admin.mjs migrate
+```
+
+Application processes receive only their own mode's connection settings. Administrative scripts accept an explicit loopback address and an explicit port value (1–65535). The cluster must be dedicated to this project. Provisioning refuses unrelated databases, restricts public connection privileges and creates separate SCRAM-authenticated app roles. Repeating provisioning leaves passwords and existing records intact. An existing volume requires its original credentials. Keep application-role credentials away from callers and treat authenticated request scope as server-owned.
+
+The pinned image fixes both the PostgreSQL release and its registry digest. The locked node-postgres driver provides parameter binding, pool limits and string numeric decoding. Numbered SQL migrations expose PostgreSQL constraints, policies and transaction boundaries directly. An administrative advisory lock serializes installations per database. One transaction installs each file and records its SHA-256 in the restricted b03_admin schema. Deployment can retry a failed step from the last committed revision. A changed/missing committed migration fails validation. Apply new versions by adding the next numbered SQL file. Do not edit applied migrations. Repair data loss through verified backups and a separately reviewed restore.
+
+## Integration verification
+
+On a **fresh** volume, run `provision` and use `node db/scripts/rehearse.mjs` in place of the first `migrate`. It installs revision 001, rejects altered history, causes an intentional failure during 002, verifies DDL rollback, retries the upgrade and repeats installation in both databases. Ordinary re-runs on an initialized volume use `migrate`. The following commands explicitly install synthetic integration fixtures and run the database tests:
+
+```sh
+node db/scripts/seed-fixtures.mjs
+node --import tsx --test integration/*.test.mjs
+```
+
+Stop with `docker compose -f compose.postgres.yml stop`. To destroy **this disposable project's data** after testing, run `docker compose -f compose.postgres.yml down -v`. Existing MongoDB startup, records, and credentials are outside these commands.
