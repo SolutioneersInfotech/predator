@@ -34,3 +34,5 @@ B04-A used Codex (GPT-6 family), Git, local Node and PostgreSQL checks, independ
 B04-B used Codex gpt-6.2-sol with one implementation agent, an isolated Git worktree, local Node and Chromium with Playwright fixtures, and hosted GitHub Actions. The worker inherited the parent model. Exact reasoning effort and session reference were unavailable. [B04-B evidence](04-implementation/B04-B-visual-modernization.md)
 
 B05 used Codex gpt-6.2-sol, Git, Node/TypeScript, disposable PostgreSQL, an independent numerical review agent and GitHub Actions. Medium effort was requested for implementation. Main session serving effort and session reference were unavailable. The review agent was configured with medium reasoning effort. [B05 evidence](04-implementation/B05-market-data-features.md)
+
+B06 used Codex gpt-6.2-sol, Git, Node/TypeScript, disposable PostgreSQL, an independent numerical review agent and GitHub Actions. Medium effort was requested. Main session serving effort and session reference were unavailable. The review agent continued with its medium reasoning configuration. [B06 evidence](04-implementation/B06-strategy-engine.md)

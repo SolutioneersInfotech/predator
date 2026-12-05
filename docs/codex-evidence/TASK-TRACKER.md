@@ -68,7 +68,7 @@ All R tasks are **Pending**. Start, merge and release gates are maintained in th
 | R10 | P1 | Pending — risk guardian/reservations | [Graph](02-plan/P03-dependencies.json), R10 | [P03 R10](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R11 | P1 | Pending — mode isolation | [Graph](02-plan/P03-dependencies.json), R11 | [P03 R11](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R12 | P1 | Pending — fill accounting/profit policies | [Graph](02-plan/P03-dependencies.json), R12 | [P03 R12](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R13 | P2 | Partial — CR-01 feature foundation verified; strategy decisions and other families open | [Graph](02-plan/P03-dependencies.json), R13 | [P03 R13](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R13 | P2 | Partial — CR-01 evaluator verified; durable workflow and other families pending R07/R10 integration | [Graph](02-plan/P03-dependencies.json), R13 | [P03 R13](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R14 | P2 | Pending — historical backtest/qualification | [Graph](02-plan/P03-dependencies.json), R14 | [P03 R14](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R15 | P2 | Pending — isolated forward paper | [Graph](02-plan/P03-dependencies.json), R15 | [P03 R15](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R16 | P2 | Pending — research references/candidate briefs | [Graph](02-plan/P03-dependencies.json), R16 | [P03 R16](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks), [P02 research protocol](02-plan/P02-validation-protocol.md#10-primary-research-references--required-research-deliverable) |
@@ -96,3 +96,5 @@ B04-A foundation verified in both repositories. [B04-A evidence](04-implementati
 B04-B records the visual modernization increment for R18 and R06. [B04-B evidence](04-implementation/B04-B-visual-modernization.md)
 
 B05 delivers the first-slice increment for R07 and R13. [B05 evidence](04-implementation/B05-market-data-features.md)
+
+B06 delivers the CR-01 evaluator increment for R13. [B06 evidence](04-implementation/B06-strategy-engine.md)
