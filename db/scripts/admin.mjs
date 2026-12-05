@@ -31,7 +31,7 @@ export async function admin(database) {
 
 // Send only a salted verifier in role DDL, even if server-side statement logging is enabled.
 // Disposable generated passwords are ASCII, avoiding differing SASLprep normalizations.
-function verifier(secret) {
+export function verifier(secret) {
     if (!/^[A-Za-z0-9_-]+$/.test(secret)) throw Error("Use a randomly generated ASCII password");
     const salt = randomBytes(16);
     const salted = pbkdf2Sync(secret, salt, 4096, 32, "sha256");

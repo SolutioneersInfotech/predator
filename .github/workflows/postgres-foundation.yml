@@ -28,5 +28,7 @@ jobs:
           node db/scripts/admin.mjs provision
           node db/scripts/admin.mjs provision
           node db/scripts/rehearse.mjs
+          export B04_PAPER_PASSWORD=$(openssl rand -hex 32) B04_BACKTEST_PASSWORD=$(openssl rand -hex 32)
+          node db/scripts/provision-identity.mjs
           node db/scripts/seed-fixtures.mjs
           node --import tsx --test integration/*.test.mjs
