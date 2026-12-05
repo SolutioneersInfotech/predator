@@ -23,6 +23,9 @@ The pinned image fixes both the PostgreSQL release and its registry digest. The 
 On a **fresh** volume, run `provision` and use `node db/scripts/rehearse.mjs` in place of the first `migrate`. It installs revision 001, rejects altered history, causes an intentional failure during 002, verifies DDL rollback, retries the upgrade and repeats installation in both databases. Ordinary re-runs on an initialized volume use `migrate`. The following commands explicitly install synthetic integration fixtures and run the database tests:
 
 ```sh
+export B04_PAPER_PASSWORD="$(openssl rand -hex 32)"
+export B04_BACKTEST_PASSWORD="$(openssl rand -hex 32)"
+node db/scripts/provision-identity.mjs
 node db/scripts/seed-fixtures.mjs
 node --import tsx --test integration/*.test.mjs
 ```

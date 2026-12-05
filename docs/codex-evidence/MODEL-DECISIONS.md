@@ -28,3 +28,5 @@ B01 used Codex, GPT-6 family. Exact serving variant, reasoning effort and sessio
 B02 used Codex (GPT-6 family); exact serving variant, reasoning effort and session reference unavailable. Local Git/Node/TypeScript, offline fixtures, frontend worktree analysis, an independent contract review and GitHub Actions provided verification. [B02 evidence](04-implementation/B02-contract-foundation.md)
 
 B03 used Codex (GPT-6 family), isolated tooling and repository worktrees, disposable PostgreSQL and independent database/security/ledger review. Exact model variant, reasoning effort and session metadata unavailable. [B03 evidence](04-implementation/B03-postgresql-foundation.md)
+
+B04-A used Codex (GPT-6 family), Git, local Node and PostgreSQL checks, independent security review and GitHub Actions. Exact serving variant, reasoning effort and session reference unavailable. [B04-A evidence](04-implementation/B04-A-session-api-foundation.md)
