@@ -62,13 +62,13 @@ All R tasks are **Pending**. Start, merge and release gates are maintained in th
 | R04 | P0 | Partial — session and stream foundation verified; issuer integration and wider containment open | [Graph](02-plan/P03-dependencies.json), R04 | [P03 R04](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R05 | P1 | B03 offline simulation foundation verified; production integration and later financial commands pending | [Graph](02-plan/P03-dependencies.json), R05 | [P03 R05](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R06 | P1 | Partial — generated-client session profile and shared shell verified; private screen migration open | [Graph](02-plan/P03-dependencies.json), R06 | [P03 R06](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R07 | P1 | Pending — instruments/data gateway | [Graph](02-plan/P03-dependencies.json), R07 | [P03 R07](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R07 | P1 | Partial — synthetic gateway and causal bar replay verified; provider rollout open | [Graph](02-plan/P03-dependencies.json), R07 | [P03 R07](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R08 | P1 | Pending — broker/execution gateway | [Graph](02-plan/P03-dependencies.json), R08 | [P03 R08](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R09 | P1 | Pending — durable order/fill/reconciliation | [Graph](02-plan/P03-dependencies.json), R09 | [P03 R09](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R10 | P1 | Pending — risk guardian/reservations | [Graph](02-plan/P03-dependencies.json), R10 | [P03 R10](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R11 | P1 | Pending — mode isolation | [Graph](02-plan/P03-dependencies.json), R11 | [P03 R11](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R12 | P1 | Pending — fill accounting/profit policies | [Graph](02-plan/P03-dependencies.json), R12 | [P03 R12](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R13 | P2 | Pending — deterministic strategy runtime/four P0 families | [Graph](02-plan/P03-dependencies.json), R13 | [P03 R13](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R13 | P2 | Partial — CR-01 feature foundation verified; strategy decisions and other families open | [Graph](02-plan/P03-dependencies.json), R13 | [P03 R13](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R14 | P2 | Pending — historical backtest/qualification | [Graph](02-plan/P03-dependencies.json), R14 | [P03 R14](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R15 | P2 | Pending — isolated forward paper | [Graph](02-plan/P03-dependencies.json), R15 | [P03 R15](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R16 | P2 | Pending — research references/candidate briefs | [Graph](02-plan/P03-dependencies.json), R16 | [P03 R16](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks), [P02 research protocol](02-plan/P02-validation-protocol.md#10-primary-research-references--required-research-deliverable) |
@@ -94,3 +94,5 @@ Do not change a task to complete because a plan exists. Require merged implement
 B04-A foundation verified in both repositories. [B04-A evidence](04-implementation/B04-A-session-api-foundation.md)
 
 B04-B records the visual modernization increment for R18 and R06. [B04-B evidence](04-implementation/B04-B-visual-modernization.md)
+
+B05 delivers the first-slice increment for R07 and R13. [B05 evidence](04-implementation/B05-market-data-features.md)
