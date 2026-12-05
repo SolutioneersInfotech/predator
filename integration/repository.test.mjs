@@ -134,6 +134,12 @@ test("durable lease survives store restart; stale holder and epoch cannot comple
     for(const stale of [first,{...next,holder:first.holder},{...next,epoch:first.epoch}]) {
         await assert.rejects(db.transaction(scope,tx=>tx.complete(stale)));
     }
+    const rejectedEffect=randomUUID();
+    await assert.rejects(db.transaction(scope,async tx=>{
+        await tx.postJournal(rejectedEffect,deposit("1"));
+        await tx.complete(first);
+    }), /stale lease/);
+    assert.equal(await countJournals(rejectedEffect),0);
     await db.transaction(scope,tx=>tx.complete(next));
     assert.equal(await db.transaction(scope,tx=>tx.claim(lane,randomUUID(),30)),null);
 });

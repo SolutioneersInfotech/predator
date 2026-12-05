@@ -65,7 +65,11 @@ export async function provision() {
             if (!dbs.length) await client.query("CREATE DATABASE "+database+" OWNER postgres TEMPLATE template0");
             else if (dbs[0].owner !== "postgres") throw Error("Unexpected database owner");
             await client.query("REVOKE ALL ON DATABASE "+database+" FROM PUBLIC");
+            await client.query("REVOKE CREATE, TEMPORARY ON DATABASE "+database+" FROM "+role);
             await client.query("GRANT CONNECT ON DATABASE "+database+" TO "+role);
+            const {rows:[access]} = await client.query(
+                "SELECT has_database_privilege($1::name,$2::name,'CREATE,TEMPORARY') AS excessive",[role,database]);
+            if (access.excessive) throw Error("Unexpected app database privilege");
         }
         for (const mode of modes) {
             const {database,role} = identifiers(mode);
