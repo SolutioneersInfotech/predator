@@ -60,7 +60,7 @@ All R tasks are **Pending**. Start, merge and release gates are maintained in th
 | R02 | P0 | B01 code verified; external execution denied; deployed route-owner verification open | [Graph](02-plan/P03-dependencies.json), R02 | [P03 R02](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R03 | P0 | B02 first-slice package and consumer frozen; owner release sign-off open | [Graph](02-plan/P03-dependencies.json), R03 | [P03 R03](02-plan/P03-engineering-roadmap.md#3-shared-interfaces-to-freeze-before-parallel-implementation) |
 | R04 | P0 | Pending — tenant/REST/WS/log containment | [Graph](02-plan/P03-dependencies.json), R04 | [P03 R04](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R05 | P1 | Pending — typed persistence/migrations | [Graph](02-plan/P03-dependencies.json), R05 | [P03 R05](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R05 | P1 | B03 offline simulation foundation verified; production integration and later financial commands pending | [Graph](02-plan/P03-dependencies.json), R05 | [P03 R05](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R06 | P1 | Pending — API/frontend contracts | [Graph](02-plan/P03-dependencies.json), R06 | [P03 R06](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R07 | P1 | Pending — instruments/data gateway | [Graph](02-plan/P03-dependencies.json), R07 | [P03 R07](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R08 | P1 | Pending — broker/execution gateway | [Graph](02-plan/P03-dependencies.json), R08 | [P03 R08](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
@@ -88,3 +88,5 @@ Do not change a task to complete because a plan exists. Require merged implement
 [B01 implementation and operational gates](04-implementation/B01-security-containment.md) · Code 20b5fb22. B02 offline work can proceed.
 
 [B02 implementation and checks](04-implementation/B02-contract-foundation.md). No dependency graph changes.
+
+[B03 implementation and verification](04-implementation/B03-postgresql-foundation.md).
