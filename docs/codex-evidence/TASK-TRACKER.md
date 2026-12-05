@@ -61,7 +61,7 @@ All R tasks are **Pending**. Start, merge and release gates are maintained in th
 | R03 | P0 | B02 first-slice package and consumer frozen; owner release sign-off open | [Graph](02-plan/P03-dependencies.json), R03 | [P03 R03](02-plan/P03-engineering-roadmap.md#3-shared-interfaces-to-freeze-before-parallel-implementation) |
 | R04 | P0 | Partial — session and stream foundation verified; issuer integration and wider containment open | [Graph](02-plan/P03-dependencies.json), R04 | [P03 R04](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R05 | P1 | B03 offline simulation foundation verified; production integration and later financial commands pending | [Graph](02-plan/P03-dependencies.json), R05 | [P03 R05](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R06 | P1 | Partial — generated-client session profile verified; private screen migration open | [Graph](02-plan/P03-dependencies.json), R06 | [P03 R06](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R06 | P1 | Partial — generated-client session profile and shared shell verified; private screen migration open | [Graph](02-plan/P03-dependencies.json), R06 | [P03 R06](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R07 | P1 | Pending — instruments/data gateway | [Graph](02-plan/P03-dependencies.json), R07 | [P03 R07](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R08 | P1 | Pending — broker/execution gateway | [Graph](02-plan/P03-dependencies.json), R08 | [P03 R08](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R09 | P1 | Pending — durable order/fill/reconciliation | [Graph](02-plan/P03-dependencies.json), R09 | [P03 R09](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
@@ -73,7 +73,7 @@ All R tasks are **Pending**. Start, merge and release gates are maintained in th
 | R15 | P2 | Pending — isolated forward paper | [Graph](02-plan/P03-dependencies.json), R15 | [P03 R15](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R16 | P2 | Pending — research references/candidate briefs | [Graph](02-plan/P03-dependencies.json), R16 | [P03 R16](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks), [P02 research protocol](02-plan/P02-validation-protocol.md#10-primary-research-references--required-research-deliverable) |
 | R17 | P2 | Pending — competition UI/e2e slice | [Graph](02-plan/P03-dependencies.json), R17 | [P03 R17](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R18 | P3 | Pending — early TradeAstra visible rebrand; auth identity separately gated | [Graph](02-plan/P03-dependencies.json), R18 | [P03 R18](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R18 | P3 | Partial — visual modernization verified in B04-B; owner approval and auth identity coordination open | [Graph](02-plan/P03-dependencies.json), R18 | [P03 R18](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R19 | P3 | Partial — B02 correlation and diagnostic interfaces; observability/DR pending | [Graph](02-plan/P03-dependencies.json), R19 | [P03 R19](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R20 | P3 | Partial — B02 lockfile CI and contract drift checks; delivery/migrations pending | [Graph](02-plan/P03-dependencies.json), R20 | [P03 R20](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R21 | P3 | Pending — incremental performance/capacity validation | [Graph](02-plan/P03-dependencies.json), R21 | [P03 R21](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
@@ -92,3 +92,5 @@ Do not change a task to complete because a plan exists. Require merged implement
 [B03 implementation and verification](04-implementation/B03-postgresql-foundation.md).
 
 B04-A foundation verified in both repositories. [B04-A evidence](04-implementation/B04-A-session-api-foundation.md)
+
+B04-B records the visual modernization increment for R18 and R06. [B04-B evidence](04-implementation/B04-B-visual-modernization.md)

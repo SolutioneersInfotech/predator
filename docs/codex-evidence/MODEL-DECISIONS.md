@@ -30,3 +30,5 @@ B02 used Codex (GPT-6 family); exact serving variant, reasoning effort and sessi
 B03 used Codex (GPT-6 family), isolated tooling and repository worktrees, disposable PostgreSQL and independent database/security/ledger review. Exact model variant, reasoning effort and session metadata unavailable. [B03 evidence](04-implementation/B03-postgresql-foundation.md)
 
 B04-A used Codex (GPT-6 family), Git, local Node and PostgreSQL checks, independent security review and GitHub Actions. Exact serving variant, reasoning effort and session reference unavailable. [B04-A evidence](04-implementation/B04-A-session-api-foundation.md)
+
+B04-B used Codex gpt-6.2-sol with one implementation agent, an isolated Git worktree, local Node and Chromium with Playwright fixtures, and hosted GitHub Actions. The worker inherited the parent model. Exact reasoning effort and session reference were unavailable. [B04-B evidence](04-implementation/B04-B-visual-modernization.md)
