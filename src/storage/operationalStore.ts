@@ -1,4 +1,6 @@
 import { Pool, type PoolClient } from "pg";
+import type {ClosedBarStore} from "../marketData/closedBars.js";
+import {syntheticBarQueries} from "./syntheticBarQueries.js";
 
 export type SimulationMode = "BACKTEST" | "PAPER";
 
@@ -23,6 +25,7 @@ export interface JobLease {
 }
 
 export interface AccountTransaction {
+    syntheticBars: ClosedBarStore;
     postJournal(sourceKey: string, lines: readonly PostingLine[]): Promise<string>;
     enqueue(lane: string, workKey: string): Promise<string>;
     claim(lane: string, holder: string, ttlSeconds: number): Promise<JobLease | null>;
@@ -30,6 +33,7 @@ export interface AccountTransaction {
 }
 
 export interface OperationalStore {
+    readonly mode: SimulationMode;
     transaction<T>(scope: AccountScope, work: (tx: AccountTransaction) => Promise<T>): Promise<T>;
     close(): Promise<void>;
 }
@@ -70,6 +74,7 @@ function transactionHandle(client: PoolClient) {
         return query;
     }
     const tx: AccountTransaction = {
+        syntheticBars: syntheticBarQueries(client, run),
         postJournal: (key, lines) => run(async () => {
             if (!Array.isArray(lines) || lines.length < 2 || lines.length > 1000) throw new Error("Invalid journal size");
             const payload = lines.map(line => ({ book: line.book, ccy: line.ccy, delta: decimal(line.delta) }));
@@ -120,6 +125,7 @@ export function createOperationalStore(mode: SimulationMode, env: NodeJS.Process
     pool.on("error", () => console.error("Idle operational database connection lost"));
 
     return {
+        mode,
         close: () => pool.end(),
         async transaction(scope, work) {
             const context = [uuid(scope.tenantId), uuid(scope.accountId), uuid(scope.memberId)];
