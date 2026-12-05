@@ -1,0 +1,100 @@
+import express from "express";
+import type {Request,Response,NextFunction} from "express";
+import {randomUUID,timingSafeEqual} from "node:crypto";
+import {validateContract} from "../contracts/validation.js";
+import {cookie,cookieOptions,loginFlow,type VerifiedIssuer} from "./login.js";
+import type {createSessionAuthority} from "./authority.js";
+import type {createStreamFoundation} from "./streams.js";
+
+const sessionCookie="__Host-ta_session";
+const problems:Record<string,number>={unauthorized:401,forbidden:403,invalid_login:400,invalid_schema:422,
+    unsupported_query:422,resource_not_found:404,unavailable:503};
+function problem(res:Response,status:number,code:string) {
+    res.status(status).json({code,status,message:"Request could not be completed",retryable:status===503,correlationId:randomUUID(),issues:[]});
+}
+function checked(res:Response,name:string,value:unknown) {
+    if(!validateContract(name,value)) throw Error("unavailable");
+    res.json(value);
+}
+export function sessionRouter(origin:string,auth:ReturnType<typeof createSessionAuthority>,
+    streams:ReturnType<typeof createStreamFoundation>, issuer?:VerifiedIssuer) {
+    const router=express.Router(), login=loginFlow(origin,issuer);
+    router.use((req,res,next)=>{
+        res.set({"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"});
+        if(req.path!=="/auth/callback" && (req.headers.origin && req.headers.origin!==origin ||
+            req.headers["sec-fetch-site"]==="cross-site" || req.method!=="GET" && req.headers.origin!==origin))
+            return problem(res,403,"forbidden");
+        next();
+    });
+    router.use(express.json({limit:"16kb"}));
+    router.get("/auth/login",(_req,res)=>login.begin(res));
+    router.get("/auth/callback",async(req,res)=>{
+        const identity=await login.finish(req,res);
+        const result=await auth.issue(identity.issuer,identity.subject,identity.tenantId);
+        res.cookie(sessionCookie,result.token,cookieOptions).redirect(303,"/");
+    });
+    router.use(async(req,res,next)=>{
+        const token=cookie(req,sessionCookie);
+        const session=token && await auth.read(token);
+        if(!session) return problem(res,401,"unauthorized");
+        if(req.method!=="GET"){
+            const header=Buffer.from(req.get("X-CSRF-Token")??""), expected=Buffer.from(session.csrfToken);
+            if(!header.length || header.length!==expected.length || !timingSafeEqual(header,expected))
+                return problem(res,403,"forbidden");
+            const schema=req.path==="/session/tenant"?"TenantChoice":req.path==="/snapshots"?"SnapshotRequest":"NoInput";
+            if(!req.is("application/json") || !validateContract(schema,req.body)) return problem(res,422,"invalid_schema");
+        }
+        res.locals.token=token; res.locals.session=session; next();
+    });
+    router.get("/session",(_req,res)=>{res.set("ETag",'"'+res.locals.session.sessionRevision+'"');checked(res,"Session",res.locals.session);});
+    router.post(["/session/tenant","/session/renew"],async(req,res)=>{
+        const token=res.locals.token;
+        const result=await auth.switchTenant(token,req.path==="/session/renew"?res.locals.session.tenantId:req.body.tenantId,res.locals.session.csrfToken);
+        streams.revoke(token);
+        res.cookie(sessionCookie,result.token,cookieOptions);
+        checked(res,"Session",result.session);
+    });
+    router.post("/session/revoke",async(_req,res)=>{
+        await auth.revoke(res.locals.token,res.locals.session.csrfToken);
+        streams.revoke(res.locals.token);
+        res.clearCookie(sessionCookie,cookieOptions).sendStatus(204);
+    });
+    router.get("/tenants",async(req,res)=>{
+        if(Object.keys(req.query).length) throw Error("unsupported_query");
+        checked(res,"TenantPage",await auth.tenants(res.locals.token));
+    });
+    router.get("/modes/:mode/:collection",async(req,res)=>{
+        const {mode,collection}=req.params, token=res.locals.token;
+        if(mode!=="PAPER" && mode!=="BACKTEST") throw Error("forbidden");
+        if(collection==="accounts"){
+            if(!res.locals.session.permissions.includes("account.read")) throw Error("forbidden");
+            if(Object.keys(req.query).length) throw Error("unsupported_query");
+            return checked(res,"AccountPage",await auth.accounts(token,mode));
+        }
+        if(collection!=="capabilities") throw Error("resource_not_found");
+        if(!res.locals.session.permissions.includes("catalog.read")) throw Error("forbidden");
+        if(Object.keys(req.query).some(k=>!["accountId","instrumentId","providerId"].includes(k))) throw Error("unsupported_query");
+        const {accountId,instrumentId,providerId}=req.query;
+        if(accountId!==undefined && !validateContract("Id",accountId)) throw Error("invalid_schema");
+        if(typeof accountId==="string" && !await auth.authorize(token,{tenantId:res.locals.session.tenantId,mode,accountId})) throw Error("resource_not_found");
+        if(instrumentId!==undefined && !validateContract("Id",instrumentId) ||
+           providerId!==undefined && !validateContract("Token",providerId)) throw Error("invalid_schema");
+        const page=await auth.capabilities(token,mode,typeof accountId==="string"?accountId:undefined);
+        checked(res,"CapabilityPage",{...page,items:page.items.filter(x=>(!instrumentId||x.instrumentId===instrumentId)&&(!providerId||x.providerId===providerId))});
+    });
+    router.post("/ws-tickets",async(_req,res)=>checked(res,"WsTicket",await streams.issueTicket(res.locals.token)));
+    router.post("/snapshots",async(req,res)=>checked(res,"Snapshot",await streams.createSnapshot(res.locals.token,req.body)));
+    router.get("/snapshots/:snapshotId",async(req,res)=>{
+        if(!validateContract("Id",req.params.snapshotId)||Object.keys(req.query).some(k=>k!=="cursor")||
+            req.query.cursor!==undefined && typeof req.query.cursor!=="string") throw Error("invalid_schema");
+        checked(res,"SnapshotPage",await streams.getSnapshotPage(res.locals.token,req.params.snapshotId,req.query.cursor as string|undefined));
+    });
+    router.use((_req,res)=>problem(res,404,"resource_not_found"));
+    router.use((err:unknown,_req:Request,res:Response,_next:NextFunction)=>{
+        const key=err instanceof Error?err.message:"";
+        const status=err instanceof SyntaxError?400:Object.hasOwn(problems,key)?problems[key]:
+            (err && typeof err==="object" && "status" in err && [400,401,403,404,409,410,413,422,429,503].includes(Number(err.status)))?Number(err.status):503;
+        problem(res,status,Object.hasOwn(problems,key)?key:status===503?"unavailable":"request_rejected");
+    });
+    return router;
+}

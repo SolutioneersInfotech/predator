@@ -1,0 +1,49 @@
+// The existing issuer must qualify a server-side code exchange before this port is registered.
+import {createHash,randomBytes} from "node:crypto";
+import {readCookie} from "./cookies.js";
+import type {Request,Response} from "express";
+
+export interface VerifiedIssuer {
+    authorizationEndpoint: string;
+    clientId: string;
+    // Verify issuer, audience, signature, expiry, nonce and PKCE; resolve an enrolled tenant.
+    exchange(input: {code:string; verifier:string; nonce:string; redirectUri:string}):
+        Promise<{issuer:string; subject:string; tenantId:string}>;
+}
+
+export const cookieOptions = {httpOnly:true,secure:true,sameSite:"lax" as const,path:"/"};
+export function cookie(req: Request,name:string):string {
+    return readCookie(req.headers.cookie,name);
+}
+
+export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
+    const random=()=>randomBytes(32).toString("base64url");
+    const pending=new Map<string,{state:string;nonce:string;verifier:string;expires:number}>();
+    const redirectUri=origin+"/api/v1/auth/callback";
+    return {
+        begin(res:Response) {
+            if(!issuer) throw Error("unavailable");
+            const endpoint=new URL(issuer.authorizationEndpoint);
+            if(endpoint.protocol!=="https:" || endpoint.username || endpoint.password) throw Error("unavailable");
+            for(const [key,login] of pending) if(login.expires<=Date.now()) pending.delete(key);
+            if(pending.size>=1024) throw Error("unavailable");
+            const browser=random(),state=random(),nonce=random(),verifier=random();
+            pending.set(browser,{state,nonce,verifier,expires:Date.now()+300000});
+            endpoint.search=new URLSearchParams({response_type:"code",scope:"openid",client_id:issuer.clientId,
+                redirect_uri:redirectUri,state,nonce,code_challenge_method:"S256",
+                code_challenge:createHash("sha256").update(verifier).digest("base64url")}).toString();
+            res.cookie("__Host-ta_login",browser,{...cookieOptions,maxAge:300000}).redirect(303,endpoint.href);
+        },
+        async finish(req:Request,res:Response) {
+            if(!issuer) throw Error("unavailable");
+            const browser=cookie(req,"__Host-ta_login"), login=pending.get(browser);
+            pending.delete(browser);
+            res.clearCookie("__Host-ta_login",cookieOptions);
+            const {code,state}=req.query;
+            if(!login || login.expires<=Date.now() || state!==login.state || typeof code!=="string" || !code || code.length>4096)
+                throw Error("invalid_login");
+            try {return await issuer.exchange({code,nonce:login.nonce,verifier:login.verifier,redirectUri});}
+            catch {throw Error("invalid_login");}
+        }
+    };
+}

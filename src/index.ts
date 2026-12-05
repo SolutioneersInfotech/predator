@@ -5,24 +5,21 @@ import express from "express";
 import { safeRequestError } from "./middlewares/safeRequestError.js";
 import cors from "cors";
 import http from "http";
-import { startWebSocketServer } from "./ws/wsServer.js";
+import { createSessionAuthority } from "./session/authority.js";
+import { createStreamFoundation } from "./session/streams.js";
+import { sessionRouter } from "./session/router.js";
 
 import mongoose from "mongoose";
 import strategyRouter from "./routes/strategy.routes.js";
 import commodityRoutes from "./routes/commodityRoutes.js";
-import exchangeRouter from "./routes/exchange.routes.js";
 import tradeRouter from "./routes/trade.routes.js";
 import { verifyAuth } from "./middlewares/authMiddleware.js";
-import botRoutes from "./routes/botRoutes.js";
 import tradeRoutes from "./routes/tradeRoutes.js";
-import userSyncRoutes from "./routes/userSync.route.js";
 import analysisRoutes from "./routes/analysisRoutes.js";
 
 import testDeltaRoutes from "./routes/testdelta.routes.js"
 
-import syncdeltaProducts from "./routes/DeltaProductRoute.js";
 import { botManager } from "./Bot/botManager.js";
-import platformMetricsRoutes from "./routes/platformMetricsRoutes.js";
 
 
 
@@ -30,6 +27,17 @@ import platformMetricsRoutes from "./routes/platformMetricsRoutes.js";
 createCredentialCipher(process.env.MASTER_KEY);
 
 const app = express();
+const origin = process.env.B04_ORIGIN;
+const authority = process.env.B04_SESSION_API === "1" ? createSessionAuthority(process.env) : undefined;
+if (authority && (!origin || new URL(origin).origin !== origin || new URL(origin).protocol !== "https:"))
+    throw new Error("Canonical API requires an explicit HTTPS origin");
+const streams = authority && createStreamFoundation({origin: origin!, authorize: authority.authorize,readSession:authority.readPassive});
+if (authority && streams) app.use("/api/v1",sessionRouter(origin!,authority,streams));
+else app.use("/api/v1",(_req,res)=>res.set("Cache-Control","no-store").sendStatus(503));
+
+// Legacy private reads have no verified D03 scope or generation. Preserve public market-data reads.
+app.use(["/api/bots","/api/exchange","/api/user","/api/platform-metrics","/api/active-trades","/api/history",
+    "/api/delta"],(_req,res)=>res.set("Cache-Control","no-store").sendStatus(403));
 app.use(cors());
 app.use(express.json());
 
@@ -57,16 +65,12 @@ app.get("/", (_req, res) => res.json({ message: "Predator API running" }));
 app.use("/api/strategy", verifyAuth("Bitbot1"), strategyRouter);
 app.use("/api/commodities", verifyAuth("Bitbot1"), commodityRoutes);
 app.use("/api/analysis", verifyAuth("Bitbot1"), analysisRoutes);
-app.use("/api/platform-metrics", platformMetricsRoutes);
-app.use("/api/exchange", exchangeRouter);
 app.use("/api/trade", tradeRouter);
-app.use('/api/bots', botRoutes);
 app.use("/api", tradeRoutes);
 
 app.use("/api/test", testDeltaRoutes);
 
-app.use("/api/user", userSyncRoutes);
-app.use("/api/delta", syncdeltaProducts);
+
 
 app.use(safeRequestError);
 
@@ -81,7 +85,8 @@ connectDB().then(() => {
     const server = http.createServer(app);
 
     // Start WebSocket server on same port
-    startWebSocketServer(server);
+    if (streams) streams.attach(server);
+    else server.on("upgrade", (_req,socket)=>socket.destroy());
 
     // Start Express HTTP server
     server.listen(PORT, () => {

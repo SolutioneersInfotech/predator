@@ -1,0 +1,68 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {randomBytes,randomUUID,createHash} from "node:crypto";
+import express from "express";
+import {sessionRouter} from "../src/session/router.ts";
+import {validateContract} from "../src/contracts/validation.ts";
+
+test("issuer handoff, session cookies, same-origin scope controls and rotation",async t=>{
+    const origin="https://workspace.invalid", tenantId=randomUUID(), wallet=randomUUID(), other=randomUUID();
+    let token, session, issueCount=0, revoked, requestedWallet, exchanges=0;
+    function mint(revision) {
+        token=randomBytes(32).toString("base64url");
+        session={tenantId,userId:randomUUID(),expiresAt:new Date(Date.now()+60000).toISOString(),
+            csrfToken:randomUUID(),sessionRevision:revision,permissions:["catalog.read","account.read"]};
+        return {token,session};
+    }
+    const auth={
+        issue:async(i,s,t)=>{assert.deepEqual([i,s,t],["fixture","member",tenantId]);issueCount++;return mint("1");},
+        read:async value=>value===token?session:null,
+        switchTenant:async()=>mint("2"),revoke:async()=>{token=undefined;},
+        authorize:async(_,scope)=>scope.accountId===wallet && scope.tenantId===tenantId && scope.mode==="PAPER",
+        capabilities:async(_,mode,id)=>{requestedWallet=id;return {items:[]};}
+    };
+    let authorization;
+    const issuer={authorizationEndpoint:"https://issuer.invalid/authorize",clientId:"fixture",exchange:async input=>{
+        exchanges++;
+        assert.equal(createHash("sha256").update(input.verifier).digest("base64url"),authorization.searchParams.get("code_challenge"));
+        assert.equal(input.nonce,authorization.searchParams.get("nonce"));
+        assert.equal(input.redirectUri,origin+"/api/v1/auth/callback");
+        return {issuer:"fixture",subject:"member",tenantId};
+    }};
+    const app=express();
+    app.use("/api/v1",sessionRouter(origin,auth,{revoke:k=>{revoked=k;}},issuer));
+    const server=await new Promise(resolve=>{const srv=app.listen(0,"127.0.0.1",()=>resolve(srv));});
+    t.after(()=>new Promise(resolve=>server.close(resolve)));
+    const request=(path,init={})=>fetch("http://127.0.0.1:"+server.address().port+"/api/v1"+path,{redirect:"manual",...init});
+    const begin=await request("/auth/login");
+    assert.equal(begin.status,303);
+    authorization=new URL(begin.headers.get("Location"));
+    const browser=begin.headers.getSetCookie()[0].split(";")[0];
+    const callback="/auth/callback?code=fixture&state="+authorization.searchParams.get("state");
+    assert.equal((await request(callback)).status,400);
+    const finish=await request(callback,{headers:{cookie:browser}});
+    assert.equal(finish.status,303);
+    const setCookie=finish.headers.getSetCookie().find(v=>v.startsWith("__Host-ta_session="));
+    for(const attr of ["Secure","HttpOnly","Path=/","SameSite=Lax"])assert.ok(setCookie.includes(attr));
+    const cookie=setCookie.split(";")[0];
+    assert.equal((await request(callback,{headers:{cookie:browser}})).status,400);
+    assert.deepEqual([exchanges,issueCount],[1,1]);
+    const read=await request("/session",{headers:{cookie}});
+    assert.equal(read.headers.get("cache-control"),"no-store");
+    assert.ok(validateContract("Session",await read.json()));
+    const post=(path,headers)=>request(path,{method:"POST",headers:{cookie,origin,"content-type":"application/json",...headers},body:"{}"});
+    for(const headers of [{},{"X-CSRF-Token":session.csrfToken,origin:"https://other.invalid"}]){
+        const denied=await post("/session/revoke",headers);
+        assert.equal(denied.status,403);
+        assert.ok(validateContract("Problem",await denied.json()));
+    }
+    assert.equal((await request("/modes/PAPER/capabilities?accountId="+wallet,{headers:{cookie}})).status,200);
+    assert.equal(requestedWallet,wallet);
+    assert.equal((await request("/modes/PAPER/capabilities?accountId="+other,{headers:{cookie}})).status,404);
+    assert.equal((await request("/modes/LIVE/accounts",{headers:{cookie}})).status,403);
+    const previous=token;
+    const renewed=await post("/session/renew",{"X-CSRF-Token":session.csrfToken});
+    assert.equal(renewed.status,200);assert.equal(revoked,previous);
+    assert.equal((await request("/session",{headers:{cookie}})).status,401);
+    assert.equal((await post("/session/revoke",{cookie:renewed.headers.getSetCookie()[0].split(";")[0],"X-CSRF-Token":session.csrfToken})).status,204);
+});
