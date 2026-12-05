@@ -7,6 +7,7 @@ import cors from "cors";
 import http from "http";
 import { createSessionAuthority } from "./session/authority.js";
 import { createStreamFoundation } from "./session/streams.js";
+import { quarantinePrivateRoutes } from "./session/quarantine.js";
 import { sessionRouter } from "./session/router.js";
 
 import mongoose from "mongoose";
@@ -33,11 +34,7 @@ if (authority && (!origin || new URL(origin).origin !== origin || new URL(origin
     throw new Error("Canonical API requires an explicit HTTPS origin");
 const streams = authority && createStreamFoundation({origin: origin!, authorize: authority.authorize,readSession:authority.readPassive});
 if (authority && streams) app.use("/api/v1",sessionRouter(origin!,authority,streams));
-else app.use("/api/v1",(_req,res)=>res.set("Cache-Control","no-store").sendStatus(503));
-
-// Legacy private reads have no verified D03 scope or generation. Preserve public market-data reads.
-app.use(["/api/bots","/api/exchange","/api/user","/api/platform-metrics","/api/active-trades","/api/history",
-    "/api/delta"],(_req,res)=>res.set("Cache-Control","no-store").sendStatus(403));
+quarantinePrivateRoutes(app,Boolean(authority && streams));
 app.use(cors());
 app.use(express.json());
 

@@ -66,3 +66,20 @@ test("issuer handoff, session cookies, same-origin scope controls and rotation",
     assert.equal((await request("/session",{headers:{cookie}})).status,401);
     assert.equal((await post("/session/revoke",{cookie:renewed.headers.getSetCookie()[0].split(";")[0],"X-CSRF-Token":session.csrfToken})).status,204);
 });
+
+test("both compositions block unsupported private routes before downstream handlers",async t=>{
+    const {quarantinePrivateRoutes}=await import("../src/session/quarantine.ts");
+    for(const enabled of [false,true]) {
+        const app=express();
+        quarantinePrivateRoutes(app,enabled);
+        app.use((_req,res)=>res.sendStatus(200));
+        const server=await new Promise(resolve=>{const s=app.listen(0,"127.0.0.1",()=>resolve(s));});
+        t.after(()=>new Promise(resolve=>server.close(resolve)));
+        const base="http://127.0.0.1:"+server.address().port;
+        for(const path of ["/api/delta/sync-delta-products","/api/bots/id/trades","/api/user/sync","/api/platform-metrics","/api/history/fills"]){
+            assert.equal((await fetch(base+path)).status,403);
+        }
+        assert.equal((await fetch(base+"/api/test/delta-products")).status,200);
+        if(!enabled)assert.ok(validateContract("Problem",await (await fetch(base+"/api/v1/session")).json()));
+    }
+});
