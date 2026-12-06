@@ -69,7 +69,7 @@ All R tasks are **Pending**. Start, merge and release gates are maintained in th
 | R11 | P1 | Partial — B08-A isolated BACKTEST/PAPER recording roots verified; wider qualification pending | [Graph](02-plan/P03-dependencies.json), R11 | [P03 R11](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R12 | P1 | Partial — B08-B synthetic fill accounting verified; continuous profit policies pending | [Graph](02-plan/P03-dependencies.json), R12 | [P03 R12](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R13 | P2 | Partial — CR-01 evaluator verified; durable workflow and other families pending R07/R10 integration | [Graph](02-plan/P03-dependencies.json), R13 | [P03 R13](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R14 | P2 | Pending — historical backtest/qualification | [Graph](02-plan/P03-dependencies.json), R14 | [P03 R14](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R14 | P2 | Partial — PostgreSQL synthetic CR-01 replay; historical qualification and canonical integration pending | [Graph](02-plan/P03-dependencies.json), R14 | [P03 R14](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R15 | P2 | Pending — isolated forward paper | [Graph](02-plan/P03-dependencies.json), R15 | [P03 R15](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R16 | P2 | Pending — research references/candidate briefs | [Graph](02-plan/P03-dependencies.json), R16 | [P03 R16](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks), [P02 research protocol](02-plan/P02-validation-protocol.md#10-primary-research-references--required-research-deliverable) |
 | R17 | P2 | Pending — competition UI/e2e slice | [Graph](02-plan/P03-dependencies.json), R17 | [P03 R17](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
@@ -104,3 +104,5 @@ B07 delivers the synthetic Risk Guardian and staging increment for R10. [B07 evi
 B08-A delivers partial R08/R09/R11 with durable offline entry admission and fenced dispatch. B08-B and canonical release gates remain pending. [B08-A evidence](04-implementation/B08-A-durable-execution.md)
 
 B08-B delivers bounded synthetic fill/fee accounting, FIFO, projections, exit reservations and local stage recovery for partial R09/R10/R12. Simulator matching, grouped admission and continuous Profit Manager remain pending. [B08-B evidence](04-implementation/B08-B-financial-ledger.md)
+
+B09 implements the bounded Alpha Lab synthetic backtest for R14. Historical inputs, wider integration and qualification remain gated. [B09 evidence](04-implementation/B09-backtesting-engine.md)
