@@ -53,6 +53,12 @@ export function prepareRiskCommand(mode:RiskStore["mode"],principal:AccountScope
                     ...[p.stamp,f.position,f.quote,f.authorization,f.terms,f.valuation].map(s=>s.validUntil))};
             return risk.record(requestKey,hash,{...result,execution} as Result);
         }
+        if (snapshot.targets.length===1 && target.kind==="protective" && p && f.terms &&
+            BigInt(result.allocations[0].granted)<0n) {
+            const execution={profile:"b08.synthetic-sell.1",memberId,mode,policy:p,specId:f.specId,specRevision:f.specRevision,
+                until:Math.min(target.expiresAt,target.at+p.maxSignalAgeMs,...[p.stamp,f.position,f.quote,f.authorization,f.terms].map(s=>s.validUntil))};
+            return risk.record(requestKey,hash,{...result,execution} as Result);
+        }
         return risk.record(requestKey,hash,result);
     };
 }

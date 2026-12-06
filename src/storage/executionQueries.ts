@@ -21,6 +21,7 @@ export function executionQueries(client:PoolClient,run:<T>(work:()=>Promise<T>)=
         strategyAppend:(s,h,e,expected,d,c)=>strategy("append",s,h,e,d.closesAt,expected,d,c),
         claim:(id,h)=>query("select ta.b08_claim($1,$2) as value",[id,h]),
         prepare:(l,cut)=>query("select ta.b08_prepare($1,$2,$3,$4) as value",[l.orderId,l.holder,l.epoch,cut]),
+        projection:(mark,cut)=>query("select ta.b08b_projection($1,$2) as value",[mark,cut]),
         observe:(id,event)=>query("select ta.b08_observe($1,$2) as value",[id,event]),
     };
 }

@@ -67,8 +67,8 @@ export function createFixtureAdmission(mode:SimulationMode,env:NodeJS.ProcessEnv
     if (gate!=="recording-fixture") throw Error("Explicit recording fixture required");
     const admission=createRiskStore(mode,env);
     async function admit(principal:AccountScope,key:string,facts:Facts,policy:Policy,target:Target,cut:number) {
-        if (target.kind!=="strategy" || target.decision.outcome.kind!=="TARGET" ||
-            target.decision.outcome.reason!=="entry") throw Error("Unsupported offline intent");
+        if (target.kind!=="protective" && (target.decision.outcome.kind!=="TARGET" ||
+            target.decision.outcome.reason!=="entry")) throw Error("Unsupported offline intent");
         const command=prepareRiskCommand(mode,principal,key,facts,policy,[target],cut);
         const actor={...principal};
         for (let attempt=0;;attempt++) {

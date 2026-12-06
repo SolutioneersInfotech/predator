@@ -112,7 +112,7 @@ function transactionHandle(client: PoolClient) {
     return {tx, seal,run};
 }
 
-type RiskHandle = {risk:RiskTransaction;bind(riskId:string,cut:number):Promise<string>};
+type RiskHandle = {risk:RiskTransaction;bind(riskId:string,cut:number):Promise<string>;recover(riskId:string,reason:string):Promise<string>};
 export interface RiskStore {
     readonly mode: SimulationMode;
     transaction<T>(scope:AccountScope,work:(tx:RiskHandle)=>Promise<T>):Promise<T>;
@@ -164,9 +164,10 @@ function createStore(mode:SimulationMode,env:NodeJS.ProcessEnv,maxConnections:nu
                     [mode, database, user]);
                 if (binding.rowCount !== 1) throw new Error("Operational binding mismatch");
                 await client.query("select set_config('ta.tenant_id',$1,true),set_config('ta.account_id',$2,true),set_config('ta.member_id',$3,true)", context);
-                await client.query(role==="execution"?"select ta.b08_lock()":"select ta.lock_account()");
+                await client.query(role!=="app"?"select ta.b08_lock()":"select ta.lock_account()");
                 const result = await work(role==="execution"?executionQueries(client,run,scope,mode):role==="app"?tx:{
                     risk:tx.risk,
+                    recover:(id:string,reason:string)=>run(async()=>(await client.query<{value:string}>("select ta.b08b_recover($1,$2) as value",[id,reason])).rows[0]!.value),
                     bind:(id:string,cut:number)=>run(async()=>(await client.query<{id:string}>(
                         "select ta.b08_bind($1,$2) as id",[id,cut])).rows[0]!.id),
                 });
