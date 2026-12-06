@@ -26,6 +26,9 @@ On a **fresh** volume, run `provision` and use `node db/scripts/rehearse.mjs` in
 export B04_PAPER_PASSWORD="$(openssl rand -hex 32)"
 export B04_BACKTEST_PASSWORD="$(openssl rand -hex 32)"
 node db/scripts/provision-identity.mjs
+export B07_PAPER_PASSWORD="$(openssl rand -hex 32)"
+export B07_BACKTEST_PASSWORD="$(openssl rand -hex 32)"
+node db/scripts/provision-risk.mjs
 node db/scripts/seed-fixtures.mjs
 node --import tsx --test integration/*.test.mjs
 ```

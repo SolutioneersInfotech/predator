@@ -1,5 +1,7 @@
 import { Pool, type PoolClient } from "pg";
 import type {ClosedBarStore} from "../marketData/closedBars.js";
+import type {RiskTransaction} from "../risk/admission.js";
+import {riskQueries} from "./riskQueries.js";
 import {syntheticBarQueries} from "./syntheticBarQueries.js";
 
 export type SimulationMode = "BACKTEST" | "PAPER";
@@ -73,8 +75,9 @@ function transactionHandle(client: PoolClient) {
         void query.then(() => pending.delete(query), () => { failed = true; pending.delete(query); });
         return query;
     }
-    const tx: AccountTransaction = {
+    const tx: AccountTransaction & {risk:RiskTransaction} = {
         syntheticBars: syntheticBarQueries(client, run),
+        risk: riskQueries(client,run),
         postJournal: (key, lines) => run(async () => {
             if (!Array.isArray(lines) || lines.length < 2 || lines.length > 1000) throw new Error("Invalid journal size");
             const payload = lines.map(line => ({ book: line.book, ccy: line.ccy, delta: decimal(line.delta) }));
@@ -107,18 +110,34 @@ function transactionHandle(client: PoolClient) {
     return {tx, seal};
 }
 
-export function createOperationalStore(mode: SimulationMode, env: NodeJS.ProcessEnv, maxConnections = 4): OperationalStore {
+type RiskHandle = {risk:RiskTransaction};
+export interface RiskStore {
+    readonly mode: SimulationMode;
+    transaction<T>(scope:AccountScope,work:(tx:RiskHandle)=>Promise<T>):Promise<T>;
+    close():Promise<void>;
+}
+
+export function createOperationalStore(mode:SimulationMode,env:NodeJS.ProcessEnv,maxConnections=4):OperationalStore {
+    return createStore(mode,env,maxConnections,"app");
+}
+
+export function createRiskStore(mode:SimulationMode,env:NodeJS.ProcessEnv,maxConnections=4):RiskStore {
+    return createStore(mode,env,maxConnections,"risk");
+}
+
+function createStore(mode:SimulationMode,env:NodeJS.ProcessEnv,maxConnections:number,role:"app"|"risk"):
+    OperationalStore & RiskStore {
     if (mode !== "PAPER" && mode !== "BACKTEST") throw new Error("Unsupported operational mode");
     const host = env.B03_HOST;
     const port = Number(env.B03_PORT);
-    const password = env[`B03_${mode}_PASSWORD`];
+    const password = env[`${role==="app"?"B03":"B07"}_${mode}_PASSWORD`];
     if (host !== "127.0.0.1" || !env.B03_PORT || !/^\d+$/.test(env.B03_PORT) ||
         !Number.isInteger(port) || port < 1 || port > 65535 || !password ||
         !Number.isInteger(maxConnections) || maxConnections < 1 || maxConnections > 8) {
         throw new Error("Invalid local operational database configuration");
     }
     const database = `ta_${mode.toLowerCase()}`;
-    const user = database + "_app";
+    const user = database + "_" + role;
     const pool = new Pool({host, port, database, user, password, max: maxConnections,
         connectionTimeoutMillis: 4000, idleTimeoutMillis: 15000, ssl: false,
         options: "-c search_path=pg_catalog -c statement_timeout=10s -c idle_in_transaction_session_timeout=15s"});
@@ -140,7 +159,7 @@ export function createOperationalStore(mode: SimulationMode, env: NodeJS.Process
                 if (binding.rowCount !== 1) throw new Error("Operational binding mismatch");
                 await client.query("select set_config('ta.tenant_id',$1,true),set_config('ta.account_id',$2,true),set_config('ta.member_id',$3,true)", context);
                 await client.query("select ta.lock_account()");
-                const result = await work(tx);
+                const result = await work(role==="app"?tx:{risk:tx.risk});
                 await seal();
                 const end = await client.query("commit");
                 if (end.command !== "COMMIT") throw new Error("Operational transaction aborted");

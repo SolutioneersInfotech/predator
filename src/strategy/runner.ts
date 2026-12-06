@@ -31,6 +31,10 @@ function verifyScope(scope: RunScope) {
     return Object.freeze({tenantId,accountId,botId,runId,mode});
 }
 
+export function strategyDecisionId(scope: RunScope, closesAt: number): string {
+    return hash([verifyScope(scope),closesAt]);
+}
+
 export type Decision = Readonly<{
     id: string; inputHash: string; configHash: string;
     closesAt: number; asOf: number; outcome: Outcome;
@@ -66,7 +70,7 @@ export function createStrategyRun(strategy: CompiledStrategy, requestedScope: Ru
         const state = prior ? verifyCheckpoint(prior,runKey) : strategy.initialState();
         const {state:next,outcome} = strategy.evaluate(input,state);
         const {closesAt,asOf} = input.cut;
-        const decision: Decision = {id:hash([scope,closesAt]),inputHash,configHash,closesAt,asOf,outcome};
+        const decision: Decision = {id:strategyDecisionId(scope,closesAt),inputHash,configHash,closesAt,asOf,outcome};
         const body = {schema:stateVersion,runKey,state:next,lastDecisionId:decision.id} as const;
         const checkpoint: Checkpoint = {...body,digest:hash(body)};
         return {decision,checkpoint};
