@@ -1,0 +1,113 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {admin} from "../db/scripts/admin.mjs";
+import {demonstrate} from "../src/backtest/cli.ts";
+import {replayStore} from "../src/backtest/store.ts";
+import {createBacktest} from "../src/backtest/engine.ts";
+import {syntheticExperiment} from "../src/backtest/synthetic.ts";
+import {hash,dataset} from "../src/backtest/manifest.ts";
+
+const principal=()=>({tenantId:"00000000-0000-4000-8000-000000000001",memberId:"00000000-0000-4000-8000-000000000002",accountId:randomUUID()});
+async function run(db,actor,id,fixture,options={}) {
+    const holder=randomUUID();
+    const engine=await createBacktest(db,actor,id,id,fixture.manifest,fixture.events);
+    const epoch=await db.claim(actor,id,holder);
+    assert.ok(epoch);
+    let position=0;
+    for (;;) {
+        const r=await engine.advance(holder,epoch);
+        if (r.done) return r;
+        position=r.cursor;
+        if (options.after) await options.after({engine,epoch,holder,position});
+        if (options.stopAt===position||options.until&&await options.until(position)) return {engine,epoch,holder,position};
+    }
+}
+
+test("PostgreSQL CR-01 generates actual entry/protective exits and deterministic replay after rollback/restart",async t=>{
+    const {Socket}=await import("node:net");
+    const connect=Socket.prototype.connect;
+    let externalCalls=0;
+    t.mock.method(Socket.prototype,"connect",function(...args){
+        const options=Array.isArray(args[0])?args[0][0]:args[0];
+        const host=typeof options==="object"?options.host:args[1];
+        if (host!=="127.0.0.1") {externalCalls++;throw Error("External transport forbidden");}
+        return connect.apply(this,args);
+    });
+    const fixture=await syntheticExperiment();
+    const lookups=[];
+    const env=new Proxy(process.env,{get(values,key){
+        lookups.push(key);
+        if (!["B03_HOST","B03_PORT","B09_BACKTEST_PASSWORD"].includes(key)) throw Error("Unexpected credential lookup");
+        return values[key];
+    }});
+    const db=replayStore(env),auditor=await admin("ta_backtest");
+    t.after(()=>Promise.all([db.close(),auditor.end()]));
+    const a=principal(),aid=randomUUID();
+    const full=await demonstrate({...process.env,B09_TENANT_ID:a.tenantId,B09_MEMBER_ID:a.memberId,
+        B09_WALLET_ID:a.accountId,B09_RUN_ID:aid,B09_BOT_ID:aid},()=>{});
+    assert.ok(full.result.history.some(f=>f.reason==="entry"));
+    assert.ok(full.result.history.some(f=>f.reason==="protective_stop"),JSON.stringify(full.result.metrics));
+    assert.equal(full.result.metrics.remainingHoldsUSD,"0");
+    assert.equal(full.result.origin,"synthetic");
+    assert.equal((await db.result(a,aid)).resultHash,full.resultHash);
+    assert.equal(await db.claim(a,aid,randomUUID()),null);
+    const b=principal(),bid=randomUUID();
+    const matchCursor=fixture.events.findIndex(e=>e.id===full.result.history[0].event);
+    assert.ok(matchCursor>0);
+    const prefix=await run(db,b,bid,fixture,{stopAt:matchCursor});
+    const before=(await auditor.query("select checkpoint from ta.b09_run where account_id=$1",[b.accountId])).rows[0].checkpoint;
+    const beforeFills=(await auditor.query("select count(*)::int n from ta.fill where account_id=$1",[b.accountId])).rows[0].n;
+    // An injected application failure after a complete event but before COMMIT
+    // must roll back its financial effects and liquidity/cursor together.
+    const failing={...db,step:(actor,id,holder,epoch,work)=>db.step(actor,id,holder,epoch,async gate=>{
+        await work(gate);throw Error("synthetic process crash");
+    })};
+    const crashed=await createBacktest(failing,b,bid,bid,fixture.manifest,fixture.events);
+    await assert.rejects(crashed.advance(prefix.holder,prefix.epoch),/synthetic process crash/);
+    assert.equal((await db.result(b,bid)).cursor,matchCursor);
+    assert.deepEqual((await auditor.query("select checkpoint from ta.b09_run where account_id=$1",[b.accountId])).rows[0].checkpoint,before);
+    assert.equal((await auditor.query("select count(*)::int n from ta.fill where account_id=$1",[b.accountId])).rows[0].n,beforeFills);
+    await auditor.query("update ta.b09_run set lease_until=clock_timestamp()-interval '1 second' where account_id=$1",[b.accountId]);
+    const restarted=replayStore(process.env);
+    t.after(()=>restarted.close());
+    const recovered=await run(restarted,b,bid,fixture);
+    assert.equal(recovered.resultHash,full.resultHash);
+    assert.deepEqual(recovered.result,full.result);
+    await assert.rejects(prefix.engine.advance(prefix.holder,prefix.epoch),/STALE_REPLAY_FENCE/);
+    const balances=await auditor.query("select account_id,sum(delta)::text net from ta.posting where account_id=any($1::uuid[]) group by account_id",[ [a.accountId,b.accountId] ]);
+    assert.ok(balances.rows.every(r=>Number(r.net)===0));
+    assert.equal(externalCalls,0);
+    assert.deepEqual(new Set(lookups),new Set(["B03_HOST","B03_PORT","B09_BACKTEST_PASSWORD"]));
+});
+
+test("future perturbation preserves committed prefix; cancellation uses the last known cut; drift fails closed",async t=>{
+    const original=await syntheticExperiment();
+    const events=dataset(original.events.map(e=>e.kind==="quote"&&e.id.startsWith("q104")?
+        {...e,bid:"30000",ask:"30001"}:e));
+    const altered={events,manifest:{...original.manifest,datasetHash:hash(events)}};
+    const db=replayStore(process.env),auditor=await admin("ta_backtest");
+    t.after(()=>Promise.all([db.close(),auditor.end()]));
+    const a=principal(),aid=randomUUID(),b=principal(),bid=randomUUID();
+    const x=await run(db,a,aid,original,{until:async position=>{
+        if (position%7!==3) return false;
+        return (await auditor.query("select count(*)::int n from ta.fill where account_id=$1",[a.accountId])).rows[0].n>0;
+    }});
+    const y=await run(db,b,bid,altered,{stopAt:x.position});
+    const checkpoints=await auditor.query("select account_id,checkpoint from ta.b09_run where account_id=any($1::uuid[])",[[a.accountId,b.accountId]]);
+    const c=checkpoints.rows.map(r=>r.checkpoint);
+    assert.deepEqual(c[0].fills,c[1].fills);assert.deepEqual(c[0].decisions,c[1].decisions);
+    await db.cancel(a,aid);await db.cancel(a,aid);
+    const canceled=await x.engine.advance(x.holder,x.epoch);
+    assert.equal(canceled.result.status,"canceled");
+    assert.equal(canceled.result.curve.at(-1).asOf,c[0].curve.at(-1).asOf);
+    assert.equal(canceled.result.metrics.remainingHoldsUSD,"0");
+    const resultBefore=await db.result(a,aid);
+    await db.cancel(a,aid);
+    assert.deepEqual(await db.result(a,aid),resultBefore);
+    await auditor.query("update ta.b09_run set checkpoint=jsonb_set(checkpoint,'{sequence}','999') where account_id=$1",[b.accountId]);
+    await assert.rejects(y.engine.advance(y.holder,y.epoch),/checkpoint mismatch/);
+    await db.fail(b,bid,y.holder,y.epoch);
+    assert.equal((await db.result(b,bid)).state,"failed");
+    await assert.rejects(db.result({...b,memberId:"00000000-0000-4000-8000-000000000006"},bid),/account unavailable/);
+});

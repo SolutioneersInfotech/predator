@@ -37,3 +37,17 @@ node --import tsx --test --test-concurrency=1 integration/*.test.mjs
 ```
 
 Stop with `docker compose -f compose.postgres.yml stop`. To destroy **this disposable project's data** after testing, run `docker compose -f compose.postgres.yml down -v`. Existing MongoDB startup, records, and credentials are outside these commands.
+
+## Offline Alpha Lab demonstration
+
+Use a disposable migrated cluster and the synthetic identities from the setup above. Enroll the BACKTEST-only replay role with a distinct generated password.
+
+```sh
+export B09_BACKTEST_PASSWORD="$(openssl rand -hex 32)"
+node db/scripts/provision-replay.mjs
+export B09_TENANT_ID=00000000-0000-4000-8000-000000000001
+export B09_MEMBER_ID=00000000-0000-4000-8000-000000000002
+node --import tsx src/backtest/cli.ts
+```
+
+The CLI prints the wallet, run and bot IDs at startup, then the synthetic result and its hash. Each new invocation creates a separate wallet by default. To resume after the previous worker's 30-second lease expires, set `B09_WALLET_ID`, `B09_RUN_ID` and `B09_BOT_ID` to those printed IDs and rerun with the same source revision. The CLI returns the stored result for an already completed or canceled run. All amounts, quotes, depths and executions come from the synthetic profile.

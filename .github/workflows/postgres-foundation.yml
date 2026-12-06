@@ -34,5 +34,7 @@ jobs:
           node db/scripts/provision-risk.mjs
           export B08_PAPER_PASSWORD=$(openssl rand -hex 32) B08_BACKTEST_PASSWORD=$(openssl rand -hex 32)
           node db/scripts/provision-execution.mjs
+          export B09_BACKTEST_PASSWORD=$(openssl rand -hex 32)
+          node db/scripts/provision-replay.mjs
           node db/scripts/seed-fixtures.mjs
           node --import tsx --test --test-concurrency=1 integration/*.test.mjs
