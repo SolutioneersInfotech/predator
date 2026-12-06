@@ -63,10 +63,10 @@ All R tasks are **Pending**. Start, merge and release gates are maintained in th
 | R05 | P1 | B03 offline simulation foundation verified; production integration and later financial commands pending | [Graph](02-plan/P03-dependencies.json), R05 | [P03 R05](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R06 | P1 | Partial — generated-client session profile and shared shell verified; private screen migration open | [Graph](02-plan/P03-dependencies.json), R06 | [P03 R06](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R07 | P1 | Partial — synthetic gateway and causal bar replay verified; provider rollout open | [Graph](02-plan/P03-dependencies.json), R07 | [P03 R07](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R08 | P1 | Pending — broker/execution gateway | [Graph](02-plan/P03-dependencies.json), R08 | [P03 R08](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R09 | P1 | Pending — durable order/fill/reconciliation | [Graph](02-plan/P03-dependencies.json), R09 | [P03 R09](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R10 | P1 | Partial — synthetic risk and staged reservations verified; R09 integration and dispatch boundary open | [Graph](02-plan/P03-dependencies.json), R10 | [P03 R10](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R11 | P1 | Pending — mode isolation | [Graph](02-plan/P03-dependencies.json), R11 | [P03 R11](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R08 | P1 | Partial — B08-A offline port and fenced dispatch verified; external gateway pending | [Graph](02-plan/P03-dependencies.json), R08 | [P03 R08](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R09 | P1 | Partial — B08-A durable decisions/intents and lookup recovery verified; B08-B fills/accounting pending | [Graph](02-plan/P03-dependencies.json), R09 | [P03 R09](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R10 | P1 | Partial — synthetic risk and staged reservations verified; B08-A entry dispatch verified; fill integration remains open | [Graph](02-plan/P03-dependencies.json), R10 | [P03 R10](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R11 | P1 | Partial — B08-A isolated BACKTEST/PAPER recording roots verified; wider qualification pending | [Graph](02-plan/P03-dependencies.json), R11 | [P03 R11](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R12 | P1 | Pending — fill accounting/profit policies | [Graph](02-plan/P03-dependencies.json), R12 | [P03 R12](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R13 | P2 | Partial — CR-01 evaluator verified; durable workflow and other families pending R07/R10 integration | [Graph](02-plan/P03-dependencies.json), R13 | [P03 R13](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R14 | P2 | Pending — historical backtest/qualification | [Graph](02-plan/P03-dependencies.json), R14 | [P03 R14](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
@@ -100,3 +100,5 @@ B05 delivers the first-slice increment for R07 and R13. [B05 evidence](04-implem
 B06 delivers the CR-01 evaluator increment for R13. [B06 evidence](04-implementation/B06-strategy-engine.md)
 
 B07 delivers the synthetic Risk Guardian and staging increment for R10. [B07 evidence](04-implementation/B07-risk-guardian.md)
+
+B08-A delivers partial R08/R09/R11 with durable offline entry admission and fenced dispatch. B08-B and canonical release gates remain pending. [B08-A evidence](04-implementation/B08-A-durable-execution.md)
