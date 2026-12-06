@@ -39,6 +39,8 @@ Hosted checks passed at the implementation commit, independently of local result
 - Contract foundation run 47623590624.
 - PostgreSQL foundation run 47623590602.
 
+A subsequent documentation-head CI run (47647262782) exposed a confirmed SQLSTATE 40001 abort during concurrent synthetic fixture funding. Fixture setup now retries only known whole-transaction serialization/deadlock aborts with the same deposit key, bounded to three retries. Execution I/O retry behavior is unchanged. Final hosted status is reported with the delivery commit.
+
 ## Independent review
 
 Agent /root/b08_execution_review performed a targeted read-only execution review with Medium configured effort. Findings resolved in this increment included the reservation child foreign key, config binding, durable account-scoped recovery, canonical execution identity, submit-time validation and separation of admission/dispatch database privileges. Its final review reported no remaining release blockers for this offline increment. PostgreSQL runtime verification was performed by the primary agent.

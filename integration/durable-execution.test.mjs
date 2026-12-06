@@ -44,7 +44,18 @@ async function setup(t,mode="PAPER",reply="lost-ack") {
         [scope.tenantId,scope.accountId,botA,uuid(290),snapshot.specId]);
     await sql("insert into ta.risk_policy values($1,$2,$3,1,$4,to_timestamp(0),1000,1000,1)",
         [scope.tenantId,scope.accountId,limits.id,limits]);
-    await op.transaction(principal,tx=>tx.postJournal("seed",[{book:"available",ccy:"USD",delta:"100"},{book:"external",ccy:"USD",delta:"-100"}]));
+    // Independent test files can cause PostgreSQL predicate-lock aborts even
+    // on separate fixture accounts. Retry only a confirmed whole-transaction
+    // abort, preserving the deposit key. Never replay an ambiguous COMMIT.
+    for (let attempt=0;;attempt++) {
+        try {
+            await op.transaction(principal,tx=>tx.postJournal("seed",
+                [{book:"available",ccy:"USD",delta:"100"},{book:"external",ccy:"USD",delta:"-100"}]));
+            break;
+        } catch (error) {
+            if (attempt>=3 || !["40001","40P01"].includes(error.code)) throw error;
+        }
+    }
     const store=await fencedDecisionStore(db,principal,scope,uuid(250));
     const target={kind:"strategy",scope,decision};
     const admit=()=>admission.admit(principal,"entry",snapshot,limits,target,cut);
