@@ -1,6 +1,8 @@
 import { Pool, type PoolClient } from "pg";
 import type {ClosedBarStore} from "../marketData/closedBars.js";
 import type {RiskTransaction} from "../risk/admission.js";
+import type {ExecutionStore} from "../execution/types.js";
+import {executionQueries} from "./executionQueries.js";
 import {riskQueries} from "./riskQueries.js";
 import {syntheticBarQueries} from "./syntheticBarQueries.js";
 
@@ -107,10 +109,10 @@ function transactionHandle(client: PoolClient) {
         await Promise.allSettled(outstanding);
         if (outstanding.length || failed) throw new Error("Incomplete transaction work");
     }
-    return {tx, seal};
+    return {tx, seal,run};
 }
 
-type RiskHandle = {risk:RiskTransaction};
+type RiskHandle = {risk:RiskTransaction;bind(riskId:string,cut:number):Promise<string>};
 export interface RiskStore {
     readonly mode: SimulationMode;
     transaction<T>(scope:AccountScope,work:(tx:RiskHandle)=>Promise<T>):Promise<T>;
@@ -125,12 +127,16 @@ export function createRiskStore(mode:SimulationMode,env:NodeJS.ProcessEnv,maxCon
     return createStore(mode,env,maxConnections,"risk");
 }
 
-function createStore(mode:SimulationMode,env:NodeJS.ProcessEnv,maxConnections:number,role:"app"|"risk"):
-    OperationalStore & RiskStore {
+export function createExecutionStore(mode:SimulationMode,env:NodeJS.ProcessEnv,maxConnections=4):ExecutionStore {
+    return createStore(mode,env,maxConnections,"execution");
+}
+
+function createStore(mode:SimulationMode,env:NodeJS.ProcessEnv,maxConnections:number,role:"app"|"risk"|"execution"):
+    OperationalStore & RiskStore & ExecutionStore {
     if (mode !== "PAPER" && mode !== "BACKTEST") throw new Error("Unsupported operational mode");
     const host = env.B03_HOST;
     const port = Number(env.B03_PORT);
-    const password = env[`${role==="app"?"B03":"B07"}_${mode}_PASSWORD`];
+    const password = env[`${role==="app"?"B03":role==="risk"?"B07":"B08"}_${mode}_PASSWORD`];
     if (host !== "127.0.0.1" || !env.B03_PORT || !/^\d+$/.test(env.B03_PORT) ||
         !Number.isInteger(port) || port < 1 || port > 65535 || !password ||
         !Number.isInteger(maxConnections) || maxConnections < 1 || maxConnections > 8) {
@@ -149,7 +155,7 @@ function createStore(mode:SimulationMode,env:NodeJS.ProcessEnv,maxConnections:nu
         async transaction(scope, work) {
             const context = [uuid(scope.tenantId), uuid(scope.accountId), uuid(scope.memberId)];
             const client = await pool.connect();
-            const {tx, seal} = transactionHandle(client);
+            const {tx, seal,run} = transactionHandle(client);
             let discard = false;
             try {
                 await client.query("begin isolation level serializable");
@@ -158,8 +164,12 @@ function createStore(mode:SimulationMode,env:NodeJS.ProcessEnv,maxConnections:nu
                     [mode, database, user]);
                 if (binding.rowCount !== 1) throw new Error("Operational binding mismatch");
                 await client.query("select set_config('ta.tenant_id',$1,true),set_config('ta.account_id',$2,true),set_config('ta.member_id',$3,true)", context);
-                await client.query("select ta.lock_account()");
-                const result = await work(role==="app"?tx:{risk:tx.risk});
+                await client.query(role==="execution"?"select ta.b08_lock()":"select ta.lock_account()");
+                const result = await work(role==="execution"?executionQueries(client,run,scope,mode):role==="app"?tx:{
+                    risk:tx.risk,
+                    bind:(id:string,cut:number)=>run(async()=>(await client.query<{id:string}>(
+                        "select ta.b08_bind($1,$2) as id",[id,cut])).rows[0]!.id),
+                });
                 await seal();
                 const end = await client.query("commit");
                 if (end.command !== "COMMIT") throw new Error("Operational transaction aborted");

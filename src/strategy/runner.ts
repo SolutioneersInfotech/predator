@@ -57,6 +57,7 @@ export interface DecisionStore {
     read(scope: RunScope, closesAt: number): Promise<Readonly<{
         prior: Checkpoint | null; committed: Decision | null;
     }>>;
+    reportConflict?(scope:RunScope,cut:number,inputHash:string,configHash:string):Promise<void>;
     append(scope: RunScope, expectedDigest: string | null, decision: Decision, next: Checkpoint):
         Promise<"committed" | "conflict">;
 }
@@ -83,9 +84,11 @@ export function createStrategyRun(strategy: CompiledStrategy, requestedScope: Ru
             const snapshot = structuredClone(input);
             const inputHash = hash(snapshot);
             const read = () => store.read(scope,snapshot.cut.closesAt);
-            function priorOutcome(committed: Decision) {
-                if (committed.configHash !== configHash || committed.inputHash !== inputHash)
+            async function priorOutcome(committed: Decision) {
+                if (committed.configHash !== configHash || committed.inputHash !== inputHash) {
+                    await store.reportConflict?.(scope,snapshot.cut.closesAt,inputHash,configHash);
                     return {kind:"conflict",decision:committed} as const;
+                }
                 return {kind:"duplicate",decision:committed} as const;
             }
             const {prior,committed} = await read();
