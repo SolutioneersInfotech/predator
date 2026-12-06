@@ -32,6 +32,11 @@ node db/scripts/provision-risk.mjs
 export B08_PAPER_PASSWORD="$(openssl rand -hex 32)"
 export B08_BACKTEST_PASSWORD="$(openssl rand -hex 32)"
 node db/scripts/provision-execution.mjs
+export B09_BACKTEST_PASSWORD="$(openssl rand -hex 32)"
+node db/scripts/provision-replay.mjs
+export B10_OPERATOR_PASSWORD="$(openssl rand -hex 32)"
+export B10_FORWARD_PASSWORD="$(openssl rand -hex 32)"
+node db/scripts/provision-forward.mjs
 node db/scripts/seed-fixtures.mjs
 node --import tsx --test --test-concurrency=1 integration/*.test.mjs
 ```
@@ -51,3 +56,17 @@ node --import tsx src/backtest/cli.ts
 ```
 
 The CLI prints the wallet, run and bot IDs at startup, then the synthetic result and its hash. Each new invocation creates a separate wallet by default. To resume after the previous worker's 30-second lease expires, set `B09_WALLET_ID`, `B09_RUN_ID` and `B09_BOT_ID` to those printed IDs and rerun with the same source revision. The CLI returns the stored result for an already completed or canceled run. All amounts, quotes, depths and executions come from the synthetic profile.
+
+## Offline forward PAPER demonstration
+
+Use the disposable cluster, fixtures and separate PAPER operator and forward-worker roles provisioned above. Run the demonstration with the existing synthetic member.
+
+```sh
+export B10_TENANT_ID=00000000-0000-4000-8000-000000000001
+export B10_MEMBER_ID=00000000-0000-4000-8000-000000000002
+node --import tsx src/paper/cli.ts
+```
+
+The harness creates a fresh stopped wallet with 1,000 virtual USD, starts the bot, acknowledges each deliberate daily feed gap, then pauses entries after confirmed fills. The worker continues monitoring quotes until the protective exit completes. The JSON result includes the wallet ID, lifecycle, remaining lots, holds and fee-inclusive equity. The wallet persists in the disposable PAPER database.
+
+For a worker restart, retain the authenticated account scope and supply a fresh holder UUID after lease expiry. Continue from the last acknowledged sequence. The operator status method requires scope and a current injected timestamp. Duplicate envelopes return their receipt disposition. An unresolved execution or ledger discrepancy requires reconciliation before processing resumes. A missing observation remains recorded as a gap. After a fresh quote the controller may explicitly resume entries with the current revision.

@@ -46,6 +46,10 @@ test("PostgreSQL CR-01 generates actual entry/protective exits and deterministic
     const a=principal(),aid=randomUUID();
     const full=await demonstrate({...process.env,B09_TENANT_ID:a.tenantId,B09_MEMBER_ID:a.memberId,
         B09_WALLET_ID:a.accountId,B09_RUN_ID:aid,B09_BOT_ID:aid},()=>{});
+    // Restore only the old build fingerprint to compare the complete B09 baseline result.
+    // The manifest intentionally pins current implementation bytes and migrations.
+    assert.equal(hash({...full.result,runHash:"2b904e8130ddf3655847ffad86529081fdfad071f947d34b204b06b0fac5996c"}),
+        "2b356ae4db28103538fadb3c28832d724b8c351f0665e90a96378e49552d6e60");
     assert.ok(full.result.history.some(f=>f.reason==="entry"));
     assert.ok(full.result.history.some(f=>f.reason==="protective_stop"),JSON.stringify(full.result.metrics));
     assert.equal(full.result.metrics.remainingHoldsUSD,"0");

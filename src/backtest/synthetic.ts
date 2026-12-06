@@ -1,10 +1,10 @@
 import {day,syntheticSpot} from "../marketData/syntheticSpot.js";
-import {hash,type Event,type Manifest,type Profile} from "./manifest.js";
+import {dataset,hash,type Event,type Manifest,type Profile} from "./manifest.js";
 import {replayCodeHash} from "./codeHash.js";
 
 export const profile:Profile={version:"b09.quote.1",latencyMs:10,slippageTicks:1,impactTicks:0,participation:"1",
     feeRate:"0.001",fixedFeeUSD:"0",quoteTtlMs:10000,priceBufferTicks:50};
-export async function syntheticExperiment() {
+export function syntheticObservations() {
     const events:Event[]=[];
     for (let i=0;i<105;i++) {
         const opensAt=(100+i)*day,closesAt=opensAt+day;
@@ -23,8 +23,10 @@ export async function syntheticExperiment() {
                 bid:String(price),ask:String(price+1),bidLots:"1",askLots:"1"});
         }
     }
-    const {dataset}=await import("./manifest.js");
-    const ordered=dataset(events);
+    return dataset(events);
+}
+export async function syntheticExperiment() {
+    const ordered=syntheticObservations();
     const manifest:Manifest={version:"b09.1",origin:"synthetic",clock:"historical-replay",mode:"BACKTEST",
         datasetHash:hash(ordered),codeHash:await replayCodeHash(),strategy:"CR-01@1",openingUSD:"1000",
         params:{fast:10,slow:40,momentum:20,volatility:20,targetVol:"0.1",capWeight:"0.1",lossFraction:"0.02",
