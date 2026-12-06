@@ -33,7 +33,7 @@ export B08_PAPER_PASSWORD="$(openssl rand -hex 32)"
 export B08_BACKTEST_PASSWORD="$(openssl rand -hex 32)"
 node db/scripts/provision-execution.mjs
 node db/scripts/seed-fixtures.mjs
-node --import tsx --test integration/*.test.mjs
+node --import tsx --test --test-concurrency=1 integration/*.test.mjs
 ```
 
 Stop with `docker compose -f compose.postgres.yml stop`. To destroy **this disposable project's data** after testing, run `docker compose -f compose.postgres.yml down -v`. Existing MongoDB startup, records, and credentials are outside these commands.
