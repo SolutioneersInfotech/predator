@@ -36,3 +36,5 @@ B04-B used Codex gpt-6.2-sol with one implementation agent, an isolated Git work
 B05 used Codex gpt-6.2-sol, Git, Node/TypeScript, disposable PostgreSQL, an independent numerical review agent and GitHub Actions. Medium effort was requested for implementation. Main session serving effort and session reference were unavailable. The review agent was configured with medium reasoning effort. [B05 evidence](04-implementation/B05-market-data-features.md)
 
 B06 used Codex gpt-6.2-sol, Git, Node/TypeScript, disposable PostgreSQL, an independent numerical review agent and GitHub Actions. Medium effort was requested. Main session serving effort and session reference were unavailable. The review agent continued with its medium reasoning configuration. [B06 evidence](04-implementation/B06-strategy-engine.md)
+
+B07 used Codex gpt-6.2-sol, Git, Node/TypeScript, disposable PostgreSQL, an independent financial review agent and GitHub Actions. Medium was requested for implementation. Main session serving effort and session reference were unavailable. The review continued under the agent’s Medium configuration. [B07 evidence](04-implementation/B07-risk-guardian.md)

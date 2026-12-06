@@ -65,7 +65,7 @@ All R tasks are **Pending**. Start, merge and release gates are maintained in th
 | R07 | P1 | Partial — synthetic gateway and causal bar replay verified; provider rollout open | [Graph](02-plan/P03-dependencies.json), R07 | [P03 R07](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R08 | P1 | Pending — broker/execution gateway | [Graph](02-plan/P03-dependencies.json), R08 | [P03 R08](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R09 | P1 | Pending — durable order/fill/reconciliation | [Graph](02-plan/P03-dependencies.json), R09 | [P03 R09](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
-| R10 | P1 | Pending — risk guardian/reservations | [Graph](02-plan/P03-dependencies.json), R10 | [P03 R10](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
+| R10 | P1 | Partial — synthetic risk and staged reservations verified; R09 integration and dispatch boundary open | [Graph](02-plan/P03-dependencies.json), R10 | [P03 R10](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R11 | P1 | Pending — mode isolation | [Graph](02-plan/P03-dependencies.json), R11 | [P03 R11](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R12 | P1 | Pending — fill accounting/profit policies | [Graph](02-plan/P03-dependencies.json), R12 | [P03 R12](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
 | R13 | P2 | Partial — CR-01 evaluator verified; durable workflow and other families pending R07/R10 integration | [Graph](02-plan/P03-dependencies.json), R13 | [P03 R13](02-plan/P03-engineering-roadmap.md#2-work-breakdown-and-implementation-tasks) |
@@ -98,3 +98,5 @@ B04-B records the visual modernization increment for R18 and R06. [B04-B evidenc
 B05 delivers the first-slice increment for R07 and R13. [B05 evidence](04-implementation/B05-market-data-features.md)
 
 B06 delivers the CR-01 evaluator increment for R13. [B06 evidence](04-implementation/B06-strategy-engine.md)
+
+B07 delivers the synthetic Risk Guardian and staging increment for R10. [B07 evidence](04-implementation/B07-risk-guardian.md)
