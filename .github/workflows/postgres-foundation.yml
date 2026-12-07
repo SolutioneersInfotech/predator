@@ -39,4 +39,5 @@ jobs:
           export B10_OPERATOR_PASSWORD=$(openssl rand -hex 32) B10_FORWARD_PASSWORD=$(openssl rand -hex 32)
           node db/scripts/provision-forward.mjs
           node db/scripts/seed-fixtures.mjs
+          node db/scripts/seed-demo.mjs
           node --import tsx --test --test-concurrency=1 integration/*.test.mjs

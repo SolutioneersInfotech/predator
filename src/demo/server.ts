@@ -1,0 +1,60 @@
+import express from "express";
+import {createServer} from "node:http";
+import {pathToFileURL} from "node:url";
+import {createSessionAuthority} from "../session/authority.js";
+import {createStreamFoundation} from "../session/streams.js";
+import {sessionRouter} from "../session/router.js";
+import {cookieOptions} from "../session/login.js";
+import {demoRouter,permissions} from "./router.js";
+
+const fixtures={first:"00000000-0000-4000-8000-000000000001",second:"00000000-0000-4000-8000-000000000005"} as const;
+
+export async function startDemo(env:NodeJS.ProcessEnv) {
+    const port=Number(env.B11_PORT);
+    if(env.B11_OFFLINE_DEMO!=="1"||!Number.isInteger(port)||port<1024||port>65535)
+        throw Error("Enable the offline demo and configure a loopback port");
+    const host="127.0.0.1:"+port,origin="http://"+host;
+    const auth=createSessionAuthority(env,false,permissions);
+    const streams=createStreamFoundation({origin,readSession:auth.readPassive,authorize:auth.authorize});
+    const demo=await demoRouter(env,auth);
+    const app=express();
+    app.disable("x-powered-by");
+    app.use((req,res,next)=>{
+        if(req.headers.host!==host||req.socket.remoteAddress!=="127.0.0.1"||
+            req.headers.forwarded||req.headers["x-forwarded-host"]||req.headers["x-forwarded-for"])
+            return res.sendStatus(403);
+        res.set({"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"});
+        next();
+    });
+    app.post("/api/v1/demo/session",async(req,res)=>{
+        const fixture=req.get("X-TradeAstra-Demo");
+        if(req.get("Origin")!==origin||req.get("Sec-Fetch-Site")==="cross-site"||
+            (fixture!=="first"&&fixture!=="second")) return res.sendStatus(403);
+        try {
+            const result=await auth.issue("fixture",fixture,fixtures[fixture]);
+            res.cookie("__Host-ta_session",result.token,cookieOptions).json(result.session);
+        } catch {res.sendStatus(503);}
+    });
+    app.use("/api/v1",sessionRouter(origin,auth,streams,undefined,demo.router));
+    const server=createServer(app);
+    server.requestTimeout=60_000;
+    server.headersTimeout=10_000;
+    server.maxConnections=32;
+    const close=async()=>{
+        await new Promise<void>(resolve=>server.close(()=>resolve()));
+        await Promise.all([demo.close(),auth.close()]);
+    };
+    try {
+        await new Promise<void>((resolve,reject)=>{
+            server.once("error",reject);
+            server.listen(port,"127.0.0.1",()=>{server.off("error",reject);resolve();});
+        });
+        return {origin,close};
+    } catch(error) {await close();throw error;}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+    startDemo(process.env).then(({close})=>{
+        console.log("Synthetic TradeAstra demo listening on loopback");
+        for(const signal of ["SIGINT","SIGTERM"]) process.once(signal,()=>{void close();});
+    }).catch(()=>{console.error("Offline demo startup failed");process.exitCode=1;});
+}

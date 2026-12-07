@@ -29,7 +29,7 @@ function result(manifest:Manifest,state:State,status:Result["status"]):Result {
             feesUSD:last.feesUSD,equityUSD:last.equityUSD,endingLots:last.lots,remainingHoldsUSD:last.reservedUSD}};
 }
 
-export async function createBacktest(db:ReplayStore,principal:AccountScope,runId:string,botId:string,manifest:Manifest,inputs:readonly Event[]) {
+export async function createBacktest(db:ReplayStore,principal:AccountScope,runId:string,botId:string,manifest:Manifest,inputs:readonly Event[], enroll:ReplayStore["create"]=db.create) {
     principal=Object.freeze({...principal});
     manifest=structuredClone(manifest);
     const events=dataset(inputs);
@@ -42,7 +42,7 @@ export async function createBacktest(db:ReplayStore,principal:AccountScope,runId
         stamp:{availableAt:start,validUntil:end},maxGross:"500",maxLots:"10",concentration:"0.5",
         maxTradeLoss:"100",maxTradeFraction:"0.02",dailyLossLimit:"200",drawdownLimit:"0.5",
         maxSignalAgeMs:60000,allowProtectiveReduction:true};
-    await db.create(principal,runId,botId,canonical(manifest),canonical(events),config,code,policy);
+    await enroll(principal,runId,botId,canonical(manifest),canonical(events),config,code,policy);
     return {
         async advance(holder:string,epoch:string) {
             return db.step(principal,runId,holder,epoch,async gate=>{

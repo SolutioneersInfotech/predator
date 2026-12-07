@@ -16,7 +16,7 @@ const digest=(value:string)=>createHash("sha256").update(value).digest();
 const csrfFor=(token:string)=>digest("csrf-v1:"+token).toString("base64url");
 const validToken=(token:unknown): token is string => typeof token==="string" && /^[A-Za-z0-9_-]{43}$/.test(token);
 
-export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=false) {
+export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=false, fixturePermissions:readonly string[]=[]) {
     const host=env.B03_HOST,port=Number(env.B03_PORT);
     if(host!=="127.0.0.1" || !Number.isInteger(port) || port<1 || port>65535)
         throw Error("Invalid identity database binding");
@@ -33,7 +33,7 @@ export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=fals
     const permissions=["catalog.read","account.read",...(streamEnabled?["stream.read"]:[])];
     const session=(row:RecordRow,token:string):Session=>({
         tenantId:row.tenant_id,userId:row.user_id,sessionRevision:row.revision,
-        expiresAt:row.expires_at.toISOString(),csrfToken:csrfFor(token),permissions:[...permissions]
+        expiresAt:row.expires_at.toISOString(),csrfToken:csrfFor(token),permissions:[...permissions,...(row.issuer==="fixture"?fixturePermissions:[])]
     });
     const boundPool=(mode:string)=>{
         if(mode!=="PAPER" && mode!=="BACKTEST") throw Error("forbidden");
@@ -105,6 +105,25 @@ export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=fals
         issue:(issuer:string,subject:string,tenantId:string)=>transaction(c=>insert(c,issuer,subject,tenantId)),
         async read(token:string) { const r=await current(token); return r?session(r,token):null; },
         async readPassive(token:string) {const r=await current(token,pools.PAPER,false);return r?session(r,token):null;},
+        async withSession<T>(token:string,expected:Session,work:()=>Promise<T>) {
+            return transaction(async client=>{
+                if(!validToken(token)) throw Error("unauthorized");
+                // This trusted callback waits on a separately bounded database
+                // transaction. Keep the authority lock until it has finished.
+                await client.query("set local idle_in_transaction_session_timeout=0");
+                const result=await client.query<RecordRow>(`select s.* from ta.web_session s
+                    where token_hash=$1 and idle_until>clock_timestamp() and expires_at>clock_timestamp()
+                    and exists(select 1 from ta.identity_memberships(s.issuer,s.subject) m
+                        where (m.tenant_id,m.user_id)=(s.tenant_id,s.user_id))
+                    for share of s`,[digest(token)]);
+                const row=result.rows[0];
+                if(!row||row.tenant_id!==expected.tenantId||row.user_id!==expected.userId||row.revision!==expected.sessionRevision)
+                    throw Error("unauthorized");
+                const guard=await client.query<{ok:boolean}>("select ta.b11_identity_fence($1,$2) as ok",[row.tenant_id,row.user_id]);
+                if(!guard.rows[0]?.ok) throw Error("unauthorized");
+                return work();
+            });
+        },
         async switchTenant(token:string,tenantId:string,csrf:string) {
             checkCsrf(token,csrf);
             return transaction(async c=>{

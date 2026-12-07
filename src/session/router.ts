@@ -1,6 +1,7 @@
 import express from "express";
 import type {Request,Response,NextFunction} from "express";
-import {randomUUID,timingSafeEqual} from "node:crypto";
+import {timingSafeEqual} from "node:crypto";
+import {correlationId} from "../contracts/diagnostics.js";
 import {validateContract} from "../contracts/validation.js";
 import {cookie,cookieOptions,loginFlow,type VerifiedIssuer} from "./login.js";
 import type {createSessionAuthority} from "./authority.js";
@@ -10,16 +11,18 @@ const sessionCookie="__Host-ta_session";
 const problems:Record<string,number>={unauthorized:401,forbidden:403,invalid_login:400,invalid_schema:422,
     unsupported_query:422,resource_not_found:404,unavailable:503};
 function problem(res:Response,status:number,code:string) {
-    res.status(status).json({code,status,message:"Request could not be completed",retryable:status===503,correlationId:randomUUID(),issues:[]});
+    if(status===503||status===429) res.set("Retry-After","1");
+    res.status(status).json({code,status,message:"Request could not be completed",retryable:status===503,correlationId:res.get("X-Correlation-Id")??correlationId(),issues:[]});
 }
 function checked(res:Response,name:string,value:unknown) {
     if(!validateContract(name,value)) throw Error("unavailable");
     res.json(value);
 }
 export function sessionRouter(origin:string,auth:ReturnType<typeof createSessionAuthority>,
-    streams:ReturnType<typeof createStreamFoundation>, issuer?:VerifiedIssuer) {
+    streams:ReturnType<typeof createStreamFoundation>, issuer?:VerifiedIssuer, extension?:ReturnType<typeof express.Router>) {
     const router=express.Router(), login=loginFlow(origin,issuer);
     router.use((req,res,next)=>{
+        res.set("X-Correlation-Id",correlationId(req.get("X-Correlation-Id")));
         res.set({"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"});
         if(req.path!=="/auth/callback" && (req.headers.origin && req.headers.origin!==origin ||
             req.headers["sec-fetch-site"]==="cross-site" || req.method!=="GET" && req.headers.origin!==origin))
@@ -41,10 +44,16 @@ export function sessionRouter(origin:string,auth:ReturnType<typeof createSession
             const header=Buffer.from(req.get("X-CSRF-Token")??""), expected=Buffer.from(session.csrfToken);
             if(!header.length || header.length!==expected.length || !timingSafeEqual(header,expected))
                 return problem(res,403,"forbidden");
+        }
+        res.locals.token=token; res.locals.session=session; next();
+    });
+    if(extension) router.use(extension);
+    router.use((req,res,next)=>{
+        if(req.method!=="GET"){
             const schema=req.path==="/session/tenant"?"TenantChoice":req.path==="/snapshots"?"SnapshotRequest":"NoInput";
             if(!req.is("application/json") || !validateContract(schema,req.body)) return problem(res,422,"invalid_schema");
         }
-        res.locals.token=token; res.locals.session=session; next();
+        next();
     });
     router.get("/session",(_req,res)=>{res.set("ETag",'"'+res.locals.session.sessionRevision+'"');checked(res,"Session",res.locals.session);});
     router.post(["/session/tenant","/session/renew"],async(req,res)=>{
@@ -93,7 +102,7 @@ export function sessionRouter(origin:string,auth:ReturnType<typeof createSession
     router.use((err:unknown,_req:Request,res:Response,_next:NextFunction)=>{
         const key=err instanceof Error?err.message:"";
         const status=err instanceof SyntaxError?400:Object.hasOwn(problems,key)?problems[key]:
-            (err && typeof err==="object" && "status" in err && [400,401,403,404,409,410,413,422,429,503].includes(Number(err.status)))?Number(err.status):503;
+            (err && typeof err==="object" && "status" in err && [400,401,403,404,409,410,412,413,422,428,429,503].includes(Number(err.status)))?Number(err.status):503;
         problem(res,status,Object.hasOwn(problems,key)?key:status===503?"unavailable":"request_rejected");
     });
     return router;

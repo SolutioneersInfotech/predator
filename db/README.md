@@ -70,3 +70,28 @@ node --import tsx src/paper/cli.ts
 The harness creates a fresh stopped wallet with 1,000 virtual USD, starts the bot, acknowledges each deliberate daily feed gap, then pauses entries after confirmed fills. The worker continues monitoring quotes until the protective exit completes. The JSON result includes the wallet ID, lifecycle, remaining lots, holds and fee-inclusive equity. The wallet persists in the disposable PAPER database.
 
 For a worker restart, retain the authenticated account scope and supply a fresh holder UUID after lease expiry. Continue from the last acknowledged sequence. The operator status method requires scope and a current injected timestamp. Duplicate envelopes return their receipt disposition. An unresolved execution or ledger discrepancy requires reconciliation before processing resumes. A missing observation remains recorded as a gap. After a fresh quote the controller may explicitly resume entries with the current revision.
+
+## Loopback vertical-slice API
+
+Use a fresh disposable cluster and the integration provisioning above. After applying migration 011 and seeding the synthetic identities, enroll the demo wallet grants and start the separate HTTP process.
+
+```sh
+node db/scripts/seed-demo.mjs
+export B11_OFFLINE_DEMO=1 B11_PORT=35582
+node --import tsx src/demo/server.ts
+```
+
+Use the exact origin `http://127.0.0.1:35582`. The fixture login switches between two synthetic tenants through the `X-TradeAstra-Demo` header (`first` or `second`). Keep the returned cookie and CSRF token in memory. Supply the cookie on later calls. Supply the exact Origin and `X-CSRF-Token` on writes. The automated harness handles the secure cookie explicitly over loopback.
+
+| Step | API call and inputs |
+|---|---|
+| Get fixtures | POST `/api/v1/demo/session`. GET `/api/v1/demo/profile` for the exact experiment and PAPER draft. |
+| Submit replay | POST `/api/v1/backtests` with the experiment and a fresh UUID Idempotency-Key. The operation resource ID is the run/account ID. |
+| Run and inspect replay | POST `/api/v1/demo/backtests/{runId}/advance` with `{"count":64}` until complete. Read `/backtests/{runId}`, `/result` and `/fills` under `/api/v1`. |
+| Create PAPER bot | POST the draft to the PAPER account's `/bot-previews`. POST `previewId` and `draftHash` to its `/bots` with a UUID Idempotency-Key and the quoted preview accountVersion in If-Match. |
+| Start and pause | POST `{"desired":"running"}` to the bot's `/lifecycle` with a fresh UUID key and quoted bot revision in If-Match. Use `paused` to pause and `stopped` to stop. |
+| Advance the feed | POST `/api/v1/demo/paper/{accountId}/advance` with `{"count":32,"acknowledgeGaps":true}` while running. This authorizes rearming entries through intentional daily fixture gaps. Pause after `/fills` shows an entry, then keep advancing with `{"count":32}`. Read `/portfolio`, `/risk/reservations`, `/risk/protection` and `/audit` under the PAPER account. |
+
+Reuse the UUID and request when retrying a lifecycle change or confirmation. An advance processes at most 64 cuts and may return early. After a restart, retry an advance once the prior 30-second lease expires. Keep the source revision so the engine can resume its persisted cursor. The finite forward feed records a disconnect after the last observation. Market and portfolio facts use the synthetic clock. Each demo PAPER account accepts one deployment. Repeat enrollment with a fresh disposable cluster or the second identity.
+
+Run the PostgreSQL-backed trace with `node --import tsx --test integration/vertical-slice.test.mjs`. It starts its own loopback listener and uses the first fixture's empty PAPER account.
