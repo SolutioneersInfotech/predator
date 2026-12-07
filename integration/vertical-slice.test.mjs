@@ -45,6 +45,7 @@ test("loopback authenticated vertical slice commits isolated synthetic replay an
     await api("/demo/session",{method:"POST",headers:{"X-TradeAstra-Demo":"first"},schema:"Session"});
     await other("/demo/session",{method:"POST",headers:{"X-TradeAstra-Demo":"second"},schema:"Session"});
     await other(base+"/portfolio",{status:404});
+    await api("/modes/PAPER/accounts/00000000-0000-4000-8000-000000000004/portfolio",{status:404});
     await api("/modes/LIVE/instruments",{status:404});
     await api("/modes/PAPER/instruments",{schema:"InstrumentPage"});
     await api("/modes/PAPER/strategies",{schema:"StrategyPage"});
@@ -70,6 +71,8 @@ test("loopback authenticated vertical slice commits isolated synthetic replay an
     assert.equal((await api("/backtests/"+rid,{schema:"Run"})).state,"complete");
     const result=await api("/backtests/"+rid+"/result",{schema:"RunResult"});
     assert.equal(result.datasetOrigin,"simulated");assert.ok(result.points.length&&result.nextCursor);
+    const page=await api("/backtests/"+rid+"/result?limit=1&cursor="+encodeURIComponent(result.nextCursor),{schema:"RunResult"});
+    assert.equal(page.points.length,1);
     assert.ok((await api("/backtests/"+rid+"/fills",{schema:"FillPage"})).items.some(fill=>fill.side==="sell"));
     assert.equal((await paper.query("select 1 from ta.account where account_id=$1",[rid])).rowCount,0);
 

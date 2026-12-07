@@ -34,14 +34,14 @@ BEGIN
 END $$;
 
 -- Called by the dedicated identity service after it locks a verified session.
-CREATE FUNCTION b11_identity_fence(t uuid,u uuid) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+CREATE FUNCTION b11_identity_fence(t uuid,u uuid,sub text) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog,ta,pg_temp AS $$
 BEGIN
  IF current_database()<>'ta_paper' OR t IS NULL OR u IS NULL THEN RETURN false; END IF;
  PERFORM set_config('ta.tenant_id',t::text,true),set_config('ta.member_id',u::text,true);
  PERFORM 1 FROM tenant WHERE tenant_id=t AND state='active' FOR SHARE;
  IF NOT FOUND THEN RETURN false; END IF;
- PERFORM 1 FROM member WHERE tenant_id=t AND user_id=u AND state='active' AND issuer='fixture' FOR SHARE;
+ PERFORM 1 FROM member WHERE tenant_id=t AND user_id=u AND state='active' AND issuer='fixture' AND subject=sub FOR SHARE;
  RETURN FOUND;
 END $$;
 
@@ -202,7 +202,7 @@ DO $$ DECLARE writer text:=current_database()||'_writer'; f regprocedure; BEGIN
  END LOOP;
  EXECUTE format('REVOKE CREATE ON SCHEMA ta FROM %I',writer);
  IF current_database()='ta_paper' THEN
- GRANT EXECUTE ON FUNCTION b11_identity_fence(uuid,uuid) TO ta_paper_identity;
+ GRANT EXECUTE ON FUNCTION b11_identity_fence(uuid,uuid,text) TO ta_paper_identity;
  GRANT EXECUTE ON FUNCTION b11_fence() TO ta_paper_forward,ta_paper_operator;
  GRANT EXECUTE ON FUNCTION b11_paper(text,uuid,text,jsonb),b11_read(text,uuid,timestamptz,uuid,integer) TO ta_paper_operator;
  ELSE

@@ -119,7 +119,7 @@ export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=fals
                 const row=result.rows[0];
                 if(!row||row.tenant_id!==expected.tenantId||row.user_id!==expected.userId||row.revision!==expected.sessionRevision)
                     throw Error("unauthorized");
-                const guard=await client.query<{ok:boolean}>("select ta.b11_identity_fence($1,$2) as ok",[row.tenant_id,row.user_id]);
+                const guard=await client.query<{ok:boolean}>("select ta.b11_identity_fence($1,$2,$3) as ok",[row.tenant_id,row.user_id,row.subject]);
                 if(!guard.rows[0]?.ok) throw Error("unauthorized");
                 return work();
             });
