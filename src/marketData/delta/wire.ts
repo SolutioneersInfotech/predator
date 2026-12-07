@@ -1,7 +1,7 @@
 import {decimal,format} from "../../quantitative/decimal.js";
-import type {Environment,Listed,Market,Product,ProductKind} from "../catalogue.js";
-import {symbolPattern} from "../catalogue.js";
-import {intervals,type Candle,type Quote,type Resolution} from "../provider.js";
+import type {Environment,Listed,Market,Product,ProductKind} from "../public/catalogue.js";
+import {symbolPattern} from "../public/catalogue.js";
+import {intervals,type Candle,type Quote,type Resolution} from "../public/provider.js";
 
 export const provider="delta-india";
 export function readJSON(text:string):unknown {

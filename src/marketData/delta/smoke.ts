@@ -1,7 +1,7 @@
 import {pathToFileURL} from "node:url";
 import {Agent} from "node:https";
 import {deltaPublic,deltaPublicTransport} from "./public.js";
-import {entitledMarketData} from "../access.js";
+import {entitledMarketData} from "../public/access.js";
 
 export async function smoke(env:NodeJS.ProcessEnv) {
     const environment=env.B12_DELTA_ENV;

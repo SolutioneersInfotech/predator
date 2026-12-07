@@ -1,4 +1,4 @@
-import {createTrendFeatures,type FeatureParameters} from "../quantitative/trendFeatures.js";
+import {createTrendFeatures,type FeatureParameters} from "../../quantitative/trendFeatures.js";
 import {createHash} from "node:crypto";
 import {intervals,type Candle,type MarketDataProvider,type Observation,type Quote,type Resolution} from "./provider.js";
 import type {Listed} from "./catalogue.js";

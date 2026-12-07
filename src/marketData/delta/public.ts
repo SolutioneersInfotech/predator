@@ -1,7 +1,7 @@
 import type {Agent} from "node:https";
 import WebSocket from "ws";
-import {catalogue,type Environment,type Listed,type Product} from "../catalogue.js";
-import {intervals,type Candle,type History,type MarketDataProvider,type Notice,type Observation,type Quote,type Resolution} from "../provider.js";
+import {catalogue,type Environment,type Listed,type Product} from "../public/catalogue.js";
+import {intervals,type Candle,type History,type MarketDataProvider,type Notice,type Observation,type Quote,type Resolution} from "../public/provider.js";
 import {sharedFeed,systemClock,type Clock,type Connect} from "./feed.js";
 import {candle,listing,object,provider,quote,readJSON} from "./wire.js";
 

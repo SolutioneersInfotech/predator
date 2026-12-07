@@ -1,6 +1,6 @@
 import {createHash} from "node:crypto";
-import {decimal} from "../quantitative/decimal.js";
-import {syntheticSpot} from "./syntheticSpot.js";
+import {decimal} from "../../quantitative/decimal.js";
+import {syntheticSpot} from "../syntheticSpot.js";
 
 export type Market="crypto"|"metals"|"oil"|"sp500"|"sensex"|"unclassified";
 export type ProductKind="spot"|"perpetual"|"future"|"index"|"option"|"unknown";

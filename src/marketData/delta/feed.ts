@@ -1,5 +1,5 @@
 import {readJSON,object} from "./wire.js";
-import {symbolPattern} from "../catalogue.js";
+import {symbolPattern} from "../public/catalogue.js";
 
 export type Scheduled=()=>void;
 export type Clock={now():number;later(ms:number,call:()=>void):Scheduled};

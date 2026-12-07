@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
-import {catalogue,discoveryProfiles} from "../src/marketData/catalogue.ts";
-import {entitledMarketData} from "../src/marketData/access.ts";
+import {catalogue,discoveryProfiles} from "../src/marketData/public/catalogue.ts";
+import {entitledMarketData} from "../src/marketData/public/access.ts";
 import {deltaPublic} from "../src/marketData/delta/public.ts";
 import {numeric,readJSON} from "../src/marketData/delta/wire.ts";
 
