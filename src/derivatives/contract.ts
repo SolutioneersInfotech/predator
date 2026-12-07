@@ -1,0 +1,80 @@
+import { abs, decimal, format, SCALE } from "../quantitative/decimal.js";
+
+export type Side = "long" | "short";
+export type Market = "crypto" | "metals" | "oil" | "equity-index" | "equity";
+type Identity = { version: "linear-contract.1"; revision: string; market: Market };
+type Linear = Identity & {
+    payoff: "linear";
+    settlementCurrency: "USD";
+    tick: string;
+    lot: string;
+    multiplier: string;
+    priceDomain: "signed" | "positive";
+    minPrice: string;
+    maxPrice: string;
+    margin: {
+        model: "synthetic-stress.1";
+        initialBps: number;
+        maintenanceBps: number;
+        maxLeverage: number;
+        feeCeilingPerLot: string;
+        maxLots: number;
+    };
+};
+export type Contract =
+    | (Identity & { kind: "index"; positionEligibility: "reference-only" })
+    | (Linear & { kind: "perpetual"; positionEligibility: "unsupported-funding" })
+    | (Linear & { kind: "future"; positionEligibility: "synthetic-netted"; expiry: number });
+export type EligibleContract = Extract<Contract, { kind: "future" }>;
+
+const CENT = SCALE / 100n;
+const ceilCent = (numerator: bigint, denominator: bigint) =>
+    ((numerator + denominator * CENT - 1n) / (denominator * CENT)) * CENT;
+
+export function validateFuture(contract: Contract) {
+    if (contract.kind !== "future" || contract.version !== "linear-contract.1" ||
+        contract.positionEligibility !== "synthetic-netted" || contract.payoff !== "linear" ||
+        contract.settlementCurrency !== "USD" || contract.margin?.model !== "synthetic-stress.1" ||
+        typeof contract.revision !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(contract.revision) ||
+        !["crypto", "metals", "oil", "equity-index", "equity"].includes(contract.market) ||
+        !["signed", "positive"].includes(contract.priceDomain) ||
+        !Number.isSafeInteger(contract.expiry) || contract.expiry <= 0) throw Error("Unsupported futures contract");
+    const { initialBps, maintenanceBps, maxLeverage, maxLots, feeCeilingPerLot } = contract.margin;
+    if (![initialBps, maintenanceBps, maxLeverage, maxLots].every(Number.isSafeInteger) ||
+        maintenanceBps <= 0 || initialBps < maintenanceBps || initialBps > 10000 ||
+        maxLeverage < 1 || maxLeverage > 100 || maxLots < 1 || maxLots > 10000)
+        throw Error("Unsupported futures margin terms");
+    const tick = decimal(contract.tick), lot = decimal(contract.lot), multiplier = decimal(contract.multiplier);
+    const min = decimal(contract.minPrice), max = decimal(contract.maxPrice), fee = decimal(feeCeilingPerLot);
+    if (tick <= 0n || lot <= 0n || multiplier <= 0n || min >= max || min % tick || max % tick ||
+        (contract.priceDomain === "positive" && min <= 0n) ||
+        fee < 0n || fee % CENT || (lot * multiplier * tick) % (SCALE * SCALE * CENT) ||
+        fee * BigInt(maxLots) >= 10n ** 19n * SCALE ||
+        (abs(min) > abs(max) ? abs(min) : abs(max)) * lot * multiplier * BigInt(maxLots) >= 10n ** 19n * SCALE ** 3n)
+        throw Error("Unsupported futures price or settlement quantum");
+    return { tick, min, max, units: lot * multiplier, margin: contract.margin };
+}
+
+export function linearEconomics(contract: Contract, side: Side, lots: number, basis: string, mark: string, leverage: number) {
+    const { tick, min, max, units, margin } = validateFuture(contract);
+    if (!Number.isSafeInteger(lots) || lots < 1 || lots > margin.maxLots ||
+        !Number.isSafeInteger(leverage) || leverage < 1 || leverage > margin.maxLeverage ||
+        (side !== "long" && side !== "short")) throw Error("Unsupported futures quantity, side or leverage");
+    const entry = decimal(basis), price = decimal(mark);
+    if ([entry, price].some(p => p < min || p > max || p % tick)) throw Error("Invalid futures price");
+    const direction = side === "long" ? 1n : -1n;
+    const count = BigInt(lots);
+    const exactScale = SCALE * SCALE;
+    const adverseAbs = abs(min) > abs(max) ? abs(min) : abs(max);
+    const stressedNotional = units * adverseAbs;
+    const initial = ceilCent(stressedNotional * BigInt(margin.initialBps), exactScale * 10000n);
+    const leverageFloor = ceilCent(stressedNotional, exactScale * BigInt(leverage));
+    const maintenance = ceilCent(stressedNotional * BigInt(margin.maintenanceBps), exactScale * 10000n);
+    return {
+        signedExposure: format(direction * units * abs(price) * count / exactScale),
+        grossStressExposure: format(stressedNotional * count / exactScale),
+        pnl: format(direction * units * (price - entry) * count / exactScale),
+        initialMargin: format((initial > leverageFloor ? initial : leverageFloor) * count),
+        maintenanceMargin: format(maintenance * count),
+    };
+}

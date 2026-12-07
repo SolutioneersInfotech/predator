@@ -40,4 +40,6 @@ jobs:
           node db/scripts/provision-forward.mjs
           node db/scripts/seed-fixtures.mjs
           node db/scripts/seed-demo.mjs
+          export B12_LINEAR_PAPER_PASSWORD=$(openssl rand -hex 32) B12_LINEAR_BACKTEST_PASSWORD=$(openssl rand -hex 32)
+          node db/scripts/provision-linear.mjs
           node --import tsx --test --test-concurrency=1 integration/*.test.mjs

@@ -5,7 +5,8 @@ import { readFile, readdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
 export const modes = Object.freeze(["BACKTEST", "PAPER"]);
-const migrationDir = new URL("../migrations/", import.meta.url);
+// Shared store order includes the isolated futures migrations. B09 fingerprints its spot dependencies only.
+const migrationDirs = ["../migrations/", "../derivative-migrations/"].map(path => new URL(path, import.meta.url));
 const identifiers = mode => {
     if (!modes.includes(mode)) throw Error("Unsupported migration mode");
     const database = "ta_" + mode.toLowerCase();
@@ -80,10 +81,12 @@ export async function provision() {
 }
 
 export async function migrations() {
-    const names = (await readdir(migrationDir)).sort();
+    const files = (await Promise.all(migrationDirs.map(async dir =>
+        (await readdir(dir)).map(name => ({name, dir}))))).flat().sort((a,b) => a.name.localeCompare(b.name));
+    const names = files.map(file => file.name);
     if (!names.length || names.some((name,i)=>!/^\d{3}-[a-z][a-z0-9-]*\.sql$/.test(name) || Number(name.slice(0,3)) !== i+1))
         throw Error("Expected consecutive numbered migration files");
-    return Promise.all(names.map(async name=>({name,sql:await readFile(new URL(name,migrationDir),"utf8")})));
+    return Promise.all(files.map(async ({name,dir})=>({name,sql:await readFile(new URL(name,dir),"utf8")})));
 }
 
 export async function migrate(mode, files) {
