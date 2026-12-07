@@ -1,5 +1,7 @@
 import express from "express";
 import {createServer} from "node:http";
+import {realpath,access} from "node:fs/promises";
+import {join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {createSessionAuthority} from "../session/authority.js";
 import {createStreamFoundation} from "../session/streams.js";
@@ -13,6 +15,8 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
     const port=Number(env.B11_PORT);
     if(env.B11_OFFLINE_DEMO!=="1"||!Number.isInteger(port)||port<1024||port>65535)
         throw Error("Enable the offline demo and configure a loopback port");
+    const dist=env.B11_UI_DIST?await realpath(env.B11_UI_DIST):null;
+    if(dist) await access(join(dist,"index.html"));
     const host="127.0.0.1:"+port,origin="http://"+host;
     const auth=createSessionAuthority(env,false,permissions);
     const streams=createStreamFoundation({origin,readSession:auth.readPassive,authorize:auth.authorize});
@@ -36,6 +40,16 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
         } catch {res.sendStatus(503);}
     });
     app.use("/api/v1",sessionRouter(origin,auth,streams,undefined,demo.router));
+    if(dist) {
+        app.use("/assets",express.static(join(dist,"assets"),{index:false,fallthrough:false,redirect:false}),
+            (_error:unknown,_request:express.Request,res:express.Response,_next:express.NextFunction)=>res.sendStatus(404));
+        app.get(["/","/alpha-lab","/Automation-page","/portfolio","/risk","/profit","/flight-recorder","/analysis","/strategies","/expert-picks"],
+            (_req,res)=>{
+                res.set("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+                    "img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+                res.sendFile(join(dist,"index.html"));
+            });
+    }
     const server=createServer(app);
     server.requestTimeout=60_000;
     server.headersTimeout=10_000;

@@ -8,14 +8,14 @@ import {draftTerms,experiment} from "../src/demo/profile.ts";
 import {validateContract} from "../src/contracts/validation.ts";
 
 test("loopback authenticated vertical slice commits isolated synthetic replay and supervised PAPER exits",async t=>{
-    const raw=Socket.prototype.connect,accessed=new Set(),allowed=new Set(["B11_PORT","B11_OFFLINE_DEMO","B03_HOST","B03_PORT",
+    const raw=Socket.prototype.connect,accessed=new Set(),allowed=new Set(["B11_PORT","B11_OFFLINE_DEMO","B11_UI_DIST","B03_HOST","B03_PORT",
         "B04_PAPER_PASSWORD","B04_BACKTEST_PASSWORD","B09_BACKTEST_PASSWORD","B10_OPERATOR_PASSWORD","B10_FORWARD_PASSWORD"]);
     t.mock.method(Socket.prototype,"connect",function(...args){
         const opt=Array.isArray(args[0])?args[0][0]:args[0];
         assert.equal(typeof opt==="object"?(opt.host??opt.hostname):args[1],"127.0.0.1");
         return raw.apply(this,args);
     });
-    const config={...process.env,B11_PORT:"35582",B11_OFFLINE_DEMO:"1"};
+    const config={...process.env,B11_PORT:"35582",B11_OFFLINE_DEMO:"1",B11_UI_DIST:undefined};
     const env=new Proxy(config,{get(obj,key){assert.ok(allowed.has(key));accessed.add(key);return obj[key];}});
     let runtime=await startDemo(env);
     const paper=await admin("ta_paper"),back=await admin("ta_backtest");
