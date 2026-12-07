@@ -128,3 +128,16 @@ python3 /absolute/path/to/BitbotUI/scripts/verify-vertical-slice.py
 ```
 
 The browser harness exercises grant revocation against the disposable fixture wallet. Use a fresh disposable cluster for the next full run. The ordinary build and B04 session-only build remain available with their existing flags. The paired profile exposes only the synthetic B11-A operations.
+
+## Delta India public market-data smoke
+
+Run the adapter locally with Node 24 and the Predator lockfile installed. This opt-in harness prints transient public observations. Use it only when your local use is permitted. Public access does not establish permission for archival storage, UI redistribution, non-display calculations or strategy use.
+
+```sh
+B12_LOCAL_PUBLIC_SMOKE=1 B12_DELTA_ENV=india-production node --import tsx src/marketData/delta/smoke.ts
+B12_LOCAL_PUBLIC_SMOKE=1 B12_DELTA_ENV=india-testnet node --import tsx src/marketData/delta/smoke.ts
+```
+
+The default profile selects a discovered BTC perpetual, fetches four elapsed one-minute candles, and waits for a public top-of-book update. Set `B12_DATA_SYMBOL` to select another discovered quote-eligible product. If its candle schedule is unqualified, the harness reports history unavailable and still requests the quote. A network using an existing HTTPS proxy can opt in with Node's `NODE_USE_ENV_PROXY=1`. The harness inherits the existing proxy and TLS trust settings.
+
+Run the offline provider checks with `node --import tsx --test tests/delta-market-data.test.mjs`. They use recorded public shapes and controlled clocks and transports. Production and testnet have independent data identities and sockets. B05 synthetic replay and PAPER execution keep their existing data source.
