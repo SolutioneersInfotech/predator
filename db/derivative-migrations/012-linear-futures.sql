@@ -189,7 +189,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,ta,pg_temp AS $$
 DECLARE a account:=linear_lock(); w linear_wallet; s linear_spec; o linear_order; r linear_receipt; l linear_lot;
  oid uuid; owner_id uuid; sd smallint; reducing_ boolean; qty integer; leverage_ integer; expires_ bigint; guard_ numeric;
  px numeric; cash numeric; n integer; same_owner integer; seq bigint; used integer; remaining_ integer; lot_margin numeric;
- units numeric; stress numeric; need numeric; mm numeric; worst numeric; all_cash numeric; required numeric;
+ units numeric; stress numeric; need numeric; mm numeric; worst numeric; all_cash numeric; required numeric; event_id uuid;
  fee numeric; realized numeric:=0; released numeric:=0; provisional numeric; epoch_ bigint; effective_ bigint; state_ text; result jsonb;
 BEGIN
  IF id IS NULL OR at_cut IS NULL OR at_cut NOT BETWEEN 1 AND 9007199254740991
@@ -351,9 +351,10 @@ BEGIN
  UPDATE linear_wallet SET cut=at_cut WHERE tenant_id=a.tenant_id AND account_id=a.account_id;
  UPDATE account SET version=version+1,next_event=next_event+1
  WHERE tenant_id=a.tenant_id AND account_id=a.account_id RETURNING next_event-1 INTO seq;
- INSERT INTO outbox VALUES(a.tenant_id,a.account_id,seq,id,'linear.'||op,1,transaction_timestamp(),
-  jsonb_build_object('cut',at_cut,'orderId',coalesce(oid,CASE WHEN op='reserve' THEN id END),'origin','synthetic'));
- INSERT INTO audit VALUES(a.tenant_id,a.account_id,gen_random_uuid(),member_key()::text,'linear.'||op,id,transaction_timestamp(),'synthetic futures');
+ event_id:=gen_random_uuid();
+ INSERT INTO outbox VALUES(a.tenant_id,a.account_id,seq,event_id,'linear.'||op,1,transaction_timestamp(),
+  jsonb_build_object('receiptId',id,'cut',at_cut,'orderId',coalesce(oid,CASE WHEN op='reserve' THEN id END),'origin','synthetic'));
+ INSERT INTO audit VALUES(a.tenant_id,a.account_id,gen_random_uuid(),member_key()::text,'linear.'||op,event_id,transaction_timestamp(),'synthetic futures');
  result:=coalesce(result,jsonb_build_object('recorded',true));
  INSERT INTO linear_receipt VALUES(a.tenant_id,a.account_id,id,op,jsonb_build_array(at_cut,p),result);
  RETURN result;

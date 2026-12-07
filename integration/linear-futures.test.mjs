@@ -126,3 +126,21 @@ test("stress reserves closing fees and exact cent rounding matches the large-val
         reduceOnly: false, expires: 8, leverage: 3 });
     assert.equal((await big.f.read(2)).balance.reserved, "66666666666666666.66");
 });
+
+test("receipt identity is account-scoped and the futures login cannot write tables or reach the other database", async t => {
+    const first = await fixtureWallet("PAPER"), second = await fixtureWallet("PAPER");
+    const a = simulator(first, "PAPER"), b = simulator(second, "PAPER");
+    t.after(() => Promise.all([a.close(), b.close()]));
+    const receipt = randomUUID();
+    await a.apply("deposit", 1, { amount: "900" }, receipt);
+    await b.apply("deposit", 1, { amount: "600" }, receipt);
+    assert.equal((await a.read(1)).balance.available, "900");
+    assert.equal((await b.read(1)).balance.available, "600");
+    const db = await admin("ta_paper");
+    t.after(() => db.end());
+    const { rows: [check] } = await db.query(`select
+      has_table_privilege('ta_paper_linear','ta.posting','SELECT,INSERT,UPDATE,DELETE') as direct,
+      has_database_privilege('ta_paper_linear','ta_backtest','CONNECT') as wrong_mode,
+      (select count(distinct event_id)::int from ta.outbox where payload->>'receiptId'=$1) as events`, [receipt]);
+    assert.deepEqual(check, { direct: false, wrong_mode: false, events: 2 });
+});
