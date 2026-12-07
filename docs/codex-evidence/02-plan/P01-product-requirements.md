@@ -9,6 +9,10 @@
 
 TradeAstra will provide a controlled environment to research, validate, deploy and monitor quantitative strategies across crypto, metals, oil, US equities/index instruments and Indian markets. The current system has partial analytics and a limited RSI bot, but lacks reliable separation between research and execution, normalized market/broker contracts, deterministic risk controls and durable order/position accounting (U02–U06).
 
+### Futures-first product direction
+
+Prioritize qualified futures and perpetuals across cryptocurrency, metals, oil, equity indices and eligible individual stocks. Preserve the supported spot slice. A reference index is eligible for analysis only. Discovery of a listed product does not qualify its payoff, margin, funding, expiry, settlement, costs or execution. Require instrument-specific evidence before enrollment, including derivatives on individual stocks. The initial foundation demonstrates one synthetic linear dated future in isolated BACKTEST/PAPER wallets. Perpetual funding, general margin, liquidation and rollover remain subsequent work. Existing competition and release gates remain in effect. [B12.3-A evidence](../04-implementation/B12.3-A-futures-foundation.md)
+
 ### Target users
 
 - **Quant researcher:** explores instruments, creates strategy versions, runs repeatable backtests and compares results after costs.
