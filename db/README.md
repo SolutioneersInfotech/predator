@@ -38,6 +38,7 @@ export B10_OPERATOR_PASSWORD="$(openssl rand -hex 32)"
 export B10_FORWARD_PASSWORD="$(openssl rand -hex 32)"
 node db/scripts/provision-forward.mjs
 node db/scripts/seed-fixtures.mjs
+node db/scripts/seed-demo.mjs
 node --import tsx --test --test-concurrency=1 integration/*.test.mjs
 ```
 
@@ -95,3 +96,35 @@ Use the exact origin `http://127.0.0.1:35582`. The fixture login switches betwee
 Reuse the UUID and request when retrying a lifecycle change or confirmation. An advance processes at most 64 cuts and may return early. After a restart, retry an advance once the prior 30-second lease expires. Keep the source revision so the engine can resume its persisted cursor. The finite forward feed records a disconnect after the last observation. Market and portfolio facts use the synthetic clock. Each demo PAPER account accepts one deployment. Repeat enrollment with a fresh disposable cluster or the second identity.
 
 Run the PostgreSQL-backed trace with `node --import tsx --test integration/vertical-slice.test.mjs`. It starts its own loopback listener and uses the first fixture's empty PAPER account.
+
+## Paired TradeAstra browser demo
+
+Check out the B11-B branch in both repositories. Run B11-A's disposable database setup and `node db/scripts/seed-demo.mjs` in Predator. Keep the generated local database settings in that same shell. Use a fresh fixture wallet for each complete browser demonstration.
+
+From BitbotUI, install the lockfile and build the explicitly gated profile.
+
+```sh
+npm ci --ignore-scripts --no-audit
+VITE_B04_SESSION_API=1 VITE_B11_DEMO=1 npm run build
+```
+
+From Predator, point the loopback runtime to the absolute build directory. It serves the HTML, hashed assets and authenticated API on the same origin.
+
+```sh
+export B11_UI_DIST=/absolute/path/to/BitbotUI/dist
+export B11_OFFLINE_DEMO=1 B11_PORT=35583
+node --import tsx src/demo/server.ts
+```
+
+Open `http://127.0.0.1:35583/`. Choose **Use fixture 1**, then open **Alpha Lab** to submit and advance a synthetic replay. Open **Automation Studio** to preview, confirm and start the separate PAPER bot. The checkbox authorizes gap acknowledgement only for the next **Advance synthetic feed** click. After a confirmed buy appears in **Portfolio Intelligence**, pause entries and continue advancing to observe the protective exit. Use **Risk Guardian**, **Profit Manager** and **Flight Recorder** to inspect the scoped record.
+
+For automated Chromium verification, stop the standalone demo process and retain the populated, disposable PostgreSQL cluster with a fresh PAPER wallet. Install Python Playwright and make Chromium available. The script starts and restarts the local demo itself.
+
+```sh
+export B11_PREDATOR_ROOT="$PWD"
+export B11_BROWSER_OUT=/absolute/path/to/screenshots
+export B11_CHROMIUM=/usr/bin/chromium
+python3 /absolute/path/to/BitbotUI/scripts/verify-vertical-slice.py
+```
+
+The browser harness exercises grant revocation against the disposable fixture wallet. Use a fresh disposable cluster for the next full run. The ordinary build and B04 session-only build remain available with their existing flags. The paired profile exposes only the synthetic B11-A operations.
