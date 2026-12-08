@@ -11,7 +11,7 @@ TradeAstra will provide a controlled environment to research, validate, deploy a
 
 ### Futures-first product direction
 
-Prioritize qualified futures and perpetuals across cryptocurrency, metals, oil, equity indices and eligible individual stocks. Preserve the supported spot slice. A reference index is eligible for analysis only. Discovery of a listed product does not qualify its payoff, margin, funding, expiry, settlement, costs or execution. Require instrument-specific evidence before enrollment, including derivatives on individual stocks. The initial foundation demonstrates one synthetic linear dated future in isolated BACKTEST/PAPER wallets. Perpetual funding, general margin, liquidation and rollover remain subsequent work. Existing competition and release gates remain in effect. [B12.3-A evidence](../04-implementation/B12.3-A-futures-foundation.md)
+Prioritize qualified futures and perpetuals across cryptocurrency, metals, oil, equity indices and eligible individual stocks. Preserve the supported spot slice. A reference index is eligible for analysis only. Discovery of a listed product does not qualify its payoff, margin, funding, expiry, settlement, costs or execution. Require instrument-specific evidence before enrollment, including derivatives on individual stocks. The foundation now covers synthetic dated and perpetual contracts in isolated BACKTEST/PAPER wallets, with bounded funding, liquidation and cash-settled rollover. Broader market and provider qualification remain open. Existing competition and release gates remain in effect. [B12.3-C evidence](../04-implementation/B12.3-C-futures-strategies.md)
 
 ### Target users
 
