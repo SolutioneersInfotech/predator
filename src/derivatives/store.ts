@@ -4,7 +4,14 @@ import type { Side } from "./contract.js";
 
 export type FuturesMode = "BACKTEST" | "PAPER";
 type Pending = { orderId: string; epoch: string };
-export type Command =
+type PerpetualSource = "synthetic-perpetual.1";
+type PerpetualCommand =
+    | { op: "perpObserve"; payload: { source: PerpetualSource; effectiveCut: number; mark: string; index: string } }
+    | { op: "perpFixing"; payload: { source: PerpetualSource; cutoff: number; index: string; rate: string } }
+    | { op: "perpFund"; payload: { cutoff: number } }
+    | { op: "perpLiquidate" | "perpMonitor"; payload: Record<string, never> };
+
+export type Command = PerpetualCommand
     | { op: "deposit"; payload: { amount: string } }
     | { op: "mark" | "settle"; payload: { price: string } }
     | { op: "expire"; payload: { price: string; effectiveCut: number; confirmed: true } }
@@ -15,27 +22,60 @@ export type Command =
     | { op: "terminal"; payload: Pending & { state: "complete" | "canceled" | "rejected"; filled: number;
           quiesced: true; fills: readonly string[] } };
 
-export type Receipt = { recorded?: true; orderId?: string; epoch?: string; state?: string; variationUSD?: string };
-export type Projection = {
+export type Receipt = { recorded?: true; orderId?: string; epoch?: string; state?: string; variationUSD?: string; fundingUSD?: string; signedLots?: number };
+export type PerpetualRiskProjection = {
+    policy: PerpetualSource;
+    asOf: number;
+    valuation: "fresh" | "stale" | "missing";
+    mark: string | null;
+    index: string | null;
+    priceCut: number | null;
+    equityUSD: string | null;
+    unrealizedUSD: string | null;
+    availableUSD: string;
+    collateralUSD: string;
+    reservedUSD: string;
+    initialMarginUSD: string;
+    maintenanceUSD: string | null;
+    grossUSD: string | null;
+    marginUtilization: string | null;
+    effectiveLeverage: string | null;
+    stressedHeadroomUSD: string;
+    liquidationEstimateUSD: string | null;
+    liquidationEstimateMethod: "linear-pre-quantization-synthetic";
+    fundingUSD: string;
+    fundingStatus: "scheduled" | "unsettled" | "missing_rate";
+    nextFundingCut: number;
+    liquidationState: "clear" | "cancel_opening" | "reduce" | "reconcile" | "resolved" | "deficit";
+    breachCut: number | null;
+    mandatoryOrderId: string | null;
+    cancelOpeningOrderId: string | null;
+    flatDeficitUSD: string | null;
+};
+
+type BaseProjection = {
     origin: "synthetic";
     mode: FuturesMode;
     revision: string;
     cut: number;
     valuation: "fresh" | "stale" | "missing";
-    expiry: number;
     attributedLots: Record<string, number>;
     signedLots: number;
     longLots: number;
     shortLots: number;
     balance: Record<string, string>;
     grossStressExposureUSD: string;
-    maintenanceUSD: string;
     realizedUSD: string;
     unrealizedUSD: string | null;
     equityUSD: string | null;
     activeOrder: (Required<Pick<Receipt, "orderId" | "epoch" | "state">> &
         { filled: number; lots: number; reduceOnly: boolean }) | null;
 };
+
+export type Projection = BaseProjection & (
+    | { expiry: number; maintenanceUSD: string; perpetualRisk?: never }
+    | { expiry: null; maintenanceUSD: string | null; perpetualRisk: PerpetualRiskProjection }
+);
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 type Query =

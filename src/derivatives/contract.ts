@@ -1,4 +1,4 @@
-import { abs, decimal, format, SCALE } from "../quantitative/decimal.js";
+import { abs, decimal, format, round, SCALE } from "../quantitative/decimal.js";
 
 export type Side = "long" | "short";
 export type Market = "crypto" | "metals" | "oil" | "equity-index" | "equity";
@@ -24,8 +24,21 @@ type Linear = Identity & {
 export type Contract =
     | (Identity & { kind: "index"; positionEligibility: "reference-only" })
     | (Linear & { kind: "perpetual"; positionEligibility: "unsupported-funding" })
+    | (Linear & { kind: "perpetual"; positionEligibility: "synthetic-netted"; priceDomain: "positive";
+          funding: { model: "synthetic-perpetual.1"; intervalMs: number; maxRate: string } })
     | (Linear & { kind: "future"; positionEligibility: "synthetic-netted"; expiry: number });
-export type EligibleContract = Extract<Contract, { kind: "future" }>;
+export type EligibleContract = Extract<Contract, { kind: "future" | "perpetual"; positionEligibility: "synthetic-netted" }>;
+
+function validateLinear(contract: Contract) {
+    if (contract.kind === "future") return validateFuture(contract);
+    if (contract.kind !== "perpetual" || contract.positionEligibility !== "synthetic-netted" ||
+        contract.priceDomain !== "positive" || contract.funding?.model !== "synthetic-perpetual.1" ||
+        !Number.isSafeInteger(contract.funding.intervalMs) || contract.funding.intervalMs < 100 ||
+        contract.funding.intervalMs > 86400000) throw Error("Unsupported perpetual profile");
+    const maximumRate = decimal(contract.funding.maxRate);
+    if (maximumRate <= 0n || maximumRate > SCALE / 4n) throw Error("Unsupported perpetual funding limit");
+    return validateFuture({ ...contract, kind: "future", expiry: Number.MAX_SAFE_INTEGER });
+}
 
 const CENT = SCALE / 100n;
 const ceilCent = (numerator: bigint, denominator: bigint) =>
@@ -56,7 +69,7 @@ export function validateFuture(contract: Contract) {
 }
 
 export function linearEconomics(contract: Contract, side: Side, lots: number, basis: string, mark: string, leverage: number) {
-    const { tick, min, max, units, margin } = validateFuture(contract);
+    const { tick, min, max, units, margin } = validateLinear(contract);
     if (!Number.isSafeInteger(lots) || lots < 1 || lots > margin.maxLots ||
         !Number.isSafeInteger(leverage) || leverage < 1 || leverage > margin.maxLeverage ||
         (side !== "long" && side !== "short")) throw Error("Unsupported futures quantity, side or leverage");
@@ -77,4 +90,16 @@ export function linearEconomics(contract: Contract, side: Side, lots: number, ba
         initialMargin: format((initial > leverageFloor ? initial : leverageFloor) * count),
         maintenanceMargin: format(maintenance * count),
     };
+}
+
+
+export function perpetualFunding(contract: Contract, signedLots: number, index: string, rate: string) {
+    const terms = validateLinear(contract);
+    if (contract.kind !== "perpetual" || contract.positionEligibility !== "synthetic-netted" ||
+        !Number.isSafeInteger(signedLots) || Math.abs(signedLots) > terms.margin.maxLots)
+        throw Error("Invalid perpetual funding position");
+    const price = decimal(index), factor = decimal(rate);
+    if (price < terms.min || price > terms.max || price % terms.tick || abs(factor) > decimal(contract.funding.maxRate))
+        throw Error("Unqualified perpetual funding fixing");
+    return format(round(-BigInt(signedLots) * terms.units * price * factor, SCALE ** 3n * CENT) * CENT);
 }

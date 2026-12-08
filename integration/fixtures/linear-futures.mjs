@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { admin } from "../../db/scripts/admin.mjs";
 import { createFuturesStore } from "../../src/derivatives/store.ts";
 
+export const perpetualRevision = "B12.3-perpetual-1";
 export const signedRevision = "B12.3-signed-oil-1";
 export const expiry = 100_000;
 export const baseScope = {
@@ -20,12 +21,17 @@ export async function fixtureWallet(mode = "BACKTEST", accountId = randomUUID(),
            ('B12.3-fee-stress-1','oil',1,1,1,'USD','signed',-1,1,$2,100,100,1,1000,10),
            ('B12.3-precision-1','metals',1,1,99999999999999999.99,'USD','positive',1,2,$2,10,1,3,0,1)
            on conflict do nothing`, [signedRevision, expiry]);
+        if (revision === perpetualRevision) {
+            await db.query("insert into ta.linear_spec values ($1,'crypto',1,1,10,'USD','positive',1,10,9007199254740991,2000,1000,10,1,10) on conflict do nothing", [revision]);
+            await db.query("insert into ta.perpetual_spec values ($1,'synthetic-perpetual.1',100,0.25) on conflict do nothing", [revision]);
+        }
         await db.query(`insert into ta.account(tenant_id,account_id,mode,provider_id,identity_fingerprint,position_mode,base_ccy,state)
             values($1,$2,$3,'fixture-linear-v1',$4,'netted','USD','ready')`,
             [scope.tenantId, scope.accountId, mode, createHash("sha256").update(scope.accountId).digest("hex")]);
         await db.query("insert into ta.account_grant values($1,$2,$3)", [scope.tenantId, scope.accountId, scope.memberId]);
         await db.query("insert into ta.linear_wallet(tenant_id,account_id,controller,revision) values($1,$2,$3,$4)",
             [scope.tenantId, scope.accountId, scope.memberId, revision]);
+        if (revision === perpetualRevision) await db.query("insert into ta.perpetual_wallet(tenant_id,account_id,next_cut) values($1,$2,100)", [scope.tenantId, scope.accountId]);
         await db.query("commit");
     } catch (error) {
         await db.query("rollback");
