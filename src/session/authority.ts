@@ -105,7 +105,7 @@ export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=fals
         issue:(issuer:string,subject:string,tenantId:string)=>transaction(c=>insert(c,issuer,subject,tenantId)),
         async read(token:string) { const r=await current(token); return r?session(r,token):null; },
         async readPassive(token:string) {const r=await current(token,pools.PAPER,false);return r?session(r,token):null;},
-        async withSession<T>(token:string,expected:Session,work:()=>Promise<T>) {
+        async withSession<T>(token:string,expected:Session,work:()=>Promise<T>,paperAccount?:string) {
             return transaction(async client=>{
                 if(!validToken(token)) throw Error("unauthorized");
                 // This trusted callback waits on a separately bounded database
@@ -121,6 +121,14 @@ export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=fals
                     throw Error("unauthorized");
                 const guard=await client.query<{ok:boolean}>("select ta.b11_identity_fence($1,$2,$3) as ok",[row.tenant_id,row.user_id,row.subject]);
                 if(!guard.rows[0]?.ok) throw Error("unauthorized");
+                if(paperAccount!==undefined){
+                    if(!validateContract("Id",paperAccount)) throw Error("unauthorized");
+                    const grant=await client.query(
+                        "select 1 from ta.identity_accounts($1,$2,$3) where account_id=$4",
+                        [row.issuer,row.subject,row.tenant_id,paperAccount]
+                    );
+                    if(grant.rowCount!==1) throw Error("unauthorized");
+                }
                 return work();
             });
         },

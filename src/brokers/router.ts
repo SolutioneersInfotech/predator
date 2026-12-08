@@ -25,15 +25,14 @@ export function fixtureBrokerRouter(auth:ReturnType<typeof createSessionAuthorit
         if(!session.permissions.includes("catalog.read")||!session.permissions.includes("research.read"))throw new BrokerHttpError(403);
         const id=anchor(session,"PAPER"), key=createHash("sha256").update(JSON.stringify([token,session.tenantId,session.userId,id])).digest("hex");
         const actor:Scope={tenantId:session.tenantId,memberId:session.userId,accountId:id};
-        if(!await auth.authorize(token,{tenantId:session.tenantId,accountId:id,mode:"PAPER"})){
-            sessions.get(key)?.active.close();sessions.delete(key);
-            throw new BrokerHttpError(404);
-        }
-        return {key,actor,run:<T>(work:()=>Promise<T>)=>auth.withSession(token,session,async()=>{
-            if(!await auth.authorize(token,{tenantId:session.tenantId,accountId:id,mode:"PAPER"}))
+        return {key,actor,run:async<T>(work:()=>Promise<T>)=>{
+            try{return await auth.withSession(token,session,work,id);}
+            catch(error){
+                if(!(error instanceof Error)||error.message!=="unauthorized")throw error;
+                sessions.get(key)?.active.close();sessions.delete(key);
                 throw new BrokerHttpError(404);
-            return work();
-        })};
+            }
+        }};
     }
     function respond(res:Response,name:string,value:unknown){
         if(!futuresValid(name,value))throw new BrokerHttpError(503);

@@ -36,6 +36,8 @@ test("fixture broker connection is authenticated, scoped and cannot request venu
     const path="/integrations/"+page.items[0].provider;
     const post=(action,body={environment:"india-testnet"},options={})=>a(path+"/"+action,{method:"POST",body,...options});
     assert.equal((await a(path)).state,"disconnected");
+    const concurrent=await Promise.all(Array.from({length:8},()=>a(path)));
+    assert.ok(concurrent.every(status=>status.state==="disconnected"));
     await a(path+"?environment=india-production",{status:422});
     await post("connect",{environment:"india-production"},{status:422});
     await post("connect",{environment:"india-testnet",credential:"unexpected"},{status:422});

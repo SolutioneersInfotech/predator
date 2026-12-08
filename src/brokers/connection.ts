@@ -2,7 +2,7 @@ import type {BrokerFactory,PrivateObservation,Scope,Snapshot} from "./registry.j
 import type {ReadBroker} from "./registry.js";
 
 export type ConnectionStatus = {state:"disconnected"|"ready"|"stale"|"unknown";source:"fixture"|"testnet";
-    projection:Snapshot|null;lastObservation:number|null};
+    projection:Snapshot|null;lastObservation:number|null;streamState:"idle"|"connecting"|"connected"|"gap"};
 
 export function connection(factory:BrokerFactory,scope:Scope,source:ConnectionStatus["source"],now=Date.now) {
     let adapter:ReadBroker|null=null, unsubscribe:(()=>void)|null=null, snapshot:Snapshot|null=null;
