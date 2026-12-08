@@ -79,7 +79,7 @@ export type Projection = BaseProjection & (
 
 export type RunOp = Command["op"] | "read" | "roll";
 export type RunGate = <T>(op: RunOp, commandId: string, payload: object) => Promise<T>;
-export type RunStart<S, M> = { duplicate: false; manifest: M; runId: string; attribution: string; checkpoint: S; projection: Projection };
+export type RunStart<S, M> = { duplicate: false; manifest: M; runId: string; attribution: string; checkpoint: S; projection: Projection; entriesEnabled?: boolean; cancelAuthorized?:boolean; cancelOpening?:boolean; syntheticFinal?:boolean };
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 type Query =
@@ -171,6 +171,10 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
                         [id, JSON.stringify(next), decision === null ? null : JSON.stringify(decision), JSON.stringify(result)]);
                 } finally { live = false; }
             });
+        },
+        api<T>(scope:AccountScope, op:string, id:string|null, payload:object={}) {
+            return transact<T>(scope,1,client=>query<T>(client,"select ta.futures_api($1,$2,$3) as value",
+                [op,id,JSON.stringify(payload)]));
         },
         apply(scope: AccountScope, id: string, cut: number, command: Command) {
             if (!UUID.test(id)) throw Error("Invalid futures operation identity");

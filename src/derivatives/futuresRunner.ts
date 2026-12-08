@@ -13,7 +13,7 @@ export type Quote = Base & { kind: "quote"; effectiveAt: number; bid: string; as
     index?: string; bidLots: number; askLots: number };
 export type FuturesEvent = Quote
     | (Base & { kind: "bar"; opensAt: number; closesAt: number; high: string; low: string; close: string })
-    | (Base & { kind: "pause" | "resume" | "gap" })
+    | (Base & { kind: "pause" | "resume" | "gap" | "halt" })
     | (Base & { kind: "funding"; cutoff: number; index: string; rate: string })
     | (Base & { kind: "expiry"; settle: string })
     | (Base & { kind: "roll"; successor: string });
@@ -91,7 +91,7 @@ function validate(event: FuturesEvent, spec: Profile, s: State) {
         case "roll":
             if (spec.kind !== "future" || event.successor !== spec.successor) throw Error("Unsupported contract roll");
             return;
-        case "pause": case "resume": case "gap":
+        case "pause": case "resume": case "gap": case "halt":
             return;
         default: throw Error("Unknown futures event");
     }
@@ -121,15 +121,15 @@ function tighten(side: number, a: string, b: string) {
     return side > 0 === (decimal(a) > decimal(b)) ? a : b;
 }
 
-export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, replay?: readonly FuturesEvent[]) {
+export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, replay?: readonly FuturesEvent[], sharedStore?:ReturnType<typeof createFuturesStore>) {
     if (mode === "PAPER" && replay !== undefined) throw Error("PAPER cannot consume a replay plan");
     const events = replay && structuredClone(replay);
     const replayHash = events ? digest(events) : null;
-    const store = createFuturesStore(mode, env);
+    const store = sharedStore??createFuturesStore(mode, env);
 
     async function consume(scope: AccountScope, input: FuturesEvent, cursor: number) {
         const event = structuredClone(input);
-        if (mode === "BACKTEST" && (!events?.[cursor] || digest(events[cursor]) !== digest(event)))
+        if (mode === "BACKTEST" && event.kind!=="halt" && (!events?.[cursor] || digest(events[cursor]) !== digest(event)))
             throw Error("Replay event differs from pinned dataset");
         const eid = uuid(["futures-event.1",event.id]);
         return store.step<Partial<State>, Manifest, Decision, Outcome>(scope,eid,event,cursor,async (start, gate) => {
@@ -167,7 +167,19 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
             if ((s.active?.orderId ?? null) !== (projection.activeOrder?.orderId ?? null))
                 throw Error("Unresolved execution conflicts with checkpoint");
 
+            if(start.entriesEnabled!==undefined) {
+                s.paused=!start.entriesEnabled;
+                if(s.paused||start.cancelOpening) {
+                    if(s.active&&!s.active.reduce) await terminal(false);
+                    s.desired=null;
+                }
+            }
+            if(event.kind==="halt"&&start.cancelAuthorized!==true) throw Error("Unapproved synthetic halt");
             switch (event.kind) {
+                case "halt":
+                    if (s.active) await terminal(false);
+                    s.desired=null;
+                    break;
                 case "pause":
                 case "resume":
                 case "gap":
@@ -227,7 +239,8 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
                     }
                     const id=uuid([runId,s.revision,m.variant,event.closesAt]);
                     decision={...target,id,variant:m.variant,revision:s.revision,cut:event.closesAt,expires,featureHash:frame?digest(frame):null};
-                    s.desired=target.kind==="target"?{decisionId:id,reason:target.reason,at:event.at,expires,lots:target.lots,
+                    const permitTarget=target.kind==="target"&&(!s.paused||(held()!==0&&Math.abs(target.lots)<Math.abs(held())));
+                    s.desired=permitTarget&&target.kind==="target"?{decisionId:id,reason:target.reason,at:event.at,expires,lots:target.lots,
                         atr:target.atr,equity:projection.equityUSD}:null;
                     break;
                 }
@@ -325,6 +338,7 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
                 await refresh();
                 if (s.active && !s.active.reduce && projection.perpetualRisk?.cancelOpeningOrderId) await terminal(false);
             }
+            if(start.syntheticFinal&&s.active) await terminal(false);
             return { next:s,decision,result:{cursor:cursor+1,decision,actions,projection:{...projection,cut:event.at}} };
         });
     }

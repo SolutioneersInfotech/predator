@@ -7,6 +7,7 @@ import {createSessionAuthority} from "../session/authority.js";
 import {createStreamFoundation} from "../session/streams.js";
 import {sessionRouter} from "../session/router.js";
 import {cookieOptions} from "../session/login.js";
+import {futuresRouter} from "../derivatives/api/router.js";
 import {demoRouter,permissions} from "./router.js";
 
 const fixtures={first:"00000000-0000-4000-8000-000000000001",second:"00000000-0000-4000-8000-000000000005"} as const;
@@ -21,6 +22,10 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
     const auth=createSessionAuthority(env,false,permissions);
     const streams=createStreamFoundation({origin,readSession:auth.readPassive,authorize:auth.authorize});
     const demo=await demoRouter(env,auth);
+    const futures=Object.hasOwn(env,"B12_FUTURES_API")&&env.B12_FUTURES_API==="1"?futuresRouter(env,auth):null;
+    const extension=express.Router();
+    if(futures) extension.use("/futures",futures.router);
+    extension.use(demo.router);
     const app=express();
     app.disable("x-powered-by");
     app.use((req,res,next)=>{
@@ -39,7 +44,7 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
             res.cookie("__Host-ta_session",result.token,cookieOptions).json(result.session);
         } catch {res.sendStatus(503);}
     });
-    app.use("/api/v1",sessionRouter(origin,auth,streams,undefined,demo.router));
+    app.use("/api/v1",sessionRouter(origin,auth,streams,undefined,extension));
     if(dist) {
         app.use("/assets",express.static(join(dist,"assets"),{index:false,fallthrough:false,redirect:false}),
             (_error:unknown,_request:express.Request,res:express.Response,_next:express.NextFunction)=>res.sendStatus(404));
@@ -56,7 +61,7 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
     server.maxConnections=32;
     const close=async()=>{
         await new Promise<void>(resolve=>server.close(()=>resolve()));
-        await Promise.all([demo.close(),auth.close()]);
+        await Promise.all([demo.close(),auth.close(),futures?.close()]);
     };
     try {
         await new Promise<void>((resolve,reject)=>{

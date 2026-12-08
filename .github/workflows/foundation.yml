@@ -17,4 +17,5 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: node scripts/check-generation.mjs
+      - run: node scripts/check-futures-generation.mjs
       - run: python3 scripts/scan-secrets.py dist
