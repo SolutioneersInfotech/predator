@@ -50,6 +50,8 @@ test("authenticated synthetic futures API progresses durable BACKTEST and paused
     await b("/demo/session",{method:"POST",headers:{"X-TradeAstra-Demo":"second"}});
     const cat=await a("/futures/PAPER/catalogue",{schema:"Catalogue"});
     assert.equal(cat.contracts.length,8);
+    assert.deepEqual((await a("/futures/PAPER/scenarios",{schema:"ScenarioPage"})).items.map(x=>x.id),["up","down"]);
+    await anonymous("/futures/PAPER/scenarios",{status:401});
     assert.deepEqual(cat.contracts.find(x=>x.contractId==="synthetic.wti.1").strategies.map(x=>x.version),["TA-002.futures@1"]);
     assert.equal(cat.contracts.find(x=>x.contractId==="synthetic.sp500.1").strategies[2].directions.includes("short"),false);
     assert.equal((await a("/futures/PAPER/market-data",{schema:"Metadata"})).items.length,1);

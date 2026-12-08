@@ -9,7 +9,7 @@ import { catalogue,references,resolveProfile,variants } from "../futuresProfiles
 import { policy } from "../futuresSignals.js";
 import { createFuturesRunner,digest,type FuturesEvent } from "../futuresRunner.js";
 import { createFuturesStore,type FuturesMode,type Projection } from "../store.js";
-import { advanceLimit,labels,scenario,supported,type Selection } from "./scenario.js";
+import { advanceLimit,labels,scenario,scenarios,supported,type Selection } from "./scenario.js";
 import { futuresValid } from "./validation.js";
 
 type Status={id:string;mode:FuturesMode;state:string;revision:string;cursor:number;total:number;cut:number;contractId:string;selection:Selection};
@@ -107,6 +107,10 @@ export function futuresRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof creat
     router.get("/:mode/catalogue",async(req,res)=>{
         const c=await context(res,mode(req),"catalog.read");
         result(res,"Catalogue",catalog(c.m));
+    });
+    router.get("/:mode/scenarios",async(req,res)=>{
+        await context(res,mode(req),"catalog.read");
+        result(res,"ScenarioPage",{items:scenarios});
     });
     router.get("/:mode/market-data",async(req,res)=>{
         const c=await context(res,mode(req),"catalog.read");

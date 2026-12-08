@@ -7,6 +7,10 @@ import type { FuturesMode } from "../store.js";
 export type Selection = { contractId: string; strategy: Variant; scenario: "up" | "down" };
 export const labels: Record<string,string> = { crypto:"Crypto perpetual",gold:"Gold futures",silver:"Silver futures",
     wti:"WTI futures",brent:"Brent futures",sp500:"S&P 500 futures",sensex:"SENSEX futures",stock:"Individual stock futures" };
+export const scenarios = [
+    {id:"up",label:"Rising signal fixture"},
+    {id:"down",label:"Falling signal fixture"},
+] as const;
 export const advanceLimit = 16;
 export const openingUSD = "3200";
 export const clock = (session:number,ms=0) => baseCut+session*interval+ms;
@@ -17,7 +21,7 @@ export const supported = (variant:Variant, contract:ReturnType<typeof resolvePro
 export function scenario(mode:FuturesMode, choice:Selection) {
     const spec=resolveProfile(choice.contractId);
     requireVariant(choice.strategy,spec);
-    if(spec.revision.endsWith(".2")||!["up","down"].includes(choice.scenario)) throw Error("unsupported_query");
+    if(spec.revision.endsWith(".2")||!scenarios.some(s=>s.id===choice.scenario)) throw Error("unsupported_query");
     const dir=choice.scenario==="up"?1:-1, strategy=choice.strategy;
     const center=spec.priceDomain==="signed"?-30:100;
     const drafted:FuturesEvent[]=[];
