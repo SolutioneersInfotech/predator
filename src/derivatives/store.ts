@@ -1,4 +1,4 @@
-import pg from "pg";
+import pg, { type PoolClient } from "pg";
 import type { AccountScope } from "../storage/operationalStore.js";
 import type { Side } from "./contract.js";
 
@@ -77,6 +77,10 @@ export type Projection = BaseProjection & (
     | { expiry: null; maintenanceUSD: string | null; perpetualRisk: PerpetualRiskProjection }
 );
 
+export type RunOp = Command["op"] | "read" | "roll";
+export type RunGate = <T>(op: RunOp, commandId: string, payload: object) => Promise<T>;
+export type RunStart<S, M> = { duplicate: false; manifest: M; runId: string; attribution: string; checkpoint: S; projection: Projection };
+
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 type Query =
     | ["select ta.linear_read($1) as value", readonly [number]]
@@ -96,7 +100,7 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
         options: "-c search_path=pg_catalog -c statement_timeout=10s -c idle_in_transaction_session_timeout=15s" });
     pool.on("error", () => console.error("Idle futures database connection lost"));
 
-    async function attempt<T>(scope: AccountScope, cut: number, [statement, parameters]: Query): Promise<T> {
+    async function attempt<T>(scope: AccountScope, cut: number, work: (client: PoolClient) => Promise<T>): Promise<T> {
         const context = [scope.tenantId, scope.accountId, scope.memberId];
         if (!context.every(value => UUID.test(value)) || !Number.isSafeInteger(cut) || cut < 1)
             throw Error("Invalid futures scope or clock");
@@ -109,7 +113,7 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
                 [mode, database, user]);
             if (binding.rowCount !== 1) throw Error("Futures binding mismatch");
             await client.query("select set_config('ta.tenant_id',$1,true),set_config('ta.account_id',$2,true),set_config('ta.member_id',$3,true)", context);
-            const result = (await client.query<{ value: T }>(statement, [...parameters])).rows[0]!.value;
+            const result = await work(client);
             if ((await client.query("commit")).command !== "COMMIT") throw Error("Futures transaction aborted");
             return result;
         } catch (error) {
@@ -119,10 +123,10 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
             client.release(discard);
         }
     }
-    async function transact<T>(scope: AccountScope, cut: number, query: Query): Promise<T> {
+    async function transact<T>(scope: AccountScope, cut: number, work: (client: PoolClient) => Promise<T>): Promise<T> {
         for (let retries = 0; ; retries++) {
             try {
-                return await attempt<T>(scope, cut, query);
+                return await attempt<T>(scope, cut, work);
             } catch (error) {
                 // Only an explicit serialization failure establishes rollback.
                 // Never retry transport loss or an ambiguous COMMIT automatically.
@@ -130,12 +134,47 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
             }
         }
     }
+    async function query<T>(client: PoolClient, statement: string, bind: readonly unknown[]): Promise<T> {
+        return (await client.query<{ value: T }>(statement, [...bind])).rows[0]!.value;
+    }
+
+    function execute<T>(scope: AccountScope, cut: number, [statement, bind]: Query) {
+        return transact<T>(scope, cut, client => query<T>(client, statement, bind));
+    }
+
     return {
         close: () => pool.end(),
-        read: (scope: AccountScope, cut: number) => transact<Projection>(scope, cut, ["select ta.linear_read($1) as value", [cut]]),
+        read: (scope: AccountScope, cut: number) => execute<Projection>(scope, cut, ["select ta.linear_read($1) as value", [cut]]),
+        step<S, M, D, R>(scope: AccountScope, id: string, event: { at: number }, expected: number,
+            work: (start: RunStart<S, M>, gate: RunGate) => Promise<{ next: S; decision: D | null; result: R }>): Promise<R> {
+            if (!UUID.test(id) || !Number.isSafeInteger(expected) || expected < 0) throw Error("Invalid strategy event identity");
+            return transact(scope, event.at, async client => {
+                const start = await query<RunStart<S, M> | { duplicate: true; result: R }>(client,
+                    "select ta.linear_run_start($1,$2,$3) as value", [id, JSON.stringify(event), expected]);
+                if (start.duplicate === true) return start.result;
+                let live = true, outstanding = false, failed = false;
+                const gate: RunGate = async <T>(op: RunOp, commandId: string, payload: object) => {
+                    if (!live || outstanding || !UUID.test(commandId)) throw Error("Invalid strategy transaction use");
+                    outstanding = true;
+                    try {
+                        return await query<T>(client, "select ta.linear_run_action($1,$2,$3,$4) as value",
+                            [id, op, commandId, JSON.stringify(payload)]);
+                    } catch (error) {
+                        failed = true;
+                        throw error;
+                    } finally { outstanding = false; }
+                };
+                try {
+                    const { next, decision, result } = await work(start as RunStart<S, M>, gate);
+                    if (outstanding || failed) throw Error("Incomplete strategy transaction");
+                    return await query<R>(client, "select ta.linear_run_finish($1,$2,$3,$4) as value",
+                        [id, JSON.stringify(next), decision === null ? null : JSON.stringify(decision), JSON.stringify(result)]);
+                } finally { live = false; }
+            });
+        },
         apply(scope: AccountScope, id: string, cut: number, command: Command) {
             if (!UUID.test(id)) throw Error("Invalid futures operation identity");
-            return transact<Receipt>(scope, cut, ["select ta.linear_apply($1,$2,$3,$4) as value",
+            return execute<Receipt>(scope, cut, ["select ta.linear_apply($1,$2,$3,$4) as value",
                 [command.op, id, cut, JSON.stringify(command.payload)]]);
         },
     };
