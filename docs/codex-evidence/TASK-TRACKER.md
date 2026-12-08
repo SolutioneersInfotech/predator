@@ -112,3 +112,5 @@ B12.3-A implements the fenced, isolated synthetic linear futures foundation for 
 B12.3-B adds synthetic USD perpetual funding, maintenance monitoring and durable reduce-only liquidation to partial R09/R10. Provider qualification, multi-asset integration and external execution remain open. [Evidence](04-implementation/B12.3-B-perpetual-margin.md)
 
 B12.3-C adds isolated BACKTEST/PAPER futures strategy runs, causal matching and bounded cash-settled dated roll. R09/R10/R13/R14/R15 remain partial. [Evidence](04-implementation/B12.3-C-futures-strategies.md)
+
+B12.4-A connects the synthetic futures runtime to the authenticated API and pins the additive BitbotUI client. R06/R17 remain partial. B12.4-B screens, real-data enrollment and provider execution remain open. [Evidence](04-implementation/B12.4-A-futures-api.md)
