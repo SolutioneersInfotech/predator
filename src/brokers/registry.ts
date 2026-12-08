@@ -1,0 +1,46 @@
+import type { MarketDataProvider } from "../marketData/public/provider.js";
+
+export type Scope = Readonly<{tenantId:string;memberId:string;accountId:string}>;
+export type Capability = Readonly<{
+    provider:string; label:string; environment:"india-testnet"; privateRead:true; publicDiscovery:true;
+    privateStream:true; execution:false; leverageChanges:false;
+}>;
+export type Balance = {asset:string;balance:string|null;available:string|null;blockedMargin:string|null};
+export type Position = {productId:string;size:string;entryPrice:string|null;margin:string|null;liquidationPrice:string|null};
+export type Order = {id:string;productId:string;side:"buy"|"sell"|null;size:string|null;remaining:string|null;
+    state:"open"|"pending"|"filled"|"canceled"|"rejected"|"unknown";limit:string|null};
+export type Fill = {id:string;orderId:string|null;productId:string;side:"buy"|"sell"|null;size:string;price:string;fee:string|null};
+export type Terms = {productId:string;symbol:string;kind:string;payoff:string|null;tick:string|null;contractValue:string|null;
+    contractUnit:string|null;lot:string|null;settlementCurrency:string|null;initialMargin:string|null;
+    maintenanceMargin:string|null;fundingMethod:string|null;fundingInterval:string|null;defaultLeverage:string|null;
+    observedLeverage:string|null; evidence:string;executionEligible:false};
+export type Snapshot = {asOf:number;state:"ready"|"unknown";balances:Balance[];positions:Position[];orders:Order[];fills:Fill[];
+    terms:Terms[];preferences:{marginMode:string|null;autoTopup:boolean|null};unknownOrderIds:string[];
+    boundedHistory:boolean;qualification:"read-only-evidence"};
+export type PrivateObservation = {channel:"orders"|"positions"|"user_trades"|"margins"; symbol:string|null;sequence:string|null;
+    kind:"snapshot"|"update"|"gap"|"connected";order?:Order;positions?:Position[];fill?:Fill;balance?:Balance};
+export interface ReadBroker {
+    readonly capability:Capability;
+    readonly publicMarketData:MarketDataProvider;
+    snapshot(signal?:AbortSignal):Promise<Snapshot>;
+    stream(onEvent:(event:PrivateObservation)=>void):()=>void;
+    close():void;
+}
+export type BrokerFactory = Readonly<{capability:Capability;open(scope:Scope):Promise<ReadBroker>}>;
+export function brokerRegistry(entries:readonly BrokerFactory[]) {
+    const byId=new Map<string,BrokerFactory>();
+    for(const entry of entries) {
+        const {capability:c}=entry;
+        if(c.environment!=="india-testnet"||c.execution!==false||c.leverageChanges!==false||byId.has(c.provider))
+            throw Error("broker_profile_denied");
+        byId.set(c.provider,entry);
+    }
+    return Object.freeze({
+        capabilities:()=>[...byId.values()].map(entry=>entry.capability),
+        resolve(provider:string,environment:string) {
+            const entry=byId.get(provider);
+            if(!entry||environment!==entry.capability.environment) throw Error("broker_profile_denied");
+            return entry;
+        }
+    });
+}

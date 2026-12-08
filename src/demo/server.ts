@@ -8,6 +8,7 @@ import {createStreamFoundation} from "../session/streams.js";
 import {sessionRouter} from "../session/router.js";
 import {cookieOptions} from "../session/login.js";
 import {futuresRouter} from "../derivatives/api/router.js";
+import {fixtureBrokerRouter} from "../brokers/router.js";
 import {demoRouter,permissions} from "./router.js";
 
 const fixtures={first:"00000000-0000-4000-8000-000000000001",second:"00000000-0000-4000-8000-000000000005"} as const;
@@ -23,7 +24,9 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
     const streams=createStreamFoundation({origin,readSession:auth.readPassive,authorize:auth.authorize});
     const demo=await demoRouter(env,auth);
     const futures=Object.hasOwn(env,"B12_FUTURES_API")&&env.B12_FUTURES_API==="1"?futuresRouter(env,auth):null;
+    const brokers=Object.hasOwn(env,"B13_BROKER_FIXTURE")&&env.B13_BROKER_FIXTURE==="1"?fixtureBrokerRouter(auth):null;
     const extension=express.Router();
+    if(brokers) extension.use("/integrations",brokers.router);
     if(futures) extension.use("/futures",futures.router);
     extension.use(demo.router);
     const app=express();
@@ -48,7 +51,7 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
     if(dist) {
         app.use("/assets",express.static(join(dist,"assets"),{index:false,fallthrough:false,redirect:false}),
             (_error:unknown,_request:express.Request,res:express.Response,_next:express.NextFunction)=>res.sendStatus(404));
-        app.get(["/","/alpha-lab","/Automation-page","/portfolio","/risk","/profit","/flight-recorder","/analysis","/strategies","/expert-picks"],
+        app.get(["/","/alpha-lab","/Automation-page","/portfolio","/risk","/profit","/flight-recorder","/analysis","/strategies","/expert-picks","/integrations"],
             (_req,res)=>{
                 res.set("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
                     "img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
@@ -61,6 +64,7 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
     server.maxConnections=32;
     const close=async()=>{
         await new Promise<void>(resolve=>server.close(()=>resolve()));
+        brokers?.close();
         await Promise.all([demo.close(),auth.close(),futures?.close()]);
     };
     try {
