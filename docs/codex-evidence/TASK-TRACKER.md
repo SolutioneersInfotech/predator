@@ -116,3 +116,5 @@ B12.3-C adds isolated BACKTEST/PAPER futures strategy runs, causal matching and 
 B12.4-A connects the synthetic futures runtime to the authenticated API and pins the additive BitbotUI client. R06/R17 remain partial. Real-data enrollment and provider execution remain open. [Evidence](04-implementation/B12.4-A-futures-api.md)
 
 B12.4-B integrates the authenticated synthetic futures terminal in BitbotUI. R06/R17 remain partial, with real-data enrolment, external execution, and live authorization open. [Evidence](04-implementation/B12.4-B-futures-terminal.md)
+
+B13.2-A adds a local owner-gated SANDBOX execution and reconciliation harness. R08/R09/R11 remain partial pending venue write conformance, external operational containment, and full financial integration. [Evidence](04-implementation/B13.2-A-testnet-execution.md)
