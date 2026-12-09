@@ -58,12 +58,16 @@ export function sandboxJournal(db:PoolClient,scope:string,adapter:SandboxExecuti
         const ids=new Set(fills.map(x=>x.id));
         const position=await adapter.position(order.product);
         check(ids.size===fills.length&&fills.every(x=>x.orderId===order.id&&x.product===order.product&&x.side===order.side&&
-            x.size>0&&decimal(x.price)>0n&&
-            (intent.terms.limit===null||decimal(x.price)<=decimal(intent.terms.limit)))&&fills.reduce((sum,x)=>sum+x.size,0)===order.size-order.remaining,
+            x.size>0&&decimal(x.price)>0n)&&fills.reduce((sum,x)=>sum+x.size,0)===order.size-order.remaining,
             "sandbox_fill_unconfirmed");
         const terms=intent.qualification;
         const discrepancy=fills.some(fill=>decimal(fill.price)%decimal(terms.tick)!==0n||
+            intent.terms.limit!==null&&decimal(fill.price)>decimal(intent.terms.limit)||
             decimal(fill.fee)*SCALE*SCALE>decimal(fill.price)*decimal(terms.multiplier)*BigInt(fill.size)*decimal(terms.maxFeeRate));
+        if(discrepancy){
+            await event(id,"unknown",{order,position,fills,discrepancy:true});
+            throw Error("sandbox_fill_discrepancy");
+        }
         await db.query("begin");
         try {
             for(const fill of fills){
@@ -74,7 +78,12 @@ export function sandboxJournal(db:PoolClient,scope:string,adapter:SandboxExecuti
             check(position===await confirmedPosition(order.product),"sandbox_position_unconfirmed");
             await event(id,"observed",{order,position,confirmedQuantity:order.size-order.remaining,discrepancy});
             await db.query("commit");
-        }catch(error){await db.query("rollback");throw error;}
+        }catch(error){
+            await db.query("rollback");
+            if(error instanceof Error&&error.message==="sandbox_position_unconfirmed")
+                await event(id,"unknown",{order,position,fills,discrepancy:true});
+            throw error;
+        }
         return {order,position,confirmedQuantity:order.size-order.remaining,discrepancy};
     }
     return {reconcile,confirmedPosition,async submit(operation:string,terms:OrderIntent,reservation:string,qualification:Qualification,authorize:()=>void){

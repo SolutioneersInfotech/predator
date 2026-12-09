@@ -72,6 +72,7 @@ export function deltaSandbox(credential:TestnetCredential,expires:number,transpo
     const auth=async()=>{
         const preferences=object((await request("GET","/users/trading_preferences")).result);
         check(id(preferences.user_id)===credential.account,"sandbox_account_mismatch");
+        check(preferences.margin_mode==="isolated"&&preferences.default_auto_topup===false,"sandbox_margin_unqualified");
     };
     const unpaged=(page:{result:unknown;meta:Record<string,unknown>})=>{
         check(!page.meta.after,"sandbox_incomplete_page");return rows(page.result);
