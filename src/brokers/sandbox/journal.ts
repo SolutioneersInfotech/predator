@@ -35,6 +35,10 @@ export function sandboxJournal(db:PoolClient,scope:string,adapter:SandboxExecuti
     };
     const previous=async()=> (await db.query(
         "select distinct on (client_id) kind,facts from sandbox.event order by client_id,sequence desc")).rows;
+    async function confirmedPosition(product:string){
+        const rows=(await db.query("select facts from sandbox.fill where facts->>'product'=$1",[product])).rows;
+        return rows.reduce((net,row)=>net+(row.facts.side==="buy"?row.facts.size:-row.facts.size),0);
+    }
     async function reconcile(operation:string) {
         const intent=await find(operation);
         try{return await observe(intent);}
@@ -67,15 +71,13 @@ export function sandboxJournal(db:PoolClient,scope:string,adapter:SandboxExecuti
                     [fill.id,id,fill]);
                 if(!stored.rowCount)await db.query("insert into sandbox.fill values($1,$2,$3)",[fill.id,id,fill]);
             }
+            check(position===await confirmedPosition(order.product),"sandbox_position_unconfirmed");
             await event(id,"observed",{order,position,confirmedQuantity:order.size-order.remaining,discrepancy});
             await db.query("commit");
         }catch(error){await db.query("rollback");throw error;}
         return {order,position,confirmedQuantity:order.size-order.remaining,discrepancy};
     }
-    return {reconcile,async confirmedPosition(product:string){
-        const rows=(await db.query("select facts from sandbox.fill where facts->>'product'=$1",[product])).rows;
-        return rows.reduce((net,row)=>net+(row.facts.side==="buy"?row.facts.size:-row.facts.size),0);
-    },async submit(operation:string,terms:OrderIntent,reservation:string,qualification:Qualification,authorize:()=>void){
+    return {reconcile,confirmedPosition,async submit(operation:string,terms:OrderIntent,reservation:string,qualification:Qualification,authorize:()=>void){
         const id=clientId(scope,operation);
         check(decimal(reservation)>=0n,"sandbox_reservation");
         check((await previous()).every(row=>row.kind==="observed"&&!row.facts?.ackOnly&&!row.facts?.discrepancy&&
