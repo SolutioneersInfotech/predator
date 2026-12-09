@@ -38,7 +38,7 @@ function exchange(options={}){
             return {close(){mock.closed=true;},send(text){mock.frames.push(JSON.parse(text));}};
         }
     };
-    const rest=openDeltaReadBroker(credential,fixturePublic(),transport);
+    const rest=openDeltaReadBroker(credential,fixturePublic(),transport,options.diagnose);
     return {rest,requests,sockets};
 }
 
@@ -161,4 +161,47 @@ test("rate limiting is bounded and never retries a throttled upstream request",a
     await assert.rejects(ex.rest.snapshot(),{message:"broker_throttled"});
     await assert.rejects(ex.rest.snapshot(),{message:"broker_throttled"});
     assert.equal(ex.requests.length,1);
+});
+
+test("snapshot diagnostics expose only allowlisted metadata and validated progress",async()=>{
+    for(const [body,status,reason,code] of [
+        [{error:"UnauthorizedApiAccess"},403,"permission_denied","UnauthorizedApiAccess"],
+        [{error:{code:"Signature Mismatch",context:secret}},401,"signature_mismatch","Signature Mismatch"],
+        [{error:"SignatureExpired"},401,"clock_skew","SignatureExpired"],
+        [{error:{code:secret}},403,"permission_denied",null],
+        [{success:true,result:{secret}},200,"response_schema_failure",null],
+        [{success:true,result:[{product_id:17,size:"invalid"}]},200,"response_schema_failure",null],
+    ]){
+        const events=[];
+        const ex=exchange({diagnose:event=>events.push(event),reply:url=>
+            url.pathname==="/v2/positions/margined"?Response.json(body,{status}):undefined});
+        const session=connection({...fixtureFactory,open:async()=>ex.rest},scope,"fixture");
+        await assert.rejects(session.connect(),/broker_snapshot_unavailable/);
+        assert.deepEqual(events,[{stage:"positions",endpoint:"/v2/positions/margined",httpStatus:status,
+            deltaCode:code,reason,completed:["identity","wallet"]}]);
+        assert.equal(ex.requests.length,3);
+        assert.equal(session.status().projection,null);
+    }
+});
+
+test("snapshot diagnostics distinguish account mismatch from external cancellation",async()=>{
+    const events=[];
+    const ex=exchange({diagnose:event=>events.push(event),
+        overrides:{"/v2/users/trading_preferences":{user_id:80}}});
+    await assert.rejects(ex.rest.snapshot(),/broker_account_mismatch/);
+    await assert.rejects(ex.rest.snapshot(AbortSignal.abort()),/abort/i);
+    assert.deepEqual(events.map(({reason,httpStatus,completed})=>[reason,httpStatus,completed]),
+        [["account_mismatch",200,[]],["aborted",null,[]]]);
+    assert.equal(ex.requests.length,1);
+});
+
+test("snapshot diagnostics distinguish request timeout from malformed data",async t=>{
+    const timeout=AbortSignal.timeout;
+    t.mock.method(AbortSignal,"timeout",ms=>ms===4500?
+        AbortSignal.abort(new DOMException("fixture timeout","TimeoutError")):timeout(ms));
+    const events=[];
+    const ex=exchange({diagnose:event=>events.push(event),reply:(_url,init)=>init.signal.throwIfAborted()});
+    await assert.rejects(ex.rest.snapshot(),/broker_transport_unavailable/);
+    assert.equal(events[0].reason,"timeout");
+    assert.equal(events[0].httpStatus,null);
 });

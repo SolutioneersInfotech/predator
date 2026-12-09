@@ -28,15 +28,20 @@ async function main(env:NodeJS.ProcessEnv){
     const credential=injected?testnetCredential(injected.credential):env.B13_TESTNET_SECRET_FILE?
         await protectedCredential(env.B13_TESTNET_SECRET_FILE):testnetCredential(await fromStdin());
     slot.replace(credential);
+    let phase="connect";
     const entry={capability:deltaTestnetProfile,open:async()=>{
         const current=slot.take();
-        return openDeltaReadBroker(current.credential,testnetPublicMarketData(),testnetTransport(expiresAt,current.signal));
+        return openDeltaReadBroker(current.credential,testnetPublicMarketData(),testnetTransport(expiresAt,current.signal),
+            env.B13_DIAGNOSTICS==="1"?diagnostic=>{
+                process.stderr.write(JSON.stringify({event:"delta_snapshot_diagnostic",phase,...diagnostic})+"\n");
+            }:undefined);
     }};
     const session=connection(entry,{tenantId:"offline",memberId:"owner",accountId:"testnet"},"testnet");
     try{
         const first=await session.connect();
         if(env.B13_WAIT_PRIVATE_STREAM==="1")await new Promise(resolve=>setTimeout(resolve,2500));
         await ownerGate(env,Date.now(),injected?.attestation);
+        phase="refresh";
         const status=await session.refresh();
         const s=status.projection!;
         process.stdout.write(JSON.stringify({environment:"india-testnet",state:status.state,
