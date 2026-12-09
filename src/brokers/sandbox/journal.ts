@@ -71,6 +71,12 @@ export function sandboxJournal(db:PoolClient,scope:string,adapter:SandboxExecuti
         await db.query("begin");
         try {
             for(const fill of fills){
+                const conflict=await db.query(
+                    `select 1 from sandbox.event, lateral jsonb_array_elements(facts->'fills') as prior_fill
+                     where client_id=$1 and prior_fill->>'id'=$2 and prior_fill<>$3::jsonb limit 1`,
+                    [id,fill.id,fill]
+                );
+                check(!conflict.rowCount,"sandbox_fill_conflict");
                 const stored=await db.query("select 1 from sandbox.fill where venue_id=$1 and client_id=$2 and facts=$3::jsonb",
                     [fill.id,id,fill]);
                 if(!stored.rowCount)await db.query("insert into sandbox.fill values($1,$2,$3)",[fill.id,id,fill]);
