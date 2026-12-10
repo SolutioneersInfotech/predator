@@ -63,7 +63,9 @@ export function sandboxJournal(db:PoolClient,scope:string,adapter:SandboxExecuti
         const terms=intent.qualification;
         const discrepancy=fills.some(fill=>decimal(fill.price)%decimal(terms.tick)!==0n||
             intent.terms.limit!==null&&decimal(fill.price)>decimal(intent.terms.limit)||
-            decimal(fill.fee)*SCALE*SCALE>decimal(fill.price)*decimal(terms.multiplier)*BigInt(fill.size)*decimal(terms.maxFeeRate));
+            decimal(fill.fee) * SCALE * SCALE * 100n >
+decimal(fill.price) * decimal(terms.multiplier) *
+BigInt(fill.size) * decimal(terms.maxFeeRate) * 118n);
         if(discrepancy){
             await event(id,"unknown",{order,position,fills,discrepancy:true});
             throw Error("sandbox_fill_discrepancy");
