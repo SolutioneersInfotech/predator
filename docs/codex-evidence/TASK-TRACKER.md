@@ -118,3 +118,5 @@ B12.4-A connects the synthetic futures runtime to the authenticated API and pins
 B12.4-B integrates the authenticated synthetic futures terminal in BitbotUI. R06/R17 remain partial, with real-data enrolment, external execution, and live authorization open. [Evidence](04-implementation/B12.4-B-futures-terminal.md)
 
 B13.2-A adds a local owner-gated SANDBOX execution and reconciliation harness. R08/R09/R11 remain partial pending venue write conformance, external operational containment, and full financial integration. [Evidence](04-implementation/B13.2-A-testnet-execution.md)
+
+B13.2-B adds isolated browser-independent continuous synthetic futures PAPER, versioned cadences, and a qualified read-only Delta observer. R07/R08/R11/R13/R15/R17 remain partial pending qualified real-data execution, confirmed venue conformance, and later UI integration. [Evidence](04-implementation/B13.2-B-continuous-futures.md)
