@@ -307,7 +307,7 @@ async function main() {
           multiplier: qualified.multiplier,
           maxFeeRate,
           settlement: String(qualified.settlement),
-          feePolicy: qualified.feePolicy,
+          feePolicy: deltaIndiaTradingFeePolicy,
         };
         return (
           preview ??
