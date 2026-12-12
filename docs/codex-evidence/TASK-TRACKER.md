@@ -126,3 +126,5 @@ B13.2-B-R integrates the owner’s Delta sandbox corrections and records owner-v
 B13.2-B2 adds fail-closed Delta BTCUSD market PAPER metadata and feature preparation. R07/R08/R09/R10/R11/R13/R15/R17 remain partial. Real-data enrollment requires verified rights, an exact sub-cent financial profile, and confirmed funding evidence. [Evidence](04-implementation/B13.2-B2-real-market-paper.md)
 
 B13.2-B2-R adds reviewed `usd-18.1` accounting and fixture-only matcher-to-ledger reconciliation. Real-data PAPER enrollment remains blocked on rights, terms, confirmed funding and execution qualification. Existing R gates remain partial. [Ledger evidence](04-implementation/B13.2-B2-R-high-precision-ledger.md)
+
+B13.2-B2-F integrates the normalized mock BTCUSD lifecycle with fenced continuous PAPER, four strategies and USD-18 accounting. Real-data activation remains gated on rights, venue terms, final funding and execution qualification. No canonical release gate is closed by the fixture. [Lifecycle and PowerShell demo](04-implementation/B13.2-B2-F-market-paper-lifecycle.md)
