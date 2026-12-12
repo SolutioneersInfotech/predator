@@ -24,6 +24,11 @@ const flat = (reason: string): Target => ({kind: "target", lots: 0, reason, atr:
 
 export function futureFeatures(variant: Variant, spec: Profile, bars: readonly ClosedInput[], at: number, step=interval): SignalFrame {
     requireVariant(variant, spec);
+    return projectFuturesFeatures(variant,spec,bars,at,step);
+}
+
+export function projectFuturesFeatures(variant:Variant,spec:Pick<Profile,"revision"|"annual"|"priceDomain"|"tick">,
+    bars:readonly ClosedInput[],at:number,step:number):SignalFrame{
     const base = { ...policy, ttlMs: policy.signalTTL };
     const family = variant === "TA-004.futures@1" ? "TA-004" : variant === "TA-002.futures@1" ? "TA-002" : "TA-003";
     const frame = researchFeatures(spec.revision, family, base satisfies Params, spec.annual, spec.priceDomain, spec.tick,step)

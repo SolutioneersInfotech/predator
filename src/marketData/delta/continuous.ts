@@ -5,10 +5,10 @@ import type {deltaPublic,PerpetualObservation} from "./public.js";
 export type PublicQualification=Readonly<{productKey:string;productRevision:string;indexKey:string;indexRevision:string;
     environment:"india-testnet"|"india-production";resolution:Resolution;validUntil:number;rights:"local-observation-only"}>;
 
-type Fact={kind:"bar";value:Candle;warmup:boolean}|{kind:"quote";value:Quote}|PerpetualObservation|Notice;
+export type DeltaObservation={kind:"bar";value:Candle;warmup:boolean}|{kind:"quote";value:Quote}|PerpetualObservation|Notice;
 
 export function continuousDelta(provider:ReturnType<typeof deltaPublic>,qualification:PublicQualification,
-    now=Date.now) {
+    now=Date.now, warmupBars:96|192=96) {
     // Deliberately separated from execution. The qualification authorizes
     // observation only, including its exact product and index pair.
     if(qualification.environment!==provider.environment||qualification.rights!=="local-observation-only"||
@@ -17,8 +17,8 @@ export function continuousDelta(provider:ReturnType<typeof deltaPublic>,qualific
     const stops:(()=>void)[]=[];
     let retry:ReturnType<typeof setTimeout>|undefined;
     let stopped=false, generation=0, next:number|undefined, repaired=false, repairing=false;
-    const listeners=new Set<(fact:Fact)=>void>();
-    const emit=(fact:Fact)=>{
+    const listeners=new Set<(fact:DeltaObservation)=>void>();
+    const emit=(fact:DeltaObservation)=>{
         if(stopped)return;
         if(now()>=qualification.validUntil){
             for(const listener of listeners){try{listener({kind:"stale",at:now(),reason:"qualification_expired"});}catch{/* isolated */}}
@@ -33,10 +33,10 @@ export function continuousDelta(provider:ReturnType<typeof deltaPublic>,qualific
         repairing=true;
         const epoch=generation;
         try{
-            const end=Math.floor((now()-2000)/step)*step, start=end-96*step;
+            const end=Math.floor((now()-2000)/step)*step, start=end-warmupBars*step;
             const history=await provider.history(product,qualification.resolution,start,end);
             if(stopped||epoch!==generation)return;
-            if(history.missing.length||history.candles.length!==96){
+            if(history.missing.length||history.candles.length!==warmupBars){
                 emit({kind:"gap",at:now(),reason:"warmup_incomplete"});return;
             }
             const candles=history.candles;
@@ -58,7 +58,7 @@ export function continuousDelta(provider:ReturnType<typeof deltaPublic>,qualific
         generation++;repaired=false;next=undefined;emit(notice);
     }
     let started=false;
-    return {subscribe(receive:(fact:Fact)=>void){
+    return {subscribe(receive:(fact:DeltaObservation)=>void){
         if(stopped||listeners.size>=32)throw Error("Continuous market subscriber denied");
         listeners.add(receive);return ()=>listeners.delete(receive);
     },async start(){
@@ -79,7 +79,7 @@ export function continuousDelta(provider:ReturnType<typeof deltaPublic>,qualific
                 if(value.opensAt<next)return;
                 next=value.closesAt;emit({kind:"bar",value,warmup:false});
             }));
-            const relay=<T>(event:Observation<T>,map:(value:T)=>Fact)=>
+            const relay=<T>(event:Observation<T>,map:(value:T)=>DeltaObservation)=>
                 event.kind==="data"?emit(map(event.value)):emit(event);
             stops.push(provider.quotes(product,event=>relay(event,value=>({kind:"quote",value}))));
             stops.push(provider.perpetualObservations(product,index,event=>relay(event,value=>value)));

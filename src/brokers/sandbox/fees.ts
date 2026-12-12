@@ -1,6 +1,7 @@
 import {decimal,SCALE} from "../../quantitative/decimal.js";
 
-export const deltaIndiaTradingFeePolicy="delta-india-trading-gst18.v1";
+import {deltaIndiaTradingFeePolicy} from "../../marketData/delta/feePolicy.js";
+export {deltaIndiaTradingFeePolicy};
 type FeePolicy=typeof deltaIndiaTradingFeePolicy;
 type FeeTerms={multiplier:string;maxFeeRate:string;feePolicy?:FeePolicy};
 

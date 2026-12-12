@@ -5,6 +5,7 @@ import {baseCut, resolveProfile, type Variant} from "../futuresProfiles.js";
 import {continuousManifest,createFuturesRunner,type FuturesEvent,type Manifest} from "../futuresRunner.js";
 import {createFuturesStore,type Projection} from "../store.js";
 import type {AccountScope} from "../../storage/operationalStore.js";
+import {prepareMarketPaper} from "../marketPaper/preflight.js";
 import {intervals,type Resolution} from "../../marketData/public/provider.js";
 
 type Lease={cursor:number;manifest:Manifest;epoch:string};
@@ -26,6 +27,7 @@ export function continuousRuntime(env:NodeJS.ProcessEnv){
     function child(anchor:AccountScope,id:string){return {...anchor,accountId:id};}
     return {
         close:store.close,
+        prepareMarket:prepareMarketPaper,
         enroll(anchor:AccountScope,id:string,variant:Variant,resolution:Resolution,capital:string,revision="synthetic.crypto.1"){
             const manifest=continuousManifest(variant,revision,resolution);
             const profile=resolveProfile(revision);

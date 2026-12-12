@@ -44,6 +44,7 @@ async function boundedText(response:Response,limit:number) {
 export type PerpetualObservation=Readonly<{product:Listed;sourceMicros:string;receivedAt:number}> &
     ({kind:"mark"|"index";price:string}|{kind:"funding_indication";venueRate:string;intervalSeconds:number;nextMicros:string});
 type DeltaPublic=MarketDataProvider & {
+    productTerms(input:Listed):Promise<Record<string,unknown>>;
     perpetualObservations(input:Listed,index:Listed,receive:(event:Observation<PerpetualObservation>)=>void):()=>void;
 };
 export function deltaPublic(environment:DeltaEnvironment,transport:Transport=deltaPublicTransport()):DeltaPublic {
@@ -58,7 +59,7 @@ export function deltaPublic(environment:DeltaEnvironment,transport:Transport=del
     let budget=0,windowStart=clock.now(),retryAt=0,closed=false;
     let refreshTimer:(()=>void)|undefined;
 
-    async function get(path:"/v2/products"|"/v2/indices"|"/v2/history/candles",params:Record<string,string>={}) {
+    async function request(path:"/v2/products"|"/v2/indices"|"/v2/history/candles"|`/v2/products/${string}`,params:Record<string,string>={}) {
         const now=clock.now();
         if(now-windowStart>=300_000) {windowStart=now;budget=0;}
         const weight=path==="/v2/indices"?1:3;
@@ -76,9 +77,14 @@ export function deltaPublic(environment:DeltaEnvironment,transport:Transport=del
             }
             if(!result.ok){void result.body?.cancel().catch(()=>{});throw Error("Delta public data unavailable");}
             const body=object(readJSON(await boundedText(result,4*1024*1024)));
-            if(body.success!==true||!Array.isArray(body.result)) throw Error("Invalid Delta response envelope");
-            return {rows:body.result as unknown[],meta:body.meta};
+            if(body.success!==true) throw Error("Invalid Delta response envelope");
+            return {result:body.result,meta:body.meta};
         } finally {timer();requests.delete(controller);}
+    }
+    async function get(path:"/v2/products"|"/v2/indices"|"/v2/history/candles",params:Record<string,string>={}) {
+        const {result,meta}=await request(path,params);
+        if(!Array.isArray(result))throw Error("Invalid Delta response envelope");
+        return {rows:result as unknown[],meta};
     }
     async function loadProducts() {
         const rows:Product[]=[],seen=new Set<string>();
@@ -178,6 +184,14 @@ export function deltaPublic(environment:DeltaEnvironment,transport:Transport=del
         provider,environment,resolve,
         discover,
         history,
+        async productTerms(input){
+            const product=bound(input,"quote");
+            if(product.symbol!=="BTCUSD"||product.kind!=="perpetual"||!/^[1-9]\d{0,13}$/.test(product.venueId))
+                throw Error("Unsupported market PAPER discovery");
+            const terms=object((await request(`/v2/products/${product.venueId}`)).result);
+            if(terms.id!==product.venueId||terms.symbol!==product.symbol)throw Error("Delta funding or product identity mismatch");
+            return terms;
+        },
         quotes(input,receive){
             const product=bound(input,"quote"),key=product.revision;
             if(subscribers.size>=128) throw Error("Delta consumer limit");
