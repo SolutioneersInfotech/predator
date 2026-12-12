@@ -40,7 +40,7 @@ async function main(){
             print(await runtime[op](scope,arg));
         }else if(op==="start"||op==="pause"||op==="resume"||op==="stop"){
             print(await runtime.control(scope,arg,op));
-        }else if(op==="worker"){
+        }else if(op==="worker"||op==="dashboard-worker"){
             let stopping=false;
             process.once("SIGINT",()=>{stopping=true;});
             process.once("SIGTERM",()=>{stopping=true;});
@@ -48,10 +48,10 @@ async function main(){
                 const jobs=(await runtime.list(scope)).filter(job=>job.started);
                 for(let offset=0;offset<jobs.length&&!stopping;offset+=2){
                     await Promise.all(jobs.slice(offset,offset+2).map(async job=>{
-                        try{await runtime.pass(scope,job.id);}catch{console.error("Continuous PAPER batch unavailable");}
+                        try{await runtime.pass(scope,job.id,op==="dashboard-worker"?1:8);}catch{console.error("Continuous PAPER batch unavailable");}
                     }));
                 }
-                if(!stopping)await delay(250);
+                if(!stopping)await delay(op==="dashboard-worker"?1000:250);
             }
         }else throw Error("Unknown local operation");
     }finally{await runtime.close();}

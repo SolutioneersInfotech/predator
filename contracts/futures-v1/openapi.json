@@ -1115,6 +1115,88 @@
           }
         }
       }
+    },
+    "/continuous": {
+      "get": {
+        "operationId": "continuousSnapshot",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Authorized synthetic response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotBoard"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "continuousCommand",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized synthetic response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotReply"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotCommand"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2852,6 +2934,522 @@
           "projection",
           "lastObservation",
           "streamState"
+        ],
+        "additionalProperties": false
+      },
+      "BotCommand": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "create"
+                ]
+              },
+              "instrument": {
+                "type": "string"
+              },
+              "variant": {
+                "type": "string"
+              },
+              "frame": {
+                "type": "string"
+              },
+              "scenario": {
+                "type": "string"
+              },
+              "capital": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{3,5}(\\.[0-9]{1,2})?$"
+              }
+            },
+            "required": [
+              "action",
+              "instrument",
+              "variant",
+              "frame",
+              "scenario",
+              "capital"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "pause",
+                  "resume",
+                  "stop"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,17}$"
+              }
+            },
+            "required": [
+              "action",
+              "id",
+              "revision"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "BotReply": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "BotReport": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "paused",
+              "stopped"
+            ]
+          },
+          "capital": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "variant": {
+            "type": "string"
+          },
+          "frame": {
+            "type": "string"
+          },
+          "scenario": {
+            "type": "string"
+          },
+          "instrument": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "integer"
+          },
+          "health": {
+            "type": "string"
+          },
+          "feed": {
+            "type": "string"
+          },
+          "stop": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "curve": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+            }
+          },
+          "signals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "cut": {
+                  "type": "integer"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "lots": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "cut",
+                "reason",
+                "lots"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "orders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "side": {
+                  "type": "integer"
+                },
+                "lots": {
+                  "type": "integer"
+                },
+                "filled": {
+                  "type": "integer"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "reduce": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "side",
+                "lots",
+                "filled",
+                "state",
+                "reduce",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "fills": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "cut": {
+                  "type": "integer"
+                },
+                "orderId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "lots": {
+                  "type": "integer"
+                },
+                "price": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+                },
+                "fee": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+                }
+              },
+              "required": [
+                "cut",
+                "orderId",
+                "lots",
+                "price",
+                "fee"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "metrics": {
+            "type": "object",
+            "properties": {
+              "netPnlUSD": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              },
+              "feesUSD": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              },
+              "fundingUSD": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              },
+              "drawdown": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              },
+              "closedOrderCount": {
+                "type": "integer"
+              },
+              "winRate": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              },
+              "profitFactor": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              },
+              "averageAdverseSlippage": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              }
+            },
+            "required": [
+              "netPnlUSD",
+              "feesUSD",
+              "fundingUSD",
+              "drawdown",
+              "closedOrderCount",
+              "winRate",
+              "profitFactor",
+              "averageAdverseSlippage"
+            ],
+            "additionalProperties": false
+          },
+          "equity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "realized": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "unrealized": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "exposure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "lots": {
+            "type": "integer"
+          },
+          "margin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "maintenance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "headroom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "liquidation": {
+            "type": "string"
+          },
+          "fundingState": {
+            "type": "string"
+          },
+          "valuation": {
+            "type": "string"
+          },
+          "fillCount": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "state",
+          "capital",
+          "variant",
+          "frame",
+          "scenario",
+          "instrument",
+          "cursor",
+          "health",
+          "feed",
+          "stop",
+          "curve",
+          "signals",
+          "orders",
+          "fills",
+          "metrics",
+          "equity",
+          "realized",
+          "unrealized",
+          "exposure",
+          "lots",
+          "margin",
+          "maintenance",
+          "headroom",
+          "liquidation",
+          "fundingState",
+          "valuation",
+          "fillCount"
+        ],
+        "additionalProperties": false
+      },
+      "BotBoard": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "PAPER"
+            ]
+          },
+          "instruments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "scenarios": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "scenarios",
+                "source"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "strategies": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "label"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "frames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "blocked": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mode",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BotReport"
+            }
+          }
+        },
+        "required": [
+          "mode",
+          "instruments",
+          "strategies",
+          "frames",
+          "blocked",
+          "items"
         ],
         "additionalProperties": false
       }

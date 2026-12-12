@@ -178,6 +178,11 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
                 } finally { live = false; }
             },Boolean(lease));
         },
+        dashboard<T>(scope:AccountScope,op:"snapshot"|"command",id:string|null,payload:object={}) {
+            if(mode!=="PAPER")throw Error("PAPER required");
+            return transact<T>(scope,1,client=>query<T>(client,"select ta.bot_dashboard($1,$2,$3) as value",
+                [op,id,JSON.stringify(payload)]),true);
+        },
         continuous<T>(scope:AccountScope,op:string,id:string|null,worker:string|null,payload:object={}) {
             return transact<T>(scope,1,client=>query<T>(client,"select ta.continuous_control($1,$2,$3,$4) as value",
                 [op,id,worker,JSON.stringify(payload)]),true);

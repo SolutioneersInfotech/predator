@@ -380,7 +380,7 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
                     if (expiry<=event.at) break;
                     const limit=reducing?rawLimit(spec,side):priceFor(event,side);
                     const order=await act<Receipt>("reserve",{attribution,side:side>0?"long":"short",lots,reduceOnly:reduce,
-                        leverage:1,expires:expiry,limit,decisionId:reducing?null:wanted.decisionId});
+                        reason:reducing?(hit?"protection":"expiry"):wanted?.reason,leverage:1,expires:expiry,limit,decisionId:reducing?null:wanted.decisionId});
                     if (order.state==="denied") { s.desired=null; break; }
                     const reason=reducing?(hit?"protection":"expiry"):wanted?.reason;
                     await adopt(order,side,lots,limit,expiry,reduce,reason??"strategy",wanted?.atr??null);

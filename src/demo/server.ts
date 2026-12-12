@@ -1,3 +1,4 @@
+import {botRouter} from "../derivatives/api/bots.js";
 import express from "express";
 import {createServer} from "node:http";
 import {realpath,access} from "node:fs/promises";
@@ -26,6 +27,8 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
     const futures=Object.hasOwn(env,"B12_FUTURES_API")&&env.B12_FUTURES_API==="1"?futuresRouter(env,auth):null;
     const brokers=Object.hasOwn(env,"B13_BROKER_FIXTURE")&&env.B13_BROKER_FIXTURE==="1"?fixtureBrokerRouter(auth):null;
     const extension=express.Router();
+    const bots=Object.hasOwn(env,"B132B_OFFLINE_PAPER")&&env.B132B_OFFLINE_PAPER==="1"?botRouter(env,auth):null;
+    if(bots)extension.use("/continuous",bots.router);
     if(brokers) extension.use("/integrations",brokers.router);
     if(futures) extension.use("/futures",futures.router);
     extension.use(demo.router);
@@ -65,7 +68,7 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
     const close=async()=>{
         await new Promise<void>(resolve=>server.close(()=>resolve()));
         brokers?.close();
-        await Promise.all([demo.close(),auth.close(),futures?.close()]);
+        await Promise.all([demo.close(),auth.close(),bots?.close(),futures?.close()]);
     };
     try {
         await new Promise<void>((resolve,reject)=>{
