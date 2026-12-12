@@ -300,7 +300,7 @@ async function main() {
           lot,
         };
         const preview = approve(details);
-        const qualification = {
+        const qualification: Parameters<typeof journal.submit>[3] = {
           approval: approvalFor(details),
           termsDigest: details.termsDigest,
           tick: qualified.tick,
