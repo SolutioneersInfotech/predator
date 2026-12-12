@@ -34,6 +34,7 @@ test("continuous dashboard binds PAPER grants, receipts, exact amounts and resta
     for(const [call,name] of [[a,"first"],[b,"second"]])
         await call("/demo/session",{method:"POST",headers:{"X-TradeAstra-Demo":name}});
     const board=()=>a(path,{schema:"BotBoard"});
+    await a(path,{headers:{"X-CSRF-Token":"stale-tab"},status:403});
     const cat=await board();
     assert.equal(cat.frames.length,6);
     assert.equal(cat.strategies.length,4);

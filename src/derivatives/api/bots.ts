@@ -1,3 +1,4 @@
+import {timingSafeEqual} from "node:crypto";
 import express from "express";
 import type {Session,createSessionAuthority} from "../../session/authority.js";
 import {anchor} from "../../demo/profile.js";
@@ -47,6 +48,9 @@ export function botRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSes
         const actor={...scope,memberId:session.userId};
         const reject=(status:number)=>res.status(status).json({code:"paper_request_rejected",status,
             message:"PAPER request unavailable",retryable:status===503,correlationId:res.get("X-Correlation-Id"),issues:[]});
+        // A shared cookie can change in a different tab before the old workspace resets.
+        const proof=Buffer.from(req.get("X-CSRF-Token")??""),expected=Buffer.from(session.csrfToken);
+        if(proof.length!==expected.length||!timingSafeEqual(proof,expected))return reject(403);
         if(!["GET","POST"].includes(req.method)||Object.keys(req.query).length)return reject(422);
         if(!["bot.manage","audit.read","account.read"].every(p=>session.permissions.includes(p))||
             !await auth.authorize(token,scope))return reject(403);

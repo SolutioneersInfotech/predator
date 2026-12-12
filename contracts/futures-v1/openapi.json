@@ -1119,7 +1119,16 @@
     "/continuous": {
       "get": {
         "operationId": "continuousSnapshot",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Authorized synthetic response",
