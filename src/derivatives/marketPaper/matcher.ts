@@ -7,17 +7,17 @@ export type WorkingPaperOrder=Readonly<{
     side:"buy"|"sell";remaining:number;activatedAt:number;expiresAt:number;limit:string;lastSequence:number;
 }>;
 export type ExecutablePaperQuote=Readonly<{
-    sequence:number;effectiveAt:number;receivedAt:number;bid:string;ask:string;bidLots:number;askLots:number;
+    sequence:number;effectiveAt:number;bookAt:number;receivedAt:number;bid:string;ask:string;bidLots:number;askLots:number;
 }>;
 
 export function matchObservedQuote(order:WorkingPaperOrder,quote:ExecutablePaperQuote,terms:Terms,now:number){
     const ints=[now,order.remaining,order.activatedAt,order.expiresAt,order.lastSequence,quote.sequence,
-        quote.effectiveAt,quote.receivedAt,quote.bidLots,quote.askLots];
+        quote.effectiveAt,quote.bookAt,quote.receivedAt,quote.bidLots,quote.askLots];
     if(!ints.every(Number.isSafeInteger)||order.remaining<=0||quote.bidLots<0||quote.askLots<0||terms.feePolicy!==deltaIndiaTradingFeePolicy||
         (order.side!=="buy"&&order.side!=="sell"))throw Error("Malformed PAPER match");
     if(quote.sequence<=order.lastSequence||quote.effectiveAt<=order.activatedAt||
-        quote.receivedAt<quote.effectiveAt||now<quote.receivedAt||now>=order.expiresAt||
-        now-quote.effectiveAt>=5000)return null;
+        quote.bookAt<=order.activatedAt||quote.bookAt>quote.effectiveAt||quote.receivedAt<quote.effectiveAt||now<quote.receivedAt||now>=order.expiresAt||
+        now-quote.bookAt>=5000)return null;
     const step=decimal(terms.tick),lot=decimal(terms.lot),multiplier=decimal(terms.multiplier),
         rate=decimal(terms.taker),bid=decimal(quote.bid),ask=decimal(quote.ask),limit=decimal(order.limit);
     if(step<=0n||lot<=0n||multiplier<=0n||bid<=step||ask<bid||limit<=0n||

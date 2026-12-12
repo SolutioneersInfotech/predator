@@ -80,24 +80,35 @@ test("all six cadences require 192 complete cuts, pin replay availability and cl
 test("normalized Delta source feeds all four feature families and public funding never posts",async()=>{
     const ended=Math.floor((now-2000)/60000)*60000;
     const history=Array.from({length:192},(_,i)=>({...event("1m",i).bar,product,opensAt:ended-(192-i)*60000,closesAt:ended-(191-i)*60000}));
-    let receiveBar,receivePerp;
+    let receiveBar,receivePerp,receiveQuote,clock=now;
+    const scope={...grant(),validUntil:now+180000,retainUntil:now+200000};
     const gateway={environment,async discover(){return entries;},resolve(key){return key===product.instrumentKey?product:index;},
         async history(_product,resolution,from,to){
             assert.equal(resolution,"1m");assert.equal((to-from)/60000,192);
             return {candles:history,missing:[]};
         },closedBars(_product,_resolution,receive){receiveBar=receive;return ()=>{};},
-        quotes(){return ()=>{};},perpetualObservations(_product,_index,receive){receivePerp=receive;return ()=>{};}};
-    const source=deltaMarketPaperSource(gateway,grant(),()=>now);
+        quotes(_product,receive){receiveQuote=receive;return ()=>{};},perpetualObservations(_product,_index,receive){receivePerp=receive;return ()=>{};}};
+    const source=deltaMarketPaperSource(gateway,scope,()=>clock);
     const observed=[];
     source.subscribe(x=>observed.push(x));
-    const workers=variants.map(variant=>prepareMarketPaper(source,grant(),terms,variant,()=>now));
+    const workers=variants.map(variant=>prepareMarketPaper(source,scope,terms,variant,()=>clock));
     await source.start();
     assert.ok(workers.every(w=>w.status().warmupBars===192&&w.status().latestFeatureCut===null));
     const rate={kind:"funding_indication",product,venueRate:"0.0002",intervalSeconds:28800,nextMicros:"1800000001000000",
         receivedAt:now,sourceMicros:"1800000000000000"};
     receivePerp({kind:"data",value:rate});
     assert.equal(observed.at(-1).kind,"funding_indication");
-    receiveBar({kind:"gap",reason:"closed_bar_missing",at:now});
+    receivePerp({kind:"data",value:{kind:"index",product,price:"45000",receivedAt:now,sourceMicros:rate.sourceMicros}});
+    assert.equal(observed.at(-1).key,index.instrumentKey);
+    receiveQuote({kind:"data",value:{product,sourceMicros:rate.sourceMicros,bookMicros:"1799999999999000",receivedAt:now,
+        bid:"45000",ask:"45000.5",bidSize:"1",askSize:"2",sizeUnit:"contracts"}});
+    assert.equal(observed.at(-1).bookMicros,"1799999999999000");
+    clock=ended+60003;
+    const next={...history.at(-1),opensAt:ended,closesAt:ended+60000,availableAt:clock,
+        low:"45570",high:"45574",close:"45572"};
+    receiveBar({kind:"data",value:next});
+    assert.ok(workers.every(w=>w.status().latestFeatureCut===next.closesAt));
+    receiveBar({kind:"gap",reason:"closed_bar_missing",at:clock});
     assert.ok(workers.every(w=>w.status().warmupBars===0&&w.status().execution==="unavailable"));
     await Promise.resolve();
     receiveBar({kind:"data",value:{...history.at(-1),opensAt:ended+60000,closesAt:ended+120000}});
@@ -108,13 +119,14 @@ test("normalized Delta source feeds all four feature families and public funding
 
 test("subsequent-only PAPER matching bounds both sides, GST and delayed duplicates",()=>{
     const base={remaining:2,activatedAt:1000,expiresAt:9000,lastSequence:7};
-    const quote={sequence:8,effectiveAt:2000,receivedAt:2100,bid:"99.5",ask:"100",bidLots:1,askLots:1};
+    const quote={sequence:8,effectiveAt:2000,bookAt:2000,receivedAt:2100,bid:"99.5",ask:"100",bidLots:1,askLots:1};
     const cost={...terms,taker:"0.0005",lot:"1"};
     const buy={...base,side:"buy",limit:"101"},sell={...base,side:"sell",limit:"98.5"};
     assert.deepEqual(matchObservedQuote(buy,quote,cost,2100),{lots:1,price:"100.5",fee:"0.000059295",remaining:1,sequence:8});
     assert.deepEqual(matchObservedQuote(sell,quote,cost,2100),{lots:1,price:"99",fee:"0.00005841",remaining:1,sequence:8});
     assert.equal(matchObservedQuote({...buy,lastSequence:8},quote,cost,2100),null);
     assert.equal(matchObservedQuote(buy,{...quote,effectiveAt:1000},cost,2100),null);
+    assert.equal(matchObservedQuote(buy,{...quote,bookAt:1000},cost,2100),null);
     assert.equal(matchObservedQuote(buy,quote,cost,2099),null);
     assert.equal(matchObservedQuote(buy,quote,cost,7000),null);
     assert.equal(matchObservedQuote({...buy,limit:"100"},quote,cost,2100),null);
