@@ -120,3 +120,5 @@ B12.4-B integrates the authenticated synthetic futures terminal in BitbotUI. R06
 B13.2-A adds a local owner-gated SANDBOX execution and reconciliation harness. R08/R09/R11 remain partial pending venue write conformance, external operational containment, and full financial integration. [Evidence](04-implementation/B13.2-A-testnet-execution.md)
 
 B13.2-B adds isolated browser-independent continuous synthetic futures PAPER, versioned cadences, and a qualified read-only Delta observer. R07/R08/R11/R13/R15/R17 remain partial pending qualified real-data execution, confirmed venue conformance, and later UI integration. [Evidence](04-implementation/B13.2-B-continuous-futures.md)
+
+B13.2-B-R integrates the owner’s Delta sandbox corrections and records owner-verified BTCUSD entry, reconciliation and reduce-only closure. Cancellation conformance and autonomous venue execution remain open. [Regression evidence](04-implementation/B13.2-B-R-broker-regression.md)
