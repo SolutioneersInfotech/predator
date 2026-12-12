@@ -1,3 +1,7 @@
+import {btc,costs,fixtureGrant,fixtureManifest,fixtureTape} from "./marketPaper/fixture.js";
+import {advanceWindow} from "./marketPaper/frames.js";
+import {matchObservedQuote} from "./marketPaper/matcher.js";
+import type {PaperBar} from "./marketPaper/source.js";
 import { createHash } from "node:crypto";
 import { decimal, format, SCALE } from "../quantitative/decimal.js";
 import type { ClosedInput } from "../quantitative/trendFeatures.js";
@@ -10,11 +14,11 @@ import { catalogueVersion, requireVariant, resolveProfile, type Profile, type Va
 import { evaluateFutures, futureFeatures, policy, type Target } from "./futuresSignals.js";
 import { createFuturesStore, type FuturesMode, type Projection, type Receipt, type RunGate, type RunOp } from "./store.js";
 
-type Base = { id: string; at: number; revision: string; source: "synthetic-raw.1" };
-export type Quote = Base & { kind: "quote"; effectiveAt: number; bid: string; ask: string; mark: string;
+type Base = { id: string; at: number; revision: string; source: "synthetic-raw.1" | "fixture-market.1" };
+export type Quote = Base & { kind: "quote"; bookAt?:number; effectiveAt: number; bid: string; ask: string; mark: string;
     index?: string; bidLots: number; askLots: number };
 export type FuturesEvent = Quote
-    | (Base & { kind: "bar"; opensAt: number; closesAt: number; high: string; low: string; close: string })
+    | (Base & { kind: "bar"; bars?:PaperBar[];reset?:boolean; opensAt: number; closesAt: number; high: string; low: string; close: string })
     | (Base & { kind: "pause" | "resume" | "gap" | "halt" })
     | (Base & { kind: "funding"; cutoff: number; index: string; rate: string })
     | (Base & { kind: "expiry"; settle: string })
@@ -66,7 +70,7 @@ function price(spec: Profile, raw: string) {
 }
 
 function validate(event: FuturesEvent, spec: Profile, s: State,step:number) {
-    if (event.source !== "synthetic-raw.1" || event.revision !== spec.revision ||
+    if (event.source !== (spec.revision===btc.revision?"fixture-market.1":"synthetic-raw.1") || event.revision !== spec.revision ||
         !/^[A-Za-z0-9._:-]{1,96}$/.test(event.id) || !Number.isSafeInteger(event.at) || event.at <= 0)
         throw Error("Unqualified or invalid source event");
     switch (event.kind) {
@@ -137,24 +141,35 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
     const replayHash = events ? digest(events) : null;
     const store = sharedStore??createFuturesStore(mode, env);
 
+    type Fixture = ReturnType<typeof fixtureManifest>;
     async function consume(scope: AccountScope, input: FuturesEvent, cursor: number,lease?:{worker:string;epoch:string}) {
         const event = structuredClone(input);
         if (mode === "BACKTEST" && event.kind!=="halt" && (!events?.[cursor] || digest(events[cursor]) !== digest(event)))
             throw Error("Replay event differs from pinned dataset");
         const eid = uuid(["futures-event.1",event.id]);
-        return store.step<Partial<State>, Manifest, Decision, Outcome>(scope,eid,event,cursor,async (start, gate) => {
+        return store.step<Partial<State>, Manifest | Fixture, Decision, Outcome>(scope,eid,event,cursor,async (start, gate) => {
             const {manifest: m, attribution, runId} = start;
-            const expected = m.cadence&&mode==="PAPER"&&lease
+            const market=m.version==="fixture-market.1";
+            const expected = market ? fixtureManifest(m.variant,m.cadence.resolution,m.scenario) : m.cadence&&mode==="PAPER"&&lease
                 ?continuousManifest(m.variant,m.initialRevision,m.cadence.resolution)
                 :manifest(mode,m.variant,m.initialRevision,events);
-            if (digest(expected) !== digest(m) || m.datasetHash !== replayHash) throw Error("Unpinned futures run");
-            if(m.cadence&&digest(syntheticEvent(m,cursor))!==digest(event))throw Error("Unpinned continuous observation");
+            if (digest(expected) !== digest(m) || (market ? mode!=="PAPER" || !lease : m.datasetHash !== replayHash)) throw Error("Unpinned futures run");
+            if(market){
+                const pinned=fixtureTape(m.cadence.resolution,m.scenario)[cursor];
+                if(!pinned||digest(pinned)!==digest(event))throw Error("Unpinned market observation");
+            }else if(event.source!=="synthetic-raw.1"||m.cadence&&digest(syntheticEvent(m,cursor))!==digest(event))throw Error("Unpinned continuous observation");
             const s = (start.checkpoint.version ? structuredClone(start.checkpoint) : initial(m.initialRevision)) as State;
             if (s.version !== "futures-state.1" || s.revision !== start.projection.revision) throw Error("Checkpoint revision mismatch");
-            const bound=resolveProfile(s.revision);
+            const bound=market?btc:resolveProfile(s.revision);
             const spec=m.cadence?{...bound,annual:m.cadence.annual}:bound;
             const step=m.cadence?.step??interval;
-            validate(event,spec,s,step);
+            const window=market&&event.kind==="bar"?advanceWindow({kind:"bar",at:event.at,bars:event.bars!,reset:event.reset},
+                s.bars as PaperBar[],fixtureGrant(m.cadence.resolution),spec.tick):null;
+            if(!window||window.ready)validate(event,spec,s,step);
+            if(market && start.projection.activeOrder && (start.projection.activeOrder.filled!==s.active?.filled ||
+                start.projection.activeOrder.lots!==s.active?.total || start.projection.activeOrder.epoch!==s.active?.epoch ||
+                start.projection.activeOrder.state!=="submitting" || start.projection.activeOrder.reduceOnly!==s.active?.reduce))
+                throw Error("Market reconciliation required");
             let projection = start.projection, decision: Decision | null = null, ordinal = 0;
             const actions: string[] = [];
             const stable = (label: string) => uuid([runId,eid,label,ordinal++]);
@@ -233,13 +248,22 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
                     break;
 
                 case "bar": {
+                    if(window){
+                        s.bars=window.bars;
+                        if(!window.ready){
+                            s.desired=null;
+                            if(window.gap)s.quote=null;
+                            if(s.active&&!s.active.reduce)await terminal(false);
+                            break;
+                        }
+                    }
                     const bar: ClosedInput={opensAt:event.opensAt,closesAt:event.closesAt,availableAt:event.at,
                         high:event.high,low:event.low,close:event.close};
-                    if(s.bars.length>=(m.cadence?.window??192)){
+                    if(!window&&s.bars.length>=(m.cadence?.window??192)){
                         if(!m.cadence)throw Error("Legacy futures bar limit");
                         s.bars.shift();
                     }
-                    s.bars.push(bar);
+                    if(!window)s.bars.push(bar);
                     if (s.opened!==null && bar.closesAt>s.opened) s.positionAge++;
                     const canEvaluate=Boolean(held()||fresh(s.quote,event.at));
                     const frame=canEvaluate?futureFeatures(m.variant,spec,s.bars,event.at,step):null;
@@ -268,19 +292,30 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
                     s.quote=event;
                     s.quoteWatermark=event.effectiveAt;
                     const hadActive=Boolean(s.active);
+                    if(market){
+                        await act("perpObserve",{source:"synthetic-perpetual.1",effectiveCut:event.effectiveAt,mark:event.mark,index:event.index});
+                        await refresh();
+                        if(projection.perpetualRisk.fundingStatus!=="scheduled" || confirmed(projection)){
+                            s.desired=null;
+                            if(s.active&&!s.active.reduce)await terminal(false);
+                        }
+                    }
                     if (s.active && event.at>=s.active.expires) await terminal(false);
                     // Confirm orders already active on the observation, then
                     // apply the mark and decide what should happen next.
                     if (s.active) {
                         const active=s.active;
-                        const px=priceFor(event,active.side);
+                        const matched=market?matchObservedQuote({side:active.side>0?"buy":"sell",remaining:active.total-active.filled,
+                            activatedAt:active.sent,expiresAt:active.expires,limit:active.limit,lastSequence:cursor-1},
+                            {...event,bookAt:event.bookAt!,sequence:cursor,receivedAt:event.at},costs,event.at):null;
+                        const px=matched?.price??priceFor(event,active.side);
                         const liquidity=active.side>0?event.askLots:event.bidLots;
-                        const fill=Math.min(active.total-active.filled,liquidity);
+                        const fill=market?(matched?.lots??0):Math.min(active.total-active.filled,liquidity);
                         if (event.effectiveAt>active.sent && event.at-active.sent>=policy.latency && fill>0 &&
                             (active.side>0?decimal(px)<=decimal(active.limit):decimal(px)>=decimal(active.limit))) {
                             const before=held();
                             const fillId=stable("fill");
-                            const fee=format(decimal(policy.feePerLot)*BigInt(fill));
+                            const fee=matched?.fee??format(decimal(policy.feePerLot)*BigInt(fill));
                             await act("fill",{orderId:active.orderId,epoch:active.epoch,effectiveCut:event.effectiveAt,lots:fill,price:px,fee},fillId);
                             active.fills.push(fillId);
                             active.filled+=fill;
@@ -304,9 +339,9 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
                             if (active.filled===active.total) await terminal(true);
                         }
                     }
-                    if (spec.kind==="perpetual") await act("perpObserve",{source:"synthetic-perpetual.1",
+                    if (!market && spec.kind==="perpetual") await act("perpObserve",{source:"synthetic-perpetual.1",
                         effectiveCut:event.effectiveAt,mark:event.mark,index:event.index});
-                    else await act("mark",{price:event.mark});
+                    else if(!market) await act("mark",{price:event.mark});
                     await refresh();
                     if (s.stop && held()) {
                         const exitPrice=priceFor(event,-s.stop.side);
@@ -338,7 +373,7 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
                     if (!delta) break;
                     const side=Math.sign(delta), lots=Math.abs(delta);
                     const reduce=Boolean(current&&Math.sign(current)!==side);
-                    if (!reduce && (m.cadence&&side<0 || s.paused || forced || s.lastFlat!==null&&wanted.at<=s.lastFlat ||
+                    if (!reduce && (m.cadence&&!market&&side<0 || s.paused || forced || s.lastFlat!==null&&wanted.at<=s.lastFlat ||
                         projection.equityUSD===null || wanted.equity===null || decimal(projection.equityUSD)<decimal(wanted.equity))) break;
                     const expiry=Math.min(event.at+policy.signalTTL,spec.kind==="future"?spec.expiry-1:Infinity,
                         reducing?Infinity:wanted.expires);

@@ -1,6 +1,7 @@
 import {randomUUID} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
 import {continuousRuntime} from "./runtime.js";
+import type {Scenario} from "../marketPaper/fixture.js";
 import type {Variant} from "../futuresProfiles.js";
 import type {Resolution} from "../../marketData/public/provider.js";
 
@@ -19,7 +20,18 @@ async function main(){
     const runtime=continuousRuntime(process.env),scope=anchor(process.env.B132B_FIXTURE);
     try{
         const [op,arg,frame,capital,instrument]=process.argv.slice(2);
-        if(op==="enroll"){
+        if(op==="fixture-enroll"){
+            print(await runtime.enrollFixture(scope,randomUUID(),arg as Variant,frame as Resolution,instrument as Scenario,capital??"3200"));
+        }else if(op==="compare"||op==="advance"){
+            const ids=arg?.split(",")??[];
+            if(!ids.length||ids.length>4||new Set(ids).size!==ids.length)throw Error("Expected one to four wallets");
+            print(await Promise.all(ids.map(async id=>{
+                const status=await runtime.status(scope,id);
+                if(status.manifest.version!=="fixture-market.1")throw Error("Expected fixture wallet");
+                if(op==="advance")return {id,advanced:await runtime.pass(scope,id,Number(frame))};
+                return {id,origin:"MOCK BTCUSD / simulated PAPER",...await runtime.compare(scope,id) as object};
+            })));
+        }else if(op==="enroll"){
             print(await runtime.enroll(scope,randomUUID(),arg as Variant,frame as Resolution,
                 capital??"3200",instrument));
         }else if(op==="list"){

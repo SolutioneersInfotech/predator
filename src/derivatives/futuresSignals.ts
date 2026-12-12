@@ -108,7 +108,9 @@ export function evaluateFutures(variant: Variant, spec: Profile, f: SignalFrame,
     const byGross = equity * numerator / (gross * denominator);
     // Quote is matched at the bid or ask. Include the bounded one-tick
     // round-trip spread and both fee ceilings once in loss sizing.
-    const cost = 2n * decimal(spec.margin.feeCeilingPerLot) + decimal(spec.tick) * point / SCALE;
+    // The observed PAPER matcher also charges one adverse tick on each side.
+    const ticks = spec.usdPolicy === "usd-18.1" ? 3n : 1n;
+    const cost = 2n * decimal(spec.margin.feeCeilingPerLot) + ticks * decimal(spec.tick) * point / SCALE;
     const loss = decimal(policy.initialATR) * decimal(f.atr) * point + cost * SCALE ** 2n;
     const byLoss = decimal(policy.lossFraction) * equity * SCALE / loss;
     const lots = Number(min(BigInt(spec.margin.maxLots), min(byGross, byLoss))) * desired || 0;

@@ -1,7 +1,7 @@
 import type {ClosedInput} from "../../quantitative/trendFeatures.js";
 import {intervals,type Resolution} from "../../marketData/public/provider.js";
 import {decimal} from "../../quantitative/decimal.js";
-import {digest} from "../futuresRunner.js";
+import {digest} from "../../risk/guardian.js";
 import {grantActive,type DataGrant} from "./qualification.js";
 
 type Instrument={key:string;revision:string};

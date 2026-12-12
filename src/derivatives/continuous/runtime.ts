@@ -8,7 +8,8 @@ import type {AccountScope} from "../../storage/operationalStore.js";
 import {prepareMarketPaper} from "../marketPaper/preflight.js";
 import {intervals,type Resolution} from "../../marketData/public/provider.js";
 
-type Lease={cursor:number;manifest:Manifest;epoch:string};
+import {fixtureManifest,fixtureBatch,type Scenario} from "../marketPaper/fixture.js";
+type Lease={cursor:number;manifest:Manifest|ReturnType<typeof fixtureManifest>;epoch:string};
 type Job={id:string;state:"stopped"|"running"|"paused";started:boolean};
 export type Metrics=Readonly<{netPnlUSD:string|null;feesUSD:string;fundingUSD:string;drawdown:string|null;
     winRate:string|null;profitFactor:string|null;closedOrderCount:number;averageAdverseSlippage:string|null}>;
@@ -28,6 +29,10 @@ export function continuousRuntime(env:NodeJS.ProcessEnv){
     return {
         close:store.close,
         prepareMarket:prepareMarketPaper,
+        enrollFixture(anchor:AccountScope,id:string,variant:Variant,resolution:Resolution,scenario:Scenario,capital="3200"){
+            return store.continuous(anchor,"enrollFixture",id,null,{manifest:fixtureManifest(variant,resolution,scenario),capital});
+        },
+        compare:(anchor:AccountScope,id:string)=>store.continuous(child(anchor,id),"compare",id,null),
         enroll(anchor:AccountScope,id:string,variant:Variant,resolution:Resolution,capital:string,revision="synthetic.crypto.1"){
             const manifest=continuousManifest(variant,revision,resolution);
             const profile=resolveProfile(revision);
@@ -37,24 +42,29 @@ export function continuousRuntime(env:NodeJS.ProcessEnv){
         control:(anchor:AccountScope,id:string,action:"start"|"pause"|"resume"|"stop")=>
             store.continuous(anchor,action,id,null),
         list:(anchor:AccountScope)=>store.continuous<Job[]>(anchor,"list",null,null),
-        status:(anchor:AccountScope,id:string)=>store.continuous<{cursor:number;manifest:Manifest;state:Job["state"];projection:Projection}>(child(anchor,id),"status",id,null),
+        status:(anchor:AccountScope,id:string)=>store.continuous<{cursor:number;manifest:Lease["manifest"];state:Job["state"];projection:Projection}>(child(anchor,id),"status",id,null),
         metrics:(anchor:AccountScope,id:string)=>store.continuous<Metrics>(child(anchor,id),"metrics",id,null),
         async pass(anchor:AccountScope,id:string,batch=8){
             if(!Number.isInteger(batch)||batch<1||batch>12)throw Error("Invalid worker batch");
             const scope=child(anchor,id);
             const lease=await store.continuous<Lease|null>(scope,"claim",id,worker);
             if(!lease)return 0;
+            const m=lease.manifest;
+            let source:ReturnType<typeof fixtureBatch>|undefined;
             let processed=0,failed=true;
             try{
+                if(m.version==="fixture-market.1")source=fixtureBatch(m.cadence.resolution,m.scenario,lease.cursor,batch);
                 for(let i=0;i<batch;i++){
                     if(i>0&&i%4===0)await store.continuous(scope,"heartbeat",id,worker,{epoch:lease.epoch});
                     const cursor=lease.cursor+i;
-                    await paper.advance(scope,syntheticEvent(lease.manifest,cursor),cursor,{worker,epoch:lease.epoch});
+                    const event=m.version==="fixture-market.1"?await source.next():syntheticEvent(m,cursor);
+                    if(!event)break;
+                    await paper.advance(scope,event,cursor,{worker,epoch:lease.epoch});
                     processed++;
                 }
                 failed=false;
                 return processed;
-            } finally {await store.continuous(scope,"done",id,worker,{epoch:lease.epoch,failed});}
+            } finally {source?.close();await store.continuous(scope,"done",id,worker,{epoch:lease.epoch,failed});}
         }
     };
 }

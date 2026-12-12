@@ -1,6 +1,6 @@
 import type {Listed} from "../../marketData/public/catalogue.js";
 import {intervals,type Resolution} from "../../marketData/public/provider.js";
-import {digest} from "../futuresRunner.js";
+import {digest} from "../../risk/guardian.js";
 import {decimal,format,SCALE} from "../../quantitative/decimal.js";
 import {object,numeric} from "../../marketData/delta/wire.js";
 import {deltaIndiaTradingFeePolicy} from "../../marketData/delta/feePolicy.js";
@@ -55,7 +55,7 @@ export function paperAdmission(terms:DeltaTerms,rights:DataGrant|null,now:number
     const reasons:AdmissionIssue[]=[];
     if(!rights||!grantActive(rights,now)||rights.productKey!==terms.product||
         rights.productRevision!==terms.revision||rights.environment!==terms.environment)reasons.push("rights_unverified");
-    if([terms.lot,terms.minimum,terms.maker,terms.taker,terms.initial,terms.maintenance].some(v=>v===null))
+    if([terms.lot,terms.minimum,terms.maker,terms.taker,terms.initial,terms.maintenance,terms.fundingSeconds,terms.fundingMethod].some(v=>v==null||v===''))
         reasons.push("terms_incomplete");
     if(terms.currency!=="USD")reasons.push("settlement_unsupported");
     const oneContractTick=decimal(terms.tick)*decimal(terms.multiplier);
