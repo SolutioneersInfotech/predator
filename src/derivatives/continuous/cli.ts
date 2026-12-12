@@ -12,20 +12,22 @@ function anchor(profile:string|undefined){
         accountId:"b1100000-0000-4000-8000-00000000000"+(second?"2":"1")};
 }
 
+const print=(value:unknown)=>{process.stdout.write(JSON.stringify(value)+"\n");};
+
 async function main(){
     if(process.env.B132B_OFFLINE_PAPER!=="1")throw Error("Continuous PAPER harness disabled");
     const runtime=continuousRuntime(process.env),scope=anchor(process.env.B132B_FIXTURE);
     try{
         const [op,arg,frame,capital,instrument]=process.argv.slice(2);
         if(op==="enroll"){
-            console.log(JSON.stringify(await runtime.enroll(scope,randomUUID(),arg as Variant,frame as Resolution,
-                capital??"3200",instrument)));
+            print(await runtime.enroll(scope,randomUUID(),arg as Variant,frame as Resolution,
+                capital??"3200",instrument));
         }else if(op==="list"){
-            console.log(JSON.stringify(await runtime.list(scope)));
+            print(await runtime.list(scope));
         }else if(op==="metrics"||op==="status"){
-            console.log(JSON.stringify(await runtime[op](scope,arg)));
+            print(await runtime[op](scope,arg));
         }else if(op==="start"||op==="pause"||op==="resume"||op==="stop"){
-            console.log(JSON.stringify(await runtime.control(scope,arg,op)));
+            print(await runtime.control(scope,arg,op));
         }else if(op==="worker"){
             let stopping=false;
             process.once("SIGINT",()=>{stopping=true;});
