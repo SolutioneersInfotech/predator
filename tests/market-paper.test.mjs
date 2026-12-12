@@ -52,7 +52,10 @@ test("public Delta discovery pins raw fee, margin and funding terms without gran
     assert.deepEqual(requests,["/v2/products","/v2/indices","/v2/products/27"]);
     const blocked=paperAdmission(pinned,grant(),now);
     assert.equal(blocked.tickNotional,"0.0005");
-    assert.deepEqual(blocked.reasons,["subcent_ledger_incompatible","funding_fixing_unqualified","execution_profile_unreleased"]);
+    const unsupported=paperAdmission({...pinned,multiplier:"0.000000000000000001"},grant(),now);
+    assert.equal(unsupported.tickNotional,null);
+    assert.ok(unsupported.reasons.includes("subcent_ledger_incompatible"));
+    assert.deepEqual(blocked.reasons,["funding_fixing_unqualified","execution_profile_unreleased"]);
     assert.ok(paperAdmission(pinned,null,now).reasons.includes("rights_unverified"));
     assert.ok(paperAdmission({...pinned,lot:null},grant(),now).reasons.includes("terms_incomplete"));
     assert.throws(()=>discoverDeltaTerms(listed,{...raw,tick_size:"1"}),/changed/);

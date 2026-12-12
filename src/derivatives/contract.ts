@@ -4,6 +4,7 @@ export type Side = "long" | "short";
 export type Market = "crypto" | "metals" | "oil" | "equity-index" | "equity";
 type Identity = { version: "linear-contract.1"; revision: string; market: Market };
 type Linear = Identity & {
+    usdPolicy?: "usd-cent.1" | "usd-18.1";
     payoff: "linear";
     settlementCurrency: "USD";
     tick: string;
@@ -41,8 +42,8 @@ function validateLinear(contract: Contract) {
 }
 
 const CENT = SCALE / 100n;
-const ceilCent = (numerator: bigint, denominator: bigint) =>
-    ((numerator + denominator * CENT - 1n) / (denominator * CENT)) * CENT;
+const ceilAmount = (numerator: bigint, denominator: bigint, quantum: bigint) =>
+    ((numerator + denominator * quantum - 1n) / (denominator * quantum)) * quantum;
 
 export function validateFuture(contract: Contract) {
     if (contract.kind !== "future" || contract.version !== "linear-contract.1" ||
@@ -57,19 +58,24 @@ export function validateFuture(contract: Contract) {
         maintenanceBps <= 0 || initialBps < maintenanceBps || initialBps > 10000 ||
         maxLeverage < 1 || maxLeverage > 100 || maxLots < 1 || maxLots > 10000)
         throw Error("Unsupported futures margin terms");
+    const policy = contract.usdPolicy === undefined ? "usd-cent.1" : contract.usdPolicy;
+    if (policy !== "usd-cent.1" && policy !== "usd-18.1") throw Error("Unsupported USD policy");
+    if (policy === "usd-18.1" && /^synthetic[.][a-z0-9]+[.]1$/.test(contract.revision))
+        throw Error("Legacy revision requires cent accounting");
+    const quantum = policy === "usd-18.1" ? 1n : CENT;
     const tick = decimal(contract.tick), lot = decimal(contract.lot), multiplier = decimal(contract.multiplier);
     const min = decimal(contract.minPrice), max = decimal(contract.maxPrice), fee = decimal(feeCeilingPerLot);
     if (tick <= 0n || lot <= 0n || multiplier <= 0n || min >= max || min % tick || max % tick ||
         (contract.priceDomain === "positive" && min <= 0n) ||
-        fee < 0n || fee % CENT || (lot * multiplier * tick) % (SCALE * SCALE * CENT) ||
+        fee < 0n || fee % quantum || (lot * multiplier * tick) % (SCALE * SCALE * quantum) ||
         fee * BigInt(maxLots) >= 10n ** 19n * SCALE ||
         (abs(min) > abs(max) ? abs(min) : abs(max)) * lot * multiplier * BigInt(maxLots) >= 10n ** 19n * SCALE ** 3n)
         throw Error("Unsupported futures price or settlement quantum");
-    return { tick, min, max, units: lot * multiplier, margin: contract.margin };
+    return { quantum, tick, min, max, units: lot * multiplier, margin: contract.margin };
 }
 
 export function linearEconomics(contract: Contract, side: Side, lots: number, basis: string, mark: string, leverage: number) {
-    const { tick, min, max, units, margin } = validateLinear(contract);
+    const { quantum, tick, min, max, units, margin } = validateLinear(contract);
     if (!Number.isSafeInteger(lots) || lots < 1 || lots > margin.maxLots ||
         !Number.isSafeInteger(leverage) || leverage < 1 || leverage > margin.maxLeverage ||
         (side !== "long" && side !== "short")) throw Error("Unsupported futures quantity, side or leverage");
@@ -80,9 +86,9 @@ export function linearEconomics(contract: Contract, side: Side, lots: number, ba
     const exactScale = SCALE * SCALE;
     const adverseAbs = abs(min) > abs(max) ? abs(min) : abs(max);
     const stressedNotional = units * adverseAbs;
-    const initial = ceilCent(stressedNotional * BigInt(margin.initialBps), exactScale * 10000n);
-    const leverageFloor = ceilCent(stressedNotional, exactScale * BigInt(leverage));
-    const maintenance = ceilCent(stressedNotional * BigInt(margin.maintenanceBps), exactScale * 10000n);
+    const initial = ceilAmount(stressedNotional * BigInt(margin.initialBps), exactScale * 10000n, quantum);
+    const leverageFloor = ceilAmount(stressedNotional, exactScale * BigInt(leverage), quantum);
+    const maintenance = ceilAmount(stressedNotional * BigInt(margin.maintenanceBps), exactScale * 10000n, quantum);
     return {
         signedExposure: format(direction * units * abs(price) * count / exactScale),
         grossStressExposure: format(stressedNotional * count / exactScale),
@@ -101,5 +107,5 @@ export function perpetualFunding(contract: Contract, signedLots: number, index: 
     const price = decimal(index), factor = decimal(rate);
     if (price < terms.min || price > terms.max || price % terms.tick || abs(factor) > decimal(contract.funding.maxRate))
         throw Error("Unqualified perpetual funding fixing");
-    return format(round(-BigInt(signedLots) * terms.units * price * factor, SCALE ** 3n * CENT) * CENT);
+    return format(round(-BigInt(signedLots) * terms.units * price * factor, SCALE ** 3n * terms.quantum) * terms.quantum);
 }

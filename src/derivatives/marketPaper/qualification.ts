@@ -59,12 +59,10 @@ export function paperAdmission(terms:DeltaTerms,rights:DataGrant|null,now:number
         reasons.push("terms_incomplete");
     if(terms.currency!=="USD")reasons.push("settlement_unsupported");
     const oneContractTick=decimal(terms.tick)*decimal(terms.multiplier);
-    const tickNotional=format(oneContractTick/SCALE);
-    // Whole-contract lots can use the current ledger only if the per-traded-lot
-    // P&L increment is a whole cent. Unknown venue lot terms do not qualify.
-    const lot=terms.lot===null?null:decimal(terms.lot);
-    if(lot===null?oneContractTick%(SCALE*SCALE/100n)!==0n:
-        oneContractTick*lot%(SCALE**3n/100n)!==0n)reasons.push("subcent_ledger_incompatible");
+    // Do not truncate a sub-atom contract value. Eligibility uses the full traded lot.
+    const tickNotional=oneContractTick%SCALE===0n?format(oneContractTick/SCALE):null;
+    if(terms.lot!==null&&oneContractTick*decimal(terms.lot)%(SCALE**2n)!==0n)
+        reasons.push("subcent_ledger_incompatible");
     // The public stream supplies indications. A final fixing and compatible
     // financial profile require separately approved release evidence.
     reasons.push("funding_fixing_unqualified","execution_profile_unreleased");
