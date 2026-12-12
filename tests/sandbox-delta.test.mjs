@@ -100,3 +100,21 @@ test("profile endpoint remains testnet GET-only", () => {
         false
     );
 });
+test("Delta sandbox parses observed hexadecimal and legacy decimal fill IDs losslessly",async()=>{
+    const now=1700000000000,hex="9e114c3f277bcd3be1825372d9ae098f";
+    let ids=[hex,"90071992547409939999"];
+    const adapter=deltaSandbox({key:"fixture",secret:"fixture",account:"79",generation:1},now+10000,async(url,init)=>{
+        assert.equal(url.pathname,"/v2/fills");
+        assert.equal(init.method,"GET");
+        return new Response('{"success":true,"result":['+ids.map(id=>
+            '{"id":'+JSON.stringify(id)+',"order_id":90071992547409939,"product_id":17,"side":"buy","size":1,"price":"100","commission":"0.000059"}'
+        ).join(",")+']}');
+    },()=>now);
+    const fills=await adapter.execution.fills("17","90071992547409939");
+    assert.deepEqual(fills.map(x=>x.id),ids);
+    assert.equal(fills[0].fee,"0.000059");
+    for(const malformed of ["g"+hex.slice(1),hex.slice(1),hex+"0","12-34"," "+hex,"123456789012345678901"]){
+        ids=[malformed];
+        await assert.rejects(adapter.execution.fills("17","90071992547409939"),/sandbox_schema/);
+    }
+});

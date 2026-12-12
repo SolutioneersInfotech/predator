@@ -1,7 +1,8 @@
+import {deltaIndiaTradingFeePolicy,openingReservation} from "./fees.js";
 import { Pool } from "pg";
 import { pathToFileURL } from "node:url";
 import { externalTradingAllowlist } from "../../security/executionContainment.js";
-import { decimal, format, SCALE } from "../../quantitative/decimal.js";
+import { decimal, format } from "../../quantitative/decimal.js";
 import { testnetCredential } from "../credentials.js";
 import { deltaPrivateFeed } from "../deltaStream.js";
 import {
@@ -205,7 +206,10 @@ async function main() {
             }))
           );
         }
-        const qualified = await adapter.qualify(input.product);
+        const qualified = {
+          ...await adapter.qualify(input.product),
+          feePolicy: deltaIndiaTradingFeePolicy,
+        };
         if (action === "discover")
           return { qualified, termsDigest: digest(qualified) };
         check(
@@ -229,6 +233,10 @@ async function main() {
             (qualified.venueLot === null || qualified.venueLot === lot),
           "sandbox_qualification_required",
         );
+        const maxFeeRate =
+          decimal(qualified.taker) > decimal(qualified.maker)
+            ? qualified.taker
+            : qualified.maker;
         let intent: OrderIntent,
           reservation = "0";
         if (action === "open") {
@@ -239,18 +247,8 @@ async function main() {
             price > 0n && price % decimal(qualified.tick) === 0n && cap > 0n,
             "sandbox_order_unqualified",
           );
-          const fee =
-            decimal(qualified.taker) > decimal(qualified.maker)
-              ? decimal(qualified.taker)
-              : decimal(qualified.maker);
-          const collateral =
-            price *
-            decimal(qualified.multiplier) *
-            BigInt(minimum) *
-            (100n * SCALE + 236n * fee);
+          const rounded = openingReservation(format(price),qualified.multiplier,minimum,maxFeeRate);
 
-          const denominator = 100n * SCALE * SCALE;
-          const rounded = (collateral + denominator - 1n) / denominator;
           check(
             rounded <= cap &&
               rounded <=
@@ -302,10 +300,6 @@ async function main() {
           lot,
         };
         const preview = approve(details);
-        const maxFeeRate =
-          decimal(qualified.taker) > decimal(qualified.maker)
-            ? qualified.taker
-            : qualified.maker;
         const qualification = {
           approval: approvalFor(details),
           termsDigest: details.termsDigest,
@@ -313,6 +307,7 @@ async function main() {
           multiplier: qualified.multiplier,
           maxFeeRate,
           settlement: String(qualified.settlement),
+          feePolicy: qualified.feePolicy,
         };
         return (
           preview ??

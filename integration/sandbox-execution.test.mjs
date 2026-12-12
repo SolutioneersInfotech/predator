@@ -1,6 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {Pool} from "pg";
+import {clientId} from "../src/brokers/sandbox/protocol.ts";
+import {deltaIndiaTradingFeePolicy} from "../src/brokers/sandbox/fees.ts";
 import {sandboxJournal,withSandboxJournal} from "../src/brokers/sandbox/journal.ts";
 
 const env=process.env;
@@ -59,6 +61,42 @@ test("sandbox attempts survive a lost ACK, reconcile partial fills, fence duplic
         assert.equal((await exits.submit("close_test",closing,"0",qualification,()=>{})).state,"acknowledged");
         assert.equal((await exits.reconcile("close_test")).position,0);
         assert.equal(await exits.confirmedPosition("17"),0);
+
+        const makeFilled=(product,orderId,fillId,fee)=>({
+            async submit(_terms,client){id=client;return this.lookup();},
+            async lookup(){return {id:orderId,clientId:id,product,side:"buy",size:1,remaining:0,
+                state:"filled",limit:"100",reduceOnly:false};},
+            async fills(){return [{id:fillId,orderId,product,side:"buy",size:1,price:"100",fee}];},
+            async position(){return 1;}
+        });
+        const legacy=makeFilled("18","802","abcd".repeat(8),"0.118");
+        const legacyIntent={...intent,product:"18",size:1};
+        id=clientId(scope,"prior_owner");
+        await db.query("insert into sandbox.intent(client_id,terms,reservation,qualification) values($1,$2,$3,$4)",
+            [id,legacyIntent,"101",qualification]);
+        await db.query("insert into sandbox.fill values($1,$2,$3)",["abcd".repeat(8),id,(await legacy.fills())[0]]);
+        const historical=sandboxJournal(db,scope,legacy);
+        assert.equal((await historical.reconcile("prior_owner")).confirmedQuantity,1);
+        assert.equal((await historical.reconcile("prior_owner")).confirmedQuantity,1);
+
+        const policy={...qualification,feePolicy:deltaIndiaTradingFeePolicy};
+        const qualified=makeFilled("19","803","abcd1234".repeat(4),"0.118");
+        const gst=sandboxJournal(db,scope,qualified);
+        await gst.submit("gst_fill",{...legacyIntent,product:"19"},"100.236",policy,()=>{});
+        assert.equal((await gst.reconcile("gst_fill")).confirmedQuantity,1);
+        assert.equal((await gst.reconcile("gst_fill")).confirmedQuantity,1);
+        assert.equal((await db.query("select count(*)::integer as n from sandbox.fill")).rows[0].n,4);
+
+        const high=makeFilled("20","804","face1234".repeat(4),"0.118000000000000001");
+        const excess=sandboxJournal(db,scope,high);
+        await excess.submit("high_fee",{...legacyIntent,product:"20"},"100.236",policy,()=>{});
+        await assert.rejects(excess.reconcile("high_fee"),/sandbox_fill_discrepancy/);
+        assert.equal(await excess.confirmedPosition("20"),0);
+        const latest=(await db.query("select reservation,qualification from sandbox.intent where client_id=$1",[id])).rows[0];
+        assert.equal(latest.reservation,"100.236");
+        assert.equal(latest.qualification.feePolicy,deltaIndiaTradingFeePolicy);
+        await assert.rejects(excess.submit("next_fill",{...legacyIntent,product:"20"},"100.236",policy,()=>{}),
+            /unknown_obligation/);
     });
     assert.equal(calls,1);
 });

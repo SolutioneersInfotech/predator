@@ -1,9 +1,11 @@
 import {Pool,type PoolClient} from "pg";
 import {createHash} from "node:crypto";
-import {decimal,SCALE} from "../../quantitative/decimal.js";
+import {decimal} from "../../quantitative/decimal.js";
 import {clientId,requireCondition as check,matches,type OrderIntent,type Receipt,type SandboxExecution} from "./protocol.js";
 
-type Qualification={approval:string;termsDigest:string;tick:string;multiplier:string;maxFeeRate:string;settlement:string};
+import {commissionAllowed,type deltaIndiaTradingFeePolicy} from "./fees.js";
+
+type Qualification={approval:string;termsDigest:string;tick:string;multiplier:string;maxFeeRate:string;settlement:string;feePolicy?:typeof deltaIndiaTradingFeePolicy};
 type IntentRow={client_id:string;terms:OrderIntent;reservation:string;qualification:Qualification};
 type Binding={tenant:string;account:string;venueUser:string};
 const lockDomain=1332001;
@@ -61,15 +63,6 @@ export function sandboxJournal(db:PoolClient,scope:string,adapter:SandboxExecuti
             x.size>0&&decimal(x.price)>0n)&&fills.reduce((sum,x)=>sum+x.size,0)===order.size-order.remaining,
             "sandbox_fill_unconfirmed");
         const terms=intent.qualification;
-        const discrepancy=fills.some(fill=>decimal(fill.price)%decimal(terms.tick)!==0n||
-            intent.terms.limit!==null&&decimal(fill.price)>decimal(intent.terms.limit)||
-            decimal(fill.fee) * SCALE * SCALE * 100n >
-decimal(fill.price) * decimal(terms.multiplier) *
-BigInt(fill.size) * decimal(terms.maxFeeRate) * 118n);
-        if(discrepancy){
-            await event(id,"unknown",{order,position,fills,discrepancy:true});
-            throw Error("sandbox_fill_discrepancy");
-        }
         await db.query("begin");
         try {
             for(const fill of fills){
@@ -81,18 +74,22 @@ BigInt(fill.size) * decimal(terms.maxFeeRate) * 118n);
                 check(!conflict.rowCount,"sandbox_fill_conflict");
                 const stored=await db.query("select 1 from sandbox.fill where venue_id=$1 and client_id=$2 and facts=$3::jsonb",
                     [fill.id,id,fill]);
-                if(!stored.rowCount)await db.query("insert into sandbox.fill values($1,$2,$3)",[fill.id,id,fill]);
+                if(stored.rowCount)continue;
+                check(decimal(fill.price)%decimal(terms.tick)===0n&&
+                    (intent.terms.limit===null||decimal(fill.price)<=decimal(intent.terms.limit))&&
+                    commissionAllowed(fill.price,fill.size,fill.fee,terms),"sandbox_fill_discrepancy");
+                await db.query("insert into sandbox.fill values($1,$2,$3)",[fill.id,id,fill]);
             }
             check(position===await confirmedPosition(order.product),"sandbox_position_unconfirmed");
-            await event(id,"observed",{order,position,confirmedQuantity:order.size-order.remaining,discrepancy});
+            await event(id,"observed",{order,position,confirmedQuantity:order.size-order.remaining,discrepancy:false});
             await db.query("commit");
         }catch(error){
             await db.query("rollback");
-            if(error instanceof Error&&error.message==="sandbox_position_unconfirmed")
+            if(error instanceof Error&&["sandbox_position_unconfirmed","sandbox_fill_discrepancy"].includes(error.message))
                 await event(id,"unknown",{order,position,fills,discrepancy:true});
             throw error;
         }
-        return {order,position,confirmedQuantity:order.size-order.remaining,discrepancy};
+        return {order,position,confirmedQuantity:order.size-order.remaining,discrepancy:false};
     }
     return {reconcile,confirmedPosition,async submit(operation:string,terms:OrderIntent,reservation:string,qualification:Qualification,authorize:()=>void){
         const id=clientId(scope,operation);
