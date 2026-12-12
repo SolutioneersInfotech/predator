@@ -1,3 +1,4 @@
+import {setTimeout as delay} from "node:timers/promises";
 import pg, { type PoolClient } from "pg";
 import type { AccountScope } from "../storage/operationalStore.js";
 import type { Side } from "./contract.js";
@@ -100,14 +101,17 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
         options: "-c search_path=pg_catalog -c statement_timeout=10s -c idle_in_transaction_session_timeout=15s" });
     pool.on("error", () => console.error("Idle futures database connection lost"));
 
-    async function attempt<T>(scope: AccountScope, cut: number, work: (client: PoolClient) => Promise<T>): Promise<T> {
+    async function attempt<T>(scope: AccountScope, cut: number, work: (client: PoolClient) => Promise<T>,continuous=false): Promise<T> {
         const context = [scope.tenantId, scope.accountId, scope.memberId];
         if (!context.every(value => UUID.test(value)) || !Number.isSafeInteger(cut) || cut < 1)
             throw Error("Invalid futures scope or clock");
         const client = await pool.connect();
         let discard = false;
         try {
-            await client.query("begin isolation level serializable");
+            // Continuous operations explicitly lock the parent authorization,
+            // child lease and wallet. Wallets share immutable terms, and using
+            // SSI on each cut would make independent bots contend on FK pages.
+            await client.query(continuous?"begin isolation level read committed":"begin isolation level serializable");
             const binding = await client.query(
                 "select 1 from ta.environment where mode=$1 and current_database()=$2 and current_user=$3 and session_user=current_user",
                 [mode, database, user]);
@@ -123,14 +127,15 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
             client.release(discard);
         }
     }
-    async function transact<T>(scope: AccountScope, cut: number, work: (client: PoolClient) => Promise<T>): Promise<T> {
+    async function transact<T>(scope: AccountScope, cut: number, work: (client: PoolClient) => Promise<T>, continuous=false): Promise<T> {
         for (let retries = 0; ; retries++) {
             try {
-                return await attempt<T>(scope, cut, work);
+                return await attempt<T>(scope, cut, work,continuous);
             } catch (error) {
                 // Only an explicit serialization failure establishes rollback.
                 // Never retry transport loss or an ambiguous COMMIT automatically.
-                if (error?.code !== "40001" || retries >= 2) throw error;
+                if (error?.code !== "40001" || retries >= (continuous?5:2)) throw error;
+                if(continuous)await delay(5*2**retries+Math.floor(Math.random()*17));
             }
         }
     }
@@ -146,9 +151,10 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
         close: () => pool.end(),
         read: (scope: AccountScope, cut: number) => execute<Projection>(scope, cut, ["select ta.linear_read($1) as value", [cut]]),
         step<S, M, D, R>(scope: AccountScope, id: string, event: { at: number }, expected: number,
-            work: (start: RunStart<S, M>, gate: RunGate) => Promise<{ next: S; decision: D | null; result: R }>): Promise<R> {
+            work: (start: RunStart<S, M>, gate: RunGate) => Promise<{ next: S; decision: D | null; result: R }>,lease?:{worker:string;epoch:string}): Promise<R> {
             if (!UUID.test(id) || !Number.isSafeInteger(expected) || expected < 0) throw Error("Invalid strategy event identity");
             return transact(scope, event.at, async client => {
+                if(lease)await client.query("select ta.continuous_fence($1,$2)",[lease.worker,lease.epoch]);
                 const start = await query<RunStart<S, M> | { duplicate: true; result: R }>(client,
                     "select ta.linear_run_start($1,$2,$3) as value", [id, JSON.stringify(event), expected]);
                 if (start.duplicate === true) return start.result;
@@ -170,7 +176,11 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
                     return await query<R>(client, "select ta.linear_run_finish($1,$2,$3,$4) as value",
                         [id, JSON.stringify(next), decision === null ? null : JSON.stringify(decision), JSON.stringify(result)]);
                 } finally { live = false; }
-            });
+            },Boolean(lease));
+        },
+        continuous<T>(scope:AccountScope,op:string,id:string|null,worker:string|null,payload:object={}) {
+            return transact<T>(scope,1,client=>query<T>(client,"select ta.continuous_control($1,$2,$3,$4) as value",
+                [op,id,worker,JSON.stringify(payload)]),true);
         },
         api<T>(scope:AccountScope, op:string, id:string|null, payload:object={}) {
             return transact<T>(scope,1,client=>query<T>(client,"select ta.futures_api($1,$2,$3) as value",

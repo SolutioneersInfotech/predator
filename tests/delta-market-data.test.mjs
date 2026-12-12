@@ -183,3 +183,27 @@ test("a subscription attached to an aged catalogue refreshes before losing its p
     assert.equal(events.at(-1).value.product,product);
     assert.equal(f.calls.filter(([url])=>url.pathname==="/v2/products").length,2);
 });
+
+test("continuous mark/index/funding use one public socket and retain funding indication provenance",async t=>{
+    const f=fake(),api=deltaPublic("india-testnet",f.transport);t.after(()=>api.close());
+    const [product,index]=await api.discover(),a=[],b=[];
+    const stop=api.perpetualObservations(product,index,x=>a.push(x));
+    api.perpetualObservations(product,index,x=>b.push(x));
+    const socket=f.sockets[0];
+    socket.open();
+    assert.equal(socket.sent.filter(x=>x.type==="subscribe").length,3);
+    const ts=f.clock.now()*1000;
+    socket.message({type:"mark_price",sy:"MARK:"+product.symbol,p:"68500.15",ts});
+    socket.message({type:"spot_price",sy:index.symbol,p:"68501.234",ts});
+    const rate={type:"funding_rate",sy:product.symbol,ts,fi:28800,nfr:ts+1000000,fr:"0.001"};
+    socket.message(rate);socket.message(rate);
+    assert.deepEqual(a,b);
+    assert.deepEqual(a.map(e=>e.value.kind),["mark","index","funding_indication"]);
+    assert.equal(a[2].value.venueRate,"0.001");
+    socket.events.disconnect();
+    assert.equal(a.at(-1).kind,"gap");
+    f.tick(1000);
+    f.sockets[1].open();
+    assert.equal(f.sockets[1].sent.filter(x=>x.type==="subscribe").length,3);
+    stop();
+});

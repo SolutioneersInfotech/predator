@@ -9,7 +9,7 @@ export type SocketEvents={open():void;message(data:string):void;disconnect(throt
 export type Connect=(url:string,events:SocketEvents)=>Socket;
 
 type Listener=(data:Record<string,unknown>|null)=>void;
-type Channel="ob_l1"|`candlestick_${string}`;
+type Channel="ob_l1"|"mark_price"|"spot_price"|"funding_rate"|`candlestick_${string}`;
 type Demand={name:Channel;symbol:string;listeners:Set<Listener>};
 const notify=(listener:Listener,data:Record<string,unknown>|null)=>{try{listener(data);}catch{/* Isolate subscriber failures. */}};
 
@@ -68,7 +68,10 @@ export function sharedFeed(url:string,connect:Connect,clock:Clock) {
     }
     return {
         subscribe(name:Channel,symbol:string,listener:Listener) {
-            if(disposed||!symbolPattern.test(symbol)||name!=="ob_l1"&&!/^candlestick_(1m|5m|15m|1h|1d)$/.test(name))
+            const symbolOK=name==="mark_price"?symbol.startsWith("MARK:")&&symbolPattern.test(symbol.slice(5)):
+                name==="spot_price"?/^\.[A-Za-z0-9][A-Za-z0-9_-]{1,40}$/.test(symbol):symbolPattern.test(symbol);
+            if(disposed||!symbolOK||!["ob_l1","mark_price","spot_price","funding_rate"].includes(name)&&
+                !/^candlestick_(1m|5m|15m|30m|1h|1d)$/.test(name))
                 throw Error("Unsupported public Delta subscription");
             const key=name+"|"+symbol;
             if(total>=128||(!demands.has(key)&&demands.size>=32)) throw Error("Delta subscription limit");

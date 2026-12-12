@@ -22,15 +22,15 @@ const min = (a: bigint, b: bigint) => a < b ? a : b;
 const hold = (reason: string): Target => ({kind: "hold", reason});
 const flat = (reason: string): Target => ({kind: "target", lots: 0, reason, atr: null});
 
-export function futureFeatures(variant: Variant, spec: Profile, bars: readonly ClosedInput[], at: number): SignalFrame {
+export function futureFeatures(variant: Variant, spec: Profile, bars: readonly ClosedInput[], at: number, step=interval): SignalFrame {
     requireVariant(variant, spec);
     const base = { ...policy, ttlMs: policy.signalTTL };
     const family = variant === "TA-004.futures@1" ? "TA-004" : variant === "TA-002.futures@1" ? "TA-002" : "TA-003";
-    const frame = researchFeatures(spec.revision, family, base satisfies Params, spec.annual, spec.priceDomain, spec.tick)
+    const frame = researchFeatures(spec.revision, family, base satisfies Params, spec.annual, spec.priceDomain, spec.tick,step)
         .project(bars, at);
     let trend = 0, trendVol: string | null = null;
     if (variant === "TA-001.futures@1") {
-        const engine = createTrendFeatures(spec.revision, interval, {...dailyCrypto, annualObservations: String(spec.annual)});
+        const engine = createTrendFeatures(spec.revision,step, {...dailyCrypto, annualObservations: String(spec.annual)});
         const { features } = bars.reduce<ReturnType<typeof engine.advance>>((_, bar) => engine.advance(bar, at), null);
         const { momentumLog, emaFast, emaSlow, laggedVol } = features;
         if (momentumLog.kind === "known" && emaFast.kind === "known" && emaSlow.kind === "known" && laggedVol.kind === "known") {

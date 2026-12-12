@@ -3,6 +3,8 @@ import { decimal, format, SCALE } from "../quantitative/decimal.js";
 import type { ClosedInput } from "../quantitative/trendFeatures.js";
 import type { AccountScope } from "../storage/operationalStore.js";
 import { canonical } from "../backtest/manifest.js";
+import { syntheticEvent } from "./continuous/tape.js";
+import { cadence,cadenceRevision,type Cadence } from "./continuous/config.js";
 import { interval } from "../strategy/research/features.js";
 import { catalogueVersion, requireVariant, resolveProfile, type Profile, type Variant } from "./futuresProfiles.js";
 import { evaluateFutures, futureFeatures, policy, type Target } from "./futuresSignals.js";
@@ -20,7 +22,7 @@ export type FuturesEvent = Quote
 
 export type Manifest = {
     version: "futures-run.1"; catalogue: typeof catalogueVersion; policyHash: string; mode: FuturesMode;
-    variant: Variant; feePerLot: string; initialRevision: string; successors: Record<string, string>; datasetHash: string | null;
+    variant: Variant; feePerLot: string; initialRevision: string; successors: Record<string, string>; datasetHash: string | null; cadence?:Cadence;
 };
 export const digest = (value: unknown) => createHash("sha256").update(canonical(value)).digest("hex");
 const uuid = (value: unknown) => {
@@ -35,6 +37,14 @@ export function manifest(mode: FuturesMode, variant: Variant, initialRevision: s
     return { version: "futures-run.1", catalogue: catalogueVersion, mode, variant, initialRevision,
         policyHash: digest(policy), feePerLot:policy.feePerLot, successors: spec.successor ? { [spec.revision]: spec.successor } : {},
         datasetHash: events ? digest(events) : null };
+}
+
+export function continuousManifest(variant:Variant,revision:string,resolution:Cadence["resolution"]):Manifest {
+    const spec=resolveProfile(revision);
+    if(spec.kind!=="perpetual"||spec.priceDomain!=="positive")throw Error("Unqualified continuous contract");
+    const runCadence=cadence(variant,resolution);
+    return {...manifest("PAPER",variant,revision),cadence:runCadence,
+        policyHash:digest([policy,cadenceRevision,runCadence])};
 }
 
 type Desired = { reason: string; decisionId: string; at: number; expires: number; lots: number; atr: string | null; equity: string | null };
@@ -55,7 +65,7 @@ function price(spec: Profile, raw: string) {
     return p;
 }
 
-function validate(event: FuturesEvent, spec: Profile, s: State) {
+function validate(event: FuturesEvent, spec: Profile, s: State,step:number) {
     if (event.source !== "synthetic-raw.1" || event.revision !== spec.revision ||
         !/^[A-Za-z0-9._:-]{1,96}$/.test(event.id) || !Number.isSafeInteger(event.at) || event.at <= 0)
         throw Error("Unqualified or invalid source event");
@@ -73,9 +83,9 @@ function validate(event: FuturesEvent, spec: Profile, s: State) {
         }
         case "bar": {
             const low = price(spec, event.low), high = price(spec, event.high), close = price(spec, event.close);
-            if (!Number.isSafeInteger(event.opensAt) || event.opensAt % interval || event.closesAt !== event.opensAt + interval ||
+            if (!Number.isSafeInteger(event.opensAt) || event.opensAt % step || event.closesAt !== event.opensAt + step ||
                 event.at < event.closesAt || event.at - event.closesAt >= policy.signalTTL || low > close || close > high ||
-                (s.bars.length > 0 && s.bars.at(-1).closesAt !== event.opensAt) || s.bars.length >= 192)
+                (s.bars.length > 0 && s.bars.at(-1).closesAt !== event.opensAt))
                 throw Error("Invalid closed-bar sequence or stale cut");
             return;
         }
@@ -127,19 +137,24 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
     const replayHash = events ? digest(events) : null;
     const store = sharedStore??createFuturesStore(mode, env);
 
-    async function consume(scope: AccountScope, input: FuturesEvent, cursor: number) {
+    async function consume(scope: AccountScope, input: FuturesEvent, cursor: number,lease?:{worker:string;epoch:string}) {
         const event = structuredClone(input);
         if (mode === "BACKTEST" && event.kind!=="halt" && (!events?.[cursor] || digest(events[cursor]) !== digest(event)))
             throw Error("Replay event differs from pinned dataset");
         const eid = uuid(["futures-event.1",event.id]);
         return store.step<Partial<State>, Manifest, Decision, Outcome>(scope,eid,event,cursor,async (start, gate) => {
             const {manifest: m, attribution, runId} = start;
-            const expected = manifest(mode,m.variant,m.initialRevision,events);
+            const expected = m.cadence&&mode==="PAPER"&&lease
+                ?continuousManifest(m.variant,m.initialRevision,m.cadence.resolution)
+                :manifest(mode,m.variant,m.initialRevision,events);
             if (digest(expected) !== digest(m) || m.datasetHash !== replayHash) throw Error("Unpinned futures run");
+            if(m.cadence&&digest(syntheticEvent(m,cursor))!==digest(event))throw Error("Unpinned continuous observation");
             const s = (start.checkpoint.version ? structuredClone(start.checkpoint) : initial(m.initialRevision)) as State;
             if (s.version !== "futures-state.1" || s.revision !== start.projection.revision) throw Error("Checkpoint revision mismatch");
-            const spec = resolveProfile(s.revision);
-            validate(event,spec,s);
+            const bound=resolveProfile(s.revision);
+            const spec=m.cadence?{...bound,annual:m.cadence.annual}:bound;
+            const step=m.cadence?.step??interval;
+            validate(event,spec,s,step);
             let projection = start.projection, decision: Decision | null = null, ordinal = 0;
             const actions: string[] = [];
             const stable = (label: string) => uuid([runId,eid,label,ordinal++]);
@@ -220,10 +235,14 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
                 case "bar": {
                     const bar: ClosedInput={opensAt:event.opensAt,closesAt:event.closesAt,availableAt:event.at,
                         high:event.high,low:event.low,close:event.close};
+                    if(s.bars.length>=(m.cadence?.window??192)){
+                        if(!m.cadence)throw Error("Legacy futures bar limit");
+                        s.bars.shift();
+                    }
                     s.bars.push(bar);
                     if (s.opened!==null && bar.closesAt>s.opened) s.positionAge++;
                     const canEvaluate=Boolean(held()||fresh(s.quote,event.at));
-                    const frame=canEvaluate?futureFeatures(m.variant,spec,s.bars,event.at):null;
+                    const frame=canEvaluate?futureFeatures(m.variant,spec,s.bars,event.at,step):null;
                     const expires=event.closesAt+policy.signalTTL;
                     let target: Target={kind:"hold",reason:"execution_pending"};
                     if (frame && !s.active && !confirmed(projection)) {
@@ -319,7 +338,7 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
                     if (!delta) break;
                     const side=Math.sign(delta), lots=Math.abs(delta);
                     const reduce=Boolean(current&&Math.sign(current)!==side);
-                    if (!reduce && (s.paused || forced || s.lastFlat!==null&&wanted.at<=s.lastFlat ||
+                    if (!reduce && (m.cadence&&side<0 || s.paused || forced || s.lastFlat!==null&&wanted.at<=s.lastFlat ||
                         projection.equityUSD===null || wanted.equity===null || decimal(projection.equityUSD)<decimal(wanted.equity))) break;
                     const expiry=Math.min(event.at+policy.signalTTL,spec.kind==="future"?spec.expiry-1:Infinity,
                         reducing?Infinity:wanted.expires);
@@ -340,7 +359,7 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
             }
             if(start.syntheticFinal&&s.active) await terminal(false);
             return { next:s,decision,result:{cursor:cursor+1,decision,actions,projection:{...projection,cut:event.at}} };
-        });
+        },lease);
     }
     return { consume, read: store.read, close: store.close };
 }

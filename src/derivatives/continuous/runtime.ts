@@ -1,0 +1,58 @@
+import {syntheticEvent} from "./tape.js";
+export {syntheticEvent} from "./tape.js";
+import {randomUUID} from "node:crypto";
+import {baseCut, resolveProfile, type Variant} from "../futuresProfiles.js";
+import {continuousManifest,createFuturesRunner,type FuturesEvent,type Manifest} from "../futuresRunner.js";
+import {createFuturesStore,type Projection} from "../store.js";
+import type {AccountScope} from "../../storage/operationalStore.js";
+import {intervals,type Resolution} from "../../marketData/public/provider.js";
+
+type Lease={cursor:number;manifest:Manifest;epoch:string};
+type Job={id:string;state:"stopped"|"running"|"paused";started:boolean};
+export type Metrics=Readonly<{netPnlUSD:string|null;feesUSD:string;fundingUSD:string;drawdown:string|null;
+    winRate:string|null;profitFactor:string|null;closedOrderCount:number;averageAdverseSlippage:string|null}>;
+export interface PaperEventPort { advance(scope:AccountScope,event:FuturesEvent,cursor:number,fence:{worker:string;epoch:string}):Promise<unknown>; }
+export function recordingSandboxPort(){
+    const events:FuturesEvent[]=[];
+    return {get events(){return structuredClone(events);},
+        async advance(event:FuturesEvent){events.push(structuredClone(event));return {state:"recorded_only"} as const;}};
+}
+
+export function continuousRuntime(env:NodeJS.ProcessEnv){
+    const store=createFuturesStore("PAPER",env,4);
+    const runner=createFuturesRunner("PAPER",env,undefined,store);
+    const paper:PaperEventPort={advance:runner.consume};
+    const worker=randomUUID();
+    function child(anchor:AccountScope,id:string){return {...anchor,accountId:id};}
+    return {
+        close:store.close,
+        enroll(anchor:AccountScope,id:string,variant:Variant,resolution:Resolution,capital:string,revision="synthetic.crypto.1"){
+            const manifest=continuousManifest(variant,revision,resolution);
+            const profile=resolveProfile(revision);
+            return store.continuous(anchor,"enroll",id,null,{terms:profile,manifest,openingUSD:"3200",capital,
+                fundingStart:baseCut+intervals["1d"],events:[syntheticEvent(manifest,0)],selection:{}});
+        },
+        control:(anchor:AccountScope,id:string,action:"start"|"pause"|"resume"|"stop")=>
+            store.continuous(anchor,action,id,null),
+        list:(anchor:AccountScope)=>store.continuous<Job[]>(anchor,"list",null,null),
+        status:(anchor:AccountScope,id:string)=>store.continuous<{cursor:number;manifest:Manifest;state:Job["state"];projection:Projection}>(child(anchor,id),"status",id,null),
+        metrics:(anchor:AccountScope,id:string)=>store.continuous<Metrics>(child(anchor,id),"metrics",id,null),
+        async pass(anchor:AccountScope,id:string,batch=8){
+            if(!Number.isInteger(batch)||batch<1||batch>12)throw Error("Invalid worker batch");
+            const scope=child(anchor,id);
+            const lease=await store.continuous<Lease|null>(scope,"claim",id,worker);
+            if(!lease)return 0;
+            let processed=0,failed=true;
+            try{
+                for(let i=0;i<batch;i++){
+                    if(i>0&&i%4===0)await store.continuous(scope,"heartbeat",id,worker,{epoch:lease.epoch});
+                    const cursor=lease.cursor+i;
+                    await paper.advance(scope,syntheticEvent(lease.manifest,cursor),cursor,{worker,epoch:lease.epoch});
+                    processed++;
+                }
+                failed=false;
+                return processed;
+            } finally {await store.continuous(scope,"done",id,worker,{epoch:lease.epoch,failed});}
+        }
+    };
+}

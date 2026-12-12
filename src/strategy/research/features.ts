@@ -76,12 +76,13 @@ function efficiency(recent:readonly Price[],price:Price) {
     const path=[...recent.slice(1),price].reduce((sum,p,i)=>sum+abs(p.close-recent[i]!.close),0n);
     return path===0n?0n:round(abs(price.close-recent[0]!.close)*SCALE,path);
 }
-export function researchFeatures(identity:string,family:Family,params:Params,annual:number,domain:"positive"|"signed",tick:string){
-    const key=digest([featureVersion,identity,family,params,annual,domain,tick]);
+export function researchFeatures(identity:string,family:Family,params:Params,annual:number,domain:"positive"|"signed",tick:string,step=interval){
+    const key=digest(step===interval?[featureVersion,identity,family,params,annual,domain,tick]:
+        [featureVersion,identity,family,params,annual,domain,tick,step]);
     const quantum=decimal(tick);
     if(quantum<=0n||domain==="signed"&&family!=="TA-002")throw Error("Invalid research feature domain");
-    const positive=()=>createTrendFeatures(key,interval,{...dailyCrypto,annualObservations:String(annual)});
-    const sizingVol=()=>createTrendFeatures(key+"/sizing",interval,{...dailyCrypto,annualObservations:String(annual),volatility:params.entryWindow});
+    const positive=()=>createTrendFeatures(key,step,{...dailyCrypto,annualObservations:String(annual)});
+    const sizingVol=()=>createTrendFeatures(key+"/sizing",step,{...dailyCrypto,annualObservations:String(annual),volatility:params.entryWindow});
     // Resume by bounded deterministic replay of normalized cuts. Keep the ledger's
     // immutable cut stream separate from these ephemeral calculations.
     function project(bars:readonly Bar[],asOf:number):Frame {
@@ -94,7 +95,7 @@ export function researchFeatures(identity:string,family:Family,params:Params,ann
         const text=(value:{kind:string;value?:string}|undefined)=>value?.kind==="known"?value.value!:null;
         for(const bar of bars){
             if(![bar.opensAt,bar.closesAt,bar.availableAt].every(Number.isSafeInteger)||
-                bar.opensAt!==last||bar.closesAt-last!==interval||last%interval||bar.availableAt<bar.closesAt||bar.availableAt>asOf)
+                bar.opensAt!==last||bar.closesAt-last!==step||last%step||bar.availableAt<bar.closesAt||bar.availableAt>asOf)
                 throw Error("Discontinuous or unavailable research bars");
             const price={high:decimal(bar.high),low:decimal(bar.low),close:decimal(bar.close)};
             if(price.low>price.close||price.close>price.high||domain==="positive"&&price.low<=0n||

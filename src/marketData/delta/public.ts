@@ -2,8 +2,8 @@ import type {Agent} from "node:https";
 import WebSocket from "ws";
 import {catalogue,type Environment,type Listed,type Product} from "../public/catalogue.js";
 import {intervals,type Candle,type History,type MarketDataProvider,type Notice,type Observation,type Quote,type Resolution} from "../public/provider.js";
-import {sharedFeed,systemClock,type Clock,type Connect} from "./feed.js";
-import {candle,listing,object,provider,quote,readJSON} from "./wire.js";
+import {sharedFeed,systemClock,type Clock,type Connect,type Scheduled} from "./feed.js";
+import {candle,listing,numeric,object,provider,quote,readJSON} from "./wire.js";
 
 const endpoints=Object.freeze({
     "india-production":Object.freeze({http:"https://api.india.delta.exchange",ws:"wss://public-socket.india.delta.exchange"}),
@@ -41,7 +41,12 @@ async function boundedText(response:Response,limit:number) {
     } finally {void reader.cancel().catch(()=>{});}
 }
 
-export function deltaPublic(environment:DeltaEnvironment,transport:Transport=deltaPublicTransport()):MarketDataProvider {
+export type PerpetualObservation=Readonly<{product:Listed;sourceMicros:string;receivedAt:number}> &
+    ({kind:"mark"|"index";price:string}|{kind:"funding_indication";venueRate:string;intervalSeconds:number;nextMicros:string});
+type DeltaPublic=MarketDataProvider & {
+    perpetualObservations(input:Listed,index:Listed,receive:(event:Observation<PerpetualObservation>)=>void):()=>void;
+};
+export function deltaPublic(environment:DeltaEnvironment,transport:Transport=deltaPublicTransport()):DeltaPublic {
     if(!Object.hasOwn(endpoints,environment)) throw Error("Explicit Delta India environment required");
     const {http,ws}=endpoints[environment],{clock}=transport;
     const feed=sharedFeed(ws,transport.connect,clock);
@@ -224,6 +229,60 @@ export function deltaPublic(environment:DeltaEnvironment,transport:Transport=del
                 entry.listeners.delete(listener);
                 if(!entry.listeners.size){quoteDemands.delete(key);entry.stop();}
             });
+        },
+        perpetualObservations(input,index,receive){
+            const product=bound(input,"quote");
+            const reference=resolve(index.instrumentKey,index.revision);
+            if(product.kind!=="perpetual"||reference.kind!=="index"||
+                !/^\.[A-Za-z0-9][A-Za-z0-9_-]{1,40}$/.test(reference.symbol)||subscribers.size>=128)
+                throw Error("Unqualified Delta observations");
+            const stops:(()=>void)[]=[];
+            const listener=watch(receive);
+            try{
+                for(const [channel,symbol,kind] of [
+                    ["mark_price","MARK:"+product.symbol,"mark"],
+                    ["spot_price",reference.symbol,"index"],
+                    ["funding_rate",product.symbol,"funding_indication"],
+                ] as const){
+                    let last:bigint|null=null,timer:Scheduled|undefined,stale=false;
+                    const timeout=kind==="funding_indication"?60_000:8_000;
+                    const arm=()=>{
+                        timer?.();
+                        timer=clock.later(timeout,()=>{
+                            if(!stale){stale=true;listener(notice(clock,"stale",kind+"_timeout"));}
+                        });
+                    };
+                    const stop=feed.subscribe(channel,symbol,row=>{
+                        if(!row){last=null;stale=false;listener(notice(clock,"gap",kind+"_disconnected"));arm();return;}
+                        const now=clock.now();
+                        try{
+                            bound(product,"quote");resolve(reference.instrumentKey,reference.revision);
+                            if(typeof row.ts!=="string"||!/^\d{16}$/.test(row.ts))throw Error("Invalid Delta timestamp");
+                            const current=BigInt(row.ts);
+                            if(last!==null&&current<=last)return;
+                            if(current<BigInt(now-timeout)*1000n||current>BigInt(now+2000)*1000n)throw Error("Stale Delta observation");
+                            const base={product,sourceMicros:row.ts,receivedAt:now};
+                            let value:PerpetualObservation;
+                            if(kind==="funding_indication"){
+                                const period=Number(row.fi);
+                                if(typeof row.nfr!=="string"||!/^\d{16}$/.test(row.nfr)||BigInt(row.nfr)<=current||
+                                    !Number.isSafeInteger(period)||period<60||period>86400)throw Error("Invalid Delta funding indication");
+                                value={...base,kind,venueRate:numeric(row.fr),intervalSeconds:period,nextMicros:row.nfr};
+                            }else{
+                                const price=numeric(row.p);
+                                if(price==="0"||price.startsWith("-"))throw Error("Invalid Delta price");
+                                value={...base,kind,price};
+                            }
+                            last=current;stale=false;arm();listener({kind:"data",value});
+                        }catch{
+                            if(!stale){stale=true;listener(notice(clock,"stale",kind+"_unavailable"));}
+                        }
+                    });
+                    arm();
+                    stops.push(()=>{stop();timer?.();});
+                }
+            }catch(error){stops.forEach(stop=>stop());throw error;}
+            return registered(()=>stops.forEach(stop=>stop()));
         },
         closedBars(input,resolution,receive){
             const product=bound(input,"history"),step=intervals[resolution],key=product.revision+"/"+resolution;
