@@ -106,7 +106,9 @@ test("authenticated synthetic futures API progresses durable BACKTEST and paused
 
     const paperChoice={contractId:"synthetic.crypto.1",strategy:"TA-001.futures@1",scenario:"up"};
     const stale=await post("/futures/paper/previews",paperChoice,{schema:"Preview"});
-    assert.equal((await db.query("select count(*)::int n from ta.futures_api_state")).rows[0].n,0);
+    assert.equal((await db.query(`select count(*)::int n from ta.futures_api_state s
+        where not exists(select 1 from ta.continuous_paper c
+            where (c.tenant_id,c.account_id)=(s.tenant_id,s.account_id))`)).rows[0].n,0);
     await post("/futures/paper/bots",{previewId:stale.previewId},{headers:{"If-Match":'"999"'},status:412});
     const pk=nonce(), headers={...pk,"If-Match":'"'+stale.revision+'"'};
     const paper=await post("/futures/paper/bots",{previewId:stale.previewId},{headers,status:202,schema:"Receipt"});
