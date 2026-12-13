@@ -26,3 +26,24 @@ assert.equal(board.status,200);
 assert.equal(JSON.parse(board.data).mode,"PAPER");
 assert.equal((await call("session/tenant","POST",scoped)).status,404);
 console.log("Private assertion, tenant boundary, origin, session and CSRF checks passed.");
+const catalog=JSON.parse(board.data);
+const funded={...scoped,"X-CSRF-Token":JSON.parse(session.data).csrfToken,"Content-Type":"application/json"};
+async function command(key,payload){
+    const result=await call("continuous","POST",{...funded,"Idempotency-Key":key},JSON.stringify(payload));
+    assert.equal(result.status,200);
+    return JSON.parse(result.data);
+}
+const {id}=await command("b1400000-0000-4000-8000-000000000001",{action:"create",instrument:catalog.instruments[0].id,
+    variant:catalog.strategies[0].id,scenario:"up",frame:"5m",capital:"3200"});
+await command("b1400000-0000-4000-8000-000000000002",{action:"start",id,revision:"1"});
+let completed=false;
+for(let attempt=0;attempt<90;attempt++){
+    const res=await call("continuous","GET",funded);
+    assert.equal(res.status,200);
+    const rows=JSON.parse(res.data).items.filter(row=>row.id===id);
+    assert.equal(rows.length,1);
+    if(rows[0].cursor===24){assert.equal(rows[0].fillCount,4);completed=true;break;}
+    await new Promise(resolve=>setTimeout(resolve,1000));
+}
+assert.ok(completed,"two fenced workers failed to complete the fixture");
+console.log("Two PAPER workers processed one 24-event wallet with four confirmed simulated fills.");

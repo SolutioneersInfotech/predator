@@ -27,6 +27,7 @@ probe(){ docker exec "$prefix-api" node --input-type=module -e 'if(process.getui
 for i in {1..25};do if probe 2>/dev/null;then break;fi;sleep 1;done
 probe
 for n in worker1 worker2;do docker exec "$prefix-$n" node -e 'let h=require("/tmp/ops/worker.json");if(h.status!=="ready"||Date.now()-h.at>15000)process.exit(1)';done
+docker exec -i "$prefix-api" node deploy/probe-session.mjs <"$dir/server.key"
 docker restart "$prefix-api" "$prefix-worker1" >/dev/null
 for i in {1..25};do if probe 2>/dev/null;then break;fi;sleep 1;done
 probe
