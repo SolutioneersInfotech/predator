@@ -132,3 +132,5 @@ B13.2-B2-F integrates the normalized mock BTCUSD lifecycle with fenced continuou
 B13.2-C adds scoped continuous PAPER controls, comparison and worker details for synthetic and mock fixtures. Real-data, autonomous SANDBOX and LIVE remain blocked. [Verification and screenshots](04-implementation/B13.2-C-bot-dashboard.md)
 
 B14-A reconciles current implementation with operational gates. Unified reviewer startup, optional identical-tape comparison and local health diagnostics are implemented. R01/R02 owner containment, real-data rights/funding/venue qualification, autonomous SANDBOX/LIVE release, capacity validation and official competition requirements remain open. Existing partial R statuses remain partial. [Readiness evidence and gate matrix](04-implementation/B14-A-operational-readiness.md)
+
+B14-B delivers private container roles and verifies replay ownership recovery. Two isolated database suites and a protected synthetic container rehearsal passed. Railway activation, production identity enrollment, containment, network qualification and backup restore remain open. [Evidence](04-implementation/B14-B-deployment.md)
