@@ -1,3 +1,4 @@
+import {privatePaperConnection} from "../staging/database.js";
 import {setTimeout as delay} from "node:timers/promises";
 import pg, { type PoolClient } from "pg";
 import type { AccountScope } from "../storage/operationalStore.js";
@@ -89,14 +90,16 @@ type Query =
 
 export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, connections = 2) {
     if (mode !== "PAPER" && mode !== "BACKTEST") throw Error("Unsupported futures mode");
+    const remote=privatePaperConnection(env);
+    if(remote && mode!=="PAPER") throw Error("Unsupported staging mode");
     const port = Number(env.B03_PORT);
     const password = env["B12_LINEAR_" + mode + "_PASSWORD"];
-    if (env.B03_HOST !== "127.0.0.1" || !/^\d+$/.test(env.B03_PORT ?? "") ||
+    if ((!remote && env.B03_HOST !== "127.0.0.1") || !/^\d+$/.test(env.B03_PORT ?? "") ||
         port < 1 || port > 65535 || !password || !Number.isInteger(connections) || connections < 1 || connections > 4)
         throw Error("Invalid local futures binding");
     const database = "ta_" + mode.toLowerCase();
     const user = database + "_linear";
-    const pool = new pg.Pool({ host: "127.0.0.1", port, database, user, password, ssl: false, max: connections,
+    const pool = new pg.Pool({ host: "127.0.0.1", port, database, user, password, ssl: false,...remote, max: connections,
         connectionTimeoutMillis: 4000, idleTimeoutMillis: 15000,
         options: "-c search_path=pg_catalog -c statement_timeout=10s -c idle_in_transaction_session_timeout=15s" });
     pool.on("error", () => console.error("Idle futures database connection lost"));

@@ -22,10 +22,13 @@ function password(name) {
 export async function admin(database) {
     const host = process.env.B03_HOST;
     const port = Number(process.env.B03_PORT);
-    if (host !== "127.0.0.1" || !Number.isInteger(port) || port < 1 || port > 65535)
+    const privateHost=process.env.TA_PROFILE==="protected-synthetic-paper" &&
+        process.env.TA_MIGRATION_APPROVAL==="dedicated-synthetic-cluster" &&
+        /^[a-z0-9-]+\.railway\.internal$/.test(host??"") && process.env.TA_POSTGRES_CA?.includes("BEGIN CERTIFICATE");
+    if ((!privateHost && host !== "127.0.0.1") || !Number.isInteger(port) || port < 1 || port > 65535)
         throw Error("Use explicit loopback host and port");
     const client = new pg.Client({host, port, database, user:"postgres", password:password("ADMIN"),
-        ssl:false, application_name:"b03_disposable_admin", connectionTimeoutMillis:5000});
+        ssl:privateHost?{ca:process.env.TA_POSTGRES_CA,rejectUnauthorized:true,servername:host}:false, application_name:"b03_disposable_admin", connectionTimeoutMillis:5000});
     await client.connect();
     return client;
 }

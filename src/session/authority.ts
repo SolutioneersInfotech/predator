@@ -1,3 +1,4 @@
+import {privatePaperConnection} from "../staging/database.js";
 import {createHash, randomBytes, timingSafeEqual} from "node:crypto";
 import {Pool, type PoolClient} from "pg";
 import {validateContract} from "../contracts/validation.js";
@@ -18,18 +19,19 @@ const validToken=(token:unknown): token is string => typeof token==="string" && 
 
 export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=false, fixturePermissions:readonly string[]=[]) {
     const host=env.B03_HOST,port=Number(env.B03_PORT);
-    if(host!=="127.0.0.1" || !Number.isInteger(port) || port<1 || port>65535)
+    const remote=privatePaperConnection(env);
+    if(!remote && host!=="127.0.0.1" || !Number.isInteger(port) || port<1 || port>65535)
         throw Error("Invalid identity database binding");
     const poolFor=(mode:Mode)=>{
         const database="ta_"+mode.toLowerCase(), password=env["B04_"+mode+"_PASSWORD"];
         if(!password || password.length<32) throw Error("Missing identity service credential");
         const pool=new Pool({host,port,database,user:database+"_identity",password,max:4,
-            idleTimeoutMillis:15000,connectionTimeoutMillis:4000,ssl:false,
+            idleTimeoutMillis:15000,connectionTimeoutMillis:4000,ssl:false,...remote,
             options:"-c search_path=pg_catalog -c statement_timeout=5s -c idle_in_transaction_session_timeout=10s"});
         pool.on("error",()=>console.error("Identity connection lost"));
         return pool;
     };
-    const pools={PAPER:poolFor("PAPER"),BACKTEST:poolFor("BACKTEST")};
+    const pools={PAPER:poolFor("PAPER"),BACKTEST:remote?undefined:poolFor("BACKTEST")};
     const permissions=["catalog.read","account.read",...(streamEnabled?["stream.read"]:[])];
     const session=(row:RecordRow,token:string):Session=>({
         tenantId:row.tenant_id,userId:row.user_id,sessionRevision:row.revision,
@@ -37,6 +39,7 @@ export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=fals
     });
     const boundPool=(mode:string)=>{
         if(mode!=="PAPER" && mode!=="BACKTEST") throw Error("forbidden");
+        if (!pools[mode]) throw Error("forbidden");
         return pools[mode];
     };
     async function transaction<T>(work:(client:PoolClient)=>Promise<T>) {
@@ -175,6 +178,6 @@ export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=fals
                 throw error;
             }
         },
-        close:()=>Promise.all(Object.values(pools).map(pool=>pool.end()))
+        close:()=>Promise.all(Object.values(pools).map(pool=>pool?.end()))
     };
 }
