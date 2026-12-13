@@ -91,6 +91,8 @@ def run():
                     page.wait_for_timeout(500)
                 raise RuntimeError("worker did not advance")
             items=wait_cut(18)
+            if os.environ.get("B14_OPS_DIR"):
+                assert page.evaluate("async()=> (await fetch('/_demo/ready')).status")==200
             stop(worker)
             assert all(abs(x["lots"])==4 for x in items)
             for family in families:
