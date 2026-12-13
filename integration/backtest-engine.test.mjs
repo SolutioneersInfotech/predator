@@ -150,3 +150,25 @@ test("future perturbation preserves committed prefix; cancellation uses the last
     assert.equal((await db.result(b,bid)).state,"failed");
     await assert.rejects(db.result({...b,memberId:"00000000-0000-4000-8000-000000000006"},bid),/account unavailable/);
 });
+
+test("an expired fence within one open replay cut rolls back and requires a fresh claim",{timeout:50000},async t=>{
+    const fixture=await syntheticExperiment(),actor=principal(),id=randomUUID(),holder=randomUUID();
+    const db=replayStore(process.env),auditor=await admin("ta_backtest");
+    t.after(()=>Promise.all([db.close(),auditor.end()]));
+    await createBacktest(db,actor,id,id,fixture.manifest,fixture.events);
+    const epoch=await db.claim(actor,id,holder);
+    assert.ok(epoch);
+    // Shorten this disposable row only, leaving the database's lease policy intact.
+    await auditor.query("update ta.b09_run set lease_until=clock_timestamp()+interval '2 seconds' where account_id=$1",[actor.accountId]);
+    const before=await db.result(actor,id);
+    let entered=false;
+    await assert.rejects(db.step(actor,id,holder,epoch,async gate=>{
+        entered=true;
+        await new Promise(resolve=>setTimeout(resolve,2200));
+        await gate("read");
+    }),/STALE_REPLAY_FENCE/);
+    assert.ok(entered);
+    assert.deepEqual(await db.result(actor,id),before);
+    const next=await db.claim(actor,id,randomUUID());
+    assert.ok(BigInt(next)>BigInt(epoch));
+});
