@@ -97,12 +97,25 @@ test("future perturbation preserves committed prefix; cancellation uses the last
         if (position%7!==3) return false;
         return (await auditor.query("select count(*)::int n from ta.fill where account_id=$1",[a.accountId])).rows[0].n>0;
     }});
+    const idleStart=performance.now();
     const y=await run(db,b,bid,altered,{stopAt:x.position});
     const checkpoints=await auditor.query("select account_id,checkpoint from ta.b09_run where account_id=any($1::uuid[])",[[a.accountId,b.accountId]]);
     const c=checkpoints.rows.map(r=>r.checkpoint);
     assert.deepEqual(c[0].fills,c[1].fills);assert.deepEqual(c[0].decisions,c[1].decisions);
     await db.cancel(a,aid);await db.cancel(a,aid);
-    const canceled=await x.engine.advance(x.holder,x.epoch);
+    const snapshot=(await auditor.query(`select cursor,epoch,holder=$2 as same_holder,
+        extract(epoch from lease_until-clock_timestamp()) as remaining_seconds,
+        (select count(*) from pg_stat_activity where datname=current_database() and wait_event_type='Lock') as lock_waiters
+        from ta.b09_run where account_id=$1`,[a.accountId,x.holder])).rows[0];
+    t.diagnostic(JSON.stringify({operation:"resume-after-prefix",idleMs:Math.round(performance.now()-idleStart),...snapshot}));
+    assert.equal(snapshot.same_holder,true);
+    assert.equal(Number(snapshot.cursor),x.position);
+    if(Number(snapshot.remaining_seconds)<=0) await assert.rejects(x.engine.advance(x.holder,x.epoch),/STALE_REPLAY_FENCE/);
+    const epoch=await db.claim(a,aid,x.holder);
+    assert.ok(epoch&&BigInt(epoch)>BigInt(x.epoch));
+    assert.equal(await db.claim(a,aid,randomUUID()),null);
+    await assert.rejects(x.engine.advance(x.holder,x.epoch),/STALE_REPLAY_FENCE/);
+    const canceled=await x.engine.advance(x.holder,epoch);
     assert.equal(canceled.result.status,"canceled");
     assert.equal(canceled.result.curve.at(-1).asOf,c[0].curve.at(-1).asOf);
     assert.equal(canceled.result.metrics.remainingHoldsUSD,"0");
@@ -110,8 +123,10 @@ test("future perturbation preserves committed prefix; cancellation uses the last
     await db.cancel(a,aid);
     assert.deepEqual(await db.result(a,aid),resultBefore);
     await auditor.query("update ta.b09_run set checkpoint=jsonb_set(checkpoint,'{sequence}','999') where account_id=$1",[b.accountId]);
-    await assert.rejects(y.engine.advance(y.holder,y.epoch),/checkpoint mismatch/);
-    await db.fail(b,bid,y.holder,y.epoch);
+    const resumedB=await db.claim(b,bid,y.holder);
+    assert.ok(resumedB);
+    await assert.rejects(y.engine.advance(y.holder,resumedB),/checkpoint mismatch/);
+    await db.fail(b,bid,y.holder,resumedB);
     assert.equal((await db.result(b,bid)).state,"failed");
     await assert.rejects(db.result({...b,memberId:"00000000-0000-4000-8000-000000000006"},bid),/account unavailable/);
 });
