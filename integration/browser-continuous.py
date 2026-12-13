@@ -125,6 +125,15 @@ def run():
             expect(page.get_by_text("Create a bot to compare",exact=False)).to_be_visible()
             expect(cards).to_have_count(0)
             assert not faults
+            if os.environ.get("B14_OPS_DIR"):
+                ops=Path(os.environ["B14_OPS_DIR"])
+                (ops/"stop-worker").write_text("")
+                worker=launch("src/derivatives/continuous/cli.ts","dashboard-worker")
+                worker.wait(timeout=20)
+                (ops/"stop-api").write_text("")
+                api.wait(timeout=20)
+                assert api.returncode==0 and worker.returncode==0
+                print("Operational stop sentinels released API and worker")
             print("Four bots, lifecycle, restart, tenant isolation, precision and responsive layouts passed")
         except Exception:
             page.screenshot(path=out/"debug.jpg",type="jpeg")
