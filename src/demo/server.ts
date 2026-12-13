@@ -1,3 +1,5 @@
+import {Pool} from "pg";
+import {operations} from "./operations.js";
 import {botRouter} from "../derivatives/api/bots.js";
 import express from "express";
 import {createServer} from "node:http";
@@ -33,6 +35,13 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
     if(futures) extension.use("/futures",futures.router);
     extension.use(demo.router);
     const app=express();
+    const ops=operations(env,"api");
+    const readiness=["PAPER","BACKTEST"].map(mode=>{
+        const pool=new Pool({host:env.B03_HOST,port:Number(env.B03_PORT),database:"ta_"+mode.toLowerCase(),
+            user:"ta_"+mode.toLowerCase()+"_identity",password:env["B04_"+mode+"_PASSWORD"],max:1,connectionTimeoutMillis:2000,query_timeout:2000});
+        pool.on("error",()=>{});return pool;
+    });
+    let unwatch=()=>{};
     app.disable("x-powered-by");
     app.use((req,res,next)=>{
         if(req.headers.host!==host||req.socket.remoteAddress!=="127.0.0.1"||
@@ -40,6 +49,12 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
             return res.sendStatus(403);
         res.set({"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"});
         next();
+    });
+    app.get("/_demo/health",(_req,res)=>res.json({status:"ready",mode:"offline"}));
+    app.get("/_demo/ready",async(_req,res)=>{
+        try{await Promise.all(readiness.map(pool=>pool.query("SELECT 1")));const worker=await ops.health();
+            res.status(worker.status==="ready"?200:503).json({api:"ready",worker:worker.status});
+        }catch{res.status(503).json({api:"unavailable"});}
     });
     app.post("/api/v1/demo/session",async(req,res)=>{
         const fixture=req.get("X-TradeAstra-Demo");
@@ -65,16 +80,21 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
     server.requestTimeout=60_000;
     server.headersTimeout=10_000;
     server.maxConnections=32;
-    const close=async()=>{
+    let closed:Promise<void>|undefined;
+    const close=()=>closed??=(async()=>{
+        unwatch();
+        await Promise.all(readiness.map(pool=>pool.end()));
         await new Promise<void>(resolve=>server.close(()=>resolve()));
         brokers?.close();
         await Promise.all([demo.close(),auth.close(),bots?.close(),futures?.close()]);
-    };
+    })();
     try {
         await new Promise<void>((resolve,reject)=>{
             server.once("error",reject);
             server.listen(port,"127.0.0.1",()=>{server.off("error",reject);resolve();});
         });
+        await ops.pulse("ready");
+        unwatch=ops.watch(close);
         return {origin,close};
     } catch(error) {await close();throw error;}
 }

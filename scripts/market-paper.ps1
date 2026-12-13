@@ -1,6 +1,7 @@
 param(
     [ValidateSet('demo','enroll','start','pause','resume','stop','advance','compare')]
     [string]$Action = 'demo',
+    [switch]$IdenticalTape,
     [string[]]$BotIds,
     [ValidateSet('1m','5m','15m','30m','1h','1d')][string]$Resolution = '5m',
     [ValidateRange(3200,100000)][int]$Capital = 3200,
@@ -14,7 +15,7 @@ function Invoke-MarketPaper {
 }
 if ($env:B132B_OFFLINE_PAPER -ne '1') { throw 'Set B132B_OFFLINE_PAPER=1 for fixture-only PAPER' }
 if ($Action -in @('demo','enroll')) {
-    $scenarios = @('up','down','up','rangeHigh')
+    $scenarios = if ($IdenticalTape) { @('up','up','up','up') } else { @('up','down','up','rangeHigh') }
     $BotIds = @(foreach ($i in 1..4) {
         (Invoke-MarketPaper fixture-enroll "TA-00$i.futures@1" $Resolution $Capital $scenarios[$i-1]).id
     })

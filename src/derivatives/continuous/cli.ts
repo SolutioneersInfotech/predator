@@ -1,3 +1,4 @@
+import {operations} from "../../demo/operations.js";
 import {randomUUID} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
 import {continuousRuntime} from "./runtime.js";
@@ -44,7 +45,9 @@ async function main(){
             let stopping=false;
             process.once("SIGINT",()=>{stopping=true;});
             process.once("SIGTERM",()=>{stopping=true;});
-            while(!stopping){
+            const ops=operations(process.env,"worker");
+            while(!stopping&&!await ops.stopped()){
+                await ops.pulse("ready");
                 const jobs=(await runtime.list(scope)).filter(job=>job.started);
                 for(let offset=0;offset<jobs.length&&!stopping;offset+=2){
                     await Promise.all(jobs.slice(offset,offset+2).map(async job=>{
@@ -53,6 +56,7 @@ async function main(){
                 }
                 if(!stopping)await delay(op==="dashboard-worker"?1000:250);
             }
+        await ops.pulse("stopped");
         }else throw Error("Unknown local operation");
     }finally{await runtime.close();}
 }

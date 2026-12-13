@@ -1,0 +1,20 @@
+name: Windows demo launcher
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  syntax:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - shell: pwsh
+        run: |
+          $errors = $null
+          $tokens = $null
+          $ast = [Management.Automation.Language.Parser]::ParseFile("$pwd/scripts/demo.ps1", [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw 'Launcher syntax invalid' }
+          $commands = $ast.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst]}, $true)
+          if ($commands.GetCommandName() -contains 'Stop-Process') { throw 'Unsafe forced termination' }
+          if ((Get-Content scripts/demo.ps1 -Raw) -match 'down.*--volumes|volume rm') { throw 'Unsafe volume deletion' }
+      - shell: pwsh
+        run: ./scripts/test-demo-launcher.ps1
