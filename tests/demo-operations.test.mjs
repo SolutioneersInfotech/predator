@@ -17,3 +17,10 @@ test('local supervisor distinguishes fresh, stale, stopped and absent workers',a
  assert.equal(await api.stopped(),false);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+test('comparison uses an identical tape and pinned costs across four strategy variants',async()=>{
+ const {fixtureManifest,costs}=await import('../src/derivatives/marketPaper/fixture.ts');
+ const manifests=[1,2,3,4].map(n=>fixtureManifest(`TA-00${n}.futures@1`,'5m','up'));
+ assert.equal(new Set(manifests.map(m=>m.datasetHash)).size,1);
+ assert.equal(new Set(manifests.map(m=>m.policyHash)).size,1);
+ assert.equal(costs.usdPolicy,'usd-18.1');
+});

@@ -3,7 +3,7 @@ import {join} from "node:path";
 
 /** Local supervisor evidence only. Financial health remains in scoped projections. */
 export function operations(env:NodeJS.ProcessEnv,role:"api"|"worker") {
-    const dir=env.B14_OPS_DIR;
+    const dir=Object.hasOwn(env,"B14_OPS_DIR")?env.B14_OPS_DIR:undefined;
     let closing=false;
     const pulse=async(status:string)=>{
         if(!dir)return;
