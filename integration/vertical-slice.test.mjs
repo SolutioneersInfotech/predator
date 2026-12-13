@@ -67,7 +67,15 @@ test("loopback authenticated vertical slice commits isolated synthetic replay an
     await runtime.close();
     await back.query("update ta.b09_run set lease_until=now()-interval '1 second' where account_id=$1",[rid]);
     runtime=await startDemo(env);
-    for(let i=0;i<14;i++){const step=await post(pump,{count:64});if(step.state==="complete") break;}
+    // Each request has its own wall-clock budget and may process fewer than 64 events.
+    const deadline=performance.now()+360_000;
+    let previousCursor=0;
+    while(performance.now()<deadline){
+        const step=await post(pump,{count:64});
+        if(step.state==="complete") break;
+        assert.ok(step.cursor>previousCursor,"bounded replay advance must make durable progress");
+        previousCursor=step.cursor;
+    }
     assert.equal((await api("/backtests/"+rid,{schema:"Run"})).state,"complete");
     const result=await api("/backtests/"+rid+"/result",{schema:"RunResult"});
     assert.equal(result.datasetOrigin,"simulated");assert.ok(result.points.length&&result.nextCursor);
