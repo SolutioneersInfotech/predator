@@ -14,13 +14,15 @@ async function run(db,actor,id,fixture,options={}) {
     const engine=await createBacktest(db,actor,id,id,fixture.manifest,fixture.events);
     const epoch=await db.claim(actor,id,holder);
     assert.ok(epoch);
-    let position=0;
+    let position=0,maxCutMs=0;
     for (;;) {
+        const before=performance.now();
         const r=await engine.advance(holder,epoch);
+        maxCutMs=Math.max(maxCutMs,performance.now()-before);
         if (r.done) return r;
         position=r.cursor;
         if (options.after) await options.after({engine,epoch,holder,position});
-        if (options.stopAt===position||options.until&&await options.until(position)) return {engine,epoch,holder,position};
+        if (options.stopAt===position||options.until&&await options.until(position)) return {engine,epoch,holder,position,maxCutMs};
     }
 }
 
@@ -98,7 +100,9 @@ test("future perturbation preserves committed prefix; cancellation uses the last
         return (await auditor.query("select count(*)::int n from ta.fill where account_id=$1",[a.accountId])).rows[0].n>0;
     }});
     const idleStart=performance.now();
-    const y=await run(db,b,bid,altered,{stopAt:x.position});
+    const y=await run(db,b,bid,altered,{stopAt:x.position,after:async()=>{
+        if(process.env.B09_TEST_IDLE_PROBE==="1") await new Promise(resolve=>setTimeout(resolve,100));
+    }});
     const checkpoints=await auditor.query("select account_id,checkpoint from ta.b09_run where account_id=any($1::uuid[])",[[a.accountId,b.accountId]]);
     const c=checkpoints.rows.map(r=>r.checkpoint);
     assert.deepEqual(c[0].fills,c[1].fills);assert.deepEqual(c[0].decisions,c[1].decisions);
@@ -107,11 +111,27 @@ test("future perturbation preserves committed prefix; cancellation uses the last
         extract(epoch from lease_until-clock_timestamp()) as remaining_seconds,
         (select count(*) from pg_stat_activity where datname=current_database() and wait_event_type='Lock') as lock_waiters
         from ta.b09_run where account_id=$1`,[a.accountId,x.holder])).rows[0];
-    t.diagnostic(JSON.stringify({operation:"resume-after-prefix",idleMs:Math.round(performance.now()-idleStart),...snapshot}));
+    t.diagnostic(JSON.stringify({operation:"resume-after-prefix",idleMs:Math.round(performance.now()-idleStart),maxCutMs:Math.round(y.maxCutMs),...snapshot}));
     assert.equal(snapshot.same_holder,true);
     assert.equal(Number(snapshot.cursor),x.position);
     if(Number(snapshot.remaining_seconds)<=0) await assert.rejects(x.engine.advance(x.holder,x.epoch),/STALE_REPLAY_FENCE/);
-    const epoch=await db.claim(a,aid,x.holder);
+    // Observe an actual blocked claimant and release the blocker before the SQL timeout.
+    const locker=await admin("ta_backtest");
+    let claim;
+    try {
+        await locker.query("begin");
+        await locker.query("select 1 from ta.b09_run where account_id=$1 for update",[a.accountId]);
+        claim=db.claim(a,aid,x.holder);
+        claim.catch(()=>{});
+        let blocked=false;
+        for(let attempt=0;attempt<40&&!blocked;attempt++){
+            const wait=await auditor.query("select exists(select from pg_stat_activity where $1=any(pg_blocking_pids(pid)) and wait_event_type='Lock') as blocked",[locker.processID]);
+            blocked=wait.rows[0].blocked;
+            if(!blocked)await new Promise(resolve=>setTimeout(resolve,10));
+        }
+        assert.ok(blocked,"expected bounded competing row-lock wait");
+    } finally {await locker.query("rollback");await locker.end();}
+    const epoch=await claim;
     assert.ok(epoch&&BigInt(epoch)>BigInt(x.epoch));
     assert.equal(await db.claim(a,aid,randomUUID()),null);
     await assert.rejects(x.engine.advance(x.holder,x.epoch),/STALE_REPLAY_FENCE/);

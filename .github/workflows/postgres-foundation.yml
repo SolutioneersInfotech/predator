@@ -5,7 +5,13 @@ permissions:
 jobs:
   disposable-databases:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        idle-probe: ["0", "1"]
+    env:
+      B09_TEST_IDLE_PROBE: ${{ matrix.idle-probe }}
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
