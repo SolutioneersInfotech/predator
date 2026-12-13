@@ -24,7 +24,7 @@ function start(){
     app.disable("x-powered-by");
     const pool=new Pool({...remote,port:Number(env.B03_PORT),user:"ta_paper_identity",database:"ta_paper",
         password:env.B04_PAPER_PASSWORD,max:1,connectionTimeoutMillis:2000,query_timeout:2000});
-    pool.on("error",()=>console.error(JSON.stringify({event:"database_unavailable"})));
+    pool.on("error",()=>console.error('{"event":"database_unavailable"}'));
     app.get("/health",async(_req,res)=>{
         try{await pool.query("select 1");res.sendStatus(200);}catch{res.sendStatus(503);}
     });
@@ -43,6 +43,7 @@ function start(){
         next();
     });
     // The private ingress authenticates exactly one configured identity per reviewer environment.
+    app.get("/metrics",(_req,res)=>res.json({minute:window,requests}));
     app.post("/api/v1/staging/session",async(req,res)=>{
         if(req.get("Origin")!==origin||req.get("X-TradeAstra-Staging")!=="1")return res.sendStatus(403);
         const result=await auth.issue("fixture","first","00000000-0000-4000-8000-000000000001");
@@ -55,8 +56,7 @@ function start(){
     app.use((_err:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.sendStatus(503));
     const server=app.listen(Number(env.PORT??8080),"::");
     server.headersTimeout=10000;server.requestTimeout=30000;server.maxConnections=64;
-    const report=setInterval(()=>console.log(JSON.stringify({event:"api_activity",minute:window,requests})),60000);
-    const shutdown=()=>{clearInterval(report);server.close(async()=>{await Promise.all([pool.end(),auth.close(),bots.close()]);});};
+    const shutdown=()=>{server.close(async()=>{await Promise.all([pool.end(),auth.close(),bots.close()]);});};
     process.once("SIGTERM",shutdown);process.once("SIGINT",shutdown);
 }
-try{start();}catch{console.error(JSON.stringify({event:"staging_start_rejected"}));process.exitCode=1;}
+try{start();}catch{console.error('{"event":"staging_start_rejected"}');process.exitCode=1;}

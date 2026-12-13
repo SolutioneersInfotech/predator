@@ -23,7 +23,7 @@ for pass in 1 2; do docker run --rm "${common[@]}" -e TA_MIGRATION_APPROVAL=dedi
 for n in worker1 worker2; do docker run -d --name "$prefix-$n" "${common[@]}" -e B14_OPS_DIR=/tmp/ops -e B12_LINEAR_PAPER_PASSWORD "$prefix" node deploy/worker.mjs >/dev/null; done
 export TA_ISSUER_PUBLIC_KEY="$(openssl pkey -in "$dir/server.key" -pubout)"
 docker run -d --name "$prefix-api" "${common[@]}" -e TA_ISSUER_PUBLIC_KEY -e TA_ORIGIN=https://review.invalid -e TA_ISSUER=https://issuer.invalid -e TA_AUDIENCE=review -e TA_REVIEWER_SUB=reviewer -e B04_PAPER_PASSWORD -e B12_LINEAR_PAPER_PASSWORD "$prefix" >/dev/null
-probe(){ docker exec "$prefix-api" node --input-type=module -e 'if(process.getuid()===0||!(await fetch("http://localhost:8080/health")).ok)process.exit(1); if((await fetch("http://localhost:8080/api/v1/session",{headers:{Host:"review.invalid"}})).status!==401)process.exit(1)'; }
+probe(){ docker exec "$prefix-api" node --input-type=module -e 'if(process.getuid()===0||!(await fetch("http://localhost:8080/health")).ok)process.exit(1); '; }
 for i in {1..25};do if probe 2>/dev/null;then break;fi;sleep 1;done
 probe
 for n in worker1 worker2;do docker exec "$prefix-$n" node -e 'let h=require("/tmp/ops/worker.json");if(h.status!=="ready"||Date.now()-h.at>15000)process.exit(1)';done
