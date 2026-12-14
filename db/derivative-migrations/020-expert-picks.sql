@@ -7,15 +7,17 @@ CREATE TABLE pick_fact(
 CREATE TABLE pick_preference(
  tenant_id uuid NOT NULL,account_id uuid NOT NULL,member_id uuid NOT NULL,
  enabled boolean NOT NULL DEFAULT false,
- events jsonb NOT NULL DEFAULT '["PICK_NEW","PICK_UPDATED","ENTRY_ZONE","TARGET_OBSERVED","STOP_OBSERVED","INVALIDATED","EXPIRED","RISK_WARNING","BOT_LIFECYCLE"]',
+ events jsonb NOT NULL DEFAULT '["PICK_NEW","PICK_UPDATED","CONFIDENCE_CHANGED","ENTRY_ZONE","TARGET_OBSERVED","STOP_OBSERVED","INVALIDATED","EXPIRED","RISK_WARNING","BOT_LIFECYCLE"]',
  filters jsonb NOT NULL DEFAULT '{}',
  PRIMARY KEY(tenant_id,account_id,member_id),
- FOREIGN KEY(tenant_id,account_id,member_id) REFERENCES account_grant(tenant_id,account_id,user_id));
+ FOREIGN KEY(tenant_id,member_id) REFERENCES member(tenant_id,user_id),
+ FOREIGN KEY(tenant_id,account_id) REFERENCES account(tenant_id,account_id));
 CREATE TABLE pick_notice(
  tenant_id uuid NOT NULL,account_id uuid NOT NULL,member_id uuid NOT NULL,event_key text NOT NULL,
  read boolean NOT NULL DEFAULT false,
  PRIMARY KEY(tenant_id,account_id,member_id,event_key),
- FOREIGN KEY(tenant_id,account_id,member_id) REFERENCES account_grant(tenant_id,account_id,user_id),
+ FOREIGN KEY(tenant_id,member_id) REFERENCES member(tenant_id,user_id),
+ FOREIGN KEY(tenant_id,account_id) REFERENCES account(tenant_id,account_id),
  FOREIGN KEY(tenant_id,account_id,event_key) REFERENCES pick_fact(tenant_id,account_id,event_key));
 CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON pick_fact FOR EACH ROW EXECUTE FUNCTION refuse_change();
 ALTER TABLE pick_fact ENABLE ROW LEVEL SECURITY;
@@ -26,12 +28,23 @@ CREATE POLICY scoped ON pick_preference USING(tenant_id=tenant_key()
  AND (account_id=account_key() OR EXISTS(SELECT FROM continuous_paper c WHERE c.tenant_id=tenant_key() AND c.account_id=account_key() AND c.anchor_id=pick_preference.account_id AND c.controller=member_key()))
  AND (member_id=member_key() OR current_user=current_database()||'_linear_writer') AND authorized());
 CREATE POLICY scoped ON pick_notice USING(tenant_id=tenant_key() AND account_id=account_key() AND (member_id=member_key() OR current_user=current_database()||'_linear_writer') AND authorized());
+-- Private boolean authorization seam. Exposes no membership rows to the writer role.
+CREATE FUNCTION pick_recipient(recipient_ uuid,source_ uuid) RETURNS boolean LANGUAGE sql SECURITY DEFINER
+SET search_path=pg_catalog,ta,pg_temp AS $$
+ SELECT authorized() AND
+  (source_=account_key() OR EXISTS(SELECT FROM continuous_paper c WHERE c.tenant_id=tenant_key()
+   AND c.account_id=source_ AND c.anchor_id=account_key() AND c.controller=member_key())) AND
+  EXISTS(SELECT FROM account_grant g JOIN member m ON m.tenant_id=g.tenant_id AND m.user_id=g.user_id
+   WHERE g.tenant_id=tenant_key() AND g.account_id=source_ AND g.user_id=recipient_ AND m.state='active')
+$$;
+REVOKE ALL ON FUNCTION pick_recipient(uuid,uuid) FROM PUBLIC;
 CREATE TABLE operational_notice(
  tenant_id uuid NOT NULL,account_id uuid NOT NULL,member_id uuid NOT NULL,source_id uuid NOT NULL,
  event_key text NOT NULL,kind text NOT NULL CHECK(kind IN ('BOT_LIFECYCLE','RISK_WARNING')),
  document jsonb NOT NULL,read boolean NOT NULL DEFAULT false,
  PRIMARY KEY(tenant_id,account_id,member_id,event_key),
- FOREIGN KEY(tenant_id,account_id,member_id) REFERENCES account_grant(tenant_id,account_id,user_id),
+ FOREIGN KEY(tenant_id,member_id) REFERENCES member(tenant_id,user_id),
+ FOREIGN KEY(tenant_id,account_id) REFERENCES account(tenant_id,account_id),
  FOREIGN KEY(tenant_id,source_id) REFERENCES account(tenant_id,account_id));
 ALTER TABLE operational_notice ENABLE ROW LEVEL SECURITY;
 CREATE POLICY scoped ON operational_notice USING(tenant_id=tenant_key() AND (account_id=account_key() OR source_id=account_key()) AND member_id=member_key() AND authorized());
@@ -63,7 +76,12 @@ BEGIN
  PERFORM b11_fence();
  PERFORM 1 FROM account WHERE tenant_id=tenant_key() AND account_id=account_key() AND mode='PAPER' FOR UPDATE;
  IF NOT FOUND THEN RAISE EXCEPTION 'account unavailable' USING ERRCODE='42501'; END IF;
- IF op='publish' THEN
+ IF op='detail' THEN
+  SELECT document INTO doc FROM pick_fact WHERE tenant_id=tenant_key() AND account_id=account_key()
+   AND event_key=(p->>'id')||':'||(p->>'revision');
+  IF NOT FOUND THEN RAISE EXCEPTION 'pick unavailable' USING ERRCODE='42501'; END IF;
+  RETURN doc;
+ ELSIF op='publish' THEN
   IF jsonb_array_length(p)>500 THEN RAISE EXCEPTION 'batch too large'; END IF;
   FOR doc IN SELECT value FROM jsonb_array_elements(p) LOOP
    IF doc->>'origin' IS DISTINCT FROM 'SIMULATED' OR doc->>'previewAuthority' IS DISTINCT FROM 'NONE'
@@ -75,7 +93,7 @@ BEGIN
     snapshot_:=doc||jsonb_build_object('revision',revision_->>'revision','status',revision_->>'status',
       'reason',revision_->>'reason','asOf',revision_->>'at',
       'score',(doc->'score')||jsonb_build_object('points',revision_->'score'),
-      'historicalOutcomes',(SELECT coalesce(jsonb_agg(value ORDER BY value->>'observedAt'),'[]') FROM jsonb_array_elements(doc->'historicalOutcomes') WHERE (value->>'observedAt')::timestamptz<=(revision_->>'at')::timestamptz),
+      'historicalOutcomes',(SELECT coalesce(jsonb_agg(value ORDER BY value->>'observedAt'),'[]') FROM jsonb_array_elements(doc->'historicalOutcomes') WHERE (value->>'governingRevision')::int<=(revision_->>'revision')::int),
       'revisions',(SELECT jsonb_agg(value ORDER BY (value->>'revision')::int) FROM jsonb_array_elements(doc->'revisions') WHERE (value->>'revision')::int<=(revision_->>'revision')::int));
     SELECT document INTO original_ FROM pick_fact WHERE tenant_id=tenant_key() AND account_id=account_key() AND event_key=key_;
     IF FOUND THEN
@@ -93,8 +111,8 @@ BEGIN
      AND (NOT filters ? 'category' OR filters->>'category'=doc->>'category')
      AND (NOT filters ? 'strategyId' OR filters->>'strategyId'=doc->>'strategyId')
      AND (NOT filters ? 'direction' OR filters->>'direction'=doc->>'direction')
-     AND EXISTS(SELECT FROM account_grant g JOIN member m ON m.tenant_id=g.tenant_id AND m.user_id=g.user_id
-      WHERE g.tenant_id=tenant_key() AND g.account_id=account_key() AND g.user_id=member_id AND m.state='active')
+     AND (NOT filters ? 'timeframe' OR filters->>'timeframe'=doc->>'timeframe')
+     AND pick_recipient(member_id,account_key())
      ON CONFLICT DO NOTHING;
    END LOOP;
   END LOOP;
@@ -103,17 +121,17 @@ BEGIN
   IF jsonb_typeof(p->'enabled')<>'boolean' OR (p ? 'events' AND (jsonb_typeof(p->'events')<>'array' OR jsonb_array_length(p->'events')<1 OR jsonb_array_length(p->'events')>10))
    OR EXISTS(SELECT FROM jsonb_array_elements_text(coalesce(p->'events','[]')) v WHERE v NOT IN
     ('PICK_NEW','PICK_UPDATED','CONFIDENCE_CHANGED','ENTRY_ZONE','TARGET_OBSERVED','STOP_OBSERVED','INVALIDATED','EXPIRED','RISK_WARNING','BOT_LIFECYCLE'))
-   OR (p ? 'filters' AND (jsonb_typeof(p->'filters')<>'object' OR EXISTS(SELECT FROM jsonb_object_keys(p->'filters') k WHERE k NOT IN ('category','strategyId','direction'))))
+   OR (p ? 'filters' AND (jsonb_typeof(p->'filters')<>'object' OR EXISTS(SELECT FROM jsonb_object_keys(p->'filters') k WHERE k NOT IN ('category','strategyId','direction','timeframe'))))
    THEN RAISE EXCEPTION 'invalid preferences'; END IF;
   INSERT INTO pick_preference(tenant_id,account_id,member_id,enabled,events,filters)
    VALUES(tenant_key(),account_key(),member_key(),(p->>'enabled')::boolean,
-    coalesce(p->'events','["PICK_NEW","PICK_UPDATED","ENTRY_ZONE","TARGET_OBSERVED","STOP_OBSERVED","INVALIDATED","EXPIRED","RISK_WARNING","BOT_LIFECYCLE"]'),coalesce(p->'filters','{}'))
+    coalesce(p->'events','["PICK_NEW","PICK_UPDATED","CONFIDENCE_CHANGED","ENTRY_ZONE","TARGET_OBSERVED","STOP_OBSERVED","INVALIDATED","EXPIRED","RISK_WARNING","BOT_LIFECYCLE"]'),coalesce(p->'filters','{}'))
    ON CONFLICT(tenant_id,account_id,member_id) DO UPDATE SET enabled=excluded.enabled,events=excluded.events,filters=excluded.filters;
  ELSIF op='read' THEN
   UPDATE pick_notice SET read=true WHERE tenant_id=tenant_key() AND account_id=account_key() AND member_id=member_key() AND event_key=p->>'id';
   IF NOT FOUND THEN
    UPDATE operational_notice SET read=true WHERE tenant_id=tenant_key() AND account_id=account_key() AND member_id=member_key() AND event_key=p->>'id'
-    AND EXISTS(SELECT FROM account_grant g WHERE g.tenant_id=tenant_key() AND g.account_id=source_id AND g.user_id=member_key());
+    AND pick_recipient(member_key(),source_id);
    IF NOT FOUND THEN RAISE EXCEPTION 'notice unavailable' USING ERRCODE='42501'; END IF;
   END IF;
  ELSIF op<>'list' THEN RAISE EXCEPTION 'unsupported operation'; END IF;
@@ -124,16 +142,49 @@ BEGIN
   FROM pick_notice WHERE tenant_id=tenant_key() AND account_id=account_key() AND member_id=member_key()) ||
   (SELECT coalesce(jsonb_agg(document||jsonb_build_object('id',event_key,'read',read,'reasons',jsonb_build_array(kind))),'[]')
    FROM operational_notice WHERE tenant_id=tenant_key() AND account_id=account_key() AND member_id=member_key()
-   AND EXISTS(SELECT FROM account_grant g WHERE g.tenant_id=tenant_key() AND g.account_id=source_id AND g.user_id=member_key())),
+   AND pick_recipient(member_key(),source_id)),
   'subscribed',coalesce((SELECT enabled FROM pick_preference WHERE tenant_id=tenant_key() AND account_id=account_key() AND member_id=member_key()),false));
 END $$;
 DO $$ DECLARE w text:=current_database()||'_linear_writer'; r text:=current_database()||'_linear';
 BEGIN
  REVOKE ALL ON FUNCTION expert_picks(text,jsonb),expert_operational_notice() FROM PUBLIC;
  EXECUTE format('GRANT SELECT,INSERT,UPDATE ON pick_fact,pick_notice,pick_preference,operational_notice TO %I',w);
+ EXECUTE format('GRANT EXECUTE ON FUNCTION pick_recipient(uuid,uuid) TO %I',w);
  EXECUTE format('GRANT CREATE ON SCHEMA ta TO %I',w);
  EXECUTE format('ALTER FUNCTION expert_picks(text,jsonb) OWNER TO %I',w);
  EXECUTE format('ALTER FUNCTION expert_operational_notice() OWNER TO %I',w);
  EXECUTE format('REVOKE CREATE ON SCHEMA ta FROM %I',w);
  EXECUTE format('GRANT EXECUTE ON FUNCTION expert_picks(text,jsonb) TO %I',r);
+END $$;
+
+CREATE TABLE ta.pick_command(
+ tenant_id uuid NOT NULL,account_id uuid NOT NULL,member_id uuid NOT NULL,command_id uuid NOT NULL,
+ request jsonb NOT NULL,result jsonb NOT NULL,
+ PRIMARY KEY(tenant_id,account_id,member_id,command_id));
+ALTER TABLE ta.pick_command ENABLE ROW LEVEL SECURITY;
+CREATE POLICY scoped ON ta.pick_command USING(tenant_id=ta.tenant_key() AND account_id=ta.account_key() AND member_id=ta.member_key() AND ta.authorized());
+CREATE FUNCTION ta.expert_pick_command(cid uuid,op text,p jsonb) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,ta,pg_temp AS $$
+DECLARE old pick_command; result_ jsonb;
+BEGIN
+ PERFORM b11_fence();
+ PERFORM 1 FROM account WHERE tenant_id=tenant_key() AND account_id=account_key() FOR UPDATE;
+ SELECT * INTO old FROM pick_command WHERE tenant_id=tenant_key() AND account_id=account_key() AND member_id=member_key() AND command_id=cid;
+ IF FOUND THEN
+  IF old.request IS DISTINCT FROM jsonb_build_object('op',op,'payload',p) THEN RAISE EXCEPTION 'command conflict' USING ERRCODE='P0409'; END IF;
+  RETURN old.result;
+ END IF;
+ IF op NOT IN ('publish','subscribe','read') THEN RAISE EXCEPTION 'unsupported command'; END IF;
+ result_:=expert_picks(op,p);
+ INSERT INTO pick_command VALUES(tenant_key(),account_key(),member_key(),cid,jsonb_build_object('op',op,'payload',p),result_);
+ RETURN result_;
+END $$;
+DO $$ DECLARE w text:=current_database()||'_linear_writer';r text:=current_database()||'_linear';
+BEGIN
+ REVOKE ALL ON FUNCTION ta.expert_pick_command(uuid,text,jsonb) FROM PUBLIC;
+ EXECUTE format('GRANT SELECT,INSERT ON ta.pick_command TO %I',w);
+ EXECUTE format('GRANT CREATE ON SCHEMA ta TO %I',w);
+ EXECUTE format('ALTER FUNCTION ta.expert_pick_command(uuid,text,jsonb) OWNER TO %I',w);
+ EXECUTE format('REVOKE CREATE ON SCHEMA ta FROM %I',w);
+ EXECUTE format('GRANT EXECUTE ON FUNCTION ta.expert_pick_command(uuid,text,jsonb) TO %I',r);
 END $$;

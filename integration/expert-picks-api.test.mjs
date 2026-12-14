@@ -1,3 +1,4 @@
+import {randomUUID} from "node:crypto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {startDemo} from "../src/demo/server.ts";
@@ -13,7 +14,7 @@ test("Expert Picks API preserves scoped history, cursor, preview authority and p
   const current=clients.get(who)??{};
   const res=await fetch(runtime.origin+"/api/v1"+(path||"/expert-picks"),{method,headers:{
    ...(current.cookie?{Cookie:current.cookie,"X-CSRF-Token":current.csrf}:{}),
-   ...(method==="POST"?{Origin:runtime.origin,"Content-Type":"application/json"}:{}),...headers},
+   ...(method==="POST"?{"Idempotency-Key":randomUUID(),Origin:runtime.origin,"Content-Type":"application/json"}:{}),...headers},
    ...(body?{body:JSON.stringify(body)}:{})});
   const data=await res.json().catch(()=>null);
   assert.equal(res.status,status,JSON.stringify(data));

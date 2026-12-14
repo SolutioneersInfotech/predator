@@ -48,3 +48,26 @@ test("half-open expiry rejects same-boundary entry and publication does not infe
  assert.equal(p.status,"EXPIRED");assert.equal(p.historicalOutcomes.length,0);
  assert.throws(()=>simulatedPlans(231),/Invalid synthetic cut/);
 });
+test("replay compilation and causal publication terms are stable across future extension",()=>{
+ assert.deepEqual(simulatedPlans(),plans());
+ const prefix=simulatedPlans(219);
+ for(const p of prefix){
+  const complete=plans().find(x=>x.pickId===p.pickId);
+  assert.ok(complete);
+  assert.equal(complete.manifestHash,p.manifestHash);
+  assert.deepEqual(complete.entryRange,p.entryRange);
+  assert.deepEqual(complete.targets,p.targets);
+  assert.equal(complete.stop,p.stop);
+ }
+});
+test("simultaneous target observations retain distinct governing revisions",()=>{
+ const p=structuredClone(plans().find(p=>p.direction==="BUY"));
+ p.status="ACTIVE";p.historicalOutcomes=[];p.revision="1";p.revisions=p.revisions.slice(0,1);
+ const at=Date.parse(p.effectiveAt);
+ observePlan(p,at+1,p.entryRange.low);
+ observePlan(p,at+2,p.targets[2].price);
+ const targets=p.historicalOutcomes.filter(x=>x.kind==="TARGET_OBSERVED");
+ assert.equal(targets.length,3);
+ assert.equal(new Set(targets.map(x=>x.governingRevision)).size,3);
+ assert.equal(new Set(targets.map(x=>x.observedAt)).size,1);
+});

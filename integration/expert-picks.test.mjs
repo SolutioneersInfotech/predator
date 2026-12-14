@@ -14,7 +14,7 @@ test("Expert Picks revisions, inbox receipts, restart and lifecycle facts stay s
  t.after(()=>Promise.all([store.close(),operator.end(),worker.close()]));
  const drafts=simulatedPlans().slice(0,3);
  // Independent fixture namespace prevents this test from relying on prior publication.
- for(const doc of drafts)doc.pickId=(()=>{const x=randomUUID();return x.slice(0,14)+'5'+x.slice(15,19)+'-8'+x.slice(21);})();
+ for(const doc of drafts)doc.pickId=(()=>{const x=randomUUID();return x.slice(0,14)+'5'+x.slice(15,19)+'8'+x.slice(20);})();
  await store.picks(scope,"subscribe",{enabled:true});
  await store.picks(scope,"publish",drafts);
  const first=await store.picks(scope,"list");

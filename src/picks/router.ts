@@ -23,18 +23,21 @@ export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createS
         try{
             const work=async()=>{
                 let preview:unknown;
+                const commandId=req.get("Idempotency-Key")??"";
+                const command=(op:string,payload:unknown)=>store.pickCommand(actor,commandId,op,payload);
                 if(req.method==="POST"){
+                    if(!/^[a-f0-9-]{36}$/.test(commandId))return fail(422);
                     if(!session.permissions.includes("notifications.manageOwn"))return fail(403);
                     const body=req.body;
                     if(!futuresValid("ExpertPickCommand",body)||!req.is("application/json"))return fail(422);
                     if(body.action==="publish"&&Object.keys(body).length===1){
                         plans??=simulatedPlans();
-                        await store.picks(actor,"publish",plans);
+                        await command("publish",plans);
                     }else if(body.action==="subscribe"&&typeof body.enabled==="boolean"){
                         if(body.events&&(!body.events.length||body.events.length>eventKinds.length||body.events.some((event:string)=>!eventKinds.includes(event as typeof eventKinds[number]))))return fail(422);
-                        await store.picks(actor,"subscribe",{enabled:body.enabled,...(body.events?{events:body.events}:{}),...(body.filters?{filters:body.filters}:{})});
+                        await command("subscribe",{enabled:body.enabled,...(body.events?{events:body.events}:{}),...(body.filters?{filters:body.filters}:{})});
                     }else if(body.action==="read"&&Object.keys(body).length===2&&/^[a-f0-9-]{36}:[a-zA-Z0-9:_-]{1,120}$/.test(body.id)){
-                        await store.picks(actor,"read",{id:body.id});
+                        await command("read",{id:body.id});
                     }else if(body.action==="preview"&&typeof body.id==="string"&&typeof body.revision==="string"){
                         const data=await store.picks<Board>(actor,"list");
                         const pick=data.items.find(row=>row.pickId===body.id);
@@ -48,12 +51,16 @@ export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createS
                     }else return fail(422);
                 }else if(req.method!=="GET")return fail(405);
                 const board=await store.picks<Board>(actor,"list");
-                const allowed=["category","strategyId","direction","id","cursor","noticeCursor"];
+                if(req.query.revision){
+                    if(!req.query.id||!/^[1-9][0-9]*$/.test(req.query.revision as string))return fail(422);
+                    board.items=[await store.picks<Plan>(actor,"detail",{id:req.query.id,revision:req.query.revision})];
+                }
+                const allowed=["category","strategyId","direction","id","revision","status","instrumentId","timeframe","cursor","noticeCursor"];
                 if(Object.keys(req.query).some(k=>!allowed.includes(k)||typeof req.query[k]!=="string"))return fail(422);
 
                 const items=board.items.filter(item=>(!req.query.category||item.category===req.query.category)&&
                     (!req.query.strategyId||item.strategyId===req.query.strategyId)&&(!req.query.direction||item.direction===req.query.direction)&&
-                    (!req.query.id||item.pickId===req.query.id));
+                    (!req.query.id||item.pickId===req.query.id)&&(!req.query.status||item.status===req.query.status)&&(!req.query.instrumentId||item.instrumentId===req.query.instrumentId)&&(!req.query.timeframe||item.timeframe===req.query.timeframe));
                 if(req.query.id&&!items.length)return fail(404);
                 items.sort((a,b)=>b.score.points-a.score.points||b.effectiveAt.localeCompare(a.effectiveAt)||a.pickId.localeCompare(b.pickId));
                 const snapshot=digest([items.map(item=>[item.pickId,item.revision,item.score.points]),req.query.category,req.query.strategyId,req.query.direction,req.query.id]);
@@ -69,18 +76,23 @@ export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createS
                 const next=offset+20<items.length?Buffer.from(JSON.stringify({snapshot,offset:offset+20})).toString("base64url"):null;
                 const orderedNotices=[...board.notifications].sort((a,b)=>a.id.localeCompare(b.id));
                 let noticeOffset=0;
+                const noticeSnapshot=digest(orderedNotices.map(n=>n.id));
                 if(req.query.noticeCursor){
-                    if(!/^[0-9]{1,6}$/.test(req.query.noticeCursor as string))return fail(422);
-                    noticeOffset=Number(req.query.noticeCursor);
+                    try{
+                        const cursor=JSON.parse(Buffer.from(req.query.noticeCursor as string,"base64url").toString("utf8"));
+                        if(cursor.snapshot!==noticeSnapshot)return fail(410);
+                        if(!Number.isSafeInteger(cursor.offset)||cursor.offset<0)return fail(422);
+                        noticeOffset=cursor.offset;
+                    }catch{return fail(422);}
                 }
                 const notifications=orderedNotices.slice(noticeOffset,noticeOffset+20);
-                const notificationNextCursor=noticeOffset+20<orderedNotices.length?String(noticeOffset+20):null;
+                const notificationNextCursor=noticeOffset+20<orderedNotices.length?Buffer.from(JSON.stringify({snapshot:noticeSnapshot,offset:noticeOffset+20})).toString("base64url"):null;
                 const result={...board,notifications,notificationNextCursor,items:page,nextCursor:next,
                     origin:"SIMULATED",facets:{categories:[...new Set(board.items.map(item=>item.category))],strategies:[...new Set(board.items.map(item=>item.strategyId))]},asOf:board.items.map(item=>item.asOf).sort().at(-1)??null,capabilities:{preview:true,externalDelivery:false},count:items.length,...(preview?{preview}: {})};
                 return futuresValid("ExpertPickBoard",result)?res.json(result):fail(503);
             };
             return await auth.withSession(token,session,work,scope.accountId);
-        }catch(error){return fail((error as {code?:string}).code==="42501"?404:503);}
+        }catch(error){return fail((error as {code?:string}).code==="42501"?404:(error as {code?:string}).code==="P0409"?409:503);}
     });
     return {router,close:store.close};
 }

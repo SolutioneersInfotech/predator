@@ -9,7 +9,7 @@ const iso=(at:number)=>new Date(at).toISOString();
 const uuid=(value:unknown)=>{const h=digest(value);return `${h.slice(0,8)}-${h.slice(8,12)}-5${h.slice(13,16)}-8${h.slice(17,20)}-${h.slice(20,32)}`;};
 export const eventKinds=["PICK_NEW","PICK_UPDATED","CONFIDENCE_CHANGED","ENTRY_ZONE","TARGET_OBSERVED","STOP_OBSERVED","INVALIDATED","EXPIRED","RISK_WARNING","BOT_LIFECYCLE"] as const;
 export type EventKind=typeof eventKinds[number];
-export type PickObservation={id:string;kind:EventKind;observedAt:string;basis:"finalized-synthetic-close";quality:"HYPOTHETICAL"|"AMBIGUOUS";levelId?:string};
+export type PickObservation={id:string;kind:EventKind;observedAt:string;basis:"finalized-synthetic-close";quality:"HYPOTHETICAL"|"AMBIGUOUS";governingRevision:string;levelId?:string};
 export type PickPlan={pickId:string;revision:string;status:"ACTIVE"|"COMPLETED"|"INVALIDATED"|"EXPIRED";instrumentId:string;symbol:string;
     category:Profile["market"];strategyId:Variant;timeframe:"1d";direction:"BUY"|"SELL";entryRange:{low:string;high:string};stop:string;
     targets:Array<{id:string;price:string;rewardPerRisk:string}>;effectiveAt:string;availableAt:string;expiresAt:string;asOf:string;
@@ -41,10 +41,16 @@ export function observePlan(plan:PickPlan,at:number,price:string){
         plan.status="EXPIRED";revise(plan,at,"EXPIRED","validity_window_elapsed");return;
     }
     if(at<=Date.parse(plan.effectiveAt))return;
+    const age=Math.floor((at-Date.parse(plan.effectiveAt))/interval);
+    const initialScore=plan.revisions[0]!.score;
+    const nextScore=initialScore-Number(round(BigInt(Math.min(age,5))*20n,5n));
+    const notified=plan.revisions.filter(r=>r.event==="CONFIDENCE_CHANGED"||r.event==="PICK_NEW").at(-1)!;
+    plan.score.points=nextScore;
+    if(Math.abs(nextScore-notified.score)>=10)revise(plan,at,"CONFIDENCE_CHANGED","EP1_freshness_at_closed_cut");
     const px=decimal(price),entered=plan.historicalOutcomes.some(x=>x.kind==="ENTRY_ZONE");
     const observation=(kind:EventKind,levelId?:string)=>{
         const id=uuid([plan.pickId,kind,levelId??"",at]);
-        plan.historicalOutcomes.push({id,kind,observedAt:iso(at),basis:"finalized-synthetic-close",quality:"HYPOTHETICAL",...(levelId?{levelId}:{})});
+        plan.historicalOutcomes.push({id,kind,observedAt:iso(at),basis:"finalized-synthetic-close",quality:"HYPOTHETICAL",governingRevision:String(BigInt(plan.revision)+1n),...(levelId?{levelId}:{})});
         revise(plan,at,kind,"observed_close_only_no_execution");
     };
     if(!entered){
