@@ -1,0 +1,40 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {createFuturesStore} from "../src/derivatives/store.ts";
+import {simulatedPlans} from "../src/picks/plans.ts";
+import {continuousRuntime} from "../src/derivatives/continuous/runtime.ts";
+import {admin} from "../db/scripts/admin.mjs";
+
+const scope={mode:"PAPER",tenantId:"00000000-0000-4000-8000-000000000001",accountId:"b1100000-0000-4000-8000-000000000001",memberId:"00000000-0000-4000-8000-000000000002"};
+const other={mode:"PAPER",tenantId:"00000000-0000-4000-8000-000000000005",accountId:"b1100000-0000-4000-8000-000000000002",memberId:"00000000-0000-4000-8000-000000000006"};
+test("Expert Picks revisions, inbox receipts, restart and lifecycle facts stay scoped and conserved",{timeout:90000},async t=>{
+ const store=createFuturesStore("PAPER",process.env),operator=await admin("ta_paper");
+ const worker=continuousRuntime(process.env);
+ t.after(()=>Promise.all([store.close(),operator.end(),worker.close()]));
+ const drafts=simulatedPlans().slice(0,3);
+ // Independent fixture namespace prevents this test from relying on prior publication.
+ for(const doc of drafts)doc.pickId=(()=>{const x=randomUUID();return x.slice(0,14)+'5'+x.slice(15,19)+'-8'+x.slice(21);})();
+ await store.picks(scope,"subscribe",{enabled:true});
+ await store.picks(scope,"publish",drafts);
+ const first=await store.picks(scope,"list");
+ const ids=new Set(drafts.map(p=>p.pickId));
+ const notices=first.notifications.filter(n=>ids.has(n.pickId));
+ assert.equal(notices.length,drafts.reduce((n,p)=>n+p.revisions.length,0));
+ await store.picks(scope,"publish",drafts);
+ assert.deepEqual((await store.picks(scope,"list")).notifications,first.notifications);
+ assert.ok(!(await store.picks(other,"list")).items.some(p=>ids.has(p.pickId)));
+ await assert.rejects(store.picks(other,"read",{id:notices[0].id}),/notice unavailable/);
+ await store.picks(scope,"read",{id:notices[0].id});
+ const restarted=createFuturesStore("PAPER",process.env);t.after(()=>restarted.close());
+ assert.equal((await restarted.picks(scope,"list")).notifications.find(n=>n.id===notices[0].id).read,true);
+ const altered=structuredClone(drafts);altered[0].entryRange.low="123";
+ await assert.rejects(store.picks(scope,"publish",altered),/immutable revision conflict/);
+ assert.deepEqual((await store.picks(scope,"list")).items.filter(p=>ids.has(p.pickId)),first.items.filter(p=>ids.has(p.pickId)));
+ const bot=await worker.enrollFixture(scope,randomUUID(),"TA-001.futures@1","5m","up","3200");
+ await worker.control(scope,bot.id,"start");
+ const after=await store.picks(scope,"list");
+ assert.ok(after.notifications.some(n=>n.kind==="BOT_LIFECYCLE"&&n.botId===bot.id));
+ const financial=await operator.query("select count(*)::int n from ta.posting where tenant_id=$1 and account_id=$2",[scope.tenantId,scope.accountId]);
+ assert.equal(financial.rows[0].n,0);
+});
