@@ -16,7 +16,7 @@ import {demoStore,type CommandRow,type PaperRead} from "./store.js";
 import {demoCursors} from "./cursors.js";
 import {bot,operation,portfolio,protection,runResult,type Scope} from "./projections.js";
 
-export const permissions=["operation.read","strategy.read","research.run","research.read","bot.manage","audit.read"];
+export const permissions=["picks.read","notifications.manageOwn","operation.read","strategy.read","research.run","research.read","bot.manage","audit.read"];
 class DemoError extends Error { constructor(public status:number) {super("demo_request_rejected");} }
 const fail=(status:number):never=>{throw new DemoError(status);};
 const json=(res:Response,schema:string,body:unknown,status=200)=>{

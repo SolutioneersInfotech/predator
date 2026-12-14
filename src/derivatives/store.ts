@@ -181,6 +181,10 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
                 } finally { live = false; }
             },Boolean(lease));
         },
+        picks<T>(scope:AccountScope,op:string,payload:unknown={}){
+            if(mode!=="PAPER")throw Error("PAPER required");
+            return transact<T>(scope,1,client=>query<T>(client,"select ta.expert_picks($1,$2) as value",[op,JSON.stringify(payload)]),true);
+        },
         dashboard<T>(scope:AccountScope,op:"snapshot"|"command",id:string|null,payload:object={}) {
             if(mode!=="PAPER")throw Error("PAPER required");
             return transact<T>(scope,1,client=>query<T>(client,"select ta.bot_dashboard($1,$2,$3) as value",

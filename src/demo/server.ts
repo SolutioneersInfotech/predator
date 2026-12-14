@@ -1,3 +1,4 @@
+import {picksRouter} from "../picks/router.js";
 import {Pool} from "pg";
 import {operations} from "./operations.js";
 import {botRouter} from "../derivatives/api/bots.js";
@@ -30,6 +31,8 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
     const brokers=Object.hasOwn(env,"B13_BROKER_FIXTURE")&&env.B13_BROKER_FIXTURE==="1"?fixtureBrokerRouter(auth):null;
     const extension=express.Router();
     const bots=Object.hasOwn(env,"B132B_OFFLINE_PAPER")&&env.B132B_OFFLINE_PAPER==="1"?botRouter(env,auth):null;
+    const picks=picksRouter(env,auth);
+    extension.use("/expert-picks",picks.router);
     if(bots)extension.use("/continuous",bots.router);
     if(brokers) extension.use("/integrations",brokers.router);
     if(futures) extension.use("/futures",futures.router);
@@ -86,7 +89,7 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
         await Promise.all(readiness.map(pool=>pool.end()));
         await new Promise<void>(resolve=>server.close(()=>resolve()));
         brokers?.close();
-        await Promise.all([demo.close(),auth.close(),bots?.close(),futures?.close()]);
+        await Promise.all([demo.close(),picks.close(),auth.close(),bots?.close(),futures?.close()]);
     })();
     try {
         await new Promise<void>((resolve,reject)=>{

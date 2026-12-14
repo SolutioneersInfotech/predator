@@ -1,3 +1,4 @@
+import {picksRouter} from "../picks/router.js";
 import express from "express";
 import jwt from "jsonwebtoken";
 import {createPublicKey} from "node:crypto";
@@ -16,9 +17,11 @@ function start(){
         !issuer?.startsWith("https://")||!audience||!subject) throw Error("Staging configuration unavailable");
     const key=createPublicKey(env.TA_ISSUER_PUBLIC_KEY??"");
     if(key.asymmetricKeyType!=="rsa")throw Error("Unsupported issuer signing key");
-    const auth=createSessionAuthority(env,false,["bot.manage","audit.read"]);
+    const auth=createSessionAuthority(env,false,["bot.manage","audit.read","picks.read","notifications.manageOwn"]);
     const streams=createStreamFoundation({origin,readSession:auth.readPassive,authorize:auth.authorize});
     const bots=botRouter(env,auth), extension=express.Router();
+    const picks=picksRouter(env,auth);
+    extension.use("/expert-picks",picks.router);
     extension.use("/continuous",bots.router);
     const app=express();
     app.disable("x-powered-by");
@@ -50,13 +53,13 @@ function start(){
         res.cookie("__Host-ta_session",result.token,cookieOptions).json(result.session);
     });
     app.use("/api/v1",(req,res,next)=>{
-        if(!["/session","/continuous","/session/revoke"].includes(req.path))return res.sendStatus(404);
+        if(!["/session","/expert-picks","/continuous","/session/revoke"].includes(req.path))return res.sendStatus(404);
         next();
     },sessionRouter(origin,auth,streams,undefined,extension));
     app.use((_err:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.sendStatus(503));
     const server=app.listen(Number(env.PORT??8080),"::");
     server.headersTimeout=10000;server.requestTimeout=30000;server.maxConnections=64;
-    const shutdown=()=>{server.close(async()=>{await Promise.all([pool.end(),auth.close(),bots.close()]);});};
+    const shutdown=()=>{server.close(async()=>{await Promise.all([pool.end(),auth.close(),picks.close(),bots.close()]);});};
     process.once("SIGTERM",shutdown);process.once("SIGINT",shutdown);
 }
 try{start();}catch{console.error('{"event":"staging_start_rejected"}');process.exitCode=1;}

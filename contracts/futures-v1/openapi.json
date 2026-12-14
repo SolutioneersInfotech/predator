@@ -1206,6 +1206,110 @@
           }
         }
       }
+    },
+    "/expert-picks": {
+      "get": {
+        "operationId": "expertPickBoard",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "strategyId",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "noticeCursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped simulated expert picks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpertPickBoard"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "expertPickAction",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpertPickCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Scoped simulated expert picks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpertPickBoard"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3460,6 +3564,351 @@
           "blocked",
           "items"
         ],
+        "additionalProperties": false
+      },
+      "ExpertPick": {
+        "type": "object",
+        "required": [
+          "pickId",
+          "revision",
+          "status",
+          "origin",
+          "instrumentId",
+          "strategyId",
+          "direction",
+          "entryRange",
+          "stop",
+          "targets",
+          "effectiveAt",
+          "expiresAt",
+          "score"
+        ],
+        "properties": {
+          "pickId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "EXPIRED",
+              "INVALIDATED",
+              "COMPLETED"
+            ]
+          },
+          "origin": {
+            "const": "SIMULATED"
+          },
+          "instrumentId": {
+            "type": "string"
+          },
+          "strategyId": {
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "BUY",
+              "SELL"
+            ]
+          },
+          "entryRange": {
+            "type": "object",
+            "properties": {
+              "low": {
+                "type": "string"
+              },
+              "high": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "low",
+              "high"
+            ],
+            "additionalProperties": true
+          },
+          "stop": {
+            "type": "string"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "price": {
+                  "type": "string"
+                },
+                "rewardPerRisk": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "price",
+                "rewardPerRisk"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "effectiveAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "score": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "HEURISTIC"
+              },
+              "points": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "policyVersion": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "points",
+              "policyVersion"
+            ],
+            "additionalProperties": true
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "timeframe": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "manifestHash": {
+            "type": "string"
+          },
+          "featureVersion": {
+            "type": "string"
+          },
+          "historicalOutcomes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "basis": {
+                  "type": "string"
+                },
+                "quality": {
+                  "type": "string"
+                },
+                "observedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "kind",
+                "basis",
+                "quality",
+                "observedAt"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "revisions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "ExpertPickBoard": {
+        "type": "object",
+        "required": [
+          "items",
+          "notifications",
+          "subscribed",
+          "nextCursor",
+          "origin",
+          "capabilities",
+          "count"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpertPick"
+            }
+          },
+          "notifications": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "read": {
+                  "type": "boolean"
+                },
+                "pickId": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "string"
+                },
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "read"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "subscribed": {
+            "type": "boolean"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origin": {
+            "const": "SIMULATED"
+          },
+          "capabilities": {
+            "type": "object",
+            "properties": {
+              "preview": {
+                "type": "boolean"
+              },
+              "externalDelivery": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "preview",
+              "externalDelivery"
+            ],
+            "additionalProperties": true
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "notificationNextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "facets": {
+            "type": "object",
+            "required": [
+              "categories",
+              "strategies"
+            ],
+            "properties": {
+              "categories": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "strategies": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "asOf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ExpertPickCommand": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "publish",
+              "subscribe",
+              "read",
+              "preview"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "filters": {
+            "type": "object",
+            "properties": {
+              "category": {
+                "type": "string"
+              },
+              "strategyId": {
+                "type": "string"
+              },
+              "direction": {
+                "type": "string"
+              },
+              "timeframe": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
         "additionalProperties": false
       }
     },
