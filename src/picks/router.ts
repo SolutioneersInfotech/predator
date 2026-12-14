@@ -48,6 +48,7 @@ export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createS
                                 direction:pick.direction,entryRange:pick.entryRange,stop:pick.stop,targets:pick.targets},
                             riskReasons:[pick.status!=="ACTIVE"?"Historical pick is terminal":"Current wallet and market risk qualification required"],
                             executionAuthority:"NONE",reservations:false};
+                        preview=await command("preview",preview);
                     }else return fail(422);
                 }else if(req.method!=="GET")return fail(405);
                 const board=await store.picks<Board>(actor,"list");

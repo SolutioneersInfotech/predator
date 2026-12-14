@@ -26,6 +26,12 @@ test("Expert Picks API preserves scoped history, cursor, preview authority and p
  await call("a","/demo/session","POST",{} ,200,{"X-TradeAstra-Demo":"first"});
  await call("b","/demo/session","POST",{},200,{"X-TradeAstra-Demo":"second"});
  await call("a","","GET",null,403,{"X-CSRF-Token":"old-tab"});
+ const preferenceKey=randomUUID();
+ await call("a","","POST",{action:"subscribe",enabled:true},200,{"Idempotency-Key":preferenceKey});
+ await call("a","","POST",{action:"subscribe",enabled:false},409,{"Idempotency-Key":preferenceKey});
+ await call("a","","POST",{action:"subscribe",enabled:false});
+ await call("a","","POST",{action:"subscribe",enabled:true},200,{"Idempotency-Key":preferenceKey});
+ assert.equal((await call("a")).subscribed,false);
  await call("a","","POST",{action:"subscribe",enabled:true});
  const before=await audit.query("select count(*) n from ta.journal");
  const feed=await call("a","","POST",{action:"publish"});

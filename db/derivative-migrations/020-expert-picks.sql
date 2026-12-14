@@ -174,8 +174,8 @@ BEGIN
   IF old.request IS DISTINCT FROM jsonb_build_object('op',op,'payload',p) THEN RAISE EXCEPTION 'command conflict' USING ERRCODE='P0409'; END IF;
   RETURN old.result;
  END IF;
- IF op NOT IN ('publish','subscribe','read') THEN RAISE EXCEPTION 'unsupported command'; END IF;
- result_:=expert_picks(op,p);
+ IF op NOT IN ('publish','subscribe','read','preview') THEN RAISE EXCEPTION 'unsupported command'; END IF;
+ IF op='preview' THEN result_:=p; ELSE result_:=expert_picks(op,p); END IF;
  INSERT INTO pick_command VALUES(tenant_key(),account_key(),member_key(),cid,jsonb_build_object('op',op,'payload',p),result_);
  RETURN result_;
 END $$;

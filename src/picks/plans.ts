@@ -38,6 +38,7 @@ function revise(plan:PickPlan,at:number,event:EventKind,reason:string){
 export function observePlan(plan:PickPlan,at:number,price:string){
     if(plan.status!=="ACTIVE")return;
     if(at>=Date.parse(plan.expiresAt)){
+        plan.score.points=plan.revisions[0]!.score-20;
         plan.status="EXPIRED";revise(plan,at,"EXPIRED","validity_window_elapsed");return;
     }
     if(at<=Date.parse(plan.effectiveAt))return;
