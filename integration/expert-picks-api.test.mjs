@@ -5,7 +5,7 @@ import {startDemo} from "../src/demo/server.ts";
 import {admin} from "../db/scripts/admin.mjs";
 import {futuresValid} from "../src/derivatives/api/validation.ts";
 test("Expert Picks API preserves scoped history, cursor, preview authority and private inbox across restart",{timeout:120000},async t=>{
- const env={...process.env,B11_OFFLINE_DEMO:"1",B11_PORT:"35622"};
+ const env={...process.env,F01_PICKS:"1",B11_OFFLINE_DEMO:"1",B11_PORT:"35622"};
  let runtime=await startDemo(env);
  const audit=await admin("ta_paper");
  t.after(()=>Promise.all([runtime.close(),audit.end()]));

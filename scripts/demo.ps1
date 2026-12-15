@@ -96,7 +96,7 @@ try {
         [Environment]::SetEnvironmentVariable($name, [Net.NetworkCredential]::new('', $secure).Password, 'Process')
     }
     $env:B03_HOST='127.0.0.1'; $env:B03_PORT=$DatabasePort.ToString()
-    $env:B11_OFFLINE_DEMO='1'; $env:B12_FUTURES_API='1'; $env:B13_BROKER_FIXTURE='1'; $env:B132B_OFFLINE_PAPER='1'; $env:B132B_FIXTURE='1'
+    $env:F01_PICKS='1'; $env:B11_OFFLINE_DEMO='1'; $env:B12_FUTURES_API='1'; $env:B13_BROKER_FIXTURE='1'; $env:B132B_OFFLINE_PAPER='1'; $env:B132B_FIXTURE='1'
     $env:B11_PORT=$Port.ToString(); $env:B11_UI_DIST=Join-Path $Frontend 'dist'
     Push-Location $backend
     try {
