@@ -45,8 +45,9 @@ export function manifest(mode: FuturesMode, variant: Variant, initialRevision: s
 
 export function continuousManifest(variant:Variant,revision:string,resolution:Cadence["resolution"]):Manifest {
     const spec=resolveProfile(revision);
-    if(spec.kind!=="perpetual"||spec.priceDomain!=="positive")throw Error("Unqualified continuous contract");
-    const runCadence=cadence(variant,resolution);
+    requireVariant(variant,spec);
+    const baseCadence=cadence(variant,resolution);
+    const runCadence={...baseCadence,annual:spec.annual*(interval/baseCadence.step)};
     return {...manifest("PAPER",variant,revision),cadence:runCadence,
         policyHash:digest([policy,cadenceRevision,runCadence])};
 }

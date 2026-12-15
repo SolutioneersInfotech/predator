@@ -37,7 +37,7 @@ export function continuousRuntime(env:NodeJS.ProcessEnv){
             const manifest=continuousManifest(variant,revision,resolution);
             const profile=resolveProfile(revision);
             return store.continuous(anchor,"enroll",id,null,{terms:profile,manifest,openingUSD:"3200",capital,
-                fundingStart:baseCut+intervals["1d"],events:[syntheticEvent(manifest,0)],selection:{}});
+                fundingStart:profile.kind==="perpetual"?baseCut+intervals["1d"]:null,events:[syntheticEvent(manifest,0)],selection:{}});
         },
         control:(anchor:AccountScope,id:string,action:"start"|"pause"|"resume"|"stop")=>
             store.continuous(anchor,action,id,null),

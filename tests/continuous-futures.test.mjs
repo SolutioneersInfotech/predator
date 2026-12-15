@@ -56,3 +56,19 @@ test("four versioned futures families emit deterministic targets from closed cut
         assert.equal(Math.sign(decision.target.lots),signs[i]);
     }
 });
+
+test("multi-market tapes pin dated expiry and rollover without funding",()=>{
+ for(const revision of ["synthetic.gold.1","synthetic.silver.1","synthetic.wti.1","synthetic.brent.1","synthetic.sp500.1","synthetic.sensex.1","synthetic.stock.1"]){
+  const run=continuousManifest("TA-002.futures@1",revision,"1d");
+  assert.equal(run.cadence.annual,252);
+  const events=Array.from({length:151*7},(_,i)=>syntheticEvent(run,i));
+  assert.equal(events.some(e=>e.kind==="funding"),false);
+  assert.equal(events.filter(e=>e.kind==="expiry").length,1);
+  assert.equal(events.some(e=>e.kind==="roll"),revision==="synthetic.gold.1");
+  if(revision!=="synthetic.gold.1")assert.equal(events.at(-1).kind,"halt");
+  assert.ok(events.every((e,i)=>!i||e.at>events[i-1].at));
+ }
+ assert.throws(()=>continuousManifest("TA-001.futures@1","synthetic.wti.1","1d"));
+ assert.throws(()=>continuousManifest("TA-001.futures@1","synthetic.sp500.reference","1d"));
+ assert.throws(()=>continuousManifest("TA-001.futures@1","unknown","1d"));
+});
