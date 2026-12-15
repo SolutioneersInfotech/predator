@@ -39,3 +39,13 @@ Build passed. Fifteen unit tests passed using node --import tsx --test tests/con
 Specification digest 8cea6a3c0477391d94fb288ca302b99d17bab82874c367688a88cdecfd0187d1.
 
 Application commit 6ff056bfe4a5df4bce7935813b9fb323c32f7f0a. All three B09 PostgreSQL replay tests passed, including baseline economic equivalence, restart/rollback, causal prefix/cancellation and expired in-cut fencing. Nine PostgreSQL tests passed across the final focused suites. No B09 fingerprint or financial routine was changed. Independent review found no blocker. Feature branch publication only; testing is not merged.
+
+## Final regression correction
+
+The perpetual report now copies the original risk projection's grossUSD, collateralUSD, maintenanceUSD, stressedHeadroomUSD, liquidationState and fundingStatus directly. Null and zero values are retained. Dated stress exposure is used only when the projection is dated. Regression fixtures deliberately give different top-level stress/maintenance values to prove that perpetual values are not substituted.
+
+Expired flat contracts with qualified successors report expiryState=awaiting_successor, rollover=pending and health=awaiting rollover. A completed roll reports the new wallet revision and rollover=rolled. Expired flat contracts without successors retain terminal_flat and terminal expiry. The API test stops gold at durable cursor 1045, after settlement and before the roll event, then checks completed rollover and silver's terminal state.
+
+The strict legacy schemas, opt-in protocol and contract hashes are unchanged by this correction. No database, ledger, execution, authentication or B09 implementation changes were made. Independent targeted review found no blocker.
+
+Correction application commit cf9a5e4ef8ea1f733b2fea5e753ec253c32cf18a. Final correction verification passed: build, 16 focused unit tests, authenticated PostgreSQL API lifecycle test (including pending gold rollover, completed rollover and terminal silver expiry), five existing continuous/fixture/market-boundary PostgreSQL tests, migration rehearsal, reproducible contract generation, secret scan and diff checks. These are six passing PostgreSQL tests for this correction. The prior three B09 replay passes remain the latest full replay results; the replay suite was not rerun for this report-only mapping correction. No financial/replay routines or fingerprints were changed. Independent review found no blocker.
