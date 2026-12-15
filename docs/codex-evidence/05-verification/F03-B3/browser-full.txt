@@ -1,0 +1,10 @@
+initdb: warning: enabling "trust" authentication for local connections
+initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+Both modes passed migration upgrade, rollback, digest and re-run checks.
+Sandbox database initialized
+Synthetic TradeAstra demo listening on loopback
+Synthetic TradeAstra demo listening on loopback
+Four bots, lifecycle, restart, tenant isolation, precision and responsive layouts passed
+Synthetic TradeAstra demo listening on loopback
+Synthetic TradeAstra demo listening on loopback
+Expert Picks publication, consent, deduplication, read state, preview, chart handoff, restart and tenant isolation passed
