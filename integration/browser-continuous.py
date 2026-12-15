@@ -71,7 +71,7 @@ def run():
                     button(page,"New bot").click()
                 page.get_by_role("combobox",name="Strategy family",exact=True).select_option(label=family)
                 page.get_by_role("combobox",name="Timeframe",exact=True).select_option("5m")
-                page.get_by_role("combobox",name="Mock scenario",exact=True).select_option(["up","down","up","rangeHigh"][i])
+                page.get_by_role("combobox",name="Scenario",exact=True).select_option(["up","down","up","rangeHigh"][i])
                 button(page,"Create stopped bot").click()
                 expect(cards).to_have_count(i+1)
                 card=page.get_by_role("article",name=family,exact=True)
