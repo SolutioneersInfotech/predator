@@ -1,3 +1,4 @@
+import {pickChartFrame} from "./chart.js";
 import {digest} from "../derivatives/futuresRunner.js";
 import express from "express";
 import {timingSafeEqual} from "node:crypto";
@@ -56,7 +57,8 @@ export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createS
                     if(!req.query.id||!/^[1-9][0-9]*$/.test(req.query.revision as string))return fail(422);
                     board.items=[await store.picks<Plan>(actor,"detail",{id:req.query.id,revision:req.query.revision})];
                 }
-                const allowed=["category","strategyId","direction","id","revision","status","instrumentId","timeframe","cursor","noticeCursor"];
+                const allowed=["category","strategyId","direction","id","revision","status","instrumentId","timeframe","cursor","noticeCursor","chart"];
+                if(req.query.chart!==undefined&&(req.query.chart!=="true"||!req.query.id||!req.query.revision||req.method!=="GET"))return fail(422);
                 if(Object.keys(req.query).some(k=>!allowed.includes(k)||typeof req.query[k]!=="string"))return fail(422);
 
                 const items=board.items.filter(item=>(!req.query.category||item.category===req.query.category)&&
@@ -89,7 +91,7 @@ export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createS
                 const notifications=orderedNotices.slice(noticeOffset,noticeOffset+20);
                 const notificationNextCursor=noticeOffset+20<orderedNotices.length?Buffer.from(JSON.stringify({snapshot:noticeSnapshot,offset:noticeOffset+20})).toString("base64url"):null;
                 const result={...board,notifications,notificationNextCursor,items:page,nextCursor:next,
-                    origin:"SIMULATED",facets:{categories:[...new Set(board.items.map(item=>item.category))],strategies:[...new Set(board.items.map(item=>item.strategyId))]},asOf:board.items.map(item=>item.asOf).sort().at(-1)??null,capabilities:{preview:true,externalDelivery:false},count:items.length,...(preview?{preview}: {})};
+                    ...(req.query.chart?{chartFrame:pickChartFrame(items[0]!)}:{}),origin:"SIMULATED",facets:{categories:[...new Set(board.items.map(item=>item.category))],strategies:[...new Set(board.items.map(item=>item.strategyId))]},asOf:board.items.map(item=>item.asOf).sort().at(-1)??null,capabilities:{preview:true,externalDelivery:false},count:items.length,...(preview?{preview}: {})};
                 return futuresValid("ExpertPickBoard",result)?res.json(result):fail(503);
             };
             return await auth.withSession(token,session,work,scope.accountId);

@@ -5,6 +5,8 @@ import {digest} from "../derivatives/futuresRunner.js";
 import {interval} from "../strategy/research/features.js";
 import type {ClosedInput} from "../quantitative/trendFeatures.js";
 
+import {syntheticBars} from "./bars.js";
+
 const iso=(at:number)=>new Date(at).toISOString();
 const uuid=(value:unknown)=>{const h=digest(value);return `${h.slice(0,8)}-${h.slice(8,12)}-5${h.slice(13,16)}-8${h.slice(17,20)}-${h.slice(20,32)}`;};
 export const eventKinds=["PICK_NEW","PICK_UPDATED","CONFIDENCE_CHANGED","ENTRY_ZONE","TARGET_OBSERVED","STOP_OBSERVED","INVALIDATED","EXPIRED","RISK_WARNING","BOT_LIFECYCLE"] as const;
@@ -74,6 +76,7 @@ export function observePlan(plan:PickPlan,at:number,price:string){
 /** Finite, explicitly synthetic close tape. `cut` pins the knowledge horizon. */
 export function simulatedPlans(cut=230):PickPlan[]{
     if(!Number.isInteger(cut)||cut<61||cut>230)throw Error("Invalid synthetic cut");
+    const source=syntheticBars(cut);
     const plans:PickPlan[]=[];
     const compatibleFeatures=new Map<string,SignalFrame>();
     for(const spec of catalogue.filter(s=>s.revision.endsWith(".1"))){
@@ -84,10 +87,9 @@ export function simulatedPlans(cut=230):PickPlan[]{
             let active:PickPlan|undefined;
             let observedDirection=0;
             for(let n=0;n<cut;n++){
-                const closesAt=(1000+n+1)*interval;
-                const center=n<110?100+Math.floor(n*0.7):100+[0,1,0,-1,0,1,0,-1,1,0][n%10]!;
-                const price=n===90?center+8:n===150||n===229?center+8:n===218?98:center;
-                bars.push({opensAt:closesAt-interval,closesAt,availableAt:closesAt,high:String(price+1),low:String(price-1),close:String(price)});
+                const bar=source[n]!;
+                const closesAt=bar.closesAt,price=bar.close;
+                bars.push(bar);
                 if(n<60)continue;
                 if(active?.status==="ACTIVE")observePlan(active,closesAt,String(price));
                 // This finite demonstration publishes only at pinned research checkpoints.

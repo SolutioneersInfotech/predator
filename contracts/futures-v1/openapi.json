@@ -1288,6 +1288,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "chart",
+            "in": "query",
+            "description": "Requires authorized id and revision. Finalized synthetic HLC only through revision as-of.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true"
+              ]
+            }
           }
         ],
         "responses": {
@@ -3936,6 +3947,9 @@
               "events"
             ],
             "additionalProperties": false
+          },
+          "chartFrame": {
+            "$ref": "#/components/schemas/ExpertPickChartFrame"
           }
         },
         "additionalProperties": true
@@ -3993,6 +4007,132 @@
           }
         },
         "additionalProperties": false
+      },
+      "ExpertPickChartFrame": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "pickId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "instrumentId": {
+            "type": "string"
+          },
+          "timeframe": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "asOf": {
+            "type": "string"
+          },
+          "featureVersion": {
+            "type": "string"
+          },
+          "dataHash": {
+            "type": "string"
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "closesAt",
+                "availableAt",
+                "high",
+                "low",
+                "close"
+              ],
+              "properties": {
+                "closesAt": {
+                  "type": "string"
+                },
+                "availableAt": {
+                  "type": "string"
+                },
+                "high": {
+                  "type": "string"
+                },
+                "low": {
+                  "type": "string"
+                },
+                "close": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "levels": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "entryRange",
+              "stop",
+              "targets"
+            ],
+            "properties": {
+              "entryRange": {
+                "type": "object",
+                "properties": {
+                  "low": {
+                    "type": "string"
+                  },
+                  "high": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "low",
+                  "high"
+                ],
+                "additionalProperties": true
+              },
+              "stop": {
+                "type": "string"
+              },
+              "targets": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "price": {
+                      "type": "string"
+                    },
+                    "rewardPerRisk": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "price",
+                    "rewardPerRisk"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "pickId",
+          "revision",
+          "instrumentId",
+          "timeframe",
+          "source",
+          "asOf",
+          "featureVersion",
+          "dataHash",
+          "series",
+          "levels"
+        ]
       }
     },
     "securitySchemes": {

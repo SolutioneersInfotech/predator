@@ -42,6 +42,13 @@ test("Expert Picks API preserves scoped history, cursor, preview authority and p
  const foreign=await call("b");
  assert.equal(foreign.items.length,0);assert.equal(foreign.notifications.length,0);
  const pick=feed.items[0],notice=feed.notifications[0];
+ const chartPath="/expert-picks?id="+pick.pickId+"&revision="+pick.revision+"&chart=true";
+ const chart=await call("a",chartPath);
+ assert.ok(futuresValid("ExpertPickChartFrame",chart.chartFrame));
+ assert.ok(chart.chartFrame.series.every(bar=>bar.availableAt<=chart.chartFrame.asOf));
+ await call("b",chartPath,"GET",null,404);
+ await call("a",chartPath,"GET",null,403,{"X-CSRF-Token":"old-tab"});
+ await call("a","/expert-picks?chart=true","GET",null,422);
  assert.ok(notice);
  await call("b","","POST",{action:"read",id:notice.id},404);
  await call("a","","POST",{action:"read",id:notice.id});
