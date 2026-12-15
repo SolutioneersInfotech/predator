@@ -34,10 +34,7 @@ export function continuousRuntime(env:NodeJS.ProcessEnv){
         },
         compare:(anchor:AccountScope,id:string)=>store.continuous(child(anchor,id),"compare",id,null),
         enroll(anchor:AccountScope,id:string,variant:Variant,resolution:Resolution,capital:string,revision="synthetic.crypto.1"){
-            const manifest=continuousManifest(variant,revision,resolution);
-            const profile=resolveProfile(revision);
-            return store.continuous(anchor,"enroll",id,null,{terms:profile,manifest,openingUSD:"3200",capital,
-                fundingStart:profile.kind==="perpetual"?baseCut+intervals["1d"]:null,events:[syntheticEvent(manifest,0)],selection:{}});
+            return store.continuous(anchor,"enroll",id,null,continuousEnrollment(variant,resolution,capital,revision));
         },
         control:(anchor:AccountScope,id:string,action:"start"|"pause"|"resume"|"stop")=>
             store.continuous(anchor,action,id,null),
@@ -67,4 +64,11 @@ export function continuousRuntime(env:NodeJS.ProcessEnv){
             } finally {source?.close();await store.continuous(scope,"done",id,worker,{epoch:lease.epoch,failed});}
         }
     };
+}
+
+export function continuousEnrollment(variant:Variant,resolution:Resolution,capital:string,revision:string){
+    const manifest=continuousManifest(variant,revision,resolution),profile=resolveProfile(revision);
+    return {terms:profile,manifest,openingUSD:"3200",capital,
+        fundingStart:profile.kind==="perpetual"?baseCut+intervals["1d"]:null,
+        events:[syntheticEvent(manifest,0)],selection:{}};
 }
