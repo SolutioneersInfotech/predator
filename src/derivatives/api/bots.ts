@@ -37,6 +37,14 @@ export const multiOptions={...options,profile:"multimarket-v1",
             lifecycle:["start","pause","resume","stop"]}))
 };
 
+export function botRiskFields(v:Projection){
+    const risk=v.perpetualRisk;
+    return risk?{exposure:risk.grossUSD,margin:risk.collateralUSD,maintenance:risk.maintenanceUSD,
+        headroom:risk.stressedHeadroomUSD,liquidation:risk.liquidationState,fundingState:risk.fundingStatus}:
+        {exposure:v.grossStressExposureUSD,margin:v.balance.collateral??null,maintenance:v.maintenanceUSD,
+        headroom:null,liquidation:"not_applicable",fundingState:"not_applicable"};
+}
+
 type Create={action:"create";instrument:string;variant:Variant;frame:Resolution;scenario:Scenario;capital:string};
 export function enrollment(input:Create,multi=false){
     const discovery=multi?multiOptions:options;
@@ -69,17 +77,15 @@ export function botRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSes
             if(req.method==="GET"){
                 const rows=await locked(()=>store.dashboard<Array<{projection:Projection;instrument:string;cursor:number;frame:Resolution;scenario:Scenario;feed:string}>>(actor,"snapshot",null));
                 const items=rows.filter(row=>multi||options.instruments.some(i=>i.id===row.instrument)).map(({projection:v,...row})=>{
-                    const risk=v.perpetualRisk;
                     const spec=row.instrument===btc.revision?null:resolveProfile(v.revision);
+                    const expiredFlat=spec?.kind==="future"&&v.cut>=spec.expiry&&v.signedLots===0&&!v.activeOrder;
                     const ended=row.instrument===btc.revision&&row.cursor>=fixtureTape(row.frame,row.scenario).length;
                     return {...row,feed:ended?"fixture complete":row.feed,equity:v.equityUSD,realized:v.realizedUSD,unrealized:v.unrealizedUSD,lots:v.signedLots,
-                        exposure:risk?.grossUSD??v.grossStressExposureUSD,margin:risk?.collateralUSD??v.balance.collateral??null,
-                        maintenance:v.maintenanceUSD,headroom:risk?.stressedHeadroomUSD??null,
-                        liquidation:risk?.liquidationState??"not_applicable",fundingState:risk?.fundingStatus??"not_applicable",valuation:v.valuation,
-                        ...(multi?{...(spec?.kind==="future"&&v.cut>=spec.expiry&&v.signedLots===0&&!v.activeOrder?{health:"terminal expiry"}:{}),contract:{revision:v.revision,kind:spec?.kind??"perpetual",expiry:spec?.kind==="future"?v.expiry:null,
+                        ...botRiskFields(v),valuation:v.valuation,
+                        ...(multi?{...(expiredFlat?{health:spec?.successor?"awaiting rollover":"terminal expiry"}:{}),contract:{revision:v.revision,kind:spec?.kind??"perpetual",expiry:spec?.kind==="future"?v.expiry:null,
                             settlement:spec?.settlement??null,successor:spec?.successor??null,
-                            rollover:v.revision!==row.instrument?"rolled":spec?.successor?"available":"not_applicable",
-                            expiryState:spec?.kind==="future"&&v.cut>=spec.expiry?(v.signedLots===0&&!v.activeOrder?"terminal_flat":"reconciliation_required"):"not_expired"}}:{})};
+                            rollover:v.revision!==row.instrument?"rolled":spec?.successor?(expiredFlat?"pending":"available"):"not_applicable",
+                            expiryState:spec?.kind==="future"&&v.cut>=spec.expiry?(v.signedLots===0&&!v.activeOrder?(spec.successor?"awaiting_successor":"terminal_flat"):"reconciliation_required"):"not_expired"}}:{})};
                 });
                 const board={...(multi?multiOptions:options),items};
                 return futuresValid(multi?"MultiMarketBotBoard":"BotBoard",board)?res.json(board):reject(503);

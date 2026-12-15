@@ -34,3 +34,12 @@ test("opt-in responses require the new schema and capital includes both boundari
  for(const capital of ["3200","100000"])
   assert.ok(enrollment({instrument:"synthetic.gold.1",variant:"TA-002.futures@1",frame:"1d",scenario:"synthetic",capital},true));
 });
+
+test("perpetual projection retains exact legacy fields including null gross and maintenance",async()=>{
+ const {botRiskFields}=await import("../src/derivatives/api/bots.ts");
+ const risk={grossUSD:null,collateralUSD:"14",maintenanceUSD:null,stressedHeadroomUSD:"-3",liquidationState:"clear",fundingStatus:"missing_rate"};
+ const v={perpetualRisk:risk,grossStressExposureUSD:"900",maintenanceUSD:"999",balance:{collateral:"500"}};
+ assert.deepEqual(botRiskFields(v),{exposure:null,margin:"14",maintenance:null,headroom:"-3",liquidation:"clear",fundingState:"missing_rate"});
+ assert.equal(botRiskFields({...v,perpetualRisk:{...risk,grossUSD:"0",maintenanceUSD:"0"}}).exposure,"0");
+ assert.deepEqual(botRiskFields({...v,perpetualRisk:undefined}),{exposure:"900",margin:"500",maintenance:"999",headroom:null,liquidation:"not_applicable",fundingState:"not_applicable"});
+});

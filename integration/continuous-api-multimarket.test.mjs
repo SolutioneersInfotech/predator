@@ -53,7 +53,17 @@ test("authenticated opt-in discovery, mixed snapshots, legacy isolation and date
  const current=(await call("a")).items.find(i=>i.id===gold.id);
  await call("a",undefined,{action:"start",id:gold.id,revision:current.revision});
  const scope={tenantId:"00000000-0000-4000-8000-000000000001",memberId:"00000000-0000-4000-8000-000000000002",accountId:"b1100000-0000-4000-8000-000000000001"};
- while((await worker.status(scope,gold.id)).cursor<1050){await worker.pass(scope,gold.id,12);await delay(105);}
+ while((await worker.status(scope,gold.id)).cursor<1045){
+  const cursor=(await worker.status(scope,gold.id)).cursor;
+  await worker.pass(scope,gold.id,Math.min(12,1045-cursor));await delay(105);
+ }
+ const pending=(await call("a")).items.find(i=>i.id===gold.id);
+ assert.equal(pending.contract.expiryState,"awaiting_successor");
+ assert.equal(pending.contract.rollover,"pending");
+ assert.equal(pending.health,"awaiting rollover");
+ assert.equal(pending.contract.revision,"synthetic.gold.1");
+ assert.equal(pending.lots,0);
+ await worker.pass(scope,gold.id,12);
  const rolled=(await call("a")).items.find(i=>i.id===gold.id);
  assert.equal(rolled.contract.revision,"synthetic.gold.2");assert.equal(rolled.contract.rollover,"rolled");
  assert.equal(rolled.fundingState,"not_applicable");assert.equal(rolled.liquidation,"not_applicable");
