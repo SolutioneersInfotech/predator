@@ -205,7 +205,9 @@ export function createFuturesRunner(mode: FuturesMode, env: NodeJS.ProcessEnv, r
                     s.desired=null;
                 }
             }
-            if(event.kind==="halt"&&start.cancelAuthorized!==true) throw Error("Unapproved synthetic halt");
+            const terminalDatedHalt=event.kind==="halt"&&!market&&Boolean(m.cadence)&&Boolean(lease)&&
+                spec.kind==="future"&&!spec.successor&&event.at>spec.expiry&&held()===0&&!s.active;
+            if(event.kind==="halt"&&start.cancelAuthorized!==true&&!terminalDatedHalt) throw Error("Unapproved synthetic halt");
             switch (event.kind) {
                 case "halt":
                     if (s.active) await terminal(false);

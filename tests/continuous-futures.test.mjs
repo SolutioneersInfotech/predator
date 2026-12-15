@@ -72,3 +72,22 @@ test("multi-market tapes pin dated expiry and rollover without funding",()=>{
  assert.throws(()=>continuousManifest("TA-001.futures@1","synthetic.sp500.reference","1d"));
  assert.throws(()=>continuousManifest("TA-001.futures@1","unknown","1d"));
 });
+
+test("all resolutions order expiry, roll and terminal halts at pinned contract cuts",()=>{
+ for(const resolution of ["1m","5m","15m","30m","1h","1d"]){
+  for(const product of ["gold","silver"]){
+   const run=continuousManifest("TA-002.futures@1","synthetic."+product+".1",resolution);
+   const perDay=86400000/run.cadence.step*5+2;
+   const boundary=150*perDay-7;
+   const events=Array.from({length:15},(_,i)=>syntheticEvent(run,boundary+i));
+   const expiry=events.findIndex(e=>e.kind==="expiry");
+   assert.ok(expiry>=0);
+   assert.equal(events[expiry].at,resolveProfile(run.initialRevision).expiry);
+   assert.ok(events.every((e,i)=>!i||e.at>events[i-1].at));
+   if(product==="gold"){
+    assert.equal(events[expiry+1].kind,"roll");
+    assert.equal(events[expiry+2].revision,"synthetic.gold.2");
+   }else assert.ok(events.slice(expiry+1).every(e=>e.kind==="halt"));
+  }
+ }
+});
