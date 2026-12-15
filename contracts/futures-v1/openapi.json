@@ -3894,6 +3894,48 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "subscription": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "filters": {
+                "type": "object",
+                "properties": {
+                  "category": {
+                    "type": "string"
+                  },
+                  "strategyId": {
+                    "type": "string"
+                  },
+                  "direction": {
+                    "type": "string"
+                  },
+                  "timeframe": {
+                    "type": "string"
+                  },
+                  "pickId": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "events": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "enabled",
+              "filters",
+              "events"
+            ],
+            "additionalProperties": false
           }
         },
         "additionalProperties": true
@@ -3941,6 +3983,10 @@
               },
               "timeframe": {
                 "type": "string"
+              },
+              "pickId": {
+                "type": "string",
+                "format": "uuid"
               }
             },
             "additionalProperties": false

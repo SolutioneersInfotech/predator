@@ -112,6 +112,7 @@ BEGIN
      AND (NOT filters ? 'strategyId' OR filters->>'strategyId'=doc->>'strategyId')
      AND (NOT filters ? 'direction' OR filters->>'direction'=doc->>'direction')
      AND (NOT filters ? 'timeframe' OR filters->>'timeframe'=doc->>'timeframe')
+     AND (NOT filters ? 'pickId' OR filters->>'pickId'=doc->>'pickId')
      AND pick_recipient(member_id,account_key())
      ON CONFLICT DO NOTHING;
    END LOOP;
@@ -121,7 +122,7 @@ BEGIN
   IF jsonb_typeof(p->'enabled')<>'boolean' OR (p ? 'events' AND (jsonb_typeof(p->'events')<>'array' OR jsonb_array_length(p->'events')<1 OR jsonb_array_length(p->'events')>10))
    OR EXISTS(SELECT FROM jsonb_array_elements_text(coalesce(p->'events','[]')) v WHERE v NOT IN
     ('PICK_NEW','PICK_UPDATED','CONFIDENCE_CHANGED','ENTRY_ZONE','TARGET_OBSERVED','STOP_OBSERVED','INVALIDATED','EXPIRED','RISK_WARNING','BOT_LIFECYCLE'))
-   OR (p ? 'filters' AND (jsonb_typeof(p->'filters')<>'object' OR EXISTS(SELECT FROM jsonb_object_keys(p->'filters') k WHERE k NOT IN ('category','strategyId','direction','timeframe'))))
+   OR (p ? 'filters' AND (jsonb_typeof(p->'filters')<>'object' OR EXISTS(SELECT FROM jsonb_object_keys(p->'filters') k WHERE k NOT IN ('category','strategyId','direction','timeframe','pickId'))))
    THEN RAISE EXCEPTION 'invalid preferences'; END IF;
   INSERT INTO pick_preference(tenant_id,account_id,member_id,enabled,events,filters)
    VALUES(tenant_key(),account_key(),member_key(),(p->>'enabled')::boolean,
@@ -143,6 +144,7 @@ BEGIN
   (SELECT coalesce(jsonb_agg(document||jsonb_build_object('id',event_key,'read',read,'reasons',jsonb_build_array(kind))),'[]')
    FROM operational_notice WHERE tenant_id=tenant_key() AND account_id=account_key() AND member_id=member_key()
    AND pick_recipient(member_key(),source_id)),
+  'subscription',coalesce((SELECT jsonb_build_object('enabled',enabled,'filters',filters,'events',events) FROM pick_preference WHERE tenant_id=tenant_key() AND account_id=account_key() AND member_id=member_key()),jsonb_build_object('enabled',false,'filters','{}'::jsonb,'events','[]'::jsonb)),
   'subscribed',coalesce((SELECT enabled FROM pick_preference WHERE tenant_id=tenant_key() AND account_id=account_key() AND member_id=member_key()),false));
 END $$;
 DO $$ DECLARE w text:=current_database()||'_linear_writer'; r text:=current_database()||'_linear';
