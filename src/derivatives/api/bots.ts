@@ -1,3 +1,4 @@
+import {paperAccounts,qualifiedPaperSelection,type PaperSelection} from "../../brokers/paper.js";
 import {continuousEnrollment} from "../continuous/runtime.js";
 import {timingSafeEqual} from "node:crypto";
 import express from "express";
@@ -67,7 +68,8 @@ export function botRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSes
         // A shared cookie can change in a different tab before the old workspace resets.
         const proof=Buffer.from(req.get("X-CSRF-Token")??""),expected=Buffer.from(session.csrfToken);
         if(proof.length!==expected.length||!timingSafeEqual(proof,expected))return reject(403);
-        const multi=req.query.profile==="multimarket-v1";
+        const brokerProfile=req.query.profile==="broker-selection-v1";
+        const multi=brokerProfile||req.query.profile==="multimarket-v1";
         if(!["GET","POST"].includes(req.method)||Object.keys(req.query).some(k=>k!=="profile")||
             (req.query.profile!==undefined&&!multi))return reject(422);
         if(!["bot.manage","audit.read","account.read"].every(p=>session.permissions.includes(p))||
@@ -75,34 +77,38 @@ export function botRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSes
         const locked=<T>(work:()=>Promise<T>)=>auth.withSession(token,session,work,scope.accountId);
         try{
             if(req.method==="GET"){
-                const rows=await locked(()=>store.dashboard<Array<{projection:Projection;instrument:string;cursor:number;frame:Resolution;scenario:Scenario;feed:string}>>(actor,"snapshot",null));
-                const items=rows.filter(row=>multi||options.instruments.some(i=>i.id===row.instrument)).map(({projection:v,...row})=>{
+                const rows=await locked(()=>store.dashboard<Array<{projection:Projection;brokerSelection:PaperSelection;instrument:string;cursor:number;frame:Resolution;scenario:Scenario;feed:string}>>(actor,"snapshot",null));
+                const items=rows.filter(row=>multi||options.instruments.some(i=>i.id===row.instrument)).map(({projection:v,brokerSelection:binding,...row})=>{
                     const spec=row.instrument===btc.revision?null:resolveProfile(v.revision);
                     const expiredFlat=spec?.kind==="future"&&v.cut>=spec.expiry&&v.signedLots===0&&!v.activeOrder;
                     const ended=row.instrument===btc.revision&&row.cursor>=fixtureTape(row.frame,row.scenario).length;
-                    return {...row,feed:ended?"fixture complete":row.feed,equity:v.equityUSD,realized:v.realizedUSD,unrealized:v.unrealizedUSD,lots:v.signedLots,
+                    return {...row,...(brokerProfile?{brokerSelection:binding}:{}),feed:ended?"fixture complete":row.feed,equity:v.equityUSD,realized:v.realizedUSD,unrealized:v.unrealizedUSD,lots:v.signedLots,
                         ...botRiskFields(v),valuation:v.valuation,
                         ...(multi?{...(expiredFlat?{health:spec?.successor?"awaiting rollover":"terminal expiry"}:{}),contract:{revision:v.revision,kind:spec?.kind??"perpetual",expiry:spec?.kind==="future"?v.expiry:null,
                             settlement:spec?.settlement??null,successor:spec?.successor??null,
                             rollover:v.revision!==row.instrument?"rolled":spec?.successor?(expiredFlat?"pending":"available"):"not_applicable",
                             expiryState:spec?.kind==="future"&&v.cut>=spec.expiry?(v.signedLots===0&&!v.activeOrder?(spec.successor?"awaiting_successor":"terminal_flat"):"reconciliation_required"):"not_expired"}}:{})};
                 });
-                const board={...(multi?multiOptions:options),items};
-                return futuresValid(multi?"MultiMarketBotBoard":"BotBoard",board)?res.json(board):reject(503);
+                const board={...(multi?multiOptions:options),items,...(brokerProfile?{profile:"broker-selection-v1",brokers:paperAccounts(actor)}:{})};
+                return futuresValid(brokerProfile?"BrokerBotBoard":multi?"MultiMarketBotBoard":"BotBoard",board)?res.json(board):reject(503);
             }
             const id=req.get("Idempotency-Key");
-            if(!validateContract("Id",id)||!req.is("application/json")||!futuresValid("BotCommand",req.body))return reject(422);
+            if(!validateContract("Id",id)||!req.is("application/json")||!futuresValid(brokerProfile?"BrokerBotCommand":"BotCommand",req.body))return reject(422);
             if(!multi&&req.body.action!=="create"){
                 const rows=await locked(()=>store.dashboard<Array<{id:string;instrument:string}>>(actor,"snapshot",null));
                 if(rows.some(row=>row.id===req.body.id&&!options.instruments.some(i=>i.id===row.instrument)))return reject(422);
             }
-            const command=req.body.action==="create"?enrollment(req.body,multi):req.body;
+            let command=req.body.action==="create"?enrollment(req.body,multi):req.body;
+            if(command&&req.body.action==="create"&&brokerProfile){
+                try{command={...command,brokerSelection:qualifiedPaperSelection(actor,req.body.instrument,req.body.brokerSelection)};}
+                catch{return reject(req.body.brokerSelection?.accountId!==undefined&&req.body.brokerSelection.accountId!==actor.accountId?404:422);}
+            }else if(brokerProfile&&req.body.action!=="create"&&req.body.brokerSelection!==undefined)return reject(422);
             if(!command)return reject(422);
             const result=await locked(()=>store.dashboard(actor,"command",id!,command));
             return futuresValid("BotReply",result)?res.json(result):reject(503);
         }catch(error){
             const code=(error as {code?:string}).code;
-            return reject(({P0404:404,P0412:412,P0409:409,P0429:429,"42501":404,"23505":409} as Record<string,number>)[code??""]??503);
+            return reject(({P0404:404,P0412:412,P0409:409,P0429:429,P0422:422,"42501":404,"23505":409} as Record<string,number>)[code??""]??503);
         }
     });
     return {router,close:store.close};

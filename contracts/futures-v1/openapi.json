@@ -1135,7 +1135,8 @@
             "schema": {
               "type": "string",
               "enum": [
-                "multimarket-v1"
+                "multimarket-v1",
+                "broker-selection-v1"
               ]
             },
             "description": "Opt in to multi-market discovery and commands. Omit for strict legacy crypto-only behavior."
@@ -1153,6 +1154,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/MultiMarketBotBoard"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BrokerBotBoard"
                     }
                   ]
                 }
@@ -1198,7 +1202,8 @@
             "schema": {
               "type": "string",
               "enum": [
-                "multimarket-v1"
+                "multimarket-v1",
+                "broker-selection-v1"
               ]
             },
             "description": "Opt in to multi-market discovery and commands. Omit for strict legacy crypto-only behavior."
@@ -1231,7 +1236,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/BotCommand"
+                "$ref": "#/components/schemas/BrokerBotCommand"
               }
             }
           }
@@ -4718,6 +4723,742 @@
           "blocked",
           "items",
           "profile"
+        ],
+        "additionalProperties": false
+      },
+      "PaperBrokerSelection": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "provider",
+          "environment",
+          "accountId"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "environment": {
+            "const": "PAPER",
+            "type": "string"
+          },
+          "accountId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "BrokerBotCommand": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "create"
+                ]
+              },
+              "instrument": {
+                "type": "string"
+              },
+              "variant": {
+                "type": "string"
+              },
+              "frame": {
+                "type": "string"
+              },
+              "scenario": {
+                "type": "string"
+              },
+              "capital": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{3,5}(\\.[0-9]{1,2})?$"
+              },
+              "brokerSelection": {
+                "$ref": "#/components/schemas/PaperBrokerSelection"
+              }
+            },
+            "required": [
+              "action",
+              "instrument",
+              "variant",
+              "frame",
+              "scenario",
+              "capital"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "pause",
+                  "resume",
+                  "stop"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,17}$"
+              }
+            },
+            "required": [
+              "action",
+              "id",
+              "revision"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "PaperBrokerProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "environment": {
+            "const": "PAPER",
+            "type": "string"
+          },
+          "mode": {
+            "const": "PAPER",
+            "type": "string"
+          },
+          "synthetic": {
+            "const": true,
+            "type": "boolean"
+          },
+          "execution": {
+            "const": true,
+            "type": "boolean"
+          },
+          "markets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "instruments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "label",
+                "virtual"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "virtual": {
+                  "const": true,
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "provider",
+          "label",
+          "environment",
+          "mode",
+          "synthetic",
+          "execution",
+          "markets",
+          "instruments",
+          "accounts"
+        ]
+      },
+      "BrokerBotReport": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "paused",
+              "stopped"
+            ]
+          },
+          "capital": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "variant": {
+            "type": "string"
+          },
+          "frame": {
+            "type": "string"
+          },
+          "scenario": {
+            "type": "string"
+          },
+          "instrument": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "integer"
+          },
+          "health": {
+            "type": "string"
+          },
+          "feed": {
+            "type": "string"
+          },
+          "stop": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "curve": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+            }
+          },
+          "signals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "cut": {
+                  "type": "integer"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "lots": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "cut",
+                "reason",
+                "lots"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "orders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "side": {
+                  "type": "integer"
+                },
+                "lots": {
+                  "type": "integer"
+                },
+                "filled": {
+                  "type": "integer"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "reduce": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "side",
+                "lots",
+                "filled",
+                "state",
+                "reduce",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "fills": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "cut": {
+                  "type": "integer"
+                },
+                "orderId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "lots": {
+                  "type": "integer"
+                },
+                "price": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+                },
+                "fee": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+                }
+              },
+              "required": [
+                "cut",
+                "orderId",
+                "lots",
+                "price",
+                "fee"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "metrics": {
+            "type": "object",
+            "properties": {
+              "netPnlUSD": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              },
+              "feesUSD": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              },
+              "fundingUSD": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              },
+              "drawdown": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              },
+              "closedOrderCount": {
+                "type": "integer"
+              },
+              "winRate": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              },
+              "profitFactor": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              },
+              "averageAdverseSlippage": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              }
+            },
+            "required": [
+              "netPnlUSD",
+              "feesUSD",
+              "fundingUSD",
+              "drawdown",
+              "closedOrderCount",
+              "winRate",
+              "profitFactor",
+              "averageAdverseSlippage"
+            ],
+            "additionalProperties": false
+          },
+          "equity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "realized": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "unrealized": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "exposure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "lots": {
+            "type": "integer"
+          },
+          "margin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "maintenance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "headroom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          },
+          "liquidation": {
+            "type": "string"
+          },
+          "fundingState": {
+            "type": "string"
+          },
+          "valuation": {
+            "type": "string"
+          },
+          "fillCount": {
+            "type": "integer"
+          },
+          "contract": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "revision": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "settlement": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "successor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rollover": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "expiryState": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "expiry": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "revision",
+              "kind",
+              "settlement",
+              "successor",
+              "rollover",
+              "expiryState",
+              "expiry"
+            ]
+          },
+          "brokerSelection": {
+            "$ref": "#/components/schemas/PaperBrokerSelection"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "state",
+          "capital",
+          "variant",
+          "frame",
+          "scenario",
+          "instrument",
+          "cursor",
+          "health",
+          "feed",
+          "stop",
+          "curve",
+          "signals",
+          "orders",
+          "fills",
+          "metrics",
+          "equity",
+          "realized",
+          "unrealized",
+          "exposure",
+          "lots",
+          "margin",
+          "maintenance",
+          "headroom",
+          "liquidation",
+          "fundingState",
+          "valuation",
+          "fillCount",
+          "contract",
+          "brokerSelection"
+        ],
+        "additionalProperties": false
+      },
+      "BrokerBotBoard": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "PAPER"
+            ]
+          },
+          "instruments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "scenarios": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "source": {
+                  "type": "string"
+                },
+                "market": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "future",
+                    "perpetual"
+                  ]
+                },
+                "eligibleStrategies": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "frames": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "capital": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "min",
+                    "max",
+                    "currency"
+                  ],
+                  "properties": {
+                    "min": {
+                      "type": "string"
+                    },
+                    "max": {
+                      "type": "string"
+                    },
+                    "currency": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "lifecycle": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "start",
+                      "pause",
+                      "resume",
+                      "stop"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "scenarios",
+                "source",
+                "market",
+                "kind",
+                "eligibleStrategies",
+                "frames",
+                "capital",
+                "lifecycle"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "strategies": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "label"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "frames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "blocked": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mode",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BrokerBotReport"
+            }
+          },
+          "profile": {
+            "const": "broker-selection-v1",
+            "type": "string"
+          },
+          "brokers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaperBrokerProfile"
+            }
+          }
+        },
+        "required": [
+          "mode",
+          "instruments",
+          "strategies",
+          "frames",
+          "blocked",
+          "items",
+          "profile",
+          "brokers"
         ],
         "additionalProperties": false
       }

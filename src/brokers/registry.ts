@@ -27,7 +27,7 @@ export interface ReadBroker {
     close():void;
 }
 export type BrokerFactory = Readonly<{capability:Capability;open(scope:Scope):Promise<ReadBroker>}>;
-export function brokerRegistry(entries:readonly BrokerFactory[]) {
+export function brokerRegistry(entries:readonly BrokerFactory[],additionalProfiles:readonly BrokerProfile[]=[]) {
     const byId=new Map<string,BrokerFactory>();
     for(const entry of entries) {
         const {capability:c}=entry;
@@ -35,12 +35,41 @@ export function brokerRegistry(entries:readonly BrokerFactory[]) {
             throw Error("broker_profile_denied");
         byId.set(c.provider,entry);
     }
+    const discovery=capabilityRegistry([
+        ...entries.map(entry=>({provider:entry.capability.provider,label:entry.capability.label,
+            environment:entry.capability.environment,mode:"SANDBOX" as const,synthetic:false,
+            execution:false,markets:[],instruments:[]})),...additionalProfiles]);
     return Object.freeze({
+        profiles:discovery.profiles,profile:discovery.profile,
         capabilities:()=>[...byId.values()].map(entry=>entry.capability),
         resolve(provider:string,environment:string) {
             const entry=byId.get(provider);
             if(!entry||environment!==entry.capability.environment) throw Error("broker_profile_denied");
             return entry;
+        }
+    });
+}
+
+// Execution capabilities are separate from the existing credential-backed read factories.
+export type BrokerProfile=Readonly<{
+    provider:string;label:string;environment:string;mode:"BACKTEST"|"PAPER"|"SANDBOX"|"LIVE";
+    synthetic:boolean;execution:boolean;markets:readonly string[];instruments:readonly string[];
+}>;
+export function capabilityRegistry(entries:readonly BrokerProfile[]) {
+    const profiles=new Map<string,BrokerProfile>();
+    for(const input of entries){
+        const profile=Object.freeze({...input,markets:Object.freeze([...input.markets]),instruments:Object.freeze([...input.instruments])});
+        const key=JSON.stringify([profile.provider,profile.environment]);
+        if(profiles.has(key)||profile.execution&&(!profile.synthetic||profile.mode!=="PAPER"||profile.environment!=="PAPER"))
+            throw Error("broker_profile_denied");
+        profiles.set(key,profile);
+    }
+    return Object.freeze({
+        profiles:()=>[...profiles.values()],
+        profile(provider:string,environment:string){
+            const value=profiles.get(JSON.stringify([provider,environment]));
+            if(!value)throw Error("broker_profile_denied");
+            return value;
         }
     });
 }
