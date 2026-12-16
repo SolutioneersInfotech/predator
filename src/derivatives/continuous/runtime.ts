@@ -1,3 +1,4 @@
+import {paperRegistry} from "../../brokers/paper.js";
 import {syntheticEvent} from "./tape.js";
 export {syntheticEvent} from "./tape.js";
 import {randomUUID} from "node:crypto";
@@ -50,6 +51,10 @@ export function continuousRuntime(env:NodeJS.ProcessEnv){
             let source:ReturnType<typeof fixtureBatch>|undefined;
             let processed=0,failed=true;
             try{
+                const binding=await store.paperBroker<{provider:string;environment:string}>(scope);
+                const profile=paperRegistry.profile(binding.provider,binding.environment);
+                if(!profile.synthetic||!profile.execution||!profile.instruments.includes(m.initialRevision))
+                    throw Error("broker_profile_denied");
                 if(m.version==="fixture-market.1")source=fixtureBatch(m.cadence.resolution,m.scenario,lease.cursor,batch);
                 for(let i=0;i<batch;i++){
                     if(i>0&&i%4===0)await store.continuous(scope,"heartbeat",id,worker,{epoch:lease.epoch});

@@ -189,6 +189,10 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
             if(mode!=="PAPER")throw Error("PAPER required");
             return transact<T>(scope,1,client=>query<T>(client,"select ta.expert_picks($1,$2) as value",[op,JSON.stringify(payload)]),true);
         },
+        paperBroker<T>(scope:AccountScope){
+            if(mode!=="PAPER")throw Error("PAPER required");
+            return transact<T>(scope,1,client=>query<T>(client,"select ta.paper_broker_read() as value",[]),true);
+        },
         dashboard<T>(scope:AccountScope,op:"snapshot"|"command",id:string|null,payload:object={}) {
             if(mode!=="PAPER")throw Error("PAPER required");
             return transact<T>(scope,1,client=>query<T>(client,"select ta.bot_dashboard($1,$2,$3) as value",
