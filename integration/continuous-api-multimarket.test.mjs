@@ -1,12 +1,12 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {startDemo} from "../src/demo/server.ts";
+import {isolatedContinuousApi} from "./fixtures/continuous-api.mjs";
 import {futuresValid} from "../src/derivatives/api/validation.ts";
 import {continuousRuntime} from "../src/derivatives/continuous/runtime.ts";
 import {setTimeout as delay} from "node:timers/promises";
 test("authenticated opt-in discovery, mixed snapshots, legacy isolation and dated rollover",{timeout:240000},async t=>{
- const server=await startDemo({...process.env,B11_OFFLINE_DEMO:"1",B132B_OFFLINE_PAPER:"1",B11_PORT:"35624"});
+ const server=await isolatedContinuousApi(process.env);
  const worker=continuousRuntime(process.env);
  t.after(()=>Promise.all([server.close(),worker.close()]));
  const users={};
@@ -52,7 +52,7 @@ test("authenticated opt-in discovery, mixed snapshots, legacy isolation and date
  }
  const current=(await call("a")).items.find(i=>i.id===gold.id);
  await call("a",undefined,{action:"start",id:gold.id,revision:current.revision});
- const scope={tenantId:"00000000-0000-4000-8000-000000000001",memberId:"00000000-0000-4000-8000-000000000002",accountId:"b1100000-0000-4000-8000-000000000001"};
+ const scope=server.actors.first;
  while((await worker.status(scope,gold.id)).cursor<1045){
   const cursor=(await worker.status(scope,gold.id)).cursor;
   await worker.pass(scope,gold.id,Math.min(12,1045-cursor));await delay(105);
