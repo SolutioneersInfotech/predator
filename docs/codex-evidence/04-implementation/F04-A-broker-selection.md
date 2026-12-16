@@ -27,3 +27,9 @@ No full regression run, hosted CI polling, browser tests, frontend changes or ex
 Accounts advertised here are explicitly virtual PAPER anchor namespaces, not authenticated venue accounts. Existing Delta read discovery remains on its existing authorized integration route. No new SANDBOX/LIVE authority, credentials, real-data rights or external execution paths were added. LIVE remains disabled; operational owner-containment requirements remain open.
 
 Capability used: local shell/filesystem, TypeScript/Node tests, generated OpenAPI contracts and disposable PostgreSQL. Exact served model, effort and session identifier are unavailable in tool metadata; no values inferred. Implementation commit: `f3e4adb`; evidence commit is recorded by Git history.
+
+## Receipt conflict correction
+
+Migration 022 now checks that an existing receipt has operation `continuous` and a request equal to the enrollment payload with `brokerSelection` removed, before interpreting its result as a bot ID or querying a binding. Provider/account comparison still follows that check. This preserves `P0409` / HTTP 409 for preview IDs, lifecycle IDs, changed financial requests and changed broker selection, while identical enrollment retries remain idempotent.
+
+Added authenticated PostgreSQL/API assertions for preview receipt reuse through both the opt-in and legacy routes, lifecycle receipt reuse, and changed capital with the same broker. Local rerun: 17 focused unit/contract tests and both disposable PostgreSQL/API tests passed, including migration rehearsals and existing exact-equity/paused-protection regression. Typecheck, build, both generation checks and secret scan were executed; hosted verification is recorded below after completion. No schema, financial, mode, isolation or production-limit changes.

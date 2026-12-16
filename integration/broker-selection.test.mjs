@@ -16,6 +16,7 @@ test('broker discovery/enrollment preserves grants, legacy schemas, receipts and
   const v=await r.json().catch(()=>null);assert.equal(r.status,status,path+' '+JSON.stringify(v));
   if(path==='/demo/session'&&r.ok){cookie=r.headers.get('set-cookie').split(';')[0];csrf=v.csrfToken;}return v;
  };}
+ const db=await admin('ta_paper');t.after(()=>db.end());
  const a=client(),b=client(),anon=client(),path='/continuous?profile=broker-selection-v1';
  await anon(path,{status:401});
  for(const [c,name] of [[a,'first'],[b,'second']])await c('/demo/session',{body:{},headers:{'X-TradeAstra-Demo':name}});
@@ -30,6 +31,13 @@ test('broker discovery/enrollment preserves grants, legacy schemas, receipts and
  const key=randomUUID(),secondary=await a(path,{body:{...input,brokerSelection:selection},key});
  assert.deepEqual(await a(path,{body:{...input,brokerSelection:selection},key}),secondary);
  await a(path,{body:{...input,brokerSelection:{...selection,provider:'synthetic-primary'}},key,status:409});
+ await a(path,{body:{...input,capital:'4000',brokerSelection:selection},key,status:409});
+ const previewKey=randomUUID();
+ await db.query("insert into ta.futures_api_receipt values($1,$2,$3,'preview',$4,$5,null)",
+  [api.actors.first.tenantId,api.actors.first.accountId,previewKey,JSON.stringify({selection:'preview'}),JSON.stringify({previewId:randomUUID()})]);
+ // A preview result is not a bot binding; reuse must be a conflict, never a lookup/schema failure.
+ await a(path,{body:{...input,brokerSelection:selection},key:previewKey,status:409});
+ await a('/continuous',{body:input,key:previewKey,status:409});
  const primary=await a('/continuous',{body:input});
  const ids=[secondary.id,primary.id];
  discovery=await board();assert.equal(discovery.items.find(x=>x.id===secondary.id).brokerSelection.provider,'synthetic-secondary');
@@ -42,7 +50,9 @@ test('broker discovery/enrollment preserves grants, legacy schemas, receipts and
  await a(path,{body:{action:'start',id:secondary.id,revision:'1'},headers:{'X-CSRF-Token':'invalid'},status:403});
  const scope=api.actors.first;
  for(const id of ids){
-  await a(path,{body:{action:'start',id,revision:'1'}});
+  const lifecycleKey=randomUUID();
+  await a(path,{body:{action:'start',id,revision:'1'},key:lifecycleKey});
+  await a(path,{body:{...input,brokerSelection:selection},key:lifecycleKey,status:409});
   await a(path,{body:{action:'start',id,revision:'1'},status:412});
   assert.equal(await worker.pass(scope,id,12),12);
   await new Promise(r=>setTimeout(r,150));assert.equal(await worker.pass(scope,id,6),6);
@@ -54,7 +64,6 @@ test('broker discovery/enrollment preserves grants, legacy schemas, receipts and
  const reports=(await board()).items;
  for(const id of ids){const r=reports.find(x=>x.id===id);assert.equal(r.equity,'3199.14936436');assert.equal(r.lots,0);assert.equal(r.fills.length,4);}
  assert.notEqual(ids[0],ids[1]);
- const db=await admin('ta_paper');t.after(()=>db.end());
  const stored=await db.query('select provider,instruments from ta.paper_broker_profile order by provider');
  assert.deepEqual(stored.rows,paperProfiles.map(p=>({provider:p.provider,instruments:[...p.instruments]})));
  await db.query('delete from ta.account_grant where tenant_id=$1 and account_id=$2 and user_id=$3',[scope.tenantId,scope.accountId,scope.memberId]);

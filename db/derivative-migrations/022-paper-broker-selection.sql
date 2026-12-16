@@ -60,6 +60,10 @@ BEGIN
    THEN RAISE EXCEPTION 'broker profile denied' USING ERRCODE='P0422'; END IF;
   SELECT * INTO prior FROM futures_api_receipt WHERE tenant_id=tenant_key() AND account_id=account_key() AND command_id=command_id_;
   IF FOUND THEN
+   -- Receipts share the anchor namespace with preview and lifecycle commands.
+   -- Validate their operation and normalized payload before interpreting the result as a bot ID.
+   IF prior.operation IS DISTINCT FROM 'continuous' OR prior.request IS DISTINCT FROM (p-'brokerSelection')
+    THEN RAISE EXCEPTION 'command conflict' USING ERRCODE='P0409'; END IF;
    SELECT * INTO STRICT binding FROM paper_broker_selection
     WHERE tenant_id=tenant_key() AND account_id=(prior.result->>'id')::uuid;
    IF binding.provider IS DISTINCT FROM chosen->>'provider' OR binding.environment IS DISTINCT FROM chosen->>'environment'
