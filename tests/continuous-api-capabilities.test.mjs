@@ -19,11 +19,12 @@ test("catalogue capabilities and enrollment reject unsupported products and sign
 });
 
 test("strict legacy schemas remain byte-equivalent to the approved producer",async()=>{
- const {execFileSync}=await import("node:child_process"),{readFileSync}=await import("node:fs");
- const old=JSON.parse(execFileSync("git",["show","24c5cdbf959c34aa6dee86b45864917f4011d2c6:contracts/futures-v1/openapi.json"],{encoding:"utf8"}));
+ const {readFileSync}=await import("node:fs");
+ const old=JSON.parse(readFileSync(new URL("./fixtures/legacy-bot-contract.json",import.meta.url),"utf8"));
+ assert.equal(old.producer,"24c5cdbf959c34aa6dee86b45864917f4011d2c6");
  const current=JSON.parse(readFileSync("contracts/futures-v1/openapi.json","utf8"));
  for(const name of ["BotBoard","BotReport","BotCommand","BotReply"])
-  assert.deepEqual(current.components.schemas[name],old.components.schemas[name]);
+  assert.deepEqual(current.components.schemas[name],old.schemas[name]);
 });
 
 test("opt-in responses require the new schema and capital includes both boundaries",async()=>{

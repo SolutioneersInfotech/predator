@@ -1,9 +1,11 @@
+import {isolatedContinuousAnchor} from "./fixtures/continuous-anchor.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {setTimeout as delay} from "node:timers/promises";
 import {continuousRuntime} from "../src/derivatives/continuous/runtime.ts";
-const anchor={tenantId:"00000000-0000-4000-8000-000000000001",memberId:"00000000-0000-4000-8000-000000000002",accountId:"b1100000-0000-4000-8000-000000000001"};
+const baseAnchor={tenantId:"00000000-0000-4000-8000-000000000001",memberId:"00000000-0000-4000-8000-000000000002",accountId:"b1100000-0000-4000-8000-000000000001"};
 test("dated PAPER enrollment, restart and confirmed-flat rollover",{timeout:240000},async t=>{
+ const anchor=await isolatedContinuousAnchor(baseAnchor);
  let runtime=continuousRuntime(process.env);
  t.after(()=>runtime.close());
  const revisions=["gold","silver","wti","brent","sp500","sensex","stock","crypto"];
@@ -17,6 +19,7 @@ test("dated PAPER enrollment, restart and confirmed-flat rollover",{timeout:2400
  }
  await assert.rejects(async()=>runtime.enroll(anchor,"f0300000-0000-4000-8000-000000000099","TA-001.futures@1","1d","3200","synthetic.wti.1"));
  await assert.rejects(async()=>runtime.enroll(anchor,"f0300000-0000-4000-8000-000000000099","TA-002.futures@1","1d","3200","synthetic.sp500.reference"));
+ await assert.rejects(runtime.enroll(anchor,"f0300000-0000-4000-8000-000000000098","TA-002.futures@1","1d","3200","synthetic.crypto.1"),/continuous enrollment denied/);
  const id="f0300000-0000-4000-8000-000000000001";
 
  while((await runtime.status(anchor,id)).cursor<525){await runtime.pass(anchor,id,12);await delay(105);}

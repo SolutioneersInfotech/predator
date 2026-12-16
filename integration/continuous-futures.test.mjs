@@ -1,3 +1,4 @@
+import {isolatedContinuousAnchor} from "./fixtures/continuous-anchor.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {setTimeout as delay} from "node:timers/promises";
@@ -8,12 +9,14 @@ import {decimal} from "../src/quantitative/decimal.ts";
 import {syntheticEvent} from "../src/derivatives/continuous/runtime.ts";
 
 const prefix="00000000-0000-4000-8000-00000000000";
-const anchor={tenantId:prefix+"1",memberId:prefix+"2",accountId:"b1100000-0000-4000-8000-000000000001"};
-const foreign={tenantId:prefix+"5",memberId:prefix+"6",accountId:"b1100000-0000-4000-8000-000000000002"};
+const baseAnchor={tenantId:prefix+"1",memberId:prefix+"2",accountId:"b1100000-0000-4000-8000-000000000001"};
+const baseForeign={tenantId:prefix+"5",memberId:prefix+"6",accountId:"b1100000-0000-4000-8000-000000000002"};
 const ids=["b132b000-0000-4000-8000-000000000001","b132b000-0000-4000-8000-000000000002"];
 const restarted="b132b000-0000-4000-8000-000000000003";
 
 test("PostgreSQL continuous PAPER scopes jobs, fences expired authority and preserves protection while paused",async t=>{
+ const anchor=await isolatedContinuousAnchor(baseAnchor);
+ const foreign=await isolatedContinuousAnchor(baseForeign);
     const a=continuousRuntime(process.env),b=continuousRuntime(process.env);
     const store=createFuturesStore("PAPER",process.env);
     t.after(()=>Promise.all([a.close(),b.close(),store.close()]));

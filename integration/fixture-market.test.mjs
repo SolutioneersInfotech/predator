@@ -1,3 +1,4 @@
+import {isolatedContinuousAnchor} from "./fixtures/continuous-anchor.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
@@ -10,9 +11,10 @@ import {createFuturesStore} from "../src/derivatives/store.ts";
 import {decimal} from "../src/quantitative/decimal.ts";
 import {admin} from "../db/scripts/admin.mjs";
 
-const anchor={tenantId:"00000000-0000-4000-8000-000000000005",memberId:"00000000-0000-4000-8000-000000000006",
+const baseAnchor={tenantId:"00000000-0000-4000-8000-000000000005",memberId:"00000000-0000-4000-8000-000000000006",
     accountId:"b1100000-0000-4000-8000-000000000002"};
 test("normalized market fixtures: four isolated strategies recover partial executions, fund and protect while paused",async t=>{
+ const anchor=await isolatedContinuousAnchor(baseAnchor);
     let rt=continuousRuntime(process.env);
     const db=await admin("ta_paper");
     t.after(()=>Promise.all([rt.close(),db.end()]));
@@ -62,6 +64,7 @@ test("normalized market fixtures: four isolated strategies recover partial execu
     await all(id=>rt.control(anchor,id,"stop"));
 });
 test("fenced market event replay and missing funding block fresh exposure while preserving exits",async t=>{
+ const anchor=await isolatedContinuousAnchor(baseAnchor);
     const rt=continuousRuntime(process.env),store=createFuturesStore("PAPER",process.env);
     t.after(()=>Promise.all([rt.close(),store.close()]));
     const runner=createFuturesRunner("PAPER",process.env,undefined,store);
@@ -90,6 +93,7 @@ test("fenced market event replay and missing funding block fresh exposure while 
     assert.equal(x.projection.signedLots,0);
 });
 test("fixture liquidation reconciles mandatory reductions after margin breach",async t=>{
+ const anchor=await isolatedContinuousAnchor(baseAnchor);
     const rt=continuousRuntime(process.env),id=randomUUID();
     t.after(rt.close);
     await rt.enrollFixture(anchor,id,variants[1],"1d","liquidation");

@@ -1,3 +1,4 @@
+import {isolatedContinuousAnchor} from "./fixtures/continuous-anchor.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
@@ -6,9 +7,10 @@ import {simulatedPlans,observePlan} from "../src/picks/plans.ts";
 import {continuousRuntime} from "../src/derivatives/continuous/runtime.ts";
 import {admin} from "../db/scripts/admin.mjs";
 
-const scope={mode:"PAPER",tenantId:"00000000-0000-4000-8000-000000000001",accountId:"b1100000-0000-4000-8000-000000000001",memberId:"00000000-0000-4000-8000-000000000002"};
+const baseAnchor={mode:"PAPER",tenantId:"00000000-0000-4000-8000-000000000001",accountId:"b1100000-0000-4000-8000-000000000001",memberId:"00000000-0000-4000-8000-000000000002"};
 const other={mode:"PAPER",tenantId:"00000000-0000-4000-8000-000000000005",accountId:"b1100000-0000-4000-8000-000000000002",memberId:"00000000-0000-4000-8000-000000000006"};
 test("Expert Picks revisions, inbox receipts, restart and lifecycle facts stay scoped and conserved",{timeout:90000},async t=>{
+ const scope=await isolatedContinuousAnchor(baseAnchor);
  const store=createFuturesStore("PAPER",process.env),operator=await admin("ta_paper");
  const worker=continuousRuntime(process.env);
  t.after(()=>Promise.all([store.close(),operator.end(),worker.close()]));
