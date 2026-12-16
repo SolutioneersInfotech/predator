@@ -70,3 +70,45 @@ Public providers, real-market enrollment, SANDBOX/LIVE orders, public deployment
 Branches are ready for review. No merge into testing was performed. Actual model gpt-6.1-sol was supplied in the session. Effective reasoning effort and session identifier are unavailable.
 
 Acceptance-driver commit b00bf149e82c98d4e8a3ef4be575698653bcda9e contains the executable journeys and reusable disposable setup. The corrected paired frontend source is 76806ddb6f0ee3f6b2bcc7daa0ded065f7fbf67b. Final screenshot review confirmed the complete mobile provenance hash wraps visibly.
+
+## Final CI corrections
+
+Original hosted runs 49632812647 (Contract foundation) and 49632812565 (PostgreSQL foundation) failed at acceptance commit f9f60ac51311ddda49ec245fce20b5a3aab88825. Run/job log archives were retrieved through the GitHub API and inspected.
+
+The contract failure came from tests/continuous-api-capabilities.test.mjs calling git show against historical producer 24c5cdbf959c34aa6dee86b45864917f4011d2c6 in a shallow checkout. The approved complete BotBoard, BotReport, BotCommand and BotReply schemas are now pinned in tests/fixtures/legacy-bot-contract.json, with producer and original specification digest metadata. The original deep schema equality assertions remain. No current contract schema or production checkout permissions changed. Hosted Contract foundation passed this correction using its normal shallow checkout.
+
+Both original PostgreSQL matrix jobs reported 72 tests, 68 passes and four failures. The new multi-market API test filled the seeded demo anchor's eight-wallet allowance, contaminating continuous worker and Expert Picks tests and making the later legacy dashboard API test return 429. The first correction gave direct-store tests their own anchors, reducing hosted failures to the single legacy dashboard test (71/72 in run 49733251158). The complete correction also gives the new HTTP test unique tenant/member bindings and anchors, composing the real session authority, session router and bot router on an ephemeral loopback port. The legacy dashboard continues to exercise the production offline-demo entrypoint and fixed demo identities.
+
+Test-owned accounts and tenants retain all normal grants, ownership, lease and financial enforcement. Append-only financial records are retained; no reset or deletion of another test's journals is performed. The eight-wallet production limit is unchanged, and the multi-market test now explicitly asserts rejection of a ninth valid enrollment.
+
+Corrections are test-only commits 64fdc32736c2d7cd3711cc1e5a405b6cd2e5ae0c and 4c4812939d73169e2dddcdf0a9c76ec8aef9f19b. No application, financial, security, contract or lease-duration logic changed. A local parallel matrix attempt encountered EADDRINUSE on the old fixed HTTP test port; clean local matrix verification was restarted sequentially. Hosted matrix jobs use separate runners.
+
+Local setup uses the existing disposable harness provisioning sequence and node --import tsx --test --test-concurrency=1 integration/*.test.mjs. B09_TEST_IDLE_PROBE is explicitly set to 0 and 1 on separate fresh clusters. Full backend units use npm test. No successful browser journey was repeated for these test-only corrections. Final results and hosted run links follow.
+
+### Verified hosted results for the complete correction
+
+Tested code commit 4c4812939d73169e2dddcdf0a9c76ec8aef9f19b passed all relevant hosted workflows:
+
+| Workflow/run | Result |
+|---|---|
+| Contract foundation 49734372930 | Passed typecheck, build, all 151 unit tests, canonical/futures generation and secret checks; zero failed or skipped tests |
+| PostgreSQL foundation 49734373093, idle probe 0 | 72/72 passed; zero failed or skipped |
+| PostgreSQL foundation 49734373093, idle probe 1 | 72/72 passed; zero failed or skipped |
+| Private staging container rehearsal 49734373065 | Passed |
+| Windows demo launcher 49734373114 | Passed |
+| BitbotUI Contract foundation 49632319437 at 76806ddb6f0ee3f6b2bcc7daa0ded065f7fbf67b | Passed |
+| BitbotUI reviewer web image 49632319381 at the same frontend commit | Passed |
+
+Both fresh hosted PostgreSQL configurations passed all three B09 economic replay/restart/causality/cancellation/fencing tests. The normal diagnostic recorded 14.889 seconds idle, maximum atomic cut 109 ms, and zero lock waiters. The deliberate idle probe recorded 69.339 seconds idle, maximum cut 86 ms and zero lock waiters; the expired lease was recovered through the authorized claim path. Lease duration, assertions, financial behavior and replay fingerprint logic were unchanged.
+
+The complete matrix also passed the legacy dashboard test that previously returned 429, all multi-market/fixture enrollment tests, the ninth-wallet denial, ownership/RLS/mode checks, exact ledger conservation and LIVE-disabled containment. New test fixtures and their source specification digest were independently compared locally against the approved Git object before publication; all four complete schema objects matched.
+
+Local npm test passed 151/151. Local disposable full-suite attempts were also run, with sequential re-verification following the shared-host HTTP port clash. Hosted jobs above are the accepted isolated full-matrix results. Filtered hosted summaries are attached as ci-unit.txt, ci-postgres-idle0.txt and ci-postgres-idle1.txt. No successful browser journey was repeated for these fixture-only changes.
+
+Hosted run links:
+- https://github.com/SolutioneersInfotech/predator/actions/runs/49734372930
+- https://github.com/SolutioneersInfotech/predator/actions/runs/49734373093
+- https://github.com/SolutioneersInfotech/predator/actions/runs/49734373065
+- https://github.com/SolutioneersInfotech/predator/actions/runs/49734373114
+
+This evidence-only update follows the tested code commit. Both acceptance branches are authorized for integration only after their final hosted checks pass; no production deployment or LIVE activation is included.
