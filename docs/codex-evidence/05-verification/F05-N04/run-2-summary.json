@@ -1,0 +1,83 @@
+{
+  "functionalCombinedPass": false,
+  "elapsed": 133.185798137,
+  "rest": {
+    "offered": 3000,
+    "completed": 3000,
+    "successful": 3000,
+    "statuses": {
+      "200": 3000
+    },
+    "successfulPerSecond": 22.524924143294058,
+    "completionWindowSeconds": 63.197816292,
+    "completedWithinOfferedWindow": 2779,
+    "latencyMs": {
+      "n": 3000,
+      "p50": 3530.0288980000005,
+      "p95": 4710.576255,
+      "p99": 4820.122822999998,
+      "max": 5004.437512999997
+    },
+    "scheduleLatenessMs": {
+      "n": 3000,
+      "p50": 2.054236000003584,
+      "p95": 34.490523999997095,
+      "p99": 59.74637300000177,
+      "max": 162.05808700000034
+    }
+  },
+  "worker": {
+    "batchMs": {
+      "n": 300,
+      "p50": 1036.6129870000004,
+      "p95": 2272.184368999995,
+      "p99": 3133.510468999999,
+      "max": 3512.0472600000003
+    },
+    "startQueueLagMs": {
+      "n": 100,
+      "p50": 82079.23513399999,
+      "p95": 125670.39874399999,
+      "p99": 130073.79840100001,
+      "max": 130101.67950999999
+    },
+    "pauseToFlatAfterSyntheticObservationMs": {
+      "n": 100,
+      "p50": 1464.5988249999937,
+      "p95": 4917.0465170000025,
+      "p99": 6149.940936999999,
+      "max": 6429.608650000002
+    }
+  },
+  "node": {
+    "cpuUserMs": 23455.656,
+    "cpuSystemMs": 3607.405,
+    "oneCorePercent": 20.319779870344657,
+    "eventLoopP99Ms": 68.550655
+  },
+  "research": [
+    {
+      "code": 1,
+      "sanitizedFailure": "{\"code\":\"40001\",\"kind\":\"unclassified_research_failure\"}\n"
+    },
+    {
+      "code": 0,
+      "sanitizedFailure": null
+    }
+  ],
+  "invariants": {
+    "wallets": 100,
+    "flat": 100,
+    "exactFixtureEquity": 100,
+    "exactFees": 100,
+    "fourFills": 100,
+    "unbalancedJournals": 0
+  },
+  "observedPostgresCpuSeconds": 222.82,
+  "postgresPeakSummedRssMiB": 773.38671875,
+  "nodePeakRssMiB": 370.9921875,
+  "lockWaitersMax": 2,
+  "activeDbMax": 9,
+  "dbConnectionsMax": 17,
+  "samplingQueryMaxMs": 88.487255
+}

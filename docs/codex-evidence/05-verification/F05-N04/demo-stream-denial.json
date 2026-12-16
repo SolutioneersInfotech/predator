@@ -1,0 +1,20 @@
+{
+  "baseline": "03891c498b9cba79527f4534f8df18c20dd61fe3",
+  "started": "2026-12-16T17:21:09.917Z",
+  "seconds": 60,
+  "environment": {
+    "node": "v24.22.3",
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "meminfo": [
+      "MemTotal:       10207456 kB",
+      "MemFree:         7062100 kB",
+      "MemAvailable:    6964952 kB"
+    ]
+  },
+  "profile": "100 isolated tenants, one authorized anchor and one fixture BTC PAPER wallet each; empty synthetic risk source; no external adapters",
+  "errors": [],
+  "authenticated": 100,
+  "bots": 100,
+  "passed": false,
+  "failure": "Expected values to be strictly equal:\n\n403 !== 200\n"
+}

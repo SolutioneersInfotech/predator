@@ -1,0 +1,81 @@
+{
+  "functionalCombinedPass": false,
+  "elapsed": 138.73055734599998,
+  "rest": {
+    "offered": 3000,
+    "completed": 3000,
+    "successful": 3000,
+    "statuses": {
+      "200": 3000
+    },
+    "successfulPerSecond": 21.624651824312007,
+    "latencyMs": {
+      "n": 3000,
+      "p50": 3712.4428340000013,
+      "p95": 6919.694157999998,
+      "p99": 7095.985324000001,
+      "max": 7314.912648999998
+    },
+    "scheduleLatenessMs": {
+      "n": 3000,
+      "p50": 0.9381910000010976,
+      "p95": 32.65197900000021,
+      "p99": 54.16341100000136,
+      "max": 106.11928099999932
+    }
+  },
+  "worker": {
+    "batchMs": {
+      "n": 300,
+      "p50": 1050.6072370000038,
+      "p95": 2240.3531449999973,
+      "p99": 3321.273231,
+      "max": 3666.5519860000004
+    },
+    "startQueueLagMs": {
+      "n": 100,
+      "p50": 88812.834808,
+      "p95": 130844.55689700002,
+      "p99": 135124.411761,
+      "max": 135806.281642
+    },
+    "pauseToFlatAfterSyntheticObservationMs": {
+      "n": 100,
+      "p50": 1488.228529,
+      "p95": 7575.736070999999,
+      "p99": 8429.396088000001,
+      "max": 8894.425632999999
+    }
+  },
+  "node": {
+    "cpuUserMs": 24357.188,
+    "cpuSystemMs": 3332.845,
+    "oneCorePercent": 19.95957742095699,
+    "eventLoopP99Ms": 62.619647
+  },
+  "research": [
+    {
+      "code": 1,
+      "sanitizedFailure": "Synthetic BACKTEST failed; inspect scoped run evidence\n"
+    },
+    {
+      "code": 0,
+      "sanitizedFailure": null
+    }
+  ],
+  "invariants": {
+    "wallets": 100,
+    "flat": 100,
+    "exactFixtureEquity": 100,
+    "exactFees": 100,
+    "fourFills": 100,
+    "unbalancedJournals": 0
+  },
+  "observedPostgresCpuSeconds": 234.43,
+  "postgresPeakSummedRssMiB": 720.14453125,
+  "nodePeakRssMiB": 368.04296875,
+  "lockWaitersMax": 3,
+  "activeDbMax": 10,
+  "dbConnectionsMax": 16,
+  "samplingQueryMaxMs": 41.97037300000375
+}
