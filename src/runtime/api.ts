@@ -1,4 +1,5 @@
 import express from 'express';
+import {verifiedOidc} from '../session/oidc/issuer.js';
 import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
@@ -42,9 +43,8 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  }catch(error){await Promise.allSettled(disposers.map(f=>f()));throw error;}
 }
 export async function main(){try{
- configuration(process.env);
- if(!process.env.TA_ISSUER_MODULE)throw Error('Issuer module required');
- const issuer=(await import(pathToFileURL(resolve(process.env.TA_ISSUER_MODULE)).href)).default as VerifiedIssuer;
+ const config=configuration(process.env);
+ const issuer=process.env.TA_ISSUER_MODULE?(await import(pathToFileURL(resolve(process.env.TA_ISSUER_MODULE)).href)).default as VerifiedIssuer:await verifiedOidc(process.env,config.bindings);
  const runtime=await startRuntime(process.env,issuer);
  for(const signal of ['SIGTERM','SIGINT'] as const)process.once(signal,()=>void runtime.close());
  console.info('{"event":"runtime_ready","live":false}');

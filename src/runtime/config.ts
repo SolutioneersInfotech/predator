@@ -10,18 +10,7 @@ export function configuration(env:NodeJS.ProcessEnv){
  !['http://127.0.0.1:'+port,'https://127.0.0.1:'+port].includes(origin))throw Error('Runtime requires a canonical loopback origin');
  if(env.B11_OFFLINE_DEMO==='1'||env.TA_EXECUTION_MODE&&env.TA_EXECUTION_MODE!=='PAPER')throw Error('Runtime environment denied');
  if(credentialNames.some(k=>!env[k]||env[k]!.length<32))throw Error('Runtime service configuration missing');
- const bindings=JSON.parse(env.TA_BINDINGS??'null') as Binding[];
- if(!Array.isArray(bindings)||!bindings.length||bindings.length>256)throw Error('Runtime bindings required');
- const seen=new Set();
- for(const b of bindings){
-  if(!b||Object.keys(b).sort().join()!=['accounts','issuer','memberId','permissions','subject','tenantId'].sort().join()||
-   typeof b.issuer!=='string'||!b.issuer||b.issuer==='fixture'||typeof b.subject!=='string'||!b.subject||
-   !validateContract('Id',b.tenantId)||!validateContract('Id',b.memberId)||!b.accounts||
-   Object.keys(b.accounts).sort().join()!=='BACKTEST,PAPER'||!Object.values(b.accounts).every(id=>validateContract('Id',id))||
-   !Array.isArray(b.permissions)||new Set(b.permissions).size!==b.permissions.length||b.permissions.some(p=>!allowedPermissions.includes(p)))throw Error('Invalid runtime binding');
-  const key=b.tenantId+':'+b.memberId;if(seen.has(key))throw Error('Ambiguous runtime binding');seen.add(key);
- }
- return {port,origin,bindings};
+ return {port,origin,bindings:parseBindings(env.TA_BINDINGS)};
 }
 export async function validateStorage(env:NodeJS.ProcessEnv,bindings:Binding[]){
  for(const [database,user,key] of [['ta_paper','ta_paper_linear','B12_LINEAR_PAPER_PASSWORD'],['ta_backtest','ta_backtest_linear','B12_LINEAR_BACKTEST_PASSWORD'],['ta_backtest','ta_backtest_replay','B09_BACKTEST_PASSWORD'],['ta_paper','ta_paper_operator','B10_OPERATOR_PASSWORD'],['ta_paper','ta_paper_forward','B10_FORWARD_PASSWORD']]){
@@ -43,3 +32,18 @@ export async function validateStorage(env:NodeJS.ProcessEnv,bindings:Binding[]){
 }
 
 export function permissionsForIdentity(bindings:Binding[],r:{issuer:string;subject:string;tenant_id:string;user_id:string}){const b=bindings.find(b=>b.tenantId===r.tenant_id&&b.memberId===r.user_id&&b.issuer===r.issuer&&b.subject===r.subject);if(!b||r.issuer==="fixture")throw Error("unauthorized");return b.permissions;}
+
+export function parseBindings(raw:string|undefined){
+ const bindings=JSON.parse(raw??'null') as Binding[];
+ if(!Array.isArray(bindings)||!bindings.length||bindings.length>256)throw Error('Runtime bindings required');
+ const seen=new Set();
+ for(const b of bindings){
+  if(!b||Object.keys(b).sort().join()!=['accounts','issuer','memberId','permissions','subject','tenantId'].sort().join()||
+   typeof b.issuer!=='string'||!b.issuer||b.issuer==='fixture'||typeof b.subject!=='string'||!b.subject||
+   !validateContract('Id',b.tenantId)||!validateContract('Id',b.memberId)||!b.accounts||
+   Object.keys(b.accounts).sort().join()!=='BACKTEST,PAPER'||!Object.values(b.accounts).every(id=>validateContract('Id',id))||
+   !Array.isArray(b.permissions)||new Set(b.permissions).size!==b.permissions.length||b.permissions.some(p=>!allowedPermissions.includes(p)))throw Error('Invalid runtime binding');
+  const key=b.tenantId+':'+b.memberId;if(seen.has(key))throw Error('Ambiguous runtime binding');seen.add(key);
+ }
+ return bindings;
+}
