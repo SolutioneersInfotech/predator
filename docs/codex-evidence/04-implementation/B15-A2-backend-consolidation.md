@@ -27,9 +27,9 @@ Hosted checks for implementation `0664d760`:
 - [Contract foundation 50013237131](https://github.com/SolutioneersInfotech/predator/actions/runs/50013237131): passed.
 - [Windows launcher 50013237389](https://github.com/SolutioneersInfotech/predator/actions/runs/50013237389): passed.
 - [Private container rehearsal 50013236952](https://github.com/SolutioneersInfotech/predator/actions/runs/50013236952): passed; rehearsal is not deployment.
-- [PostgreSQL foundation 50013237096](https://github.com/SolutioneersInfotech/predator/actions/runs/50013237096): merge gate, both idle-probe configurations must pass. PR-triggered equivalent run is 50013315504.
+- [PostgreSQL foundation 50013237096](https://github.com/SolutioneersInfotech/predator/actions/runs/50013237096): passed, including both idle-probe configurations. PR-triggered equivalent run is 50013315504.
 
-At document authoring the full local suite and PostgreSQL hosted jobs remain running. This is not a pass claim. The integration branch must not merge until full local and hosted checks finish successfully; final task response records completion and remote ancestry. A documentation-only evidence commit also triggers workflows and is subject to the same gate.
+Full local run completed: **77 passed, zero failed/skipped**, 566.2 seconds; shell exited 0 and stopped its disposable cluster. Source logs were retained in task scratch under `work/b15-consolidation/`, not committed (generated secrets were never printed). All four implementation workflows at `0664d760` passed. Final documentation-head workflows remain a merge gate; final task response records their completion and remote ancestry. Reviewable PR: https://github.com/SolutioneersInfotech/predator/pull/21.
 
 
 ## Startup prerequisites
