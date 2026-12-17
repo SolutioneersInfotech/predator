@@ -1,8 +1,8 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import {randomUUID,generateKeyPairSync,createHash} from 'node:crypto';import {execFileSync} from 'node:child_process';import jwt from 'jsonwebtoken';
 import {verifiedOidc} from '../src/session/oidc/issuer.ts';import {startRuntime} from '../src/runtime/api.ts';
-test('OIDC code/PKCE journey provisions isolated non-fixture anchors, survives restart and revokes sessions',async()=>{
+for(const proxied of [false,true])test(`OIDC code/PKCE journey provisions isolated non-fixture anchors, survives restart and revokes sessions (HTTPS proxy=${proxied})`,async()=>{
  const issuer='https://oidc.example',clientId='synthetic-client';const b={issuer,subject:randomUUID(),tenantId:randomUUID(),memberId:randomUUID(),accounts:{PAPER:randomUUID(),BACKTEST:randomUUID()},permissions:['bot.manage','research.read','audit.read']};
- const env={...process.env,B11_OFFLINE_DEMO:'0',PORT:'35649',TA_ORIGIN:'http://127.0.0.1:35649',TA_BINDINGS:JSON.stringify([b]),TA_PROVISION_NONFIXTURE:'1'};
+ const env={...process.env,B11_OFFLINE_DEMO:'0',PORT:'35649',TA_ORIGIN:proxied?'https://127.0.0.1:3443':'http://127.0.0.1:35649',TA_LOCAL_HTTPS_PROXY:proxied?'1':'0',TA_BINDINGS:JSON.stringify([b]),TA_PROVISION_NONFIXTURE:'1'};
  for(let i=0;i<2;i++)execFileSync(process.execPath,['--import','tsx','db/scripts/provision-runtime.mjs','--apply'],{env,stdio:'pipe'});
  const pair=generateKeyPairSync('rsa',{modulusLength:2048});let authorization,fail=false,invalidNonce=false;
  const metadata={issuer,authorization_endpoint:issuer+'/auth',token_endpoint:issuer+'/token',jwks_uri:issuer+'/jwks',response_types_supported:['code'],code_challenge_methods_supported:['S256'],id_token_signing_alg_values_supported:['RS256'],token_endpoint_auth_methods_supported:['none']};
@@ -14,15 +14,20 @@ test('OIDC code/PKCE journey provisions isolated non-fixture anchors, survives r
   return Response.json({access_token:'synthetic',token_type:'Bearer',id_token:jwt.sign({iss:issuer,sub:b.subject,aud:clientId,nonce:invalidNonce?'wrong':authorization.searchParams.get('nonce')},pair.privateKey,{algorithm:'RS256',keyid:'key',expiresIn:60})});
  });
  let runtime=await startRuntime(env,adapter);
- const call=(path,options={})=>fetch(runtime.origin+'/api/v1'+path,{redirect:'manual',...options});
- const begin=async()=>{const response=await call('/auth/login');assert.equal(response.status,303);authorization=new URL(response.headers.get('location'));return {cookie:response.headers.getSetCookie()[0].split(';')[0],callback:'/auth/callback?code=mock-code&state='+authorization.searchParams.get('state')};};
+ const call=(path,options={})=>fetch('http://127.0.0.1:'+env.PORT+'/api/v1'+path,{redirect:'manual',...options,headers:{Host:new URL(runtime.origin).host,...options.headers}});
+ const begin=async()=>{const response=await call('/auth/login');assert.equal(response.status,303);assert.equal(new URL(response.headers.get('location')).searchParams.get('redirect_uri'),env.TA_ORIGIN+'/api/v1/auth/callback');authorization=new URL(response.headers.get('location'));return {cookie:response.headers.getSetCookie()[0].split(';')[0],callback:'/auth/callback?code=mock-code&state='+authorization.searchParams.get('state')};};
  try{
+  assert.equal((await call('/session',{headers:{Host:'wrong.invalid'}})).status,403);
+  assert.equal((await call('/session',{headers:{Forwarded:'host=wrong.invalid'}})).status,403);
+  assert.equal((await call('/session',{headers:{'X-Forwarded-Host':new URL(runtime.origin).host}})).status,403);
   let flow=await begin();assert.equal((await call(flow.callback+'&state=wrong',{headers:{cookie:flow.cookie}})).status,400);
   flow=await begin();invalidNonce=true;assert.equal((await call(flow.callback,{headers:{cookie:flow.cookie}})).status,400);invalidNonce=false;
   flow=await begin();fail=true;assert.equal((await call(flow.callback,{headers:{cookie:flow.cookie}})).status,400);fail=false;
   flow=await begin();const done=await call(flow.callback,{headers:{cookie:flow.cookie}});assert.equal(done.status,303);
+  assert.match(done.headers.getSetCookie().find(x=>x.startsWith('__Host-ta_session=')),/; Secure/);
   const cookie=done.headers.getSetCookie().find(x=>x.startsWith('__Host-ta_session=')).split(';')[0];
   assert.equal((await call(flow.callback,{headers:{cookie:flow.cookie}})).status,400);
+  assert.equal((await call('/session',{headers:{cookie,Origin:'https://foreign.invalid'}})).status,403);
   const initialSession=await(await call('/session',{headers:{cookie}})).json();
   assert.equal((await call('/continuous?profile=broker-selection-v1',{headers:{cookie,'X-CSRF-Token':initialSession.csrfToken}})).status,200);
   const interrupted=await begin();await runtime.close();runtime=await startRuntime(env,adapter);

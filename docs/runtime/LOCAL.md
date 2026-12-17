@@ -16,6 +16,7 @@ The default `npm start` / `npm run dev` now selects the normal PostgreSQL API. I
 |---|---|
 | `TA_RUNTIME` | `postgres` (default); only explicit `legacy` selects the old server |
 | `PORT`, `TA_ORIGIN` | Explicit canonical `http://127.0.0.1:PORT` (or HTTPS through separately qualified local ingress); port 1024–65535; API binds 127.0.0.1 |
+| `TA_LOCAL_HTTPS_PROXY` | Set exactly `1` only for a trusted loopback HTTPS proxy with independent public/listener ports; default same-port behavior is unchanged |
 | `TA_OIDC_ISSUER` | Defaults to `https://auth.solutioneers.in`; exact HTTPS OIDC issuer |
 | `TA_OIDC_CLIENT_ID` | Owner-registered client ID; required by built-in adapter |
 | `TA_OIDC_CLIENT_SECRET` | Optional server-only secret for `client_secret_basic`; omit for a public `none` client |
@@ -100,3 +101,6 @@ Pending login state is process-local and lost on restart (callback fails closed;
 Independent review, real owner-operated browser sign-in with registered credentials, and provider logout/revocation qualification remain activation prerequisites. This increment does not serve the UI, deploy ingress, change the issuer, or activate any broker. Reviewer, explicit legacy, protected staging and their existing authentication entry points remain separate and unchanged.
 
 In environments that require an already-approved HTTPS proxy, Node 24 may need `NODE_USE_ENV_PROXY=1` exported **before starting Node**. The public Solutioneers discovery probe passed with that flag in the audit environment; direct Node egress timed out. Never disable TLS verification or put proxy credentials in Git/logs. This is a transport-environment prerequisite, not a change to the issuer or trading allowlist.
+## Independent local HTTPS ingress (B15-A2 consolidation)
+
+With an explicitly trusted local HTTPS frontend proxy, set `PORT=3000`, `TA_ORIGIN=https://127.0.0.1:3443` and `TA_LOCAL_HTTPS_PROXY=1`. The backend still binds only 127.0.0.1:3000. The proxy must preserve browser Host/Origin/cookies, omit forwarded headers, and route `/api` and `/ws` to the loopback listener. No Host/Origin/CSRF validation or TLS cookie property is relaxed. Without the opt-in, the original same-port origin restriction remains. Only HTTPS loopback origins with valid local ports are accepted by the new path. The built-in B15-A2a OIDC adapter and explicit non-fixture provisioning above are retained. Register the exact HTTPS callback `https://127.0.0.1:3443/api/v1/auth/callback`; the public origin, not the HTTP listener, determines redirect and cookie security. Trusted certificate/private-key setup belongs to the frontend ingress, outside Git. HTTP listener access alone is not the normal browser entry point.
