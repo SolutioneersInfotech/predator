@@ -10,7 +10,10 @@ const fixtureId=(group:number,index:number)=>"b11"+group+"0000-0000-4000-8000-00
 export const isMode=(value:unknown):value is Mode=>value==="PAPER"||value==="BACKTEST";
 export type Mode="PAPER"|"BACKTEST";
 export const capabilityId=(mode:Mode)=>fixtureId(mode==="PAPER"?2:3,1);
+const scopedAccounts=new WeakMap<Session,Readonly<Record<Mode,string>>>();
+export function bindSessionAccounts(session:Session,accounts:Readonly<Record<Mode,string>>){scopedAccounts.set(session,Object.freeze({...accounts}));}
 export function anchor(session:Session,mode:Mode) {
+    const bound=scopedAccounts.get(session);if(bound)return bound[mode];
     const suffix=session.userId==="00000000-0000-4000-8000-000000000002"?1:
         session.userId==="00000000-0000-4000-8000-000000000006"?2:null;
     if(!suffix) throw Error("forbidden");

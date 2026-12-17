@@ -154,3 +154,5 @@ Paired baselines: Predator `0e72b4104f3d8b63dbdd73114fbcfec40975e6a9`, BitbotUI 
 | F05-N01–N08 | Pending — proposed remaining work, not completed by this audit | F05-A: rules/deadline, containment, review, capacity, stage/submission packaging, UX, conditional protected hosting and claim qualification |
 
 All eight lifecycle stages retain provisional names; official organizer verification is pending. Review/Deploy/Automate placeholder directories do not establish completed stage evidence. Existing implementation-contained reviews/CI/rehearsals should be linked, not replaced or relabeled as live deployment. No test was rerun for this audit. LIVE remains disabled.
+
+B15-A1 adds the standard PostgreSQL runtime and continuous worker entrypoints, explicit non-fixture issuer/member/account admission, and forward identity-fence migration. [Implementation and local activation prerequisites](04-implementation/B15-A1-standard-runtime.md). R04/R06 remain partial: approved external issuer activation, full RBAC, security/SQL review and production release gates remain open. The reviewer demo and explicit legacy entry are preserved. No LIVE or autonomous Delta activation.

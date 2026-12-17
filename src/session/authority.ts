@@ -17,7 +17,7 @@ const digest=(value:string)=>createHash("sha256").update(value).digest();
 const csrfFor=(token:string)=>digest("csrf-v1:"+token).toString("base64url");
 const validToken=(token:unknown): token is string => typeof token==="string" && /^[A-Za-z0-9_-]{43}$/.test(token);
 
-export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=false, fixturePermissions:readonly string[]=[]) {
+export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=false, fixturePermissions:readonly string[]=[], policy?:{allowFixture:boolean;permissions:(row:Readonly<RecordRow>)=>readonly string[]}) {
     const host=env.B03_HOST,port=Number(env.B03_PORT);
     const remote=privatePaperConnection(env);
     if(!remote && host!=="127.0.0.1" || !Number.isInteger(port) || port<1 || port>65535)
@@ -33,10 +33,14 @@ export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=fals
     };
     const pools={PAPER:poolFor("PAPER"),BACKTEST:remote?undefined:poolFor("BACKTEST")};
     const permissions=["catalog.read","account.read",...(streamEnabled?["stream.read"]:[])];
-    const session=(row:RecordRow,token:string):Session=>({
+    function admit(row:RecordRow){if(policy){if(!policy.allowFixture&&row.issuer==="fixture")throw Error("unauthorized");policy.permissions(row);}}
+    const session=(row:RecordRow,token:string):Session=>{
+        admit(row);
+        if(policy&&!policy.allowFixture&&row.issuer==="fixture")throw Error("unauthorized");
+        return ({
         tenantId:row.tenant_id,userId:row.user_id,sessionRevision:row.revision,
-        expiresAt:row.expires_at.toISOString(),csrfToken:csrfFor(token),permissions:[...permissions,...(row.issuer==="fixture"?fixturePermissions:[])]
-    });
+        expiresAt:row.expires_at.toISOString(),csrfToken:csrfFor(token),permissions:[...permissions,...(policy?policy.permissions(row):row.issuer==="fixture"?fixturePermissions:[])]
+    });};
     const boundPool=(mode:string)=>{
         if(mode!=="PAPER" && mode!=="BACKTEST") throw Error("forbidden");
         if (!pools[mode]) throw Error("forbidden");
@@ -57,6 +61,7 @@ export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=fals
     }
     async function current(token:string, db:Pool|PoolClient=pools.PAPER, touch=true) {
         if(!validToken(token)) return null;
+        if(policy&&touch)await current(token,db,false);
         // Bind the stored subject AND membership ID. Remapping/revocation invalidates existing sessions.
         const predicate=`where token_hash=$1 and idle_until>clock_timestamp() and expires_at>clock_timestamp()
           and exists(select 1 from ta.identity_memberships(s.issuer,s.subject) m
@@ -65,7 +70,7 @@ export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=fals
           set idle_until=least(s.expires_at,clock_timestamp()+interval '30 minutes') ${predicate} returning s.*` :
           `select s.* from ta.web_session s ${predicate}`;
         const result=await db.query<RecordRow>(query,[digest(token)]);
-        return result.rows[0]??null;
+        const row=result.rows[0];if(row)admit(row);return row??null;
     }
     async function requireSession(token:string,db:Pool|PoolClient=pools.PAPER) {
         const row=await current(token,db);
@@ -119,10 +124,10 @@ export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=fals
                     and exists(select 1 from ta.identity_memberships(s.issuer,s.subject) m
                         where (m.tenant_id,m.user_id)=(s.tenant_id,s.user_id))
                     for share of s`,[digest(token)]);
-                const row=result.rows[0];
+                const row=result.rows[0];if(row)admit(row);
                 if(!row||row.tenant_id!==expected.tenantId||row.user_id!==expected.userId||row.revision!==expected.sessionRevision)
                     throw Error("unauthorized");
-                const guard=await client.query<{ok:boolean}>("select ta.b11_identity_fence($1,$2,$3) as ok",[row.tenant_id,row.user_id,row.subject]);
+                const guard=await client.query<{ok:boolean}>(policy?"select ta.runtime_identity_fence($1,$2,$3,$4) as ok":"select ta.b11_identity_fence($1,$2,$3) as ok",policy?[row.tenant_id,row.user_id,row.issuer,row.subject]:[row.tenant_id,row.user_id,row.subject]);
                 if(!guard.rows[0]?.ok) throw Error("unauthorized");
                 if(paperAccount!==undefined){
                     if(!validateContract("Id",paperAccount)) throw Error("unauthorized");
