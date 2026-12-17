@@ -1,0 +1,9 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';
+import {configuration,credentialNames} from '../src/runtime/config.ts';
+const id='10000000-0000-4000-8000-000000000001';
+const binding={issuer:'normal-test',subject:'enrolled',tenantId:id,memberId:id,accounts:{PAPER:id,BACKTEST:id},permissions:['bot.manage']};
+const env={...Object.fromEntries(credentialNames.map(k=>[k,'synthetic-test-password-'+ 'x'.repeat(32)])),B03_HOST:'127.0.0.1',B03_PORT:'5432',PORT:'3011',TA_ORIGIN:'http://127.0.0.1:3011',TA_BINDINGS:JSON.stringify([binding])};
+test('normal runtime requires explicit scoped local configuration; fixture and LIVE cannot be enabled',()=>{
+ assert.equal(configuration(env).bindings[0].issuer,'normal-test');
+ for(const patch of [{TA_BINDINGS:''},{TA_BINDINGS:JSON.stringify([{...binding,issuer:'fixture'}])},{TA_EXECUTION_MODE:'LIVE'},{B11_OFFLINE_DEMO:'1'},{TA_ORIGIN:'http://example.com'},{TA_BINDINGS:JSON.stringify([{...binding,permissions:['trade.live']}])},{B03_HOST:'remote'},{B03_PORT:'0'},{TA_BINDINGS:JSON.stringify([{...binding,permissions:['bot.manage','bot.manage']}])}])assert.throws(()=>configuration({...env,...patch}));
+});

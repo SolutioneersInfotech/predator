@@ -110,7 +110,7 @@ test("invalid startup key stops bootstrap before database access", async t => {
     const {default: mongoose} = await import("mongoose");
     const connect=t.mock.method(mongoose,"connect",()=>assert.fail("bootstrap crossed key check"));
     process.env.MASTER_KEY="invalid";
-    await assert.rejects(import("../src/index.ts"), /Credential encryption configuration invalid/);
+    await assert.rejects(import("../src/legacy.ts"), /Credential encryption configuration invalid/);
     assert.equal(connect.mock.callCount(),0);
 });
 
