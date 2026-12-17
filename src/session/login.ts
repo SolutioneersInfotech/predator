@@ -7,7 +7,7 @@ export interface VerifiedIssuer {
     authorizationEndpoint: string;
     clientId: string;
     // Verify issuer, audience, signature, expiry, nonce and PKCE; resolve an enrolled tenant.
-    exchange(input: {code:string; verifier:string; nonce:string; redirectUri:string}):
+    exchange(input: {code:string; verifier:string; nonce:string; redirectUri:string; state?:string; responseIssuer?:string}):
         Promise<{issuer:string; subject:string; tenantId:string}>;
 }
 
@@ -39,10 +39,11 @@ export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
             const browser=cookie(req,"__Host-ta_login"), login=pending.get(browser);
             pending.delete(browser);
             res.clearCookie("__Host-ta_login",cookieOptions);
-            const {code,state}=req.query;
+            const {code,state,iss}=req.query;
+            if(iss!==undefined&&typeof iss!=="string")throw Error("invalid_login");
             if(!login || login.expires<=Date.now() || state!==login.state || typeof code!=="string" || !code || code.length>4096)
                 throw Error("invalid_login");
-            try {return await issuer.exchange({code,nonce:login.nonce,verifier:login.verifier,redirectUri});}
+            try {return await issuer.exchange({code,nonce:login.nonce,verifier:login.verifier,redirectUri,state:login.state,...(typeof iss==="string"?{responseIssuer:iss}:{})});}
             catch {throw Error("invalid_login");}
         }
     };
