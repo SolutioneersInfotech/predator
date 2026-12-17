@@ -30,3 +30,15 @@ Virtual broker discovery is the existing `/continuous?profile=broker-selection-v
 No source financial algorithm or historical journal was changed. New experiments may pin the additive migration in their manifests; old results are not rewritten. B09 full economic replay was not rerun in this increment. No private credentials, external orders, real-market enrollment or deployment were used. LIVE remains disabled; owner containment remains open.
 
 Actual served model/effort/session reference unavailable in tool metadata. Capabilities: local shell/Git, TypeScript, offline fixtures and disposable PostgreSQL. Independent security/SQL review remains pending; branch must not merge until reviewed.
+
+## Exact admission correction
+
+Normal runtime now rejects any issuer/subject/tenant/member tuple absent from the configured binding list. Admission is checked on issuance (transaction rollback on rejection), active/passive reads, renewal, tenant switching, authorization and locked session work. It is not merely an empty application-permission result. Reads reject before extending idle expiry for an unbound session. Reviewer authority without a normal policy retains its behavior.
+
+Startup verifies migration 023's function exists and invokes its existing restricted PAPER identity grant against each bound identity; BACKTEST does not gain execution permission. Existing restricted linear-role `futures_api('entitlement',...)` calls run in rolled-back transactions to verify anchor ownership/registration and current scope grants, without new privileges or mutation of records.
+
+A new disposable test creates independent non-fixture tenants/members/accounts, including a DB-valid but unbound tenant for the same issuer/subject. It tests issuance/read/passive-read denial, authorization=false, renewal and tenant-switch denial, preservation of the prior valid session after rejected switching, binding revocation, each tuple-field mismatch and missing anchor/grant startup rejection. Original reviewer, financial, CSRF and B01 tests remain asserted. Initial test SQL UUID-cast and rejection-vs-false expectation errors were corrected; no application assertion was relaxed.
+
+Local correction verification: 15 focused unit tests; six PostgreSQL integration tests including normal lifecycle/paused protective exit and reviewer compatibility; migration rehearsals, typecheck/build, canonical/futures drift and secret checks. Hosted correction results are recorded in the completion report after verification. Independent review/actual issuer activation remain separate gates. LIVE and autonomous Delta execution remain disabled.
+
+The final standard-runtime integration fixture also creates its own non-fixture tenants, memberships, accounts, anchor rows and copied synthetic capability grants. It no longer changes/reuses the shared reviewer identity or wallet anchor. This prevents cross-suite wallet-limit contamination. Startup probes use only existing restricted role/routine permissions and rolled-back transactions; no grants or historical migrations are changed by this correction.
