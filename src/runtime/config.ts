@@ -6,8 +6,9 @@ export type Binding={issuer:string;subject:string;tenantId:string;memberId:strin
 export function configuration(env:NodeJS.ProcessEnv){
  const port=Number(env.PORT??3000),origin=env.TA_ORIGIN;
  if(env.B03_HOST!=='127.0.0.1'||(!/^\d+$/.test(env.B03_PORT??'')||Number(env.B03_PORT)<1||Number(env.B03_PORT)>65535))throw Error('Explicit local PostgreSQL required');
+ const proxied=env.TA_LOCAL_HTTPS_PROXY==='1'&&!!origin&&new URL(origin).protocol==='https:'&&new URL(origin).hostname==='127.0.0.1'&&Number(new URL(origin).port)>=1024&&Number(new URL(origin).port)<=65535;
  if(!origin||new URL(origin).origin!==origin||!Number.isInteger(port)||port<1024||port>65535||
- !['http://127.0.0.1:'+port,'https://127.0.0.1:'+port].includes(origin))throw Error('Runtime requires a canonical loopback origin');
+ (!['http://127.0.0.1:'+port,'https://127.0.0.1:'+port].includes(origin)&&!proxied))throw Error('Runtime requires a canonical loopback origin');
  if(env.B11_OFFLINE_DEMO==='1'||env.TA_EXECUTION_MODE&&env.TA_EXECUTION_MODE!=='PAPER')throw Error('Runtime environment denied');
  if(credentialNames.some(k=>!env[k]||env[k]!.length<32))throw Error('Runtime service configuration missing');
  const bindings=JSON.parse(env.TA_BINDINGS??'null') as Binding[];

@@ -68,3 +68,7 @@ No active WebSocket financial source is advertised; stream tickets remain unavai
 ### Admission and startup hardening
 
 The full configured issuer/subject/tenant/member tuple is required for issuance, reads, renewal, tenant switching, authorization and locked work. A valid database membership alone cannot obtain an unconfigured normal session or base permissions. Rejected tenant switching rolls back and preserves the prior valid session. Migration 023 is checked and executed through its already-granted PAPER identity role. Existing restricted futures entitlement reads verify anchor registration/ownership in rolled-back startup transactions; current account grants are checked as well. Missing prerequisites reject startup without extra table privileges or automatic repairs.
+
+### B15-A2b local HTTPS ingress prerequisite (unmerged)
+
+With an explicitly trusted local HTTPS frontend proxy, set `PORT=3000`, `TA_ORIGIN=https://127.0.0.1:3443` and `TA_LOCAL_HTTPS_PROXY=1`. The backend still binds only 127.0.0.1:3000. The proxy must preserve browser Host/Origin/cookies, omit forwarded headers, and route `/api` and `/ws` to the loopback listener. No Host/Origin/CSRF validation or TLS cookie property is relaxed. Without the opt-in, the original same-port origin restriction remains. Only HTTPS loopback origins with valid local ports are accepted by the new path. This prerequisite does not include or merge B15-A2a OIDC activation.

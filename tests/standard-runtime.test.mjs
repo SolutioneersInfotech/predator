@@ -8,3 +8,9 @@ test('normal runtime requires explicit scoped local configuration; fixture and L
  for(const patch of [{TA_BINDINGS:''},{TA_BINDINGS:JSON.stringify([{...binding,issuer:'fixture'}])},{TA_EXECUTION_MODE:'LIVE'},{B11_OFFLINE_DEMO:'1'},{TA_ORIGIN:'http://example.com'},{TA_BINDINGS:JSON.stringify([{...binding,permissions:['trade.live']}])},{B03_HOST:'remote'},{B03_PORT:'0'},{TA_BINDINGS:JSON.stringify([{...binding,permissions:['bot.manage','bot.manage']}])}])assert.throws(()=>configuration({...env,...patch}));
 });
 test('runtime configuration never admits an issuer named fixture even with valid account UUIDs',()=>{assert.throws(()=>configuration({...env,TA_BINDINGS:JSON.stringify([{...binding,issuer:'fixture'}])}));});
+
+test('separate public HTTPS origin requires explicit local proxy opt-in; host and Origin guards remain intact',()=>{
+ const publicOrigin='https://127.0.0.1:3443';assert.throws(()=>configuration({...env,TA_ORIGIN:publicOrigin}));
+ assert.equal(configuration({...env,TA_ORIGIN:publicOrigin,TA_LOCAL_HTTPS_PROXY:'1'}).origin,publicOrigin);
+ for(const origin of ['http://127.0.0.1:3443','https://example.com:3443','https://127.0.0.1:1'])assert.throws(()=>configuration({...env,TA_ORIGIN:origin,TA_LOCAL_HTTPS_PROXY:'1'}));
+});
