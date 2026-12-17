@@ -7,3 +7,4 @@ test('normal runtime requires explicit scoped local configuration; fixture and L
  assert.equal(configuration(env).bindings[0].issuer,'normal-test');
  for(const patch of [{TA_BINDINGS:''},{TA_BINDINGS:JSON.stringify([{...binding,issuer:'fixture'}])},{TA_EXECUTION_MODE:'LIVE'},{B11_OFFLINE_DEMO:'1'},{TA_ORIGIN:'http://example.com'},{TA_BINDINGS:JSON.stringify([{...binding,permissions:['trade.live']}])},{B03_HOST:'remote'},{B03_PORT:'0'},{TA_BINDINGS:JSON.stringify([{...binding,permissions:['bot.manage','bot.manage']}])}])assert.throws(()=>configuration({...env,...patch}));
 });
+test('runtime configuration never admits an issuer named fixture even with valid account UUIDs',()=>{assert.throws(()=>configuration({...env,TA_BINDINGS:JSON.stringify([{...binding,issuer:'fixture'}])}));});

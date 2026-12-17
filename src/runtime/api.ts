@@ -11,11 +11,11 @@ import {demoRouter} from '../demo/router.js';
 import {futuresRouter} from '../derivatives/api/router.js';
 import {botRouter} from '../derivatives/api/bots.js';
 import {picksRouter} from '../picks/router.js';
-import {configuration,validateStorage} from './config.js';
+import {configuration,validateStorage,permissionsForIdentity} from './config.js';
 export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  const config=configuration(env);if(!issuer||!issuer.clientId||!issuer.authorizationEndpoint.startsWith('https://'))throw Error('Verified issuer integration required');
  await validateStorage(env,config.bindings);
- const auth=createSessionAuthority(env,false,[],{allowFixture:false,permissions:r=>config.bindings.find(b=>b.tenantId===r.tenant_id&&b.memberId===r.user_id&&b.issuer===r.issuer&&b.subject===r.subject)?.permissions??[]});
+ const auth=createSessionAuthority(env,false,[],{allowFixture:false,permissions:r=>permissionsForIdentity(config.bindings,r)});
  const disposers:Array<()=>Promise<unknown>>=[()=>auth.close()];
  try{
  const streams=createStreamFoundation({origin:config.origin,readSession:auth.readPassive,authorize:auth.authorize});

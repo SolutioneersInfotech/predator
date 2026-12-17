@@ -1,12 +1,19 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';
 import {admin} from '../db/scripts/admin.mjs';import {startRuntime} from '../src/runtime/api.ts';
 import {createSessionAuthority} from '../src/session/authority.ts';import {runWorker} from '../src/runtime/worker.ts';
-const first={tenantId:'00000000-0000-4000-8000-000000000001',memberId:'00000000-0000-4000-8000-000000000002'};
+const first={tenantId:randomUUID(),memberId:randomUUID()};
 test('standard runtime serves nonfixture scoped APIs, worker lifecycle and restart; rejects demo sign-in',{timeout:90000},async t=>{
- const previous=[];t.after(async()=>{for(const p of previous){const db=await admin(p.database);try{await db.query("update ta.member set issuer=$1,subject=$2 where tenant_id=$3 and user_id=$4",[p.issuer,p.subject,first.tenantId,first.memberId]);}finally{await db.end();}}});
- const binding={issuer:'normal-test',subject:'normal-subject',...first,accounts:{PAPER:'b1100000-0000-4000-8000-000000000001',BACKTEST:'b1110000-0000-4000-8000-000000000001'},permissions:['bot.manage','research.read','research.run','strategy.read','operation.read','audit.read','picks.read','notifications.manageOwn']};
- // Change identities in this disposable fixture database only; no normal runtime provisioning/migration writes identities.
- for(const mode of ['paper','backtest']){const db=await admin('ta_'+mode);try{const prior=await db.query('select issuer,subject from ta.member where tenant_id=$1 and user_id=$2',[first.tenantId,first.memberId]);previous.push({database:'ta_'+mode,...prior.rows[0]});await db.query('update ta.member set issuer=$1,subject=$2 where tenant_id=$3 and user_id=$4',[binding.issuer,binding.subject,binding.tenantId,binding.memberId]);}finally{await db.end();}}
+ const binding={issuer:'normal-test',subject:'normal-subject',...first,accounts:{PAPER:randomUUID(),BACKTEST:randomUUID()},permissions:['bot.manage','research.read','research.run','strategy.read','operation.read','audit.read','picks.read','notifications.manageOwn']};
+ // Test-owned non-fixture identities and anchors; never mutate shared reviewer fixtures.
+ for(const mode of ['paper','backtest']){const db=await admin('ta_'+mode);try{
+ await db.query("insert into ta.tenant values($1,'active')",[binding.tenantId]);
+ await db.query("insert into ta.member values($1,$2,$3,$4,'active')",[binding.tenantId,binding.memberId,binding.issuer,binding.subject]);
+ const account=binding.accounts[mode.toUpperCase()];
+ await db.query("insert into ta.account(tenant_id,account_id,mode,provider_id,identity_fingerprint,position_mode,base_ccy,state) values($1::uuid,$2,$3,'fixture',encode(sha256($1::uuid::text::bytea),'hex'),'netted','USD','ready')",[binding.tenantId,account,mode.toUpperCase()]);
+ await db.query('insert into ta.account_grant values($1,$2,$3)',[binding.tenantId,account,binding.memberId]);
+ await db.query('insert into ta.b11_anchor values($1,$2,$3)',[binding.tenantId,account,binding.memberId]);
+ await db.query("insert into ta.capability_grant select $1,$2,cap_id from ta.capability_grant where tenant_id='00000000-0000-4000-8000-000000000001' and account_id=$3",[binding.tenantId,account,mode==='paper'?'b1100000-0000-4000-8000-000000000001':'b1110000-0000-4000-8000-000000000001']);
+ }finally{await db.end();}}
  const env={...process.env,B11_OFFLINE_DEMO:'0',PORT:'35648',TA_ORIGIN:'http://127.0.0.1:35648',TA_BINDINGS:JSON.stringify([binding])};
  const authority=createSessionAuthority(env);const session=await authority.issue(binding.issuer,binding.subject,binding.tenantId);
  const fixture=await authority.issue('fixture','second','00000000-0000-4000-8000-000000000005');

@@ -35,4 +35,4 @@ export B132_DB_PORT=$B03_PORT B132_DB_ADMIN_PASSWORD=$B03_ADMIN_PASSWORD
 export B132_DB_OPERATOR_PASSWORD=$(openssl rand -hex 32)
 export B132_TENANT=36a5e268-e2a0-4d9e-be84-8c8bba65b237 B132_ACCOUNT=0137ba24-9ec7-4ce4-9519-099156bc8ade B132_VENUE_USER=79
 node db/scripts/provision-sandbox.mjs
-node --import tsx --test --test-concurrency=1 integration/broker-selection.test.mjs integration/z-dashboard.test.mjs integration/session-authority.test.mjs integration/standard-runtime.test.mjs
+node --import tsx --test --test-concurrency=1 integration/broker-selection.test.mjs integration/z-dashboard.test.mjs integration/session-authority.test.mjs integration/standard-runtime.test.mjs integration/runtime-admission.test.mjs
