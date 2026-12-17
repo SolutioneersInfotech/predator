@@ -1,3 +1,4 @@
+import {request} from 'node:http';
 import {test} from 'node:test';import assert from 'node:assert/strict';import {randomUUID,generateKeyPairSync,createHash} from 'node:crypto';import {execFileSync} from 'node:child_process';import jwt from 'jsonwebtoken';
 import {verifiedOidc} from '../src/session/oidc/issuer.ts';import {startRuntime} from '../src/runtime/api.ts';
 for(const proxied of [false,true])test(`OIDC code/PKCE journey provisions isolated non-fixture anchors, survives restart and revokes sessions (HTTPS proxy=${proxied})`,async()=>{
@@ -14,7 +15,12 @@ for(const proxied of [false,true])test(`OIDC code/PKCE journey provisions isolat
   return Response.json({access_token:'synthetic',token_type:'Bearer',id_token:jwt.sign({iss:issuer,sub:b.subject,aud:clientId,nonce:invalidNonce?'wrong':authorization.searchParams.get('nonce')},pair.privateKey,{algorithm:'RS256',keyid:'key',expiresIn:60})});
  });
  let runtime=await startRuntime(env,adapter);
- const call=(path,options={})=>fetch('http://127.0.0.1:'+env.PORT+'/api/v1'+path,{redirect:'manual',...options,headers:{Host:new URL(runtime.origin).host,...options.headers}});
+ // node:http preserves the actual ingress Host header; fetch may replace forbidden Host.
+ const call=(path,options={})=>new Promise((resolve,reject)=>{
+  const req=request({hostname:'127.0.0.1',port:env.PORT,path:'/api/v1'+path,method:options.method??'GET',headers:{Host:new URL(runtime.origin).host,...options.headers}},res=>{
+   const chunks=[];res.on('data',chunk=>chunks.push(chunk));res.on('end',()=>{const headers=new Headers();for(let i=0;i<res.rawHeaders.length;i+=2)headers.append(res.rawHeaders[i],res.rawHeaders[i+1]);resolve(new Response(res.statusCode===204?null:Buffer.concat(chunks),{status:res.statusCode,headers}));});
+  });req.setTimeout(5000,()=>req.destroy(Error('test request timeout')));req.on('error',reject);req.end(options.body);
+ });
  const begin=async()=>{const response=await call('/auth/login');assert.equal(response.status,303);assert.equal(new URL(response.headers.get('location')).searchParams.get('redirect_uri'),env.TA_ORIGIN+'/api/v1/auth/callback');authorization=new URL(response.headers.get('location'));return {cookie:response.headers.getSetCookie()[0].split(';')[0],callback:'/auth/callback?code=mock-code&state='+authorization.searchParams.get('state')};};
  try{
   assert.equal((await call('/session',{headers:{Host:'wrong.invalid'}})).status,403);
