@@ -6,15 +6,18 @@ The canonical contract files are stored and checked out with LF line endings. Ru
 
 1. Stop the local Predator process. Do not delete the checkout, `.env`, database directory, Docker volumes, or any other local state.
 2. Save any intended source changes separately. Keep `.env` and other local environment files untouched.
-3. Fetch the branch containing the `.gitattributes` fix and update the existing working tree. For only the digest-sensitive artifacts, restore their tracked bytes with Git:
+3. Fetch the branch containing the `.gitattributes` fix and update the existing working tree. Check for edits in the contract trees first and save any that need to be kept. Then remove and restore only those tracked files so Git actually rematerializes them using the new attributes:
 
    ```powershell
    git fetch origin
    git switch <fix-branch>
+   git diff -- contracts/v1 contracts/futures-v1
+   # Preserve any needed changes before continuing.
+   git ls-files contracts/v1 contracts/futures-v1 | ForEach-Object { Remove-Item -LiteralPath $_ }
    git restore --source=HEAD --worktree -- contracts/v1 contracts/futures-v1
    ```
 
-   If those contract paths contain local edits, inspect and preserve them before restoring. The command touches only tracked files under the two contract directories.
+   Do not continue until any intended edits are preserved. The removal command enumerates only tracked files in the two contract directories; untracked files, `.env`, and other local state are not targets. The subsequent restore recreates those files with the pinned LF endings.
 4. Confirm attributes and checkout line endings:
 
    ```powershell
