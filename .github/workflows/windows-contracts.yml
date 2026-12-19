@@ -1,0 +1,32 @@
+name: Windows contract bytes
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  windows-contracts:
+    runs-on: windows-2025
+    steps:
+      - name: Enable Windows line-ending conversion before checkout
+        shell: pwsh
+        run: git config --global core.autocrlf true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Confirm fresh checkout honors canonical contract bytes
+        shell: pwsh
+        run: |
+          if ((git config --get core.autocrlf) -ne 'true') { throw 'core.autocrlf is not true' }
+          git ls-files --eol contracts
+          $status = git ls-files --eol contracts
+          if ($status | Select-String 'w/crlf') { throw 'A contract file was checked out with CRLF' }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - run: npm ci --ignore-scripts --no-audit
+      - run: npm run build
+      - run: node --import tsx --test tests/contract-digests.test.mjs tests/contracts.test.mjs tests/futures-api-contract.test.mjs
+      - run: node scripts/check-generation.mjs
+      - run: node scripts/check-futures-generation.mjs
+      - name: Smoke start contract validators from compiled Node 24 output
+        shell: pwsh
+        run: node --input-type=module -e "await import('./dist/contracts/validation.js'); await import('./dist/derivatives/api/validation.js'); console.log('Contract validators started successfully')"
