@@ -9,9 +9,10 @@ export function configuration(env:NodeJS.ProcessEnv){
  const proxied=env.TA_LOCAL_HTTPS_PROXY==='1'&&!!origin&&new URL(origin).protocol==='https:'&&new URL(origin).hostname==='127.0.0.1'&&Number(new URL(origin).port)>=1024&&Number(new URL(origin).port)<=65535;
  if(!origin||new URL(origin).origin!==origin||!Number.isInteger(port)||port<1024||port>65535||
  (!['http://127.0.0.1:'+port,'https://127.0.0.1:'+port].includes(origin)&&!proxied))throw Error('Runtime requires a canonical loopback origin');
+ if(env.TA_IDENTITY_STORE&&env.TA_IDENTITY_STORE!=='database')throw Error('Identity store denied');
  if(env.B11_OFFLINE_DEMO==='1'||env.TA_EXECUTION_MODE&&env.TA_EXECUTION_MODE!=='PAPER')throw Error('Runtime environment denied');
  if(credentialNames.some(k=>!env[k]||env[k]!.length<32))throw Error('Runtime service configuration missing');
- return {port,origin,bindings:parseBindings(env.TA_BINDINGS)};
+ return {port,origin,bindings:env.TA_IDENTITY_STORE==='database'&&!env.TA_BINDINGS?[]:parseBindings(env.TA_BINDINGS)};
 }
 export async function validateStorage(env:NodeJS.ProcessEnv,bindings:Binding[]){
  for(const [database,user,key] of [['ta_paper','ta_paper_linear','B12_LINEAR_PAPER_PASSWORD'],['ta_backtest','ta_backtest_linear','B12_LINEAR_BACKTEST_PASSWORD'],['ta_backtest','ta_backtest_replay','B09_BACKTEST_PASSWORD'],['ta_paper','ta_paper_operator','B10_OPERATOR_PASSWORD'],['ta_paper','ta_paper_forward','B10_FORWARD_PASSWORD']]){
@@ -47,4 +48,15 @@ export function parseBindings(raw:string|undefined){
   const key=b.tenantId+':'+b.memberId;if(seen.has(key))throw Error('Ambiguous runtime binding');seen.add(key);
  }
  return bindings;
+}
+
+export function mergeBindings(legacy:Binding[],stored:Binding[]):Binding[]{
+ const result=new Map<string,Binding>();
+ for(const b of [...legacy,...stored]){
+  const key=JSON.stringify([b.tenantId,b.memberId]),old=result.get(key);
+  if(old){
+   if(old.issuer!==b.issuer||old.subject!==b.subject||old.accounts.PAPER!==b.accounts.PAPER||old.accounts.BACKTEST!==b.accounts.BACKTEST||JSON.stringify([...old.permissions].sort())!==JSON.stringify([...b.permissions].sort()))throw Error('Conflicting runtime identity');
+  }else result.set(key,b);
+ }
+ return [...result.values()];
 }

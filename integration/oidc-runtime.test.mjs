@@ -1,10 +1,19 @@
+import {runWorker} from '../src/runtime/worker.ts';
+import {identityDirectory} from '../src/runtime/directory.ts';import {admin} from '../db/scripts/admin.mjs';import {randomBytes} from 'node:crypto';
 import {request} from 'node:http';
 import {test} from 'node:test';import assert from 'node:assert/strict';import {randomUUID,generateKeyPairSync,createHash} from 'node:crypto';import {execFileSync} from 'node:child_process';import jwt from 'jsonwebtoken';
 import {verifiedOidc} from '../src/session/oidc/issuer.ts';import {startRuntime} from '../src/runtime/api.ts';
-for(const proxied of [false,true])test(`OIDC code/PKCE journey provisions isolated non-fixture anchors, survives restart and revokes sessions (HTTPS proxy=${proxied})`,async()=>{
- const issuer='https://oidc.example',clientId='synthetic-client';const b={issuer,subject:randomUUID(),tenantId:randomUUID(),memberId:randomUUID(),accounts:{PAPER:randomUUID(),BACKTEST:randomUUID()},permissions:['bot.manage','research.read','audit.read']};
+for(const proxied of [false,true,'database'])test(`OIDC code/PKCE journey provisions isolated non-fixture anchors, survives restart and revokes sessions (HTTPS proxy=${proxied})`,async()=>{
+ const database=proxied==='database';const issuer=database?'https://'+randomUUID()+'.invalid':'https://oidc.example',clientId='synthetic-client';let b={issuer,subject:randomUUID(),tenantId:randomUUID(),memberId:randomUUID(),accounts:{PAPER:randomUUID(),BACKTEST:randomUUID()},permissions:['bot.manage','research.read','audit.read']};
  const env={...process.env,B11_OFFLINE_DEMO:'0',PORT:'35649',TA_ORIGIN:proxied?'https://127.0.0.1:3443':'http://127.0.0.1:35649',TA_LOCAL_HTTPS_PROXY:proxied?'1':'0',TA_BINDINGS:JSON.stringify([b]),TA_PROVISION_NONFIXTURE:'1'};
- for(let i=0;i<2;i++)execFileSync(process.execPath,['--import','tsx','db/scripts/provision-runtime.mjs','--apply'],{env,stdio:'pipe'});
+ const directory=database?identityDirectory(env):undefined;
+ if(database){
+  delete env.TA_BINDINGS;env.TA_IDENTITY_STORE='database';
+  env.B15_PAPER_ONBOARDING_PASSWORD=randomBytes(32).toString('hex');env.B15_BACKTEST_ONBOARDING_PASSWORD=randomBytes(32).toString('hex');
+  execFileSync(process.execPath,['db/scripts/provision-onboarding.mjs'],{env,stdio:'pipe'});
+  for(const mode of ['paper','backtest']){const db=await admin('ta_'+mode);try{await db.query("insert into ta.onboarding_policy values($1,true,clock_timestamp()+interval '1 hour',10,'synthetic-paper-v1')",[issuer]);}finally{await db.end();}}
+ }
+ if(!database)for(let i=0;i<2;i++)execFileSync(process.execPath,['--import','tsx','db/scripts/provision-runtime.mjs','--apply'],{env,stdio:'pipe'});
  const pair=generateKeyPairSync('rsa',{modulusLength:2048});let authorization,fail=false,invalidNonce=false;
  const metadata={issuer,authorization_endpoint:issuer+'/auth',token_endpoint:issuer+'/token',jwks_uri:issuer+'/jwks',response_types_supported:['code'],code_challenge_methods_supported:['S256'],id_token_signing_alg_values_supported:['RS256'],token_endpoint_auth_methods_supported:['none']};
  const adapter=await verifiedOidc({TA_OIDC_ISSUER:issuer,TA_OIDC_CLIENT_ID:clientId},[b],async(url,options)=>{
@@ -13,7 +22,7 @@ for(const proxied of [false,true])test(`OIDC code/PKCE journey provisions isolat
   if(path==='/jwks')return Response.json({keys:[{...pair.publicKey.export({format:'jwk'}),kid:'key',use:'sig',alg:'RS256'}]});
   const form=new URLSearchParams(String(options.body));assert.equal(createHash('sha256').update(form.get('code_verifier')).digest('base64url'),authorization.searchParams.get('code_challenge'));
   return Response.json({access_token:'synthetic',token_type:'Bearer',id_token:jwt.sign({iss:issuer,sub:b.subject,aud:clientId,nonce:invalidNonce?'wrong':authorization.searchParams.get('nonce')},pair.privateKey,{algorithm:'RS256',keyid:'key',expiresIn:60})});
- });
+ },database?(iss,sub)=>directory.enroll(iss,sub):undefined);
  let runtime=await startRuntime(env,adapter);
  // node:http preserves the actual ingress Host header; fetch may replace forbidden Host.
  const call=(path,options={})=>new Promise((resolve,reject)=>{
@@ -29,17 +38,27 @@ for(const proxied of [false,true])test(`OIDC code/PKCE journey provisions isolat
   let flow=await begin();assert.equal((await call(flow.callback+'&state=wrong',{headers:{cookie:flow.cookie}})).status,400);
   flow=await begin();invalidNonce=true;assert.equal((await call(flow.callback,{headers:{cookie:flow.cookie}})).status,400);invalidNonce=false;
   flow=await begin();fail=true;assert.equal((await call(flow.callback,{headers:{cookie:flow.cookie}})).status,400);fail=false;
+  if(database)assert.equal((await directory.list(issuer,b.subject)).length,0);
   flow=await begin();const done=await call(flow.callback,{headers:{cookie:flow.cookie}});assert.equal(done.status,303);
   assert.match(done.headers.getSetCookie().find(x=>x.startsWith('__Host-ta_session=')),/; Secure/);
   const cookie=done.headers.getSetCookie().find(x=>x.startsWith('__Host-ta_session=')).split(';')[0];
   assert.equal((await call(flow.callback,{headers:{cookie:flow.cookie}})).status,400);
   assert.equal((await call('/session',{headers:{cookie,Origin:'https://foreign.invalid'}})).status,403);
+  if(database)b=(await directory.list(issuer,b.subject))[0];
   const initialSession=await(await call('/session',{headers:{cookie}})).json();
   assert.equal((await call('/continuous?profile=broker-selection-v1',{headers:{cookie,'X-CSRF-Token':initialSession.csrfToken}})).status,200);
+  if(database){
+   const command=async body=>{const r=await call('/continuous?profile=broker-selection-v1',{method:'POST',headers:{cookie,Origin:runtime.origin,'Content-Type':'application/json','X-CSRF-Token':initialSession.csrfToken,'Idempotency-Key':randomUUID()},body:JSON.stringify(body)});assert.equal(r.status,200);return r.json();};
+   const bot=await command({action:'create',instrument:'fixture.btc.paper.1',variant:'TA-001.futures@1',frame:'5m',scenario:'up',capital:'3200.01'});
+   await command({action:'start',id:bot.id,revision:'1'});
+   const controller=new AbortController();const worker=runWorker({...env,B15_PAPER_ONBOARDING_PASSWORD:undefined,B15_BACKTEST_ONBOARDING_PASSWORD:undefined},controller.signal);
+   try{let cursor=0;for(let i=0;i<120;i++){const board=await(await call('/continuous?profile=broker-selection-v1',{headers:{cookie,'X-CSRF-Token':initialSession.csrfToken}})).json();cursor=board.items.find(x=>x.id===bot.id)?.cursor??0;if(cursor>=18)break;await new Promise(r=>setTimeout(r,100));}assert.ok(cursor>=18);}finally{controller.abort();await worker;}
+   await command({action:'pause',id:bot.id,revision:'2'});
+  }
   const interrupted=await begin();await runtime.close();runtime=await startRuntime(env,adapter);
   assert.equal((await call(interrupted.callback,{headers:{cookie:interrupted.cookie}})).status,400);
   const session=await(await call('/session',{headers:{cookie}})).json();assert.equal(session.tenantId,b.tenantId);
   assert.equal((await call('/session/revoke',{method:'POST',headers:{cookie,Origin:runtime.origin,'Content-Type':'application/json','X-CSRF-Token':session.csrfToken},body:'{}'})).status,204);
   assert.equal((await call('/session',{headers:{cookie}})).status,401);
- }finally{await runtime.close();}
+ }finally{await runtime.close();await directory?.close();}
 });

@@ -14,3 +14,15 @@ test('separate public HTTPS origin requires explicit local proxy opt-in; host an
  assert.equal(configuration({...env,TA_ORIGIN:publicOrigin,TA_LOCAL_HTTPS_PROXY:'1'}).origin,publicOrigin);
  for(const origin of ['http://127.0.0.1:3443','https://example.com:3443','https://127.0.0.1:1'])assert.throws(()=>configuration({...env,TA_ORIGIN:origin,TA_LOCAL_HTTPS_PROXY:'1'}));
 });
+
+test('database identity store removes per-user bindings only with explicit opt-in',()=>{
+ assert.throws(()=>configuration({...env,TA_BINDINGS:undefined}));
+ assert.deepEqual(configuration({...env,TA_BINDINGS:undefined,TA_IDENTITY_STORE:'database'}).bindings,[]);
+ assert.throws(()=>configuration({...env,TA_IDENTITY_STORE:'unverified'}));
+});
+
+import {mergeBindings} from '../src/runtime/config.ts';
+test('import overlap is processed once and conflicting persisted authority fails closed',()=>{
+ assert.equal(mergeBindings([binding],[structuredClone(binding)]).length,1);
+ for(const patch of [{accounts:{...binding.accounts,PAPER:'20000000-0000-4000-8000-000000000001'}},{permissions:[]}])assert.throws(()=>mergeBindings([binding],[{...binding,...patch}]));
+});

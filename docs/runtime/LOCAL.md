@@ -105,3 +105,7 @@ In environments that require an already-approved HTTPS proxy, Node 24 may need `
 ## Independent local HTTPS ingress (B15-A2 consolidation)
 
 With an explicitly trusted local HTTPS frontend proxy, set `PORT=3000`, `TA_ORIGIN=https://127.0.0.1:3443` and `TA_LOCAL_HTTPS_PROXY=1`. The backend still binds only 127.0.0.1:3000. The proxy must preserve browser Host/Origin/cookies, omit forwarded headers, and route `/api` and `/ws` to the loopback listener. No Host/Origin/CSRF validation or TLS cookie property is relaxed. Without the opt-in, the original same-port origin restriction remains. Only HTTPS loopback origins with valid local ports are accepted by the new path. The built-in B15-A2a OIDC adapter and explicit non-fixture provisioning above are retained. Register the exact HTTPS callback `https://127.0.0.1:3443/api/v1/auth/callback`; the public origin, not the HTTP listener, determines redirect and cookie security. Trusted certificate/private-key setup belongs to the frontend ingress, outside Git. HTTP listener access alone is not the normal browser entry point.
+
+## Optional database onboarding
+
+[Database-backed verified OIDC onboarding](ONBOARDING.md) removes per-user `TA_BINDINGS` for new users under an explicit issuer policy. Existing manual admission remains the default; migration 024, restricted enrollment credentials, policy approval and optional preservation-only import are separate operator steps. No LIVE or autonomous Delta activation.

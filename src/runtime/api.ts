@@ -1,3 +1,4 @@
+import {identityDirectory} from './directory.js';
 import express from 'express';
 import {verifiedOidc} from '../session/oidc/issuer.js';
 import {createServer} from 'node:http';
@@ -12,12 +13,15 @@ import {demoRouter} from '../demo/router.js';
 import {futuresRouter} from '../derivatives/api/router.js';
 import {botRouter} from '../derivatives/api/bots.js';
 import {picksRouter} from '../picks/router.js';
-import {configuration,validateStorage,permissionsForIdentity} from './config.js';
+import {configuration,validateStorage,permissionsForIdentity,mergeBindings} from './config.js';
 export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  const config=configuration(env);if(!issuer||!issuer.clientId||!issuer.authorizationEndpoint.startsWith('https://'))throw Error('Verified issuer integration required');
  await validateStorage(env,config.bindings);
- const auth=createSessionAuthority(env,false,[],{allowFixture:false,permissions:r=>permissionsForIdentity(config.bindings,r)});
- const disposers:Array<()=>Promise<unknown>>=[()=>auth.close()];
+ const directory=env.TA_IDENTITY_STORE==='database'?identityDirectory(env):undefined;
+ try{await directory?.health(true);}catch(error){await directory?.close();throw error;}
+ const bindings=async(iss?:string,sub?:string,t?:string,u?:string)=>mergeBindings(config.bindings.filter(b=>(!iss||b.issuer===iss)&&(!sub||b.subject===sub)&&(!t||b.tenantId===t)&&(!u||b.memberId===u)),directory?await directory.list(iss,sub,t,u):[]);
+ const auth=createSessionAuthority(env,false,[],{allowFixture:false,permissions:async r=>permissionsForIdentity(await bindings(r.issuer,r.subject),r)});
+ const disposers:Array<()=>Promise<unknown>>=[()=>auth.close(),async()=>{await directory?.close();}];
  try{
  const streams=createStreamFoundation({origin:config.origin,readSession:auth.readPassive,authorize:auth.authorize});
  const scoped=await demoRouter(env,auth);disposers.push(()=>scoped.close());
@@ -25,7 +29,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  const bots=botRouter(env,auth);disposers.push(()=>bots.close());
  const picks=picksRouter(env,auth);disposers.push(()=>picks.close());
  const extension=express.Router();
- extension.use((_,res,next)=>{const s=res.locals.session;const b=config.bindings.find(b=>b.tenantId===s.tenantId&&b.memberId===s.userId);if(!b)return res.sendStatus(403);bindSessionAccounts(s,b.accounts);next();});
+ extension.use(async(_,res,next)=>{const s=res.locals.session;const b=(await bindings(undefined,undefined,s.tenantId,s.userId)).find(b=>b.tenantId===s.tenantId&&b.memberId===s.userId);if(!b)return res.sendStatus(403);bindSessionAccounts(s,b.accounts);next();});
  extension.use('/futures',futures.router);extension.use('/continuous',bots.router);extension.use('/expert-picks',picks.router);
  // The continuous catalogue exposes the existing virtual broker/account registry.
  // Credential-backed fixture integrations are deliberately not mounted here.
@@ -37,16 +41,19 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  app.use((_:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(503).json({code:'runtime_request_unavailable'}));
  const server=createServer(app);server.requestTimeout=30000;server.headersTimeout=10000;
  let closed:Promise<void>|undefined;
- const close=()=>closed??=(async()=>{streams.close();await new Promise<void>(r=>server.close(()=>r()));await Promise.all([auth.close(),scoped.close(),futures.close(),bots.close(),picks.close()]);})();
+ const close=()=>closed??=(async()=>{streams.close();await new Promise<void>(r=>server.close(()=>r()));await Promise.all([auth.close(),scoped.close(),futures.close(),bots.close(),picks.close(),directory?.close()]);})();
  try{await new Promise<void>((r,j)=>{server.once('error',j);server.listen(config.port,'127.0.0.1',r);});}catch(e){await close();throw e;}
  return {origin:config.origin,close};
  }catch(error){await Promise.allSettled(disposers.map(f=>f()));throw error;}
 }
-export async function main(){try{
+export async function main(){let directory:ReturnType<typeof identityDirectory>|undefined;try{
  const config=configuration(process.env);
- const issuer=process.env.TA_ISSUER_MODULE?(await import(pathToFileURL(resolve(process.env.TA_ISSUER_MODULE)).href)).default as VerifiedIssuer:await verifiedOidc(process.env,config.bindings);
+ directory=process.env.TA_IDENTITY_STORE==='database'?identityDirectory(process.env):undefined;
+ const resolveIdentity=directory?async(iss:string,sub:string)=>{const existing=config.bindings.filter(b=>b.issuer===iss&&b.subject===sub);if(existing.length===1)return existing[0]!;if(existing.length)throw Error('Ambiguous identity');return directory!.enroll(iss,sub);}:undefined;
+ const issuer=process.env.TA_ISSUER_MODULE?(await import(pathToFileURL(resolve(process.env.TA_ISSUER_MODULE)).href)).default as VerifiedIssuer:await verifiedOidc(process.env,config.bindings,fetch,resolveIdentity);
  const runtime=await startRuntime(process.env,issuer);
- for(const signal of ['SIGTERM','SIGINT'] as const)process.once(signal,()=>void runtime.close());
+ let shutdown:Promise<void>|undefined;
+ for(const signal of ['SIGTERM','SIGINT'] as const)process.once(signal,()=>{void(shutdown??=(async()=>{await runtime.close();await directory?.close();})());});
  console.info('{"event":"runtime_ready","live":false}');
- }catch{console.error('{"event":"runtime_start_rejected"}');process.exitCode=1;}}
+ }catch{await directory?.close();console.error('{"event":"runtime_start_rejected"}');process.exitCode=1;}}
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)void main();
