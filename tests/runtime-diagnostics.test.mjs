@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
+import {mkdtemp,readFile,rm,writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {configuration,credentialNames,parseBindings} from "../src/runtime/config.ts";
 import {diagnosticFor,RuntimeDiagnosticError} from "../src/runtime/diagnostics.ts";
-import {environmentForChildren} from "../scripts/local-env.mjs";
+import {environmentForChildren,loadLocalEnvironment,repairProtectedEnvironment,serializeLocalEnvironment,writeNewProtectedEnvironment} from "../scripts/local-env.mjs";
 
 const id="10000000-0000-4000-8000-000000000001";
 const binding={issuer:"https://issuer.example",subject:"opaque-verified-subject",tenantId:id,memberId:id,
@@ -45,4 +48,33 @@ test("developer child environments exclude administrator and unrelated credentia
   assert.equal(api.B04_PAPER_PASSWORD,"runtime-role");assert.equal(api.TA_OIDC_CLIENT_SECRET,"oidc-secret");
   assert.equal(worker.B04_PAPER_PASSWORD,"runtime-role");assert.equal(worker.TA_OIDC_CLIENT_SECRET,undefined);
  }finally{for(const [k,v] of Object.entries(saved)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+test("JSON-valued environment variables survive dotenv serialization and child environment precedence",async()=>{
+ const json=JSON.stringify([{...binding,subject:"opaque 'quoted' # sub \\\\path"}]);
+ const directory=await mkdtemp(join(tmpdir(),"tradeastra-json-")),path=join(directory,"developer.env");
+ try{
+  await writeNewProtectedEnvironment(path,serializeLocalEnvironment({TA_BINDINGS:json,TA_OIDC_CLIENT_SECRET:"client 'secret' # \\\\n"}));
+  const loaded=await loadLocalEnvironment(path);
+  assert.deepEqual(JSON.parse(loaded.TA_BINDINGS),JSON.parse(json));
+  assert.equal(loaded.TA_OIDC_CLIENT_SECRET,"client 'secret' # \\\\n");
+  const child=environmentForChildren({TA_BINDINGS:loaded.TA_BINDINGS},{worker:true});
+  assert.equal(child.TA_BINDINGS,loaded.TA_BINDINGS);
+ }finally{await rm(directory,{recursive:true,force:true});}
+});
+
+test("legacy Windows setup file repairs and reloads every protected value without identity churn",async()=>{
+ const values={TA_BINDINGS:JSON.stringify([{...binding,subject:"opaque 'quoted' # sub \\\\nvalue"}]),
+  TA_OIDC_CLIENT_SECRET:"registered 'client' secret # \\\\nvalue",B04_PAPER_PASSWORD:"existing-role-credential"};
+ const legacy=Object.entries(values).map(([key,value])=>key+"="+JSON.stringify(value)).join("\r\n")+"\r\n";
+ const directory=await mkdtemp(join(tmpdir(),"tradeastra-protected-reload-")),path=join(directory,"developer.env");
+ try{
+  await writeFile(path,legacy,{encoding:"utf8"});
+  const loaded=await loadLocalEnvironment(path);
+  assert.deepEqual(loaded,values);
+  await repairProtectedEnvironment(path,loaded);
+  const reloaded=await loadLocalEnvironment(path);
+  assert.deepEqual(reloaded,values);
+  assert.ok((await readFile(path,"utf8")).includes("TA_BINDINGS='") );
+ }finally{await rm(directory,{recursive:true,force:true});}
 });

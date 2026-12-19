@@ -6,7 +6,7 @@ import {stdin,stdout} from "node:process";
 import {fileURLToPath} from "node:url";
 import {resolve} from "node:path";
 import {allowedPermissions} from "../src/runtime/config.ts";
-import {ensureProtectedDirectory,loadLocalEnvironment,protectPath,protectedEnvPath,writeNewProtectedEnvironment} from "./local-env.mjs";
+import {loadLocalEnvironment,protectedEnvPath,repairProtectedEnvironment,serializeLocalEnvironment,writeNewProtectedEnvironment} from "./local-env.mjs";
 
 const root=resolve(fileURLToPath(new URL("..",import.meta.url))),envPath=protectedEnvPath();
 const secretNames=["B03_ADMIN_PASSWORD","B03_PAPER_PASSWORD","B03_BACKTEST_PASSWORD",
@@ -14,7 +14,6 @@ const secretNames=["B03_ADMIN_PASSWORD","B03_PAPER_PASSWORD","B03_BACKTEST_PASSW
  "B08_PAPER_PASSWORD","B08_BACKTEST_PASSWORD","B09_BACKTEST_PASSWORD","B10_OPERATOR_PASSWORD",
  "B10_FORWARD_PASSWORD","B12_LINEAR_PAPER_PASSWORD","B12_LINEAR_BACKTEST_PASSWORD"];
 const credential=n=>randomBytes(32).toString("base64url");
-const value=v=>JSON.stringify(String(v));
 
 function askHidden(label){
  if(!stdin.isTTY||typeof stdin.setRawMode!=="function")return Promise.reject(Error("Interactive secret entry requires a terminal; use a protected environment file or rerun in an interactive terminal."));
@@ -49,10 +48,10 @@ function run(file,args,env,{quiet=false}={}){
 }
 function dockerAvailable(){try{execFileSync("docker",["info","--format","{{.ServerVersion}}"],{stdio:"ignore",windowsHide:true});return true;}catch{return false;}}
 function volumeExists(){try{execFileSync("docker",["volume","inspect","tradeastra-b03_pgdata"],{stdio:"ignore",windowsHide:true});return true;}catch{return false;}}
-function render(values){return Object.entries(values).map(([key,v])=>key+"="+value(v??"")).join("\n")+"\n";}
 function validateExisting(values){
  const missing=[...secretNames,"TA_LOCAL_POSTGRES_PROFILE","TA_OIDC_ISSUER","TA_OIDC_CLIENT_ID","TA_BINDINGS","B03_HOST","B03_PORT","PORT","TA_ORIGIN"].filter(k=>!values[k]);
  if(missing.length)throw Error("Existing protected configuration is incomplete. It was not changed. Missing keys: "+missing.join(", "));
+ try{const parsed=JSON.parse(values.TA_BINDINGS);if(!Array.isArray(parsed)||!parsed.length)throw Error();}catch{throw Error("Existing protected TA_BINDINGS is invalid. No setup or database changes were made.");}
  if(values.B03_HOST!=="127.0.0.1"||!/^\d+$/.test(values.B03_PORT)||values.TA_LOCAL_POSTGRES_PROFILE!=="container"&&values.TA_LOCAL_POSTGRES_PROFILE!=="existing")throw Error("Existing configuration is not an approved loopback local profile; it was not changed.");
 }
 
@@ -98,11 +97,11 @@ async function main(){
  let isNew=!current;
  if(current){
   validateExisting(current);values=current;
-  stdout.write("Using the existing protected local configuration without changing it.\n");
+  stdout.write("Using the existing protected local configuration; its values are preserved and its encoding is normalized.\n");
  }else values=await newConfiguration();
  values.B03_HOST="127.0.0.1";
- if(isNew)await writeNewProtectedEnvironment(envPath,render(values));
- else{await ensureProtectedDirectory(envPath);await protectPath(envPath,false);}
+ if(isNew)await writeNewProtectedEnvironment(envPath,serializeLocalEnvironment(values));
+ else await repairProtectedEnvironment(envPath,values);
  const executionEnv={...process.env,...values};
  stdout.write((isNew?"Protected configuration created at ":"Using protected configuration at ")+envPath+". Secret values are not displayed.\n");
  if(!await confirm("Run safe, idempotent local role provisioning, migrations, and the approved identity/account provisioning now? Existing data will be retained; restricted role passwords will use this protected configuration.")){
