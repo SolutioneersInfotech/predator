@@ -6,7 +6,9 @@
   "scripts": {
     "test": "node --import tsx --test tests/*.test.mjs",
     "start": "node dist/index.js",
-    "dev": "nodemon --exec tsx src/index.ts",
+    "dev": "node scripts/dev.mjs",
+    "doctor": "node --import tsx scripts/doctor.mjs",
+    "setup:local": "node --import tsx scripts/setup-local.mjs",
     "build": "npx tsc -p tsconfig.json",
     "dev:api": "nodemon --exec tsx src/index.ts",
     "dev:worker": "tsx src/runtime/worker.ts",
