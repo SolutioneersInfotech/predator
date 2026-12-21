@@ -16,9 +16,8 @@ import {picksRouter} from '../picks/router.js';
 import {configuration,validateStorage,permissionsForIdentity,mergeBindings} from './config.js';
 export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  const config=configuration(env);if(!issuer||!issuer.clientId||!issuer.authorizationEndpoint.startsWith('https://'))throw Error('Verified issuer integration required');
- await validateStorage(env,config.bindings);
  const directory=env.TA_IDENTITY_STORE==='database'?identityDirectory(env):undefined;
- try{await directory?.health(true);}catch(error){await directory?.close();throw error;}
+ try{await directory?.health(true);await validateStorage(env,mergeBindings(config.bindings,directory?await directory.list():[]));}catch(error){await directory?.close();throw error;}
  const bindings=async(iss?:string,sub?:string,t?:string,u?:string)=>mergeBindings(config.bindings.filter(b=>(!iss||b.issuer===iss)&&(!sub||b.subject===sub)&&(!t||b.tenantId===t)&&(!u||b.memberId===u)),directory?await directory.list(iss,sub,t,u):[]);
  const auth=createSessionAuthority(env,false,[],{allowFixture:false,permissions:async r=>permissionsForIdentity(await bindings(r.issuer,r.subject),r)});
  const disposers:Array<()=>Promise<unknown>>=[()=>auth.close(),async()=>{await directory?.close();}];
@@ -49,7 +48,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
 export async function main(){let directory:ReturnType<typeof identityDirectory>|undefined;try{
  const config=configuration(process.env);
  directory=process.env.TA_IDENTITY_STORE==='database'?identityDirectory(process.env):undefined;
- const resolveIdentity=directory?async(iss:string,sub:string)=>{const existing=config.bindings.filter(b=>b.issuer===iss&&b.subject===sub);if(existing.length===1)return existing[0]!;if(existing.length)throw Error('Ambiguous identity');return directory!.enroll(iss,sub);}:undefined;
+ const resolveIdentity=directory?async(iss:string,sub:string)=>{const persisted=(await directory!.list(iss,sub))[0];if(persisted?.state==='revoked')throw Error('Identity unavailable');const existing=config.bindings.filter(b=>b.issuer===iss&&b.subject===sub);if(existing.length===1)return existing[0]!;if(existing.length)throw Error('Ambiguous identity');return directory!.enroll(iss,sub);}:undefined;
  const issuer=process.env.TA_ISSUER_MODULE?(await import(pathToFileURL(resolve(process.env.TA_ISSUER_MODULE)).href)).default as VerifiedIssuer:await verifiedOidc(process.env,config.bindings,fetch,resolveIdentity);
  const runtime=await startRuntime(process.env,issuer);
  let shutdown:Promise<void>|undefined;

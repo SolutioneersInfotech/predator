@@ -50,9 +50,15 @@ export function parseBindings(raw:string|undefined){
  return bindings;
 }
 
-export function mergeBindings(legacy:Binding[],stored:Binding[]):Binding[]{
+export type StoredBinding=Binding & {state:'ready'|'revoked'};
+export function mergeBindings(legacy:Binding[],stored:StoredBinding[]):Binding[]{
  const result=new Map<string,Binding>();
- for(const b of [...legacy,...stored]){
+ const storedByIdentity=new Map(stored.map(b=>[JSON.stringify([b.issuer,b.subject]),b]));
+ for(const b of legacy){const found=storedByIdentity.get(JSON.stringify([b.issuer,b.subject]));if(found&&(found.tenantId!==b.tenantId||found.memberId!==b.memberId))throw Error('Conflicting runtime identity');}
+ const revoked=new Set(stored.filter(b=>b.state==='revoked').map(b=>JSON.stringify([b.issuer,b.subject])));
+ for(const b of legacy){if(!revoked.has(JSON.stringify([b.issuer,b.subject])))result.set(JSON.stringify([b.tenantId,b.memberId]),b);}
+ for(const b of stored){
+  if(b.state==='revoked'){const key=JSON.stringify([b.tenantId,b.memberId]),old=result.get(key);if(old&&(old.issuer!==b.issuer||old.subject!==b.subject))throw Error('Conflicting runtime identity');result.delete(key);continue;}
   const key=JSON.stringify([b.tenantId,b.memberId]),old=result.get(key);
   if(old){
    if(old.issuer!==b.issuer||old.subject!==b.subject||old.accounts.PAPER!==b.accounts.PAPER||old.accounts.BACKTEST!==b.accounts.BACKTEST||JSON.stringify([...old.permissions].sort())!==JSON.stringify([...b.permissions].sort()))throw Error('Conflicting runtime identity');

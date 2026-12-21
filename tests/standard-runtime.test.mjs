@@ -23,6 +23,13 @@ test('database identity store removes per-user bindings only with explicit opt-i
 
 import {mergeBindings} from '../src/runtime/config.ts';
 test('import overlap is processed once and conflicting persisted authority fails closed',()=>{
- assert.equal(mergeBindings([binding],[structuredClone(binding)]).length,1);
- for(const patch of [{accounts:{...binding.accounts,PAPER:'20000000-0000-4000-8000-000000000001'}},{permissions:[]}])assert.throws(()=>mergeBindings([binding],[{...binding,...patch}]));
+ assert.equal(mergeBindings([binding],[{...structuredClone(binding),state:'ready'}]).length,1);
+ for(const patch of [{accounts:{...binding.accounts,PAPER:'20000000-0000-4000-8000-000000000001'}},{permissions:[]}])assert.throws(()=>mergeBindings([binding],[{...binding,...patch,state:'ready'}]));
+});
+
+test('persisted revoked mapping defeats legacy authority; absence preserves existing user',()=>{
+ assert.deepEqual(mergeBindings([binding],[]),[binding]);
+ assert.deepEqual(mergeBindings([binding],[{...binding,state:'revoked'}]),[]);
+ assert.throws(()=>mergeBindings([binding],[{...binding,tenantId:'20000000-0000-4000-8000-000000000001',state:'ready'}]),/Conflicting runtime identity/);
+ assert.throws(()=>mergeBindings([binding],[{...binding,issuer:'another-issuer',state:'revoked'}]),/Conflicting runtime identity/);
 });

@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import {randomUUID,randomBytes} from 'node:crypto';import {execFileSync} from 'node:child_process';
-import {admin} from '../db/scripts/admin.mjs';import {identityDirectory} from '../src/runtime/directory.ts';import {startRuntime} from '../src/runtime/api.ts';import {runWorker} from '../src/runtime/worker.ts';
+import {admin} from '../db/scripts/admin.mjs';import {identityDirectory} from '../src/runtime/directory.ts';import {startRuntime} from '../src/runtime/api.ts';import {runWorker} from '../src/runtime/worker.ts';import {mergeBindings,permissionsForIdentity} from '../src/runtime/config.ts';import {continuousRuntime} from '../src/derivatives/continuous/runtime.ts';
 
 test('database onboarding is policy-bound, idempotent, isolated and resumes a partial two-database provision',async()=>{
  const issuer='https://'+randomUUID()+'.invalid',subject=randomUUID();
@@ -27,7 +27,7 @@ test('database onboarding is policy-bound, idempotent, isolated and resumes a pa
   const other=await directory.enroll(issuer,randomUUID());assert.notEqual(other.tenantId,a.tenantId);assert.notEqual(other.accounts.PAPER,a.accounts.PAPER);
   await assert.rejects(directory.enroll(issuer,randomUUID())); // quota preserved
   const authority=(await import('../src/session/authority.ts')).createSessionAuthority(env,false,[],{allowFixture:false,permissions:async r=>{
-   const row=(await directory.list(r.issuer,r.subject)).find(b=>b.tenantId===r.tenant_id&&b.memberId===r.user_id);if(!row)throw Error('unauthorized');return row.permissions;
+   return permissionsForIdentity(mergeBindings([],await directory.list(r.issuer,r.subject)),r);
   }});
   try{const s=await authority.issue(issuer,subject,a.tenantId);assert.ok(s.session.permissions.includes('bot.manage'));assert.equal(s.session.permissions.includes('research.read'),false);assert.equal(await authority.authorize(s.token,{tenantId:other.tenantId,mode:'PAPER',accountId:other.accounts.PAPER}),false);
    await assert.rejects(authority.switchTenant(s.token,other.tenantId,s.session.csrfToken));
@@ -40,8 +40,38 @@ test('database onboarding is policy-bound, idempotent, isolated and resumes a pa
   execFileSync(process.execPath,['--import','tsx','db/scripts/provision-runtime.mjs','--apply'],{env:legacyEnv,stdio:'pipe'});
   const before=(await paper.query('select row_to_json(a) facts from ta.account a where tenant_id=$1',[legacy.tenantId])).rows;
   for(let i=0;i<2;i++)execFileSync(process.execPath,['--import','tsx','db/scripts/import-runtime-bindings.mjs','--apply'],{env:legacyEnv,stdio:'pipe'});
-  assert.deepEqual((await directory.list(legacy.issuer,legacy.subject))[0],legacy);
+  assert.deepEqual((await directory.list(legacy.issuer,legacy.subject))[0],{...legacy,state:'ready'});
   assert.deepEqual((await paper.query('select row_to_json(a) facts from ta.account a where tenant_id=$1',[legacy.tenantId])).rows,before);
+  // A persisted revocation is a tombstone, not an absent mapping. It defeats the
+  // overlapping environment binding on session reads and on financial worker cuts.
+  const legacyAuthority=(await import('../src/session/authority.ts')).createSessionAuthority(legacyEnv,false,[],{allowFixture:false,permissions:async r=>permissionsForIdentity(mergeBindings([legacy],await directory.list(r.issuer,r.subject)),r)});
+  const legacySession=await legacyAuthority.issue(legacy.issuer,legacy.subject,legacy.tenantId);
+  const legacyRuntime=continuousRuntime(legacyEnv);
+  try{
+   const legacyScope={tenantId:legacy.tenantId,memberId:legacy.memberId,accountId:legacy.accounts.PAPER};
+   assert.equal((await legacyRuntime.list(legacyScope)).length,0);
+   const runningId=randomUUID();
+   await legacyRuntime.enroll(legacyScope,runningId,'TA-001.futures@1','5m','3200');
+   await legacyRuntime.control(legacyScope,runningId,'start');
+   assert.equal(await legacyRuntime.pass(legacyScope,runningId,1),1);
+
+   await paper.query('update ta.member set subject=$3 where tenant_id=$1 and user_id=$2',[legacy.tenantId,legacy.memberId,randomUUID()]);
+   await assert.rejects(legacyRuntime.list({tenantId:legacy.tenantId,memberId:legacy.memberId,accountId:legacy.accounts.PAPER}),/runtime mapping revoked/);
+   await paper.query('update ta.member set subject=$3 where tenant_id=$1 and user_id=$2',[legacy.tenantId,legacy.memberId,legacy.subject]);
+   await paper.query("update ta.runtime_binding set state='revoked' where issuer=$1 and subject=$2",[legacy.issuer,legacy.subject]);
+   assert.equal((await directory.list(legacy.issuer,legacy.subject))[0].state,'revoked');
+   assert.deepEqual(mergeBindings([legacy],await directory.list(legacy.issuer,legacy.subject)),[]);
+   await assert.rejects(legacyAuthority.read(legacySession.token));
+   await assert.rejects(directory.enroll(legacy.issuer,legacy.subject));
+   await assert.rejects(legacyRuntime.list(legacyScope),/runtime mapping revoked/);
+   await assert.rejects(legacyRuntime.pass(legacyScope,runningId,1),/runtime mapping revoked/);
+   assert.equal((await legacyRuntime.list({tenantId:other.tenantId,memberId:other.memberId,accountId:other.accounts.PAPER})).length,0);
+  }finally{await legacyRuntime.close();await legacyAuthority.close();}
+  // Revoked legacy bindings no longer make startup fail for other valid users.
+  const overlapApi=await startRuntime(legacyEnv,{clientId:'offline',authorizationEndpoint:issuer+'/auth',exchange:async()=>({issuer,subject,tenantId:a.tenantId})});await overlapApi.close();
+  const overlapAbort=new AbortController();setTimeout(()=>overlapAbort.abort(),300);
+  await runWorker(legacyEnv,overlapAbort.signal);
+
   const runtime=await startRuntime(env,{clientId:'offline',authorizationEndpoint:issuer+'/auth',exchange:async()=>({issuer,subject:other.subject,tenantId:other.tenantId})});await runtime.close();
   const abort=new AbortController();const worker=runWorker({...env,B15_PAPER_ONBOARDING_PASSWORD:undefined,B15_BACKTEST_ONBOARDING_PASSWORD:undefined},abort.signal);setTimeout(()=>abort.abort(),500);await worker;
   // Restricted service cannot edit policy, identities, grants, balances or stored bindings directly.
