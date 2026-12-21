@@ -1,7 +1,7 @@
 import * as oidc from 'openid-client';
 import type {VerifiedIssuer} from '../login.js';
 import type {Binding} from '../../runtime/config.js';
-export async function verifiedOidc(env:NodeJS.ProcessEnv,bindings:Binding[],fetcher:typeof fetch=fetch):Promise<VerifiedIssuer>{
+export async function verifiedOidc(env:NodeJS.ProcessEnv,bindings:Binding[],fetcher:typeof fetch=fetch,resolveIdentity?:(issuer:string,subject:string)=>Promise<{tenantId:string}>):Promise<VerifiedIssuer>{
  const issuer=new URL(env.TA_OIDC_ISSUER??'https://auth.solutioneers.in'),clientId=env.TA_OIDC_CLIENT_ID;
  if(issuer.protocol!=='https:'||issuer.username||issuer.password||issuer.search||issuer.hash||!clientId)throw Error('OIDC configuration unavailable');
  const origins=new Set([issuer.origin,...JSON.parse(env.TA_OIDC_ALLOWED_ORIGINS??'[]')]);
@@ -30,6 +30,7 @@ export async function verifiedOidc(env:NodeJS.ProcessEnv,bindings:Binding[],fetc
    if(input.responseIssuer)callback.searchParams.set('iss',input.responseIssuer);
    const tokens=await oidc.authorizationCodeGrant(config,callback,{pkceCodeVerifier:input.verifier,expectedNonce:input.nonce,expectedState:input.state,idTokenExpected:true});
    const claims=tokens.claims();if(!claims||typeof claims.sub!=='string'||!claims.sub||typeof claims.iat!=='number'||typeof claims.exp!=='number'||claims.iat>Date.now()/1000+30||claims.exp<=Date.now()/1000)throw Error();
+   if(resolveIdentity){const resolved=await resolveIdentity(claims.iss,claims.sub);return {issuer:claims.iss,subject:claims.sub,tenantId:resolved.tenantId};}
    const matches=bindings.filter(b=>b.issuer===claims.iss&&b.subject===claims.sub);
    if(matches.length!==1)throw Error(); // Never infer a tenant from email or accept a browser-supplied tenant.
    return {issuer:claims.iss,subject:claims.sub,tenantId:matches[0]!.tenantId};
