@@ -47,6 +47,9 @@ for (const mode of modes) {
             assert.deepEqual(await facts(),booked);
             assert.equal((await client.query("select usd_policy from linear_spec where revision='upgrade.1'")).rows[0].usd_policy,"usd-cent.1");
         } finally { await client.query("ROLLBACK"); }
+        const testnet = files.findIndex(file => file.name === "026-testnet.sql");
+        assert.ok(testnet > 0);
+        await migrate(mode,files.slice(0,testnet));
         await migrate(mode,files);
         await migrate(mode,files);
         const {rows:[after]}=await client.query("SELECT count(*)::int AS installed FROM b03_admin.migrations");

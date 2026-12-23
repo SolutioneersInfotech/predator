@@ -26,6 +26,19 @@ test("TESTNET migration, restricted roles and independent scheduler locks", asyn
   });
   await assert.rejects(store.withLock(scope,"17",async()=>{throw Error("interrupted");}),/interrupted/);
   await rival.withLock(scope,"17",async()=>{});
+  const bot = {...scope,id:randomUUID(),revision:1,state:"stopped",instrumentId:"17",symbol:"BTCUSD",
+    strategyId:"trend",frame:"5m",positionSize:"1",maxPositionSize:"1",maxDailyLoss:"1",
+    stopLossPct:"1",takeProfitPct:"2",leverage:"1",cumulativeLoss:"0",lastSignal:null,lastError:null};
+  await store.insertBot(bot);
+  assert.equal(await rival.getBot({...scope,tenantId:randomUUID()},bot.id),null);
+  assert.equal(await rival.getBot({...scope,memberId:randomUUID()},bot.id),null);
+  assert.equal((await rival.getBot(scope,bot.id)).id,bot.id);
+  const intent={...scope,botId:bot.id,clientId:randomUUID().replaceAll("-",""),instrumentId:"17",
+    terms:{action:"open",product:"17",side:"buy",size:1,limit:null},reservation:"1"};
+  await store.beginIntent(intent);
+  assert.equal((await rival.listUnresolvedIntents(bot.id))[0].clientId,intent.clientId);
+  await assert.rejects(rival.beginIntent(intent),{code:"23505"});
+  assert.equal((await rival.listUnresolvedIntents(bot.id)).length,1);
   const wrongRole=new Pool({host:env.B03_HOST,port:Number(env.B03_PORT),database:"ta_paper",user:"ta_paper_app",password:env.B03_PAPER_PASSWORD});
   t.after(()=>wrongRole.end());
   await assert.rejects(wrongRole.query("select * from ta_testnet.broker_account"),{code:"42501"});

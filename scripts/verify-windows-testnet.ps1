@@ -23,6 +23,7 @@ try {
   Remove-Item -LiteralPath $pwfile
   & (Join-Path $bin 'pg_ctl.exe') -D $data -l (Join-Path $root 'postgres.log') -o '-h 127.0.0.1 -p 55491' -w start
   node db/scripts/admin.mjs provision
+  node db/scripts/admin.mjs migrate
   node db/scripts/provision-identity.mjs
   node db/scripts/provision-replay.mjs
   node db/scripts/provision-forward.mjs

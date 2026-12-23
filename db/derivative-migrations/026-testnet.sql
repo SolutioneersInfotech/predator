@@ -101,6 +101,9 @@ create index if not exists testnet_activity_bot_idx
 do $$
 begin
   if current_database() = 'ta_paper' then
+    revoke all on schema ta_testnet from ta_paper_app, ta_paper_operator;
+    revoke all on all tables in schema ta_testnet from ta_paper_app, ta_paper_operator;
+    revoke all on all sequences in schema ta_testnet from ta_paper_app, ta_paper_operator;
     grant usage on schema ta_testnet to ta_paper_operator;
     grant select, insert, update, delete on ta_testnet.broker_account to ta_paper_operator;
     grant select, insert, update on ta_testnet.bot, ta_testnet.intent to ta_paper_operator;
