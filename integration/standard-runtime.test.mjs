@@ -25,6 +25,12 @@ test('standard runtime serves nonfixture scoped APIs, worker lifecycle and resta
   assert.equal((await call('/continuous?profile=broker-selection-v1',{token:''})).status,401);
   assert.equal((await call('/continuous',{token:fixture.token,csrf:fixture.session.csrfToken})).status,401);
   assert.equal((await call('/demo/session',{body:{}})).status,404);
+  if(env.TA_TESTNET_SECRET_KEY){
+   const broker=await call('/testnet/broker');
+   assert.equal(broker.status,200);
+   assert.equal(broker.value.state,'disconnected');
+  }
+
   const catalogue=await call('/continuous?profile=broker-selection-v1');assert.equal(catalogue.status,200);assert.equal(catalogue.value.brokers.length,2);
   assert.equal((await call('/futures/PAPER/catalogue')).status,200);
   assert.equal((await call('/futures/BACKTEST/catalogue')).status,200);

@@ -319,6 +319,12 @@ test("halting on stale candles, authorization revocation, and emergency stop ver
   await svc.tickAll();
   assert.equal(store._debug.intents.size, 0);
 
+  await store.withLock(scope, "27", async () => {
+    await assert.rejects(svc.command(scope, { action: "emergency_stop", id: b.bot.id }), TestnetBusyError);
+    assert.equal((await store.getBot(scope, b.bot.id)).state, "running");
+    assert.equal(store._debug.intents.size, 0);
+  });
+
   // Emergency stop cancels order, closes position, and verifies flat
   const stopped = await svc.command(scope, { action: "emergency_stop", id: b.bot.id });
   assert.equal(stopped.bot.state, "emergency_stopped");
