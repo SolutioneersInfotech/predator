@@ -13,7 +13,8 @@
     "dev:api": "nodemon --exec tsx src/index.ts",
     "dev:worker": "tsx src/runtime/worker.ts",
     "start:worker": "node dist/runtime/worker.js",
-    "start:legacy": "node dist/legacy.js"
+    "start:legacy": "node dist/legacy.js",
+    "approve:local-policy": "node scripts/approve-local-policy.mjs"
   },
   "keywords": [],
   "author": "",

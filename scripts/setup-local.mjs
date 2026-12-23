@@ -83,7 +83,7 @@ async function newConfiguration(){
  values.TA_BINDINGS="";
  values.TA_ENABLE_LIVE="false";
  stdout.write("\nThe generated local accounts are synthetic USD PAPER/BACKTEST anchors. The issuer subject is used exactly as entered; no subject, login, credential, trading capability, or live identity is generated.\n");
- stdout.write("Approve the exact issuer policy separately using db/scripts/configure-onboarding.mjs before a new user signs in.\n");
+ stdout.write("Approve the exact issuer policy separately using npm run approve:local-policy before a new user signs in.\n");
  return values;
 }
 
