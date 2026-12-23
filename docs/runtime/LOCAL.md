@@ -4,11 +4,13 @@ The default `npm start` / `npm run dev` now selects the normal PostgreSQL API. I
 
 ## Prerequisites
 
-1. Node 24, locked npm dependencies, PostgreSQL 16 with existing versioned migrations through `db/derivative-migrations/023-standard-runtime-identity.sql`. Use the existing `db/README.md` and migration tooling under separately authorized database administration. Do not run disposable provisioning scripts against an existing cluster. Normal startup checks migrations and service connections, but never runs migrations itself.
-2. Separate `ta_paper` and `ta_backtest` databases and restricted role credentials from B03 onward. Local connection is explicitly `B03_HOST=127.0.0.1`, `B03_PORT=<existing port>`; remote databases/ingress are outside this increment.
-3. Previously enrolled **non-fixture** issuer/subject memberships, active account and applicable capability grants, and B11 anchor records in each applicable database. Accounts must be authorized for those members. Normal startup validates these against existing `identity_memberships` / `identity_accounts` SQL functions. It does not remap real subjects or seed fixture users.
-4. An owner-registered OIDC client at the existing Solutioneers service (or another explicitly configured HTTPS issuer), with authorization code + S256 PKCE and exact redirect URI `http://127.0.0.1:3000/api/v1/auth/callback` for this local example. The built-in adapter uses discovery, RS256 ID-token signature verification and JWKS; no `approved-issuer.mjs` is required. Supply `TA_OIDC_CLIENT_ID` and, only for a confidential Basic-auth registration, `TA_OIDC_CLIENT_SECRET` through protected server environment injection. Register the actual redirect/client type with the owner; metadata discovery alone cannot prove registration.
-5. Owner-controlled environment configuration outside Git. Never paste keys into prompts, log environment contents or store broker credentials in browser state. Standard runtime has no credential-backed broker adapter composition.
+Use Node 24 and the lockfile dependencies. First setup needs either Docker Desktop with Compose v2 or a compatible PostgreSQL 16 instance bound to loopback. An existing local instance must be a dedicated Predator cluster containing only the normal PostgreSQL databases and the two Predator databases; setup refuses a shared cluster before changing roles or databases. It never drops databases or volumes.
+
+You also need an owner-registered OIDC client and an explicit owner-approved issuer onboarding policy. Setup asks for the issuer and registered client ID/type. It does not infer identity from email, create a fixture identity, or register an OIDC client for you. The callback URI for the default local profile is `https://127.0.0.1:3443/api/v1/auth/callback`; register it with the issuer owner.
+
+`npm run setup:local` creates a protected environment file outside the checkout, generates distinct restricted-role passwords, applies versioned migrations, and provisions restricted onboarding roles; first verified login creates only the policy-approved synthetic USD PAPER/BACKTEST accounts. On Windows it applies a current-user-only ACL. Existing databases, rows, account ledgers, volumes, `.env`, and `.env.example` are not overwritten. Re-running setup reads the same protected values and safely reapplies the provisioning checks.
+
+`npm run doctor` is read-only. It reports configuration, database connectivity, restricted-role credentials, migration readiness, exact identity/account binding, and OIDC discovery/client metadata separately. `npm run dev` loads the protected configuration and supervises both the loopback API and PAPER worker; it does not pass the PostgreSQL administrator password to either process. If either process exits, the other is stopped.
 
 ## Environment reference
 
@@ -25,7 +27,10 @@ The default `npm start` / `npm run dev` now selects the normal PostgreSQL API. I
 | `TA_BINDINGS` | JSON array of server-authoritative membership/account/permission bindings (maximum 256) |
 | `TA_EXECUTION_MODE` | Omit or `PAPER`; other values rejected. BACKTEST APIs still use their separate database |
 | `B03_HOST`, `B03_PORT` | Explicit loopback PostgreSQL connection |
+| `B03_ADMIN_PASSWORD` | PostgreSQL administrator credential used by setup/doctor only; the dev supervisor removes it from API and worker environments |
+| `B03_PAPER_PASSWORD`, `B03_BACKTEST_PASSWORD` | Restricted legacy application roles; generated during setup, not passed to the normal API or worker |
 | `B04_PAPER_PASSWORD`, `B04_BACKTEST_PASSWORD` | Existing restricted identity role secrets |
+| `B07_*_PASSWORD`, `B08_*_PASSWORD` | Restricted risk/execution role credentials generated for the installed local schema; not passed to the normal API or worker |
 | `B12_LINEAR_PAPER_PASSWORD`, `B12_LINEAR_BACKTEST_PASSWORD` | Existing linear financial role secrets |
 | `B09_BACKTEST_PASSWORD` | Existing BACKTEST replay role secret |
 | `B10_OPERATOR_PASSWORD`, `B10_FORWARD_PASSWORD` | Existing spot PAPER control/forward secrets |
@@ -36,28 +41,22 @@ Each binding has exactly `issuer`, `subject`, `tenantId`, `memberId`, `accounts:
 
 ## Exact local commands
 
-Prepare a protected environment file outside the checkout with the names above and an owner-approved binding JSON; do not commit either. Example commands assume those operator-prepared files actually exist.
-
-PowerShell, API terminal:
+From the repository root, in PowerShell or another interactive terminal:
 
 ```powershell
-. "$env:USERPROFILE\.tradeastra\normal-env.ps1"
-$env:TA_RUNTIME = 'postgres'
-$env:PORT = '3000'
-$env:TA_ORIGIN = 'http://127.0.0.1:3000'
-Remove-Item Env:TA_ISSUER_MODULE -ErrorAction SilentlyContinue
-$env:TA_OIDC_ISSUER = 'https://auth.solutioneers.in'
-if (!$env:TA_OIDC_CLIENT_ID) { throw 'Load the registered client ID from protected environment configuration' }
-$env:TA_BINDINGS = Get-Content "$env:USERPROFILE\.tradeastra\normal-bindings.json" -Raw
 npm ci --ignore-scripts --no-audit
-npm run build
-npm start
-# Development alternative: npm run dev:api
+npm run setup:local
+npm run doctor
+npm run dev
 ```
 
-Second terminal: load the same protected environment, `TA_BINDINGS`, `PORT` and `TA_ORIGIN`, then `npm run start:worker` (development: `npm run dev:worker`). The worker does not load dotenv automatically; export the environment in its terminal. The API entry supports the repository's existing quiet dotenv loader, but explicit protected environment injection is preferred. Ctrl+C/SIGTERM drains the current bounded cut and closes pools. Stopping a worker does not cancel/flatten financial obligations; configured exposure still needs an authorized running supervisor.
+On first setup, choose the dedicated Docker PostgreSQL option or enter the port and administrator password for a compatible existing local cluster. Enter the registered OIDC client details. Approve an exact issuer policy separately with `db/scripts/configure-onboarding.mjs` before new-user login; setup does not enable a policy automatically. If a dedicated Docker volume already exists but its protected configuration is missing, setup stops without changing the volume; recover the prior protected config or enter that instance through the existing-local option.
 
-The worker discovers persisted jobs under each configured authorized PAPER anchor and processes one bounded cut per job per pass. Start/pause/resume/stop remain explicit authenticated commands. Database leases, idempotency and checkpoints are reused; restart resumes existing cursors without creating new wallets. Revoked authority/database errors stop the worker with a sanitized error; it does not silently bypass failures. An external process supervisor and production heartbeat/SLO/HA qualification remain separate operational work.
+The protected configuration is `%LOCALAPPDATA%\TradeAstra\Predator\developer.env` on Windows and `$XDG_CONFIG_HOME/tradeastra/predator/developer.env` (or `~/.config/tradeastra/predator/developer.env`) on Linux/macOS. `TRADEASTRA_LOCAL_ENV_FILE` can select a different protected path. Do not place credentials or bindings in `.env`, shell history, or commits. `.env.example` is documentation only; setup never reads from or writes to the checkout `.env`.
+
+`npm run dev` binds the API to `127.0.0.1` and starts its worker in the same terminal. Use Ctrl+C to stop both. Stopping the worker does not cancel or flatten financial obligations; configured exposure still needs an authorized running supervisor.
+
+The worker discovers persisted jobs under each active database-authorized PAPER anchor and processes one bounded cut per job per pass. Start/pause/resume/stop remain explicit authenticated commands. Database leases, idempotency and checkpoints are reused; restart resumes existing cursors without creating new wallets. Revoked authority/database errors stop the worker with a sanitized error; it does not silently bypass failures. An external process supervisor and production heartbeat/SLO/HA qualification remain separate operational work.
 
 ## API surface
 
@@ -109,3 +108,7 @@ With an explicitly trusted local HTTPS frontend proxy, set `PORT=3000`, `TA_ORIG
 ## Optional database onboarding
 
 [Database-backed verified OIDC onboarding](ONBOARDING.md) removes per-user `TA_BINDINGS` for new users under an explicit issuer policy. Existing manual admission remains the default; migration 024, restricted enrollment credentials, policy approval and optional preservation-only import are separate operator steps. No LIVE or autonomous Delta activation.
+
+## Standard Windows development
+
+In Predator PowerShell, run `npm ci`, `npm run setup:local`, then approve an exact, time-bounded issuer policy using `TA_ONBOARDING_POLICY_FILE` and `TA_ONBOARDING_APPROVAL=synthetic-paper-v1` with `npm run approve:local-policy`. This wrapper reads the protected database credentials without displaying them. Run `npm run doctor` before `npm run dev`. In BitbotUI, run `npm ci`, `npm run tls:setup`, then `npm run dev`. The frontend serves `https://127.0.0.1:3443` and proxies API/WebSocket requests to the local Predator listener. The protected Predator environment uses `TA_ORIGIN=https://127.0.0.1:3443`, `TA_LOCAL_HTTPS_PROXY=1`, and `PORT=3000`. Register that exact callback with the approved OIDC client.
