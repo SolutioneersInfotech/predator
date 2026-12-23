@@ -4,6 +4,8 @@ import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {configuration,mergeBindings} from './config.js';
 import {continuousRuntime} from '../derivatives/continuous/runtime.js';
+import {createTestnetService,type AuthorizeScopeFn} from '../testnet/service.js';
+import {createPostgresTestnetStore,createTestnetPool} from '../testnet/store.js';
 import {diagnosticFor} from './diagnostics.js';
 export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  const config=configuration(env);
@@ -11,6 +13,14 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  const directory=env.TA_IDENTITY_STORE==='database'?identityDirectory(env):undefined;
  try{await validateRuntimeStorage(env,config,directory,false);}catch(error){await directory?.close();throw error;}
  const runtime=continuousRuntime(env);
+ const testnetStore=env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32?createPostgresTestnetStore(createTestnetPool(env)):undefined;
+ const testnet=testnetStore?createTestnetService(env,testnetStore):undefined;
+ const authorizeScope:AuthorizeScopeFn=async scope=>{
+  const active=mergeBindings(bindings,directory?await directory.list(undefined,undefined,scope.tenantId,scope.memberId):[]);
+  const match=active.find(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId);
+  return Boolean(match&&['bot.manage','account.read','audit.read'].every(p=>match.permissions.includes(p)));
+ };
+ if(testnet)await testnet.reconcileOnStartup(authorizeScope);
  try{while(!signal.aborted){
   for(const b of mergeBindings(bindings,directory?await directory.list():[])){
    if(signal.aborted)break;
@@ -18,7 +28,8 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
    const jobs=await runtime.list(scope);
    for(const job of jobs.filter(j=>j.started)){if(signal.aborted)break;await runtime.pass(scope,job.id,1);}
   }
+  if(testnet&&!signal.aborted)await testnet.tickAll(authorizeScope);
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
- }}finally{await runtime.close();await directory?.close();}
+ }}finally{await runtime.close();await testnetStore?.close();await directory?.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();for(const s of ['SIGINT','SIGTERM'] as const)process.once(s,()=>c.abort());runWorker(process.env,c.signal).catch(error=>{const diagnostic=diagnosticFor(error,"worker");console.error('{"event":"runtime_worker_unavailable"}');process.stderr.write(JSON.stringify({code:diagnostic.code,action:diagnostic.action})+"\n");process.exitCode=1;});}

@@ -3,6 +3,7 @@ import express from "express";
 import type { Session } from "../session/authority.js";
 import { validateContract } from "../contracts/validation.js";
 import { futuresValid } from "../derivatives/api/validation.js";
+import { TestnetBusyError } from "./store.js";
 import { TestnetError, type createTestnetService, type TestnetBotCommand } from "./service.js";
 
 export function testnetRouter(service: ReturnType<typeof createTestnetService>) {
@@ -49,6 +50,16 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>) 
   }
 
   function handleError(res: express.Response, error: unknown) {
+    if (error instanceof TestnetBusyError) {
+      return res.status(409).json({
+        code: "testnet_busy",
+        status: 409,
+        message: error.message,
+        retryable: true,
+        correlationId: res.get("X-Correlation-Id"),
+        issues: [],
+      });
+    }
     if (error instanceof TestnetError) {
       return res.status(error.status).json({
         code: "testnet_request_rejected",
