@@ -10,13 +10,13 @@ export async function validateTestnetStorage(env: NodeJS.ProcessEnv): Promise<vo
   const pool = createTestnetPool(env);
   try {
     const { rows: [row] } = await pool.query(`
-      select to_regclass('ta_testnet.activity') is not null
+      select to_regclass('ta_testnet.command_receipt') is not null
         and has_table_privilege(current_user, to_regclass('ta_testnet.broker_account'), 'SELECT')
         and has_table_privilege(current_user, to_regclass('ta_testnet.intent'), 'INSERT')
         and has_table_privilege(current_user, to_regclass('ta_testnet.event'), 'INSERT') as ready
     `);
     if (row.ready !== true) {
-      throw new RuntimeDiagnosticError("DATABASE_MIGRATIONS_MISSING", "Apply TESTNET migration 026 with npm run setup:local.");
+      throw new RuntimeDiagnosticError("DATABASE_MIGRATIONS_MISSING", "Apply TESTNET migration 027 with npm run setup:local.");
     }
   } finally {
     await pool.end();

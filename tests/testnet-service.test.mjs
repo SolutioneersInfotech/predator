@@ -7,7 +7,7 @@ import { TestnetBusyError } from "../src/testnet/store.ts";
 import { testnetRouter } from "../src/testnet/router.ts";
 import { futuresValid } from "../src/derivatives/api/validation.ts";
 
-const SECRET_ENV = { TA_TESTNET_SECRET_KEY: "0123456789abcdef0123456789abcdef" };
+const SECRET_ENV = { TA_TESTNET_ARMED: "1", TA_TESTNET_SECRET_KEY: "0123456789abcdef0123456789abcdef" };
 
 function createMemoryStore() {
   const brokers = new Map();
@@ -32,23 +32,45 @@ function createMemoryStore() {
     async getBroker(scope) {
       return brokers.get(`${scope.tenantId}:${scope.memberId}`) ?? null;
     },
-    async upsertBroker(record) {
-      brokers.set(`${record.tenantId}:${record.memberId}`, structuredClone(record));
+    async upsertBroker(record, generation) {
+      const key = `${record.tenantId}:${record.memberId}`;
+      const previous = brokers.get(key);
+      if ((previous?.generation??"0") !== generation) return false;
+      if ([...brokers].some(([other,row]) => other !== key && row.venueUserId === record.venueUserId))
+        throw Object.assign(Error("duplicate"),{code:"23505"});
+      brokers.set(key,structuredClone({...record,generation:String(Number(generation)+1)}));
+      return true;
+    },
+    async refreshBroker(record) {
+      const key = `${record.tenantId}:${record.memberId}`;
+      const row = brokers.get(key);
+      if (!row || row.generation !== record.generation || row.state === "disconnected") return false;
+      brokers.set(key,structuredClone(record));
+      return true;
     },
     async deleteBroker(scope) {
-      brokers.delete(`${scope.tenantId}:${scope.memberId}`);
+      const row = await store.getBroker(scope);
+      brokers.set(`${scope.tenantId}:${scope.memberId}`,{...scope,...row,state:"disconnected",generation:String(Number(row?.generation??0)+1)});
     },
     async listAllConnectedScopes() {
-      return [...brokers.values()]
-        .filter((b) => b.state === "connected")
-        .map((b) => ({
-          tenantId: b.tenantId,
-          memberId: b.memberId,
-          encryptedCredentials: b.encryptedCredentials,
-          accountHint: b.accountHint,
-          snapshot: b.snapshot,
-        }));
+      return [...brokers.values()].filter(b => b.state === "connected").map(b => structuredClone(b));
     },
+    async requestStop(scope,id) {
+      const targets = (await store.listBots(scope)).filter(bot=>id===undefined||bot.id===id);
+      for (const bot of targets) bots.set(bot.id,{...bot,revision:bot.revision+1,stopPending:true,state:"emergency_stopped",lastError:"Emergency stop pending exchange reconciliation."});
+      return targets.length;
+    },
+    async finishStop(bot,note,pending=false) {
+      if(bots.get(bot.id)?.revision===bot.revision)bots.set(bot.id,{...bot,stopPending:pending,lastError:note});
+    },
+    async mayDispatch(scope,id,generation) {
+      const account=await store.getBroker(scope);
+      return account?.generation===generation && account.state==="connected" &&
+        (await store.getBot(scope,id))?.state==="running" && !(await store.listBots(scope)).some(b=>b.stopPending);
+    },
+    async hasOrders(scope) {return [...intents.values()].some(i=>i.tenantId===scope.tenantId&&i.memberId===scope.memberId);},
+    async cancelAttempted(id) {return events.some(row=>row.clientId===id&&row.kind==="canceling");},
+    async withCommand(_scope,_key,_fingerprint,fn) {return fn();},
     async listBots(scope) {
       return [...bots.values()]
         .filter((b) => b.tenantId === scope.tenantId && b.memberId === scope.memberId)
@@ -95,6 +117,10 @@ function createMemoryStore() {
         if (venueOrderId) cur.venueOrderId = venueOrderId;
       }
     },
+    async netConfirmedLots(botId) {
+      return [...fills.values()].filter(f=>f.botId===botId)
+        .reduce((lots,f)=>lots+(f.facts.side==="buy"?1:-1)*Number(f.facts.size),0);
+    },
     async recordFill(venueId, clientId, botId, facts) {
       if (!fills.has(venueId)) fills.set(venueId, { venueId, clientId, botId, facts });
     },
@@ -113,6 +139,8 @@ function mockDeltaTransport(opts = {}) {
     const parsedBody = init.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ method, path: u.pathname, search: u.search, headers: init.headers, body: parsedBody });
 
+    if (u.pathname === "/v2/profile") return Response.json({success:true,result:{id:"42"}});
+    if (u.pathname === "/v2/users/trading_preferences") return Response.json({success:true,result:{user_id:"42"}});
     if (u.pathname === "/v2/products") {
       return Response.json({
         success: true,
@@ -225,11 +253,13 @@ test("enrollment rejects invalid credentials, isolates scopes, and fails closed 
   assert.equal(errPos.enrolled, false);
 
   const okSvc = createTestnetService(SECRET_ENV, store, mockDeltaTransport().fn);
-  const good = await okSvc.enroll(scopeA, { apiKey: "testkey1234", apiSecret: "testsecret1234", accountId: "delta-1" });
+  const good = await okSvc.enroll(scopeA, { apiKey: "testkey1234", apiSecret: "testsecret1234", accountId: "42" });
   assert.equal(good.state, "connected");
   assert.ok(!JSON.stringify(good).includes("testsecret1234"));
   assert.ok(futuresValid("TestnetBrokerStatus", good));
 
+  assert.equal((await okSvc.enroll(scopeB,{apiKey:"testkey1234",apiSecret:"testsecret1234",accountId:"43"})).state,"unauthorized");
+  await assert.rejects(okSvc.enroll(scopeB,{apiKey:"testkey1234",apiSecret:"testsecret1234"}), error=>error.status===409);
   const statusB = await okSvc.getStatus(scopeB);
   assert.equal(statusB.state, "disconnected");
 });
@@ -271,14 +301,14 @@ test("enforces single active bot per instrument, journaled client_order_id befor
   );
 
   // Tick records intent BEFORE failed exchange call -> intent becomes unknown
-  await svc.tickAll();
+  await svc.tickAll(async()=>true);
   const intents = [...store._debug.intents.values()];
   assert.equal(intents.length, 1);
   assert.equal(intents[0].state, "unknown");
 
   // Restart reconciliation settles unknown intent via client_order_id lookup & fills
   failOrderSubmit = false;
-  await svc.reconcileOnStartup();
+  await svc.reconcileOnStartup(async()=>true);
   assert.equal(store._debug.intents.get(intents[0].clientId).state, "observed_filled");
   assert.equal(store._debug.fills.size, 1);
 });
@@ -316,20 +346,24 @@ test("halting on stale candles, authorization revocation, and emergency stop ver
   await svc.command(scope, { action: "start", id: b.bot.id, revision: b.bot.revision });
 
   // Stale candles must not submit order
-  await svc.tickAll();
+  await svc.tickAll(async()=>true);
   assert.equal(store._debug.intents.size, 0);
 
-  await store.withLock(scope, "27", async () => {
-    await assert.rejects(svc.command(scope, { action: "emergency_stop", id: b.bot.id }), TestnetBusyError);
-    assert.equal((await store.getBot(scope, b.bot.id)).state, "running");
-    assert.equal(store._debug.intents.size, 0);
+  await store.withLock(scope,"27",async()=>{
+    const stopped = await svc.command(scope,{action:"emergency_stop",id:b.bot.id});
+    assert.equal(stopped.bot.state,"emergency_stopped");
+    assert.equal((await store.getBot(scope,b.bot.id)).stopPending,true);
+    assert.equal(store._debug.intents.size,0);
   });
+  await createTestnetService(SECRET_ENV,store,transport,()=>nowSec*1000).tickAll(async()=>true);
+  const stopped = await store.getBot(scope,b.bot.id);
+  assert.equal(stopped.stopPending,true);
+  assert.match(stopped.lastError,/Residual account position/);
+  assert.equal(openOrders.length,1);
+  assert.equal(position.length,1);
 
-  // Emergency stop cancels order, closes position, and verifies flat
-  const stopped = await svc.command(scope, { action: "emergency_stop", id: b.bot.id });
-  assert.equal(stopped.bot.state, "emergency_stopped");
-  assert.equal(stopped.bot.lastError, null);
-  assert.ok(stopped.bot.activity.some((a) => a.event === "emergency_verified_flat"));
+  position=[];
+  await createTestnetService(SECRET_ENV,store,transport,()=>nowSec*1000).tickAll(async()=>true);
 
   // Revoked authorization halts running bot
   const b2 = await svc.command(scope, {
@@ -380,4 +414,39 @@ test("router enforces CSRF, permissions, and 409 when per-instrument lock is bus
 
   perms = ["account.read"];
   assert.equal((await fetch(base + "/broker")).status, 403);
+});
+
+test("emergency worker cancels only reconciled bot order and recovers a lost cancel acknowledgement",async()=>{
+  const store=createMemoryStore();
+  const scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const nowSec=1_700_000_000;
+  const canceled=[];
+  const accountOrders=[{id:"501",product_id:27,side:"buy",size:"1",unfilled_size:"1",state:"open"},
+    {id:"502",product_id:27,side:"buy",size:"1",unfilled_size:"1",state:"open"}];
+  const mock=mockDeltaTransport({nowSec,openOrders:()=>accountOrders, fills:()=>[],
+    lookupOrder:id=>({id:"501",client_order_id:id,product_id:27,side:"buy",size:"1",unfilled_size:"1",
+      state:canceled.length?"canceled":"open",reduce_only:false})});
+  const transport=async(url,init)=>{
+    if(init.method==="DELETE"){
+      const id=String(JSON.parse(String(init.body)).id);
+      canceled.push(id);
+      accountOrders.splice(accountOrders.findIndex(order=>order.id===id),1);
+      throw Error("lost cancel acknowledgement");
+    }
+    return mock.fn(url,init);
+  };
+  const make=()=>createTestnetService(SECRET_ENV,store,transport,()=>nowSec*1000);
+  const service=make();
+  await service.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await service.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",
+    frame:"5m",positionSize:"1",maxPositionSize:"1",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+  await store.beginIntent({...scope,botId:bot.id,clientId:randomUUID().replaceAll("-",""),instrumentId:"27",
+    terms:{action:"open",product:"27",side:"buy",size:1,limit:null},reservation:"1"});
+  await service.command(scope,{action:"emergency_stop",id:bot.id});
+  await make().tickAll(async()=>true);
+  await make().tickAll(async()=>true);
+  assert.deepEqual(canceled,["501"]);
+  assert.deepEqual(accountOrders.map(order=>order.id),["502"]);
+  assert.equal((await store.getBot(scope,bot.id)).stopPending,false);
+  assert.equal(mock.calls.filter(call=>call.method==="POST").length,0);
 });

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
 import type {
@@ -16,6 +17,7 @@ export type StoredBrokerRecord = {
   encryptedCredentials: Buffer;
   accountHint: string;
   venueUserId: string | null;
+  generation: string;
   state: BrokerState;
   lastVerifiedAt: string | null;
   lastError: string | null;
@@ -39,6 +41,7 @@ export type StoredBotRecord = {
   takeProfitPct: string;
   leverage: string;
   cumulativeLoss: string;
+  stopPending?: boolean;
   lastSignal: { action: string; reason: string; at: string } | null;
   lastError: string | null;
 };
@@ -96,18 +99,55 @@ export function createTestnetPool(env: NodeJS.ProcessEnv): Pool {
   });
 }
 
-function lockKey(scope: TestnetScope, instrumentId: string): number {
+function lockKey(scope: TestnetScope, instrumentId: string, venue?: string | null): number {
   return createHash("sha256")
-    .update(`${scope.tenantId}:${scope.memberId}:${instrumentId}`)
+    .update(venue ? `delta-india:india-testnet:${venue}` : `unverified:${scope.tenantId}:${scope.memberId}:${instrumentId}`)
     .digest()
     .readInt32BE();
 }
 
+export class TestnetCommandConflict extends Error {}
+
 export function createPostgresTestnetStore(pool: Pool) {
+  const transaction = new AsyncLocalStorage<PoolClient>();
+  const lockedConnection = new AsyncLocalStorage<PoolClient>();
+  const db = () => transaction.getStore() ?? lockedConnection.getStore() ?? pool;
   return {
-    async withLock<T>(scope: TestnetScope, instrumentId: string, fn: (db: PoolClient) => Promise<T>): Promise<T> {
+    async withCommand<T>(scope: TestnetScope, key: string, fingerprint: string, fn: () => Promise<T>): Promise<T> {
+      const client = await pool.connect();
+      const params = [scope.tenantId, scope.memberId, key];
+      try {
+        await client.query("begin");
+        await client.query(
+          "insert into ta_testnet.command_receipt values ($1,$2,$3,$4,null) on conflict do nothing",
+          [...params, fingerprint]);
+        const {rows:[receipt]} = await client.query(
+          "select fingerprint,response from ta_testnet.command_receipt where tenant_id=$1 and member_id=$2 and request_key=$3 for update", params);
+        if (receipt.fingerprint !== fingerprint) throw new TestnetCommandConflict();
+        const response = receipt.response ?? await transaction.run(client, fn);
+        if (receipt.response === null) await client.query(
+          "update ta_testnet.command_receipt set response=$4 where tenant_id=$1 and member_id=$2 and request_key=$3",
+          [...params, JSON.stringify(response)]);
+        await client.query("commit");
+        return response;
+      } catch (error) {
+        await client.query("rollback").catch(() => {});
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+
+    async withLock<T>(scope: TestnetScope, instrumentId: string, fn: (db: PoolClient) => Promise<T>, venue?: string): Promise<T> {
+      const account = venue ?? (await this.getBroker(scope))?.venueUserId;
+      const key = lockKey(scope, instrumentId, account);
+      const tx = transaction.getStore();
+      if (tx) {
+        const result = await tx.query("select pg_try_advisory_xact_lock($1,$2) as locked", [LOCK_DOMAIN,key]);
+        if (!result.rows[0].locked) throw new TestnetBusyError();
+        return fn(tx);
+      }
       const db = await pool.connect();
-      const key = lockKey(scope, instrumentId);
       let locked = false;
       try {
         const res = await db.query<{ locked: boolean }>(
@@ -116,7 +156,7 @@ export function createPostgresTestnetStore(pool: Pool) {
         );
         locked = Boolean(res.rows[0]?.locked);
         if (!locked) throw new TestnetBusyError();
-        return await fn(db);
+        return await lockedConnection.run(db,()=>fn(db));
       } finally {
         if (locked) {
           await db.query("select pg_advisory_unlock($1, $2)", [LOCK_DOMAIN, key]).catch(() => {});
@@ -126,19 +166,20 @@ export function createPostgresTestnetStore(pool: Pool) {
     },
 
     async getBroker(scope: TestnetScope): Promise<StoredBrokerRecord | null> {
-      const res = await pool.query<{
+      const res = await db().query<{
         tenant_id: string;
         member_id: string;
         encrypted_credentials: Buffer;
         account_hint: string;
-        venue_user_id: string | null;
+        verified_venue_id: string | null;
+        generation: string;
         state: BrokerState;
         last_verified_at: Date | null;
         last_error: string | null;
         snapshot: TestnetBrokerStatus | null;
       }>(
         `select tenant_id::text, member_id::text, encrypted_credentials, account_hint,
-                venue_user_id, state, last_verified_at, last_error, snapshot
+                verified_venue_id, generation::text, state, last_verified_at, last_error, snapshot
            from ta_testnet.broker_account
           where tenant_id = $1 and member_id = $2`,
         [scope.tenantId, scope.memberId],
@@ -150,7 +191,8 @@ export function createPostgresTestnetStore(pool: Pool) {
         memberId: r.member_id,
         encryptedCredentials: r.encrypted_credentials,
         accountHint: r.account_hint,
-        venueUserId: r.venue_user_id,
+        venueUserId: r.verified_venue_id,
+        generation: r.generation,
         state: r.state,
         lastVerifiedAt: r.last_verified_at ? r.last_verified_at.toISOString() : null,
         lastError: r.last_error,
@@ -158,64 +200,96 @@ export function createPostgresTestnetStore(pool: Pool) {
       };
     },
 
-    async upsertBroker(record: StoredBrokerRecord): Promise<void> {
-      await pool.query(
+    async upsertBroker(record: StoredBrokerRecord, expectedGeneration: string): Promise<boolean> {
+      const result = await db().query(
         `insert into ta_testnet.broker_account
-          (tenant_id, member_id, provider, environment, encrypted_credentials, account_hint, venue_user_id, state, last_verified_at, last_error, snapshot, updated_at)
-         values ($1, $2, 'delta-india', 'india-testnet', $3, $4, $5, $6, $7, $8, $9, clock_timestamp())
+          (tenant_id, member_id, provider, environment, encrypted_credentials, account_hint, verified_venue_id, state, last_verified_at, last_error, snapshot)
+         select $1::uuid,$2::uuid,'delta-india','india-testnet',$3,$4,$5,$6,$7,$8,$9
+         where $10::bigint = 0 or exists (
+           select 1 from ta_testnet.broker_account where tenant_id=$1 and member_id=$2 and generation=$10
+         )
          on conflict (tenant_id, member_id) do update set
-          encrypted_credentials = excluded.encrypted_credentials,
-          account_hint = excluded.account_hint,
-          venue_user_id = excluded.venue_user_id,
-          state = excluded.state,
-          last_verified_at = excluded.last_verified_at,
-          last_error = excluded.last_error,
-          snapshot = excluded.snapshot,
-          updated_at = clock_timestamp()`,
-        [
-          record.tenantId,
-          record.memberId,
-          record.encryptedCredentials,
-          record.accountHint,
-          record.venueUserId,
-          record.state,
-          record.lastVerifiedAt,
-          record.lastError,
-          record.snapshot ? JSON.stringify(record.snapshot) : null,
-        ],
+          encrypted_credentials=excluded.encrypted_credentials, account_hint=excluded.account_hint,
+          verified_venue_id=excluded.verified_venue_id, state=excluded.state,
+          last_verified_at=excluded.last_verified_at, last_error=excluded.last_error, snapshot=excluded.snapshot,
+          generation=ta_testnet.broker_account.generation+1, updated_at=clock_timestamp()
+         where ta_testnet.broker_account.generation=$10
+           and (ta_testnet.broker_account.verified_venue_id is null
+             or ta_testnet.broker_account.verified_venue_id=excluded.verified_venue_id)`,
+        [record.tenantId, record.memberId, record.encryptedCredentials, record.accountHint, record.venueUserId,
+          record.state, record.lastVerifiedAt, record.lastError, record.snapshot, expectedGeneration]
       );
+      return result.rowCount === 1;
+    },
+
+    async refreshBroker(record: StoredBrokerRecord): Promise<boolean> {
+      const result = await db().query(
+        `update ta_testnet.broker_account set state=$5,last_verified_at=$6,last_error=$7,snapshot=$8,
+            updated_at=clock_timestamp()
+          where tenant_id=$1 and member_id=$2 and generation=$3 and verified_venue_id=$4 and state<>'disconnected'`,
+        [record.tenantId,record.memberId,record.generation,record.venueUserId,record.state,record.lastVerifiedAt,record.lastError,record.snapshot]);
+      return result.rowCount === 1;
     },
 
     async deleteBroker(scope: TestnetScope): Promise<void> {
-      await pool.query(
-        "delete from ta_testnet.broker_account where tenant_id = $1 and member_id = $2",
-        [scope.tenantId, scope.memberId],
-      );
+      await db().query(`with disconnected as (
+        insert into ta_testnet.broker_account
+          (tenant_id,member_id,provider,environment,encrypted_credentials,account_hint,state)
+        values ($1,$2,'delta-india','india-testnet',''::bytea,'','disconnected')
+        on conflict (tenant_id,member_id) do update
+          set state='disconnected',generation=ta_testnet.broker_account.generation+1,
+            encrypted_credentials=''::bytea,snapshot=null,last_verified_at=null,last_error=null
+        returning tenant_id,member_id
+      )
+      update ta_testnet.bot b set state='stopped',revision=revision+1
+      from disconnected a where (b.tenant_id,b.member_id)=(a.tenant_id,a.member_id)
+        and b.state in ('running','paused')`, [scope.tenantId,scope.memberId]);
     },
 
-    async listAllConnectedScopes(): Promise<Array<TestnetScope & { encryptedCredentials: Buffer; accountHint: string; snapshot: TestnetBrokerStatus | null }>> {
-      const res = await pool.query<{
-        tenant_id: string;
-        member_id: string;
-        encrypted_credentials: Buffer;
-        account_hint: string;
-        snapshot: TestnetBrokerStatus | null;
-      }>(
-        `select tenant_id::text, member_id::text, encrypted_credentials, account_hint, snapshot
-           from ta_testnet.broker_account
-          where state = 'connected'`,
-      );
-      return res.rows.map((r) => ({
-        tenantId: r.tenant_id,
-        memberId: r.member_id,
-        encryptedCredentials: r.encrypted_credentials,
-        accountHint: r.account_hint,
-        snapshot: r.snapshot,
-      }));
+    async listAllConnectedScopes(): Promise<StoredBrokerRecord[]> {
+      const {rows} = await db().query<TestnetScope>(`select tenant_id as "tenantId",member_id as "memberId"
+        from ta_testnet.broker_account where state='connected' and verified_venue_id is not null`);
+      const records = await Promise.all(rows.map(scope => this.getBroker(scope)));
+      return records.filter((record): record is StoredBrokerRecord => record?.state === "connected" && !!record.venueUserId);
+    },
+
+    async requestStop(scope: TestnetScope, id?: string): Promise<number> {
+      const result = await db().query(`update ta_testnet.bot set state='emergency_stopped',stop_pending=true,
+        revision=revision+1,last_error='Emergency stop pending exchange reconciliation.'
+        where tenant_id=$1 and member_id=$2 and ($3::uuid is null or id=$3)`, [scope.tenantId,scope.memberId,id??null]);
+      return result.rowCount ?? 0;
+    },
+
+    async finishStop(bot: StoredBotRecord, note: string, pending = false): Promise<void> {
+      await db().query(`update ta_testnet.bot set stop_pending=$6,last_error=$5
+        where tenant_id=$1 and member_id=$2 and id=$3 and revision=$4`,
+        [bot.tenantId,bot.memberId,bot.id,bot.revision,note,pending]);
+    },
+
+    async hasOrders(scope: TestnetScope): Promise<boolean> {
+      const {rows:[row]} = await db().query(
+        "select exists(select 1 from ta_testnet.intent where tenant_id=$1 and member_id=$2) as found",
+        [scope.tenantId,scope.memberId]);
+      return row.found === true;
+    },
+
+    async mayDispatch(scope: TestnetScope, id: string, generation: string): Promise<boolean> {
+      const {rows:[result]} = await db().query(`select exists(
+        select 1 from ta_testnet.bot b join ta_testnet.broker_account a using (tenant_id,member_id)
+        where b.id=$3 and b.tenant_id=$1 and b.member_id=$2 and b.state='running'
+          and a.state='connected' and a.verified_venue_id is not null and a.generation=$4
+          and not exists(select 1 from ta_testnet.bot pending where
+             (pending.tenant_id,pending.member_id)=(b.tenant_id,b.member_id) and pending.stop_pending)
+      ) as allowed`, [scope.tenantId,scope.memberId,id,generation]);
+      return result.allowed === true;
+    },
+
+    async cancelAttempted(clientId: string): Promise<boolean> {
+      return (await db().query("select 1 from ta_testnet.event where client_id=$1 and kind='canceling' limit 1",[clientId])).rowCount === 1;
     },
 
     async listBots(scope: TestnetScope): Promise<StoredBotRecord[]> {
-      const res = await pool.query<{
+      const res = await db().query<{
         id: string;
         tenant_id: string;
         member_id: string;
@@ -232,12 +306,13 @@ export function createPostgresTestnetStore(pool: Pool) {
         take_profit_pct: string;
         leverage: string;
         cumulative_loss: string;
+        stop_pending: boolean;
         last_signal: { action: string; reason: string; at: string } | null;
         last_error: string | null;
       }>(
         `select id::text, tenant_id::text, member_id::text, revision, state, instrument_id, symbol,
                 strategy_id, frame, position_size, max_position_size, max_daily_loss,
-                stop_loss_pct, take_profit_pct, leverage, cumulative_loss, last_signal, last_error
+                stop_loss_pct, take_profit_pct, leverage, cumulative_loss, stop_pending, last_signal, last_error
            from ta_testnet.bot
           where tenant_id = $1 and member_id = $2
           order by updated_at desc`,
@@ -260,13 +335,14 @@ export function createPostgresTestnetStore(pool: Pool) {
         takeProfitPct: r.take_profit_pct,
         leverage: r.leverage,
         cumulativeLoss: r.cumulative_loss,
+        stopPending: r.stop_pending,
         lastSignal: r.last_signal,
         lastError: r.last_error,
       }));
     },
 
     async getBot(scope: TestnetScope, id: string): Promise<StoredBotRecord | null> {
-      const res = await pool.query<{
+      const res = await db().query<{
         id: string;
         tenant_id: string;
         member_id: string;
@@ -283,12 +359,13 @@ export function createPostgresTestnetStore(pool: Pool) {
         take_profit_pct: string;
         leverage: string;
         cumulative_loss: string;
+        stop_pending: boolean;
         last_signal: { action: string; reason: string; at: string } | null;
         last_error: string | null;
       }>(
         `select id::text, tenant_id::text, member_id::text, revision, state, instrument_id, symbol,
                 strategy_id, frame, position_size, max_position_size, max_daily_loss,
-                stop_loss_pct, take_profit_pct, leverage, cumulative_loss, last_signal, last_error
+                stop_loss_pct, take_profit_pct, leverage, cumulative_loss, stop_pending, last_signal, last_error
            from ta_testnet.bot
           where id = $1 and tenant_id = $2 and member_id = $3`,
         [id, scope.tenantId, scope.memberId],
@@ -312,13 +389,14 @@ export function createPostgresTestnetStore(pool: Pool) {
         takeProfitPct: r.take_profit_pct,
         leverage: r.leverage,
         cumulativeLoss: r.cumulative_loss,
+        stopPending: r.stop_pending,
         lastSignal: r.last_signal,
         lastError: r.last_error,
       };
     },
 
     async insertBot(bot: StoredBotRecord): Promise<void> {
-      await pool.query(
+      await db().query(
         `insert into ta_testnet.bot
           (id, tenant_id, member_id, revision, state, instrument_id, symbol, strategy_id, frame,
            position_size, max_position_size, max_daily_loss, stop_loss_pct, take_profit_pct,
@@ -360,24 +438,24 @@ export function createPostgresTestnetStore(pool: Pool) {
       ];
       let sql = `update ta_testnet.bot
          set revision = $4, state = $5, cumulative_loss = $6, last_signal = $7, last_error = $8, updated_at = clock_timestamp()
-       where id = $1 and tenant_id = $2 and member_id = $3`;
+       where id = $1 and tenant_id = $2 and member_id = $3 and not stop_pending and revision <= $4`;
       if (expectedRevision !== undefined) {
         params.push(expectedRevision);
         sql += ` and revision = $9`;
       }
-      const res = await pool.query(sql, params);
+      const res = await db().query(sql, params);
       return (res.rowCount ?? 0) === 1;
     },
 
     async appendActivity(botId: string, scope: TestnetScope, event: string, detail: string): Promise<void> {
-      await pool.query(
+      await db().query(
         "insert into ta_testnet.activity (bot_id, tenant_id, member_id, event, detail) values ($1, $2, $3, $4, $5)",
         [botId, scope.tenantId, scope.memberId, event.slice(0, 64), detail.slice(0, 500)],
       );
     },
 
     async listActivity(botId: string, limit = 20): Promise<TestnetBotReport["activity"]> {
-      const res = await pool.query<{ recorded_at: Date; event: string; detail: string }>(
+      const res = await db().query<{ recorded_at: Date; event: string; detail: string }>(
         `select recorded_at, event, detail
            from ta_testnet.activity
           where bot_id = $1
@@ -393,7 +471,7 @@ export function createPostgresTestnetStore(pool: Pool) {
     },
 
     async listUnresolvedIntents(botId: string): Promise<StoredIntentRecord[]> {
-      const res = await pool.query<{
+      const res = await db().query<{
         client_id: string;
         bot_id: string;
         tenant_id: string;
@@ -425,17 +503,27 @@ export function createPostgresTestnetStore(pool: Pool) {
     },
 
     async countIntents(botId: string): Promise<number> {
-      const res = await pool.query<{ count: string }>(
+      const res = await db().query<{ count: string }>(
         "select count(*)::text as count from ta_testnet.intent where bot_id = $1",
         [botId],
       );
       return Number(res.rows[0]?.count ?? "0");
     },
 
-    async beginIntent(intent: Omit<StoredIntentRecord, "state" | "venueOrderId">): Promise<void> {
-      const db = await pool.connect();
+    async beginIntent(intent: Omit<StoredIntentRecord, "state" | "venueOrderId">, generation?: string): Promise<void> {
+      const held = lockedConnection.getStore();
+      const db = held ?? await pool.connect();
       try {
         await db.query("begin");
+        if (generation !== undefined) {
+          // Serialize durable admission with the scoped stop mutation. The
+          // scheduler's venue lock also excludes credential rotation.
+          const claim = await db.query(`select id from ta_testnet.bot
+            where tenant_id=$1 and member_id=$2 and id=$3 and state='running' and not stop_pending
+            for update`, [intent.tenantId,intent.memberId,intent.botId]);
+          if (claim.rowCount !== 1 || !(await transaction.run(db,
+              () => this.mayDispatch(intent,intent.botId,generation)))) throw new TestnetBusyError();
+        }
         await db.query(
           `insert into ta_testnet.intent (client_id, bot_id, tenant_id, member_id, instrument_id, terms, reservation, state)
            values ($1, $2, $3, $4, $5, $6, $7, 'submitting')`,
@@ -450,7 +538,7 @@ export function createPostgresTestnetStore(pool: Pool) {
         await db.query("rollback").catch(() => {});
         throw error;
       } finally {
-        db.release();
+        if (!held) db.release();
       }
     },
 
@@ -461,7 +549,8 @@ export function createPostgresTestnetStore(pool: Pool) {
       facts?: unknown,
       venueOrderId?: string | null,
     ): Promise<void> {
-      const db = await pool.connect();
+      const held = lockedConnection.getStore();
+      const db = held ?? await pool.connect();
       try {
         await db.query("begin");
         await db.query(
@@ -481,17 +570,28 @@ export function createPostgresTestnetStore(pool: Pool) {
         await db.query("rollback").catch(() => {});
         throw error;
       } finally {
-        db.release();
+        if (!held) db.release();
       }
     },
 
+    async netConfirmedLots(botId: string): Promise<number> {
+      const {rows:[row]} = await db().query(`select coalesce(sum(
+        case i.terms->>'side' when 'buy' then (f.facts->>'size')::numeric else -(f.facts->>'size')::numeric end
+      ),0)::text as net from ta_testnet.fill f join ta_testnet.intent i using(client_id)
+      where f.bot_id=$1 and i.bot_id=$1`,[botId]);
+      const net = Number(row.net);
+      if (!Number.isSafeInteger(net)) throw Error("testnet_invalid_confirmed_inventory");
+      return net;
+    },
+
     async recordFill(venueId: string, clientId: string, botId: string, facts: unknown): Promise<void> {
-      await pool.query(
-        `insert into ta_testnet.fill (venue_id, client_id, bot_id, facts)
-         values ($1, $2, $3, $4)
-         on conflict (venue_id) do nothing`,
-        [venueId, clientId, botId, JSON.stringify(facts)],
-      );
+      const params = [venueId,clientId,botId,JSON.stringify(facts)];
+      const result = await db().query(
+        "insert into ta_testnet.fill (venue_id,client_id,bot_id,facts) values ($1,$2,$3,$4) on conflict do nothing",params);
+      if (result.rowCount === 1) return;
+      const prior = await db().query(
+        "select 1 from ta_testnet.fill where venue_id=$1 and client_id=$2 and bot_id=$3 and facts=$4::jsonb",params);
+      if (prior.rowCount !== 1) throw Error("testnet_fill_conflict");
     },
 
     async close(): Promise<void> {

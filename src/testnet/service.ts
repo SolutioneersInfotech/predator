@@ -1,3 +1,5 @@
+import type {StoredBrokerRecord} from "./store.js";
+import { canonical } from "../backtest/manifest.js";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { deltaTestnetRest } from "../brokers/deltaRead.js";
 import type { StoredBotRecord, StoredIntentRecord, TestnetStore } from "./store.js";
@@ -151,6 +153,12 @@ function strOrNull(v: unknown): string | null {
   return null;
 }
 
+function venueIdentity(value: unknown): string | null {
+  if (typeof value === "number" && !Number.isSafeInteger(value)) return null;
+  const id = strOrNull(value);
+  return id && /^[1-9][0-9]{0,19}$/.test(id) ? id : null;
+}
+
 function strOrZero(v: unknown): string {
   return strOrNull(v) ?? "0";
 }
@@ -241,6 +249,9 @@ export function createTestnetService(
     cred?: { apiKey: string; apiSecret: string },
     bodyObj?: unknown,
   ): Promise<{ status: number; json: Record<string, unknown> | null }> {
+    if (method !== "GET" && (env.TA_TESTNET_ARMED !== "1" || path !== "/v2/orders")) {
+      throw Error("testnet_execution_disarmed");
+    }
     const url = new URL(path, deltaTestnetRest);
     if (url.origin !== deltaTestnetRest || url.username || url.password || url.hash) {
       throw Error("testnet_endpoint_denied");
@@ -536,7 +547,8 @@ export function createTestnetService(
   }
 
   async function buildBoard(scope: TestnetScope): Promise<TestnetBotBoard> {
-    const acct = await store.getBroker(scope);
+    const record = await store.getBroker(scope);
+    const acct = record?.venueUserId && record.state !== "disconnected" ? record : null;
     const bots = await store.listBots(scope);
     const items = await Promise.all(bots.map((b) => toReport(b, acct?.snapshot)));
     return {
@@ -571,16 +583,18 @@ export function createTestnetService(
       const rawState = strOrNull(row.state);
 
       if (
-        !venueId ||
+        !venueId || !/^[1-9][0-9]{0,14}$/.test(venueId) ||
+        (intent.venueOrderId !== null && intent.venueOrderId !== venueId) ||
+        !["closed","filled","cancelled","canceled","open","pending"].includes(rawState??"") ||
+        !Number.isSafeInteger(remaining) || remaining < 0 || remaining > size ||
         row.client_order_id !== intent.clientId ||
         productId !== intent.terms.product ||
         side !== intent.terms.side ||
         size !== intent.terms.size ||
         reduceOnly !== (intent.terms.action === "close")
       ) {
-        await store.recordEvent(intent.clientId, "unknown", "discrepancy", { reason: "order_mismatch", row }, venueId);
-        bot.state = "paused";
-        bot.revision += 1;
+        await store.recordEvent(intent.clientId, "unknown", "discrepancy", { reason: "order_mismatch" }, venueId);
+        if (bot.state !== "emergency_stopped") { bot.state = "paused"; bot.revision += 1; }
         bot.lastError = `Order reconciliation mismatch for ${intent.clientId}.`;
         await store.updateBot(bot);
         await store.appendActivity(bot.id, scope, "reconcile_discrepancy", bot.lastError);
@@ -596,11 +610,14 @@ export function createTestnetService(
       const matchedFills = (fillsRes.json.result as Array<Record<string, unknown>>).filter(
         (f) => strOrNull(f.order_id) === venueId,
       );
+      const fillIds = matchedFills.map(f => strOrNull(f.id));
+      const complete = fillIds.every(Boolean) && new Set(fillIds).size === fillIds.length &&
+        matchedFills.every(f => strOrNull(f.product_id) === productId && f.side === side &&
+          Number.isSafeInteger(Number(f.size)) && Number(f.size) > 0);
       const filledQty = matchedFills.reduce((sum, f) => sum + Number(f.size ?? 0), 0);
-      if (filledQty !== size - remaining) {
+      if (!complete || filledQty !== size - remaining) {
         await store.recordEvent(intent.clientId, "unknown", "discrepancy", { reason: "fill_qty_mismatch", filledQty, expected: size - remaining }, venueId);
-        bot.state = "paused";
-        bot.revision += 1;
+        if (bot.state !== "emergency_stopped") { bot.state = "paused"; bot.revision += 1; }
         bot.lastError = `Fill quantity discrepancy on order ${venueId}.`;
         await store.updateBot(bot);
         await store.appendActivity(bot.id, scope, "fill_discrepancy", bot.lastError);
@@ -635,7 +652,8 @@ export function createTestnetService(
     side: "buy" | "sell",
     size: number,
     reason: string,
-    authorizeScope?: AuthorizeScopeFn,
+    authorizeScope: AuthorizeScopeFn,
+    generation: string,
   ): Promise<boolean> {
     const unresolved = await store.listUnresolvedIntents(bot.id);
     for (const u of unresolved) {
@@ -648,7 +666,7 @@ export function createTestnetService(
       }
     }
 
-    if (authorizeScope && !(await authorizeScope(scope))) return false;
+    if (env.TA_TESTNET_ARMED !== "1" || !(await authorizeScope(scope))) return false;
     const seq = (await store.countIntents(bot.id)) + 1;
     const clientId = createHash("sha256")
       .update(JSON.stringify(["delta-india-testnet", scope.tenantId, scope.memberId, bot.id, seq]))
@@ -664,10 +682,10 @@ export function createTestnetService(
       instrumentId: bot.instrumentId,
       terms,
       reservation: String(size),
-    });
+    },generation);
 
     try {
-      if (authorizeScope && !(await authorizeScope(scope))) {
+      if (!(await authorizeScope(scope))) {
         await store.recordEvent(clientId, "unknown", "unknown", { reason: "authorization_revoked" });
         return false;
       }
@@ -717,7 +735,8 @@ export function createTestnetService(
     bot: StoredBotRecord,
     cred: { apiKey: string; apiSecret: string },
     status: TestnetBrokerStatus,
-    authorizeScope?: AuthorizeScopeFn,
+    authorizeScope: AuthorizeScopeFn,
+    generation: string,
   ) {
     const unresolved = await store.listUnresolvedIntents(bot.id);
     for (const u of unresolved) {
@@ -775,6 +794,11 @@ export function createTestnetService(
 
     const pos = status.positions.find((p) => p.productId === bot.instrumentId);
     const currentSize = pos ? Number(pos.size) : 0;
+    if (currentSize !== await store.netConfirmedLots(bot.id)) {
+      bot.lastError = "Venue position differs from confirmed bot inventory. Owner reconciliation required.";
+      await store.updateBot(bot);
+      return;
+    }
     const maxSize = Number(bot.maxPositionSize);
     const orderSize = Number(bot.positionSize);
     const maxLoss = Number(bot.maxDailyLoss);
@@ -801,7 +825,7 @@ export function createTestnetService(
           const closeSide = currentSize > 0 ? "sell" : "buy";
           const reason = movePct <= sl ? `Stop-loss triggered (${movePct.toFixed(2)}%)` : `Take-profit triggered (${movePct.toFixed(2)}%)`;
           bot.lastSignal = { action: closeSide, reason, at: new Date(now()).toISOString() };
-          await submitJournaledOrder(scope, bot, cred, "close", closeSide, Math.abs(currentSize), reason, authorizeScope);
+          await submitJournaledOrder(scope, bot, cred, "close", closeSide, Math.abs(currentSize), reason, authorizeScope,generation);
           return;
         }
       }
@@ -840,13 +864,44 @@ export function createTestnetService(
       return;
     }
 
-    await submitJournaledOrder(scope, bot, cred, "open", signal, orderSize, reason, authorizeScope);
+    await submitJournaledOrder(scope, bot, cred, "open", signal, orderSize, reason, authorizeScope,generation);
+  }
+
+  async function processStop(scope: TestnetScope, bot: StoredBotRecord, account: StoredBrokerRecord,
+    authorizeScope?: AuthorizeScopeFn): Promise<void> {
+    if (env.TA_TESTNET_ARMED !== "1" || !authorizeScope || !(await authorizeScope(scope))) return;
+    const credential = unseal(scope, account.encryptedCredentials);
+    for (const intent of await store.listUnresolvedIntents(bot.id)) {
+      if (await reconcileIntent(scope,bot,intent,credential)) continue;
+      const observed = (await store.listUnresolvedIntents(bot.id)).find(row => row.clientId === intent.clientId);
+      if (observed?.state !== "observed_working" || !observed.venueOrderId) continue;
+      if (await store.cancelAttempted(intent.clientId) || !(await authorizeScope(scope))) continue;
+      // A crash after journaling leaves a reconciliation obligation, never a blind cancel replay.
+      await store.recordEvent(intent.clientId,"canceling","canceling");
+      try {
+        if (!(await authorizeScope(scope))) return;
+        await deltaRequest("DELETE","/v2/orders",{},credential,{
+          id:Number(observed.venueOrderId),product_id:Number(observed.instrumentId),
+        });
+      } catch { /* Exchange observation determines the outcome. */ }
+      await reconcileIntent(scope,bot,observed,credential);
+    }
+    if ((await store.listUnresolvedIntents(bot.id)).length) return;
+    const snapshot = await fetchLiveSnapshot(credential,account.accountHint,account.snapshot);
+    if (snapshot.state !== "connected") return;
+    const residual = snapshot.positions.find(p => p.productId === bot.instrumentId && Number(p.size) !== 0);
+    const note = residual
+      ? `Bot orders reconciled. Residual account position (${residual.size}) requires owner review.`
+      : "Bot orders reconciled. No residual account position observed for this instrument.";
+    await store.refreshBroker({...account,snapshot,lastVerifiedAt:snapshot.lastVerifiedAt});
+    await store.finishStop(bot,note,!!residual);
+    await store.appendActivity(bot.id,scope,"emergency_reconciled",note);
   }
 
   return {
     async getStatus(scope: TestnetScope): Promise<TestnetBrokerStatus> {
       const acct = await store.getBroker(scope);
-      if (!acct) return emptyStatus("disconnected");
+      if (!acct?.venueUserId || acct.state === "disconnected") return emptyStatus("disconnected");
       return acct.snapshot ?? emptyStatus(acct.state, acct.lastError);
     },
 
@@ -854,72 +909,64 @@ export function createTestnetService(
       scope: TestnetScope,
       input: { apiKey: string; apiSecret: string; accountId?: string },
     ): Promise<TestnetBrokerStatus> {
-      const hint = maskKey(input.apiKey) + (input.accountId ? ` · ${input.accountId}` : "");
+      const previous = await store.getBroker(scope);
+      const hint = maskKey(input.apiKey);
       let status: TestnetBrokerStatus;
+      let venueId: string;
       try {
-        status = await fetchLiveSnapshot(input, hint);
+        const [profile, preferences] = await Promise.all([
+          deltaRequest("GET","/v2/profile",{},input),
+          deltaRequest("GET","/v2/users/trading_preferences",{},input),
+        ]);
+        const profileFact = profile.json?.result as Record<string, unknown> | undefined;
+        const preferenceFact = preferences.json?.result as Record<string, unknown> | undefined;
+        const id = venueIdentity(profileFact?.id);
+        if (profile.status !== 200 || preferences.status !== 200 ||
+          profile.json?.success !== true || preferences.json?.success !== true ||
+          !id || id !== venueIdentity(preferenceFact?.user_id) ||
+          (input.accountId !== undefined && input.accountId !== id)) {
+          return emptyStatus("unauthorized","Authenticated TESTNET account identity could not be verified.");
+        }
+        venueId = id;
+        status = await fetchLiveSnapshot(input,hint);
       } catch {
-        return { ...emptyStatus("error", "Unable to reach Delta Exchange India TESTNET."), accountHint: hint };
+        return {...emptyStatus("error","Unable to reach Delta Exchange India TESTNET."),accountHint:hint};
       }
-      if (status.state !== "connected") {
-        return { ...status, enrolled: false };
+      if (status.state !== "connected") return {...status,enrolled:false};
+      try {
+        return await store.withLock(scope,"enroll",async () => {
+          if (previous && !previous.venueUserId && await store.hasOrders(scope)) {
+            throw new TestnetError(409,"Legacy TESTNET orders lack verified venue ownership. Owner reconciliation is required.");
+          }
+          const saved = await store.upsertBroker({
+            ...scope, encryptedCredentials:seal(scope,input), accountHint:hint,
+            venueUserId:venueId, generation:previous?.generation??"0",state:"connected",
+            lastVerifiedAt:status.lastVerifiedAt,lastError:null,snapshot:status,
+          },previous?.generation??"0");
+          if (!saved) throw new TestnetError(409,"TESTNET enrollment changed. Refresh before retrying.");
+          return status;
+        },venueId);
+      } catch (error) {
+        if ((error as {code?: string}).code === "23505") throw new TestnetError(409,"TESTNET venue account already assigned.");
+        throw error;
       }
-      await store.upsertBroker({
-        tenantId: scope.tenantId,
-        memberId: scope.memberId,
-        encryptedCredentials: seal(scope, input),
-        accountHint: hint,
-        venueUserId: input.accountId ?? null,
-        state: "connected",
-        lastVerifiedAt: status.lastVerifiedAt,
-        lastError: null,
-        snapshot: status,
-      });
-      return status;
     },
 
     async refresh(scope: TestnetScope): Promise<TestnetBrokerStatus> {
       const acct = await store.getBroker(scope);
-      if (!acct) return emptyStatus("disconnected");
+      if (!acct?.venueUserId || acct.state === "disconnected") return emptyStatus("disconnected");
+      let next: TestnetBrokerStatus;
       try {
-        const cred = unseal(scope, acct.encryptedCredentials);
-        const next = await fetchLiveSnapshot(cred, acct.accountHint, acct.snapshot);
-        await store.upsertBroker({
-          ...acct,
-          state: next.state,
-          lastVerifiedAt: next.lastVerifiedAt,
-          lastError: next.lastError,
-          snapshot: next,
-        });
-        return next;
+        next = await fetchLiveSnapshot(unseal(scope,acct.encryptedCredentials),acct.accountHint,acct.snapshot);
       } catch {
-        const failed = {
-          ...(acct.snapshot ?? emptyStatus("error")),
-          state: "error" as const,
-          enrolled: true,
-          accountHint: acct.accountHint,
-          lastError: "Unable to refresh Delta Exchange India TESTNET snapshot.",
-        };
-        await store.upsertBroker({ ...acct, state: "error", lastError: failed.lastError, snapshot: failed });
-        return failed;
+        next = {...emptyStatus("error","Unable to refresh Delta Exchange India TESTNET snapshot."),enrolled:true};
       }
+      const saved = await store.refreshBroker({...acct,state:next.state,lastVerifiedAt:next.lastVerifiedAt,lastError:next.lastError,snapshot:next});
+      return saved ? next : this.getStatus(scope);
     },
 
     async disconnect(scope: TestnetScope): Promise<TestnetBrokerStatus> {
-      const bots = await store.listBots(scope);
-      for (const bot of bots) {
-        if (bot.state === "running" || bot.state === "paused") {
-          await store.withLock(scope, bot.instrumentId, async () => {
-            const fresh = await store.getBot(scope, bot.id);
-            if (!fresh || (fresh.state !== "running" && fresh.state !== "paused")) return;
-            fresh.state = "stopped";
-            fresh.revision += 1;
-            await store.updateBot(fresh);
-            await store.appendActivity(fresh.id, scope, "broker_disconnected", "Bot stopped because TESTNET broker disconnected.");
-          });
-        }
-      }
-      await store.deleteBroker(scope);
+      await store.withLock(scope,"disconnect",async () => {await store.deleteBroker(scope);});
       return emptyStatus("disconnected");
     },
 
@@ -927,7 +974,11 @@ export function createTestnetService(
       return buildBoard(scope);
     },
 
-    async command(scope: TestnetScope, cmd: TestnetBotCommand): Promise<{ bot: TestnetBotReport | null; board: TestnetBotBoard }> {
+    async command(scope: TestnetScope, cmd: TestnetBotCommand, requestKey?: string): Promise<{ bot: TestnetBotReport | null; board: TestnetBotBoard }> {
+      if (requestKey) {
+        const fingerprint = createHash("sha256").update(canonical(cmd)).digest("hex");
+        return store.withCommand(scope,requestKey,fingerprint,()=>this.command(scope,cmd));
+      }
       const acct = await store.getBroker(scope);
 
       if (cmd.action === "create") {
@@ -976,69 +1027,10 @@ export function createTestnetService(
       }
 
       if (cmd.action === "emergency_stop") {
-        const allBots = await store.listBots(scope);
-        const targets = cmd.id ? allBots.filter((b) => b.id === cmd.id) : allBots;
-        if (cmd.id && !targets.length) throw new TestnetError(404, "Bot not found.");
-
-        for (const target of targets) {
-          await store.withLock(scope, target.instrumentId, async () => {
-            const bot = await store.getBot(scope, target.id);
-            if (!bot) return;
-            bot.state = "emergency_stopped";
-            bot.revision += 1;
-            await store.updateBot(bot);
-            await store.appendActivity(bot.id, scope, "emergency_stop", "Emergency stop triggered.");
-
-            if (acct && acct.state === "connected") {
-              const cred = unseal(scope, acct.encryptedCredentials);
-              const fresh = await fetchLiveSnapshot(cred, acct.accountHint, acct.snapshot);
-              if (fresh.state !== "connected") {
-                bot.lastError = fresh.lastError ?? "Exchange unreachable during emergency stop.";
-                await store.updateBot(bot);
-                await store.appendActivity(bot.id, scope, "emergency_error", bot.lastError);
-                return;
-              }
-              for (const ord of fresh.orders.filter((o) => o.productId === bot.instrumentId)) {
-                try {
-                  const del = await deltaRequest("DELETE", "/v2/orders", {}, cred, { id: Number(ord.id), product_id: Number(ord.productId) });
-                  if (del.status < 200 || del.status >= 300 || del.json?.success === false) {
-                    bot.lastError = `Cancel rejected for order ${ord.id} (HTTP ${del.status}).`;
-                    await store.appendActivity(bot.id, scope, "emergency_error", bot.lastError);
-                  } else {
-                    await store.appendActivity(bot.id, scope, "emergency_cancel", `Cancelled order ${ord.id}`);
-                  }
-                } catch {
-                  bot.lastError = `Failed to cancel order ${ord.id} during emergency stop.`;
-                  await store.appendActivity(bot.id, scope, "emergency_error", bot.lastError);
-                }
-              }
-              const pos = fresh.positions.find((p) => p.productId === bot.instrumentId && Number(p.size) !== 0);
-              if (pos) {
-                const sz = Number(pos.size);
-                await submitJournaledOrder(scope, bot, cred, "close", sz > 0 ? "sell" : "buy", Math.abs(sz), "Emergency flatten");
-              }
-              const verified = await fetchLiveSnapshot(cred, acct.accountHint, fresh);
-              if (verified.state !== "connected") {
-                bot.lastError = "Unable to verify flat position after emergency stop.";
-              } else {
-                const remOrders = verified.orders.filter((o) => o.productId === bot.instrumentId);
-                const remPos = verified.positions.find((p) => p.productId === bot.instrumentId && Number(p.size) !== 0);
-                if (remOrders.length || remPos) {
-                  bot.lastError = `Emergency stop incomplete: ${remOrders.length} open orders, position ${remPos?.size ?? 0}.`;
-                  await store.appendActivity(bot.id, scope, "emergency_unverified", bot.lastError);
-                } else {
-                  bot.lastError = null;
-                  await store.appendActivity(bot.id, scope, "emergency_verified_flat", "Verified 0 open orders and flat position.");
-                }
-              }
-              await store.updateBot(bot);
-            }
-          });
-        }
-        await this.refresh(scope);
-        const updated = cmd.id ? await store.getBot(scope, cmd.id) : null;
-        const freshAcct = await store.getBroker(scope);
-        return { bot: updated ? await toReport(updated, freshAcct?.snapshot) : null, board: await buildBoard(scope) };
+        const written = await store.requestStop(scope,cmd.id);
+        if (cmd.id && !written) throw new TestnetError(404,"Bot not found.");
+        const bot = cmd.id ? await store.getBot(scope,cmd.id) : null;
+        return {bot:bot ? await toReport(bot,acct?.snapshot) : null,board:await buildBoard(scope)};
       }
 
       const existing = await store.getBot(scope, cmd.id);
@@ -1050,7 +1042,10 @@ export function createTestnetService(
         if (String(bot.revision) !== cmd.revision) throw new TestnetError(409, "Bot revision conflict.");
 
         if (cmd.action === "start" || cmd.action === "resume") {
-          if (!acct || acct.state !== "connected") {
+          const current = await store.getBroker(scope);
+          if (bot.stopPending || bot.state === "emergency_stopped")
+            throw new TestnetError(409,"Emergency-stopped bots cannot be restarted.");
+          if (!current?.venueUserId || current.state !== "connected") {
             throw new TestnetError(422, "Connected Delta Exchange India TESTNET broker required.");
           }
           const peers = await store.listBots(scope);
@@ -1081,9 +1076,9 @@ export function createTestnetService(
         const bots = await store.listBots(scope);
         for (const b of bots) {
           await store.withLock(scope, b.instrumentId, async () => {
-            const freshBot = await store.getBot(scope, b.id);
-            if (!freshBot) return;
-            if (authorizeScope && !(await authorizeScope(scope))) {
+            const [freshBot, account] = await Promise.all([store.getBot(scope,b.id),store.getBroker(scope)]);
+            if (!freshBot || !account || account.generation !== s.generation || account.state !== "connected") return;
+            if (!authorizeScope || !(await authorizeScope(scope))) {
               if (freshBot.state === "running") {
                 freshBot.state = "paused";
                 freshBot.revision += 1;
@@ -1095,7 +1090,7 @@ export function createTestnetService(
             }
             const unresolved = await store.listUnresolvedIntents(freshBot.id);
             if (!unresolved.length) return;
-            const cred = unseal(scope, s.encryptedCredentials);
+            const cred = unseal(scope, account.encryptedCredentials);
             for (const u of unresolved) {
               const settled = await reconcileIntent(scope, freshBot, u, cred);
               if (!settled && freshBot.state === "running") {
@@ -1115,39 +1110,41 @@ export function createTestnetService(
       const scopes = await store.listAllConnectedScopes();
       for (const s of scopes) {
         const scope: TestnetScope = { tenantId: s.tenantId, memberId: s.memberId };
-        const bots = (await store.listBots(scope)).filter((b) => b.state === "running");
-        if (!bots.length) continue;
-
-        if (authorizeScope && !(await authorizeScope(scope))) {
-          for (const b of bots) {
-            await store.withLock(scope, b.instrumentId, async () => {
-              const fresh = await store.getBot(scope, b.id);
-              if (!fresh || fresh.state !== "running") return;
-              fresh.state = "paused";
-              fresh.revision += 1;
-              fresh.lastError = "Effective authorization revoked; unattended execution halted.";
-              await store.updateBot(fresh);
-              await store.appendActivity(fresh.id, scope, "authorization_revoked", fresh.lastError);
+        const allBots = await store.listBots(scope);
+        const pending = allBots.filter(b => b.stopPending);
+        if (pending.length) {
+          for (const stop of pending) {
+            if (now() - (lastTickByBot.get(stop.id) ?? 0) < 5000) continue;
+            await store.withLock(scope,stop.instrumentId,async () => {
+              const [bot,account] = await Promise.all([store.getBot(scope,stop.id),store.getBroker(scope)]);
+              if (bot?.stopPending && account?.state === "connected" && account.generation === s.generation) {
+                lastTickByBot.set(bot.id,now());
+                await processStop(scope,bot,account,authorizeScope);
+              }
             }).catch(() => {});
           }
           continue;
         }
-
-        const cred = unseal(scope, s.encryptedCredentials);
-        const nextStatus = await fetchLiveSnapshot(cred, s.accountHint, s.snapshot);
-        await store.upsertBroker({
-          tenantId: s.tenantId,
-          memberId: s.memberId,
-          encryptedCredentials: s.encryptedCredentials,
-          accountHint: s.accountHint,
-          venueUserId: null,
-          state: nextStatus.state,
-          lastVerifiedAt: nextStatus.lastVerifiedAt,
-          lastError: nextStatus.lastError,
-          snapshot: nextStatus,
-        });
-        if (nextStatus.state !== "connected") continue;
-
+        const bots = allBots.filter(b => b.state === "running");
+        if (!bots.length) continue;
+        if (!authorizeScope || !(await authorizeScope(scope))) {
+          for (const b of bots) {
+            await store.withLock(scope,b.instrumentId,async () => {
+              const fresh = await store.getBot(scope,b.id);
+              if (fresh?.state !== "running") return;
+              const revision = fresh.revision++;
+              fresh.state = "paused";
+              fresh.lastError = "Effective authorization revoked; unattended execution halted.";
+              await store.updateBot(fresh,revision);
+            }).catch(() => {});
+          }
+          continue;
+        }
+        const cred = unseal(scope,s.encryptedCredentials);
+        const nextStatus = await fetchLiveSnapshot(cred,s.accountHint,s.snapshot);
+        const saved = await store.refreshBroker({...s,state:nextStatus.state,lastVerifiedAt:nextStatus.lastVerifiedAt,
+          lastError:nextStatus.lastError,snapshot:nextStatus});
+        if (!saved || nextStatus.state !== "connected") continue;
         for (const b of bots) {
           const flightKey = `${scope.tenantId}:${scope.memberId}:${b.instrumentId}`;
           if (inFlight.has(flightKey)) continue;
@@ -1159,8 +1156,10 @@ export function createTestnetService(
             await store.withLock(scope, b.instrumentId, async () => {
               const fresh = await store.getBot(scope, b.id);
               if (!fresh || fresh.state !== "running") return;
-              lastTickByBot.set(fresh.id, now());
-              await evaluateAndExecuteBot(scope, fresh, cred, nextStatus, authorizeScope);
+              const allowed = async () => await authorizeScope(scope) && await store.mayDispatch(scope,b.id,s.generation);
+              if (!(await allowed())) return;
+              lastTickByBot.set(fresh.id,now());
+              await evaluateAndExecuteBot(scope,fresh,cred,nextStatus,allowed,s.generation);
             });
           } catch {
             // Lock busy or transient error; keep scheduler resilient.

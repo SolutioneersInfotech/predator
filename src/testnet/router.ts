@@ -3,7 +3,7 @@ import express from "express";
 import type { Session } from "../session/authority.js";
 import { validateContract } from "../contracts/validation.js";
 import { futuresValid } from "../derivatives/api/validation.js";
-import { TestnetBusyError } from "./store.js";
+import { TestnetBusyError, TestnetCommandConflict } from "./store.js";
 import { TestnetError, type createTestnetService, type TestnetBotCommand } from "./service.js";
 
 export function testnetRouter(service: ReturnType<typeof createTestnetService>) {
@@ -50,6 +50,10 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>) 
   }
 
   function handleError(res: express.Response, error: unknown) {
+    if (error instanceof TestnetCommandConflict) {
+      return res.status(409).json({code:"idempotency_conflict",status:409,message:"Command key already used for a different request.",
+        retryable:false,correlationId:res.get("X-Correlation-Id"),issues:[]});
+    }
     if (error instanceof TestnetBusyError) {
       return res.status(409).json({
         code: "testnet_busy",
@@ -179,7 +183,7 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>) 
     try {
       const reply = await service.command(
         { tenantId: session.tenantId, memberId: session.userId },
-        req.body as TestnetBotCommand,
+        req.body as TestnetBotCommand,idempotency!,
       );
       return sendChecked(res, "TestnetBotReply", reply);
     } catch (error) {

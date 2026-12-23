@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { admin } from "../db/scripts/admin.mjs";
-import { createPostgresTestnetStore, createTestnetPool, TestnetBusyError } from "../src/testnet/store.ts";
+import { createPostgresTestnetStore, createTestnetPool, TestnetBusyError, TestnetCommandConflict } from "../src/testnet/store.ts";
 import { validateTestnetStorage } from "../src/testnet/readiness.ts";
 
 test("TESTNET migration, restricted roles and independent scheduler locks", async t => {
@@ -11,8 +11,8 @@ test("TESTNET migration, restricted roles and independent scheduler locks", asyn
   await validateTestnetStorage(env);
   const db = await admin("ta_paper");
   t.after(() => db.end());
-  const {rows} = await db.query("select version from b03_admin.migrations where version between 24 and 26 order by version");
-  assert.deepEqual(rows.map(x => x.version), [24,25,26]);
+  const {rows} = await db.query("select version from b03_admin.migrations where version between 24 and 27 order by version");
+  assert.deepEqual(rows.map(x => x.version), [24,25,26,27]);
   const {rows:[acl]} = await db.query(`select has_schema_privilege('ta_paper_app','ta_testnet','USAGE') as app,
     has_table_privilege('ta_paper_operator','ta_testnet.event','DELETE') as delete_events`);
   assert.deepEqual(acl,{app:false,delete_events:false});
@@ -42,4 +42,63 @@ test("TESTNET migration, restricted roles and independent scheduler locks", asyn
   const wrongRole=new Pool({host:env.B03_HOST,port:Number(env.B03_PORT),database:"ta_paper",user:"ta_paper_app",password:env.B03_PAPER_PASSWORD});
   t.after(()=>wrongRole.end());
   await assert.rejects(wrongRole.query("select * from ta_testnet.broker_account"),{code:"42501"});
+});
+
+test("canonical account, generation, durable stop, and command receipt fences across pools", async t => {
+  const store=createPostgresTestnetStore(createTestnetPool(process.env));
+  const rival=createPostgresTestnetStore(createTestnetPool(process.env));
+  t.after(()=>Promise.all([store.close(),rival.close()]));
+  const scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const other={tenantId:randomUUID(),memberId:randomUUID()};
+  const broker={...scope,encryptedCredentials:Buffer.from("synthetic"),accountHint:"fixture",
+    venueUserId:"7123401",generation:"0",state:"connected",lastVerifiedAt:null,lastError:null,snapshot:null};
+  assert.equal(await store.upsertBroker(broker,"0"),true);
+  assert.equal(await rival.getBroker(other),null);
+  await assert.rejects(rival.upsertBroker({...broker,...other},"0"),{code:"23505"});
+  await store.withLock(scope,"17",async()=>{
+    await assert.rejects(rival.withLock(other,"18",async()=>{},broker.venueUserId),TestnetBusyError);
+    await assert.rejects(rival.withLock(scope,"18",async()=>{}),TestnetBusyError);
+  });
+  const first=await store.getBroker(scope);
+  await rival.deleteBroker(scope);
+  assert.equal(await store.refreshBroker(first),false);
+  assert.equal((await store.getBroker(scope)).state,"disconnected");
+  assert.equal(await store.upsertBroker(broker,first.generation),false);
+  const tombstone=await rival.getBroker(scope);
+  assert.equal(await rival.upsertBroker(broker,tombstone.generation),true);
+  assert.equal(await store.refreshBroker(tombstone),false);
+  const active=await store.getBroker(scope);
+  const bot={...scope,id:randomUUID(),revision:1,state:"running",instrumentId:"17",symbol:"BTCUSD",
+    strategyId:"trend",frame:"5m",positionSize:"1",maxPositionSize:"1",maxDailyLoss:"1",
+    stopLossPct:"1",takeProfitPct:"2",leverage:"1",cumulativeLoss:"0",lastSignal:null,lastError:null};
+  await store.insertBot(bot);
+  assert.equal(await rival.mayDispatch(scope,bot.id,active.generation),true);
+  const key=randomUUID();
+  await store.withLock(scope,"17",async()=>{
+    assert.equal(await rival.withCommand(scope,key,"stop",async()=>({requested:await rival.requestStop(scope,bot.id)})).then(r=>r.requested),1);
+    assert.equal(await store.mayDispatch(scope,bot.id,active.generation),false);
+    assert.equal(await store.updateBot(bot),false);
+    await assert.rejects(store.beginIntent({...scope,botId:bot.id,clientId:randomUUID().replaceAll("-",""),
+      instrumentId:"17",terms:{action:"open",product:"17",side:"buy",size:1,limit:null},reservation:"1"},active.generation),TestnetBusyError);
+  });
+  assert.equal((await store.getBot(scope,bot.id)).stopPending,true);
+  assert.deepEqual(await store.withCommand(scope,key,"stop",()=>assert.fail("replayed mutation")),{requested:1});
+  await assert.rejects(rival.withCommand(scope,key,"different",()=>assert.fail("conflicting mutation")),TestnetCommandConflict);
+  assert.equal((await store.getBot(scope,bot.id)).revision,2);
+  const crashKey=randomUUID();
+  await assert.rejects(store.withCommand(scope,crashKey,"crash",async()=>{
+    await store.requestStop(scope,bot.id);
+    throw Error("injected rollback");
+  }),/injected rollback/);
+  assert.equal((await rival.getBot(scope,bot.id)).revision,2);
+  assert.deepEqual(await rival.withCommand(scope,crashKey,"crash",async()=>({ok:true})),{ok:true});
+  const concurrentKey=randomUUID();
+  let entered,release;
+  const start=new Promise(resolve=>{entered=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  const leader=store.withCommand(scope,concurrentKey,"same",async()=>{entered();await gate;return {committed:true};});
+  await start;
+  const follower=rival.withCommand(scope,concurrentKey,"same",()=>assert.fail("concurrent mutation"));
+  release();
+  assert.deepEqual(await Promise.all([leader,follower]),[{committed:true},{committed:true}]);
 });
