@@ -36,7 +36,10 @@ export function sandboxJournal(db:PoolClient,scope:string,adapter:SandboxExecuti
         return result.rows[0];
     };
     const previous=async()=> (await db.query(
-        "select distinct on (client_id) kind,facts from sandbox.event order by client_id,sequence desc")).rows;
+        `select latest.kind,latest.facts from sandbox.intent i
+         left join lateral (
+           select kind,facts from sandbox.event where client_id=i.client_id order by sequence desc limit 1
+         ) latest on true`)).rows;
     async function confirmedPosition(product:string){
         const rows=(await db.query("select facts from sandbox.fill where facts->>'product'=$1",[product])).rows;
         return rows.reduce((net,row)=>net+(row.facts.side==="buy"?row.facts.size:-row.facts.size),0);
@@ -66,15 +69,14 @@ export function sandboxJournal(db:PoolClient,scope:string,adapter:SandboxExecuti
         await db.query("begin");
         try {
             for(const fill of fills){
-                const conflict=await db.query(
-                    `select 1 from sandbox.event, lateral jsonb_array_elements(facts->'fills') as prior_fill
-                     where client_id=$1 and prior_fill->>'id'=$2 and prior_fill<>$3::jsonb limit 1`,
-                    [id,fill.id,fill]
+                const stored=await db.query<{matches:boolean}>(
+                    "select client_id=$2 and facts=$3::jsonb as matches from sandbox.fill where venue_id=$1",
+                    [fill.id,id,fill]
                 );
-                check(!conflict.rowCount,"sandbox_fill_conflict");
-                const stored=await db.query("select 1 from sandbox.fill where venue_id=$1 and client_id=$2 and facts=$3::jsonb",
-                    [fill.id,id,fill]);
-                if(stored.rowCount)continue;
+                if(stored.rowCount){
+                    check(stored.rows[0].matches,"sandbox_fill_conflict");
+                    continue;
+                }
                 check(decimal(fill.price)%decimal(terms.tick)===0n&&
                     (intent.terms.limit===null||decimal(fill.price)<=decimal(intent.terms.limit))&&
                     commissionAllowed(fill.price,fill.size,fill.fee,terms),"sandbox_fill_discrepancy");
@@ -96,6 +98,8 @@ export function sandboxJournal(db:PoolClient,scope:string,adapter:SandboxExecuti
         check(decimal(reservation)>=0n,"sandbox_reservation");
         check((await previous()).every(row=>row.kind==="observed"&&!row.facts?.ackOnly&&!row.facts?.discrepancy&&
             (row.facts?.order?.state==="filled"||row.facts?.order?.state==="canceled")),"sandbox_unknown_obligation");
+        check(!(await db.query("select 1 from sandbox.intent where client_id=$1",[id])).rowCount,
+            "sandbox_duplicate_operation");
         await db.query("begin");
         try{
             await db.query("insert into sandbox.intent(client_id,terms,reservation,qualification) values($1,$2,$3,$4)",[id,terms,reservation,qualification]);

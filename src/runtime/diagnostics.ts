@@ -3,7 +3,7 @@ export type RuntimeFailureCode=
  |"DATABASE_UNREACHABLE"|"DATABASE_MISSING"|"DATABASE_ROLE_CREDENTIALS_INVALID"|"DATABASE_PRIVILEGES_INVALID"
  |"DATABASE_MIGRATIONS_MISSING"|"IDENTITY_BINDING_NOT_PROVISIONED"|"OIDC_CONFIGURATION_INVALID"
  |"OIDC_DISCOVERY_FAILED"|"OIDC_ISSUER_MISMATCH"|"OIDC_CLIENT_UNSUPPORTED"|"API_PORT_UNAVAILABLE"
- |"RUNTIME_START_FAILED";
+ |"ONBOARDING_POLICY_MISSING"|"RUNTIME_START_FAILED";
 
 export class RuntimeDiagnosticError extends Error {
  constructor(readonly code:RuntimeFailureCode,readonly action:string){super(code);this.name="RuntimeDiagnosticError";}
@@ -11,11 +11,11 @@ export class RuntimeDiagnosticError extends Error {
 
 export function diagnosticFor(error:unknown,stage:"configuration"|"database"|"oidc"|"api"|"worker"):RuntimeDiagnosticError {
  if(error instanceof RuntimeDiagnosticError)return error;
- const value=error as {code?:unknown;errno?:unknown};
+ const value=error as {code?:unknown;errno?:unknown;message?:unknown};
  const sqlState=typeof value?.code==="string"?value.code:"";
  if(stage==="database"){
-  if(sqlState.startsWith("08")||sqlState==="ECONNREFUSED"||sqlState==="ETIMEDOUT"||value?.errno==="ECONNREFUSED"||value?.errno==="ETIMEDOUT")
-   return new RuntimeDiagnosticError("DATABASE_UNREACHABLE","Start PostgreSQL and confirm B03_HOST=127.0.0.1 and B03_PORT in the protected local configuration.");
+  if(sqlState.startsWith("08")||sqlState==="ECONNREFUSED"||sqlState==="ETIMEDOUT"||value?.errno==="ECONNREFUSED"||value?.errno==="ETIMEDOUT"||(typeof value?.message==="string"&&/^(timeout expired|connection timeout|Connection terminated due to connection timeout)$/i.test(value.message)))
+   return new RuntimeDiagnosticError("DATABASE_UNREACHABLE","Start the existing PostgreSQL instance and confirm B03_HOST and B03_PORT in the protected file. For the Compose profile, rerun setup:local with the existing protected configuration.");
   if(sqlState==="3D000")return new RuntimeDiagnosticError("DATABASE_MISSING","Run npm run setup:local against the intended local PostgreSQL instance; existing databases are preserved.");
   if(sqlState.startsWith("28"))return new RuntimeDiagnosticError("DATABASE_ROLE_CREDENTIALS_INVALID","The named restricted database role rejected its password. Reuse the protected setup configuration or repair that role through local administration.");
   if(sqlState==="42501")return new RuntimeDiagnosticError("DATABASE_PRIVILEGES_INVALID","The existing restricted role lacks a required grant. Review local provisioning; do not grant it superuser or bypass-RLS privileges.");

@@ -78,3 +78,22 @@ test("legacy Windows setup file repairs and reloads every protected value withou
   assert.ok((await readFile(path,"utf8")).includes("TA_BINDINGS='") );
  }finally{await rm(directory,{recursive:true,force:true});}
 });
+
+test("developer startup resumes only the configured existing Compose service",async()=>{
+ const {resumeLocalDatabase}=await import("../scripts/local-postgres.mjs");
+ const values={...valid,TA_LOCAL_POSTGRES_PROFILE:"container",B03_ADMIN_PASSWORD:"local-test"};
+ let probes=0;
+ let calls=0;
+ await resumeLocalDatabase(values,(file,args,options)=>{
+  calls++;
+  assert.equal(file,"docker");
+  assert.ok(args.includes("start"));
+  assert.ok(!args.some(arg=>["up","down","rm"].includes(arg)));
+  assert.equal(options.stdio,"ignore");
+  return {status:0};
+ },async()=>++probes===2);
+ assert.equal(calls,1);
+ await assert.rejects(resumeLocalDatabase({...values,TA_LOCAL_POSTGRES_PROFILE:"existing"},()=>{
+  assert.fail("An external instance must be started by its owner");
+ },async()=>false),/LOCAL_DATABASE_UNREACHABLE/);
+});

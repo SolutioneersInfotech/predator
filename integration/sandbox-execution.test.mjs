@@ -61,6 +61,8 @@ test("sandbox attempts survive a lost ACK, reconcile partial fills, fence duplic
         assert.equal((await exits.submit("close_test",closing,"0",qualification,()=>{})).state,"acknowledged");
         assert.equal((await exits.reconcile("close_test")).position,0);
         assert.equal(await exits.confirmedPosition("17"),0);
+        await assert.rejects(exits.submit("close_test",closing,"0",qualification,()=>{}),/duplicate_operation/);
+
 
         const makeFilled=(product,orderId,fillId,fee)=>({
             async submit(_terms,client){id=client;return this.lookup();},
@@ -76,6 +78,9 @@ test("sandbox attempts survive a lost ACK, reconcile partial fills, fence duplic
             [id,legacyIntent,"101",qualification]);
         await db.query("insert into sandbox.fill values($1,$2,$3)",["abcd".repeat(8),id,(await legacy.fills())[0]]);
         const historical=sandboxJournal(db,scope,legacy);
+        await assert.rejects(historical.submit("unreconciled_prior",legacyIntent,"101",qualification,()=>{}),
+            /unknown_obligation/);
+
         assert.equal((await historical.reconcile("prior_owner")).confirmedQuantity,1);
         assert.equal((await historical.reconcile("prior_owner")).confirmedQuantity,1);
 
