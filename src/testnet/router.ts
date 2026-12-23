@@ -1,0 +1,180 @@
+import { timingSafeEqual } from "node:crypto";
+import express from "express";
+import type { Session } from "../session/authority.js";
+import { validateContract } from "../contracts/validation.js";
+import { futuresValid } from "../derivatives/api/validation.js";
+import { TestnetError, type createTestnetService, type TestnetBotCommand } from "./service.js";
+
+export function testnetRouter(service: ReturnType<typeof createTestnetService>) {
+  const router = express.Router();
+
+  router.use((req, res, next) => {
+    const session = res.locals.session as Session;
+    const reject = (status: number, code: string, message: string) =>
+      res.status(status).json({
+        code,
+        status,
+        message,
+        retryable: status === 503,
+        correlationId: res.get("X-Correlation-Id"),
+        issues: [],
+      });
+
+    if (req.method !== "GET") {
+      const proof = Buffer.from(req.get("X-CSRF-Token") ?? "");
+      const expected = Buffer.from(session.csrfToken);
+      if (proof.length !== expected.length || !timingSafeEqual(proof, expected)) {
+        return reject(403, "forbidden", "Invalid CSRF token.");
+      }
+    }
+
+    if (!["bot.manage", "audit.read", "account.read"].every((p) => session.permissions.includes(p))) {
+      return reject(403, "forbidden", "Missing required TESTNET permissions.");
+    }
+    next();
+  });
+
+  function sendChecked(res: express.Response, schema: string, payload: unknown) {
+    if (!futuresValid(schema, payload)) {
+      return res.status(503).json({
+        code: "testnet_contract_mismatch",
+        status: 503,
+        message: "TESTNET response failed contract validation.",
+        retryable: true,
+        correlationId: res.get("X-Correlation-Id"),
+        issues: [],
+      });
+    }
+    return res.json(payload);
+  }
+
+  function handleError(res: express.Response, error: unknown) {
+    if (error instanceof TestnetError) {
+      return res.status(error.status).json({
+        code: "testnet_request_rejected",
+        status: error.status,
+        message: error.message,
+        retryable: error.status === 503,
+        correlationId: res.get("X-Correlation-Id"),
+        issues: [],
+      });
+    }
+    return res.status(503).json({
+      code: "testnet_unavailable",
+      status: 503,
+      message: "TESTNET service unavailable.",
+      retryable: true,
+      correlationId: res.get("X-Correlation-Id"),
+      issues: [],
+    });
+  }
+
+  router.get("/broker", async (_req, res) => {
+    const session = res.locals.session as Session;
+    try {
+      const status = await service.getStatus({ tenantId: session.tenantId, memberId: session.userId });
+      return sendChecked(res, "TestnetBrokerStatus", status);
+    } catch (error) {
+      return handleError(res, error);
+    }
+  });
+
+  router.post("/broker/enroll", async (req, res) => {
+    const session = res.locals.session as Session;
+    if (!req.is("application/json") || !futuresValid("TestnetEnrollRequest", req.body)) {
+      return res.status(422).json({
+        code: "invalid_schema",
+        status: 422,
+        message: "Invalid TESTNET broker enrollment request.",
+        retryable: false,
+        correlationId: res.get("X-Correlation-Id"),
+        issues: [],
+      });
+    }
+    try {
+      const status = await service.enroll(
+        { tenantId: session.tenantId, memberId: session.userId },
+        req.body as { apiKey: string; apiSecret: string; accountId?: string },
+      );
+      return sendChecked(res, "TestnetBrokerStatus", status);
+    } catch (error) {
+      return handleError(res, error);
+    }
+  });
+
+  router.post("/broker/refresh", async (req, res) => {
+    const session = res.locals.session as Session;
+    if (!req.is("application/json") || !futuresValid("Empty", req.body)) {
+      return res.status(422).json({
+        code: "invalid_schema",
+        status: 422,
+        message: "Invalid refresh request.",
+        retryable: false,
+        correlationId: res.get("X-Correlation-Id"),
+        issues: [],
+      });
+    }
+    try {
+      const status = await service.refresh({ tenantId: session.tenantId, memberId: session.userId });
+      return sendChecked(res, "TestnetBrokerStatus", status);
+    } catch (error) {
+      return handleError(res, error);
+    }
+  });
+
+  router.post("/broker/disconnect", async (req, res) => {
+    const session = res.locals.session as Session;
+    if (!req.is("application/json") || !futuresValid("Empty", req.body)) {
+      return res.status(422).json({
+        code: "invalid_schema",
+        status: 422,
+        message: "Invalid disconnect request.",
+        retryable: false,
+        correlationId: res.get("X-Correlation-Id"),
+        issues: [],
+      });
+    }
+    try {
+      const status = await service.disconnect({ tenantId: session.tenantId, memberId: session.userId });
+      return sendChecked(res, "TestnetBrokerStatus", status);
+    } catch (error) {
+      return handleError(res, error);
+    }
+  });
+
+  router.get("/bots", async (_req, res) => {
+    const session = res.locals.session as Session;
+    try {
+      const board = await service.board({ tenantId: session.tenantId, memberId: session.userId });
+      return sendChecked(res, "TestnetBotBoard", board);
+    } catch (error) {
+      return handleError(res, error);
+    }
+  });
+
+  router.post("/bots", async (req, res) => {
+    const session = res.locals.session as Session;
+    const idempotency = req.get("Idempotency-Key");
+    if (!validateContract("Id", idempotency) || !req.is("application/json") || !futuresValid("TestnetBotCommand", req.body)) {
+      return res.status(422).json({
+        code: "invalid_schema",
+        status: 422,
+        message: "Invalid TESTNET bot command.",
+        retryable: false,
+        correlationId: res.get("X-Correlation-Id"),
+        issues: [],
+      });
+    }
+    try {
+      const reply = await service.command(
+        { tenantId: session.tenantId, memberId: session.userId },
+        req.body as TestnetBotCommand,
+      );
+      return sendChecked(res, "TestnetBotReply", reply);
+    } catch (error) {
+      return handleError(res, error);
+    }
+  });
+
+  return router;
+}

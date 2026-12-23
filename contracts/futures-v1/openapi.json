@@ -1394,6 +1394,206 @@
           }
         }
       }
+    },
+    "/testnet/broker": {
+      "get": {
+        "operationId": "getTestnetBrokerStatus",
+        "responses": {
+          "200": {
+            "description": "Authorized TESTNET response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetBrokerStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testnet/broker/enroll": {
+      "post": {
+        "operationId": "enrollTestnetBroker",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestnetEnrollRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized TESTNET response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetBrokerStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testnet/broker/refresh": {
+      "post": {
+        "operationId": "refreshTestnetBroker",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Empty"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized TESTNET response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetBrokerStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testnet/broker/disconnect": {
+      "post": {
+        "operationId": "disconnectTestnetBroker",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Empty"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized TESTNET response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetBrokerStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testnet/bots": {
+      "get": {
+        "operationId": "getTestnetBotBoard",
+        "responses": {
+          "200": {
+            "description": "Authorized TESTNET response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetBotBoard"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postTestnetBotCommand",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestnetBotCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized TESTNET response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetBotReply"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5461,6 +5661,1036 @@
           "brokers"
         ],
         "additionalProperties": false
+      },
+      "TestnetEnrollRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "provider",
+          "environment",
+          "apiKey",
+          "apiSecret"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "delta-india"
+            ]
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "india-testnet"
+            ]
+          },
+          "apiKey": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 256
+          },
+          "apiSecret": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 512
+          },
+          "accountId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        }
+      },
+      "TestnetBrokerStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "provider",
+          "environment",
+          "mode",
+          "state",
+          "enrolled",
+          "accountHint",
+          "lastVerifiedAt",
+          "lastError",
+          "balances",
+          "positions",
+          "orders",
+          "fills",
+          "instruments",
+          "pnl"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "delta-india"
+            ]
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "india-testnet"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "TESTNET"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "disconnected",
+              "connected",
+              "error",
+              "unauthorized"
+            ]
+          },
+          "enrolled": {
+            "type": "boolean"
+          },
+          "accountHint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastVerifiedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "balances": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "asset",
+                "balance",
+                "available",
+                "blockedMargin"
+              ],
+              "properties": {
+                "asset": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32
+                },
+                "balance": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "available": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "blockedMargin": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
+              }
+            }
+          },
+          "positions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "productId",
+                "symbol",
+                "size",
+                "entryPrice",
+                "markPrice",
+                "margin",
+                "liquidationPrice",
+                "unrealizedPnl"
+              ],
+              "properties": {
+                "productId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "symbol": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "size": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "entryPrice": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "markPrice": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "margin": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "liquidationPrice": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "unrealizedPnl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "orders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "productId",
+                "symbol",
+                "side",
+                "size",
+                "remaining",
+                "limitPrice",
+                "state",
+                "reduceOnly"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "productId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "symbol": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "side": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "buy",
+                    "sell",
+                    null
+                  ]
+                },
+                "size": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "remaining": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "limitPrice": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "state": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "reduceOnly": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "fills": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "productId",
+                "symbol",
+                "side",
+                "size",
+                "price",
+                "fee",
+                "createdAt"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "productId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "symbol": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "side": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "buy",
+                    "sell",
+                    null
+                  ]
+                },
+                "size": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "price": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "fee": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "createdAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "instruments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "symbol",
+                "kind",
+                "tick",
+                "lot",
+                "settlementCurrency",
+                "markPrice",
+                "maxLeverage"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "symbol": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "tick": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "lot": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "settlementCurrency": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "markPrice": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "maxLeverage": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "pnl": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "unrealized",
+              "realized",
+              "currency"
+            ],
+            "properties": {
+              "unrealized": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "realized": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "currency": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "TestnetBotReport": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "revision",
+          "state",
+          "instrumentId",
+          "symbol",
+          "strategyId",
+          "frame",
+          "positionSize",
+          "maxPositionSize",
+          "maxDailyLoss",
+          "stopLossPct",
+          "takeProfitPct",
+          "leverage",
+          "lastSignal",
+          "lastError",
+          "activity",
+          "orders",
+          "fills",
+          "pnl"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "stopped",
+              "running",
+              "paused",
+              "emergency_stopped"
+            ]
+          },
+          "instrumentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "symbol": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "strategyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "frame": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "positionSize": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "maxPositionSize": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "maxDailyLoss": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "stopLossPct": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "takeProfitPct": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "leverage": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "lastSignal": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "reason",
+              "at"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "at": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            }
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "at",
+                "event",
+                "detail"
+              ],
+              "properties": {
+                "at": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "event": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "detail": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              }
+            }
+          },
+          "orders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "productId",
+                "symbol",
+                "side",
+                "size",
+                "remaining",
+                "limitPrice",
+                "state",
+                "reduceOnly"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "productId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "symbol": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "side": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "buy",
+                    "sell",
+                    null
+                  ]
+                },
+                "size": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "remaining": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "limitPrice": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "state": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "reduceOnly": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "fills": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "productId",
+                "symbol",
+                "side",
+                "size",
+                "price",
+                "fee",
+                "createdAt"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "productId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "symbol": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "side": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "buy",
+                    "sell",
+                    null
+                  ]
+                },
+                "size": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "price": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "fee": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "createdAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "pnl": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "realized",
+              "unrealized"
+            ],
+            "properties": {
+              "realized": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "unrealized": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "TestnetBotBoard": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mode",
+          "brokerState",
+          "strategies",
+          "frames",
+          "instruments",
+          "items"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "TESTNET"
+            ]
+          },
+          "brokerState": {
+            "type": "string",
+            "enum": [
+              "disconnected",
+              "connected",
+              "error",
+              "unauthorized"
+            ]
+          },
+          "strategies": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "label"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
+              }
+            }
+          },
+          "frames": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16
+            }
+          },
+          "instruments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "symbol",
+                "kind",
+                "tick",
+                "lot",
+                "settlementCurrency",
+                "markPrice",
+                "maxLeverage"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "symbol": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "tick": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "lot": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "settlementCurrency": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "markPrice": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "maxLeverage": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TestnetBotReport"
+            }
+          }
+        }
+      },
+      "TestnetBotCommand": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "instrumentId",
+              "strategyId",
+              "frame",
+              "positionSize",
+              "maxPositionSize",
+              "maxDailyLoss",
+              "stopLossPct",
+              "takeProfitPct"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "create"
+                ]
+              },
+              "instrumentId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "strategyId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "frame": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 16
+              },
+              "positionSize": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              },
+              "maxPositionSize": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              },
+              "maxDailyLoss": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              },
+              "stopLossPct": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              },
+              "takeProfitPct": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              },
+              "leverage": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 16
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "id",
+              "revision"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "pause",
+                  "resume",
+                  "stop"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "emergency_stop"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              }
+            }
+          }
+        ]
+      },
+      "TestnetBotReply": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "bot",
+          "board"
+        ],
+        "properties": {
+          "bot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TestnetBotReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "board": {
+            "$ref": "#/components/schemas/TestnetBotBoard"
+          }
+        }
       }
     },
     "securitySchemes": {

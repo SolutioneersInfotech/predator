@@ -15,6 +15,8 @@ import {demoRouter} from '../demo/router.js';
 import {futuresRouter} from '../derivatives/api/router.js';
 import {botRouter} from '../derivatives/api/bots.js';
 import {picksRouter} from '../picks/router.js';
+import {createTestnetService} from '../testnet/service.js';
+import {testnetRouter} from '../testnet/router.js';
 import {configuration,permissionsForIdentity,mergeBindings} from './config.js';
 export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  const config=configuration(env);if(!issuer||!issuer.clientId||!issuer.authorizationEndpoint.startsWith('https://'))throw Error('Verified issuer integration required');
@@ -29,9 +31,12 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  const futures=futuresRouter(env,auth);disposers.push(()=>futures.close());
  const bots=botRouter(env,auth);disposers.push(()=>bots.close());
  const picks=picksRouter(env,auth);disposers.push(()=>picks.close());
+ const testnet=createTestnetService(env);
+ const testnetTimer=setInterval(()=>{void testnet.tickAll();},5000);testnetTimer.unref();
+ disposers.push(async()=>{clearInterval(testnetTimer);});
  const extension=express.Router();
  extension.use(async(_,res,next)=>{const s=res.locals.session;const b=(await bindings(undefined,undefined,s.tenantId,s.userId)).find(b=>b.tenantId===s.tenantId&&b.memberId===s.userId);if(!b)return res.sendStatus(403);bindSessionAccounts(s,b.accounts);next();});
- extension.use('/futures',futures.router);extension.use('/continuous',bots.router);extension.use('/expert-picks',picks.router);
+ extension.use('/futures',futures.router);extension.use('/continuous',bots.router);extension.use('/expert-picks',picks.router);extension.use('/testnet',testnetRouter(testnet));
  // The continuous catalogue exposes the existing virtual broker/account registry.
  // Credential-backed fixture integrations are deliberately not mounted here.
  extension.use(scoped.router);
@@ -42,7 +47,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  app.use((_:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(503).json({code:'runtime_request_unavailable'}));
  const server=createServer(app);server.requestTimeout=30000;server.headersTimeout=10000;
  let closed:Promise<void>|undefined;
- const close=()=>closed??=(async()=>{streams.close();await new Promise<void>(r=>server.close(()=>r()));await Promise.all([auth.close(),scoped.close(),futures.close(),bots.close(),picks.close(),directory?.close()]);})();
+ const close=()=>closed??=(async()=>{clearInterval(testnetTimer);streams.close();await new Promise<void>(r=>server.close(()=>r()));await Promise.all([auth.close(),scoped.close(),futures.close(),bots.close(),picks.close(),directory?.close()]);})();
  try{await new Promise<void>((r,j)=>{server.once('error',j);server.listen(config.port,'127.0.0.1',r);});}catch(e){await close();throw e;}
  return {origin:config.origin,close};
  }catch(error){await Promise.allSettled(disposers.map(f=>f()));throw error;}
