@@ -635,6 +635,7 @@ export function createTestnetService(
     side: "buy" | "sell",
     size: number,
     reason: string,
+    authorizeScope?: AuthorizeScopeFn,
   ): Promise<boolean> {
     const unresolved = await store.listUnresolvedIntents(bot.id);
     for (const u of unresolved) {
@@ -647,6 +648,7 @@ export function createTestnetService(
       }
     }
 
+    if (authorizeScope && !(await authorizeScope(scope))) return false;
     const seq = (await store.countIntents(bot.id)) + 1;
     const clientId = createHash("sha256")
       .update(JSON.stringify(["delta-india-testnet", scope.tenantId, scope.memberId, bot.id, seq]))
@@ -665,6 +667,10 @@ export function createTestnetService(
     });
 
     try {
+      if (authorizeScope && !(await authorizeScope(scope))) {
+        await store.recordEvent(clientId, "unknown", "unknown", { reason: "authorization_revoked" });
+        return false;
+      }
       const res = await deltaRequest("POST", "/v2/orders", {}, cred, {
         product_id: Number(bot.instrumentId),
         size,
@@ -691,8 +697,7 @@ export function createTestnetService(
       }
       const remaining = Number(row.unfilled_size ?? row.size ?? size);
       const rawState = strOrNull(row.state);
-      const nextState: StoredIntentRecord["state"] =
-        (rawState === "closed" || rawState === "filled") && remaining === 0 ? "observed_filled" : "acknowledged";
+      const nextState: StoredIntentRecord["state"] = "acknowledged";
       await store.recordEvent(clientId, "observed", nextState, { venueId, rawState, remaining }, venueId);
       bot.lastError = null;
       await store.updateBot(bot);
@@ -712,6 +717,7 @@ export function createTestnetService(
     bot: StoredBotRecord,
     cred: { apiKey: string; apiSecret: string },
     status: TestnetBrokerStatus,
+    authorizeScope?: AuthorizeScopeFn,
   ) {
     const unresolved = await store.listUnresolvedIntents(bot.id);
     for (const u of unresolved) {
@@ -795,7 +801,7 @@ export function createTestnetService(
           const closeSide = currentSize > 0 ? "sell" : "buy";
           const reason = movePct <= sl ? `Stop-loss triggered (${movePct.toFixed(2)}%)` : `Take-profit triggered (${movePct.toFixed(2)}%)`;
           bot.lastSignal = { action: closeSide, reason, at: new Date(now()).toISOString() };
-          await submitJournaledOrder(scope, bot, cred, "close", closeSide, Math.abs(currentSize), reason);
+          await submitJournaledOrder(scope, bot, cred, "close", closeSide, Math.abs(currentSize), reason, authorizeScope);
           return;
         }
       }
@@ -834,7 +840,7 @@ export function createTestnetService(
       return;
     }
 
-    await submitJournaledOrder(scope, bot, cred, "open", signal, orderSize, reason);
+    await submitJournaledOrder(scope, bot, cred, "open", signal, orderSize, reason, authorizeScope);
   }
 
   return {
@@ -1154,7 +1160,7 @@ export function createTestnetService(
               const fresh = await store.getBot(scope, b.id);
               if (!fresh || fresh.state !== "running") return;
               lastTickByBot.set(fresh.id, now());
-              await evaluateAndExecuteBot(scope, fresh, cred, nextStatus);
+              await evaluateAndExecuteBot(scope, fresh, cred, nextStatus, authorizeScope);
             });
           } catch {
             // Lock busy or transient error; keep scheduler resilient.

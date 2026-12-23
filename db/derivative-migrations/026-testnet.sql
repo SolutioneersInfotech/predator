@@ -1,5 +1,4 @@
--- Durable TESTNET broker enrollment, bot state, execution intents, events, fills and activity.
-begin;
+-- Forward migration of the TESTNET schema originally numbered 012.
 create schema if not exists ta_testnet;
 revoke all on schema ta_testnet from public;
 
@@ -97,17 +96,15 @@ create table if not exists ta_testnet.activity (
 create index if not exists testnet_activity_bot_idx
   on ta_testnet.activity (bot_id, sequence desc);
 
+-- PAPER hosts the separate TESTNET schema. Neither the base app nor BACKTEST
+-- may read encrypted venue credentials or write the execution journal.
 do $$
 begin
-  if exists (select 1 from pg_roles where rolname = 'ta_paper_operator') then
+  if current_database() = 'ta_paper' then
     grant usage on schema ta_testnet to ta_paper_operator;
-    grant select, insert, update, delete on all tables in schema ta_testnet to ta_paper_operator;
+    grant select, insert, update, delete on ta_testnet.broker_account to ta_paper_operator;
+    grant select, insert, update on ta_testnet.bot, ta_testnet.intent to ta_paper_operator;
+    grant select, insert on ta_testnet.event, ta_testnet.fill, ta_testnet.activity to ta_paper_operator;
     grant usage on all sequences in schema ta_testnet to ta_paper_operator;
   end if;
-  if exists (select 1 from pg_roles where rolname = 'ta_paper_app') then
-    grant usage on schema ta_testnet to ta_paper_app;
-    grant select, insert, update, delete on all tables in schema ta_testnet to ta_paper_app;
-    grant usage on all sequences in schema ta_testnet to ta_paper_app;
-  end if;
 end $$;
-commit;

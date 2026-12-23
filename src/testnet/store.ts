@@ -79,10 +79,10 @@ export function createTestnetPool(env: NodeJS.ProcessEnv): Pool {
   if (env.B03_HOST !== "127.0.0.1" || !/^\d+$/.test(env.B03_PORT ?? "")) {
     throw Error("TESTNET PostgreSQL requires explicit loopback B03_HOST=127.0.0.1 and B03_PORT.");
   }
-  const password = env.B10_OPERATOR_PASSWORD ?? env.B03_PAPER_PASSWORD;
-  const user = env.B10_OPERATOR_PASSWORD ? "ta_paper_operator" : "ta_paper_app";
+  const password = env.B10_OPERATOR_PASSWORD;
+  const user = "ta_paper_operator";
   if (!password || password.length < 24) {
-    throw Error("TESTNET PostgreSQL requires B10_OPERATOR_PASSWORD or B03_PAPER_PASSWORD.");
+    throw Error("TESTNET PostgreSQL requires B10_OPERATOR_PASSWORD.");
   }
   return new Pool({
     host: env.B03_HOST,

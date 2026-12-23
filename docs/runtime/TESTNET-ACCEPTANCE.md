@@ -1,0 +1,25 @@
+# Delta India TESTNET acceptance
+
+Use a dedicated Delta Exchange India TESTNET account, with isolated margin, no withdrawals, and no concurrent manual activity. Use a fresh testnet-only key. Keep real-money LIVE disabled. Set up PostgreSQL using the branch under review.
+
+```powershell
+npm ci
+npm run setup:local
+npm run doctor
+npm run dev
+```
+
+Setup records the TESTNET encryption key in the protected local configuration. Keep the original key when restarting. If setup reports enrolled credentials but no key, restore the original protected file before continuing. Use the registered local OIDC client and same-origin HTTPS frontend. Authenticate with an approved tenant member that has bot management and audit permissions.
+
+## Verify the API with an authorized local client
+
+Use the authenticated session and the schema in `contracts/futures-v1/openapi.json`. Mutations require the session CSRF header. Bot commands require a fresh UUID in `Idempotency-Key`. Enter the key and secret through a protected input and never include them in evidence.
+
+1. Read `GET /api/v1/testnet/broker` and `GET /api/v1/testnet/bots`. Confirm the selected tenant and TESTNET environment.
+2. With execution still stopped, call `POST /api/v1/testnet/broker/enroll` with `apiKey`, `apiSecret` and the dedicated `accountId`. Call `POST /api/v1/testnet/broker/refresh` with `{}`. Cross-check product terms, account, balances, open orders and positions in the Delta TESTNET dashboard.
+3. Stop before arming if the account is shared, reconciliation is uncertain, or account and product qualification cannot be confirmed. Treat concurrent emergency stop responses with HTTP 409 as pending. Retry once the scheduler lock clears and check the exchange.
+4. After independent review clears the release gates, create a stopped bot with `POST /api/v1/testnet/bots` using the `create` variant of `TestnetBotCommand`. Select a venue-qualified instrument, the smallest qualified position size, and explicit exposure and protection limits. Send `start` with the returned ID and revision. Let the strategy generate a signal and record the exchange order ID, fill quantities and reconciled position. Do not infer a fill from an acknowledgment.
+5. Restart Predator while preserving the database and protected configuration. Confirm the same intent and exchange order are reconciled without a duplicate submission. Use `emergency_stop` for the bot, then verify zero open orders and a flat position in the exchange dashboard before disconnecting. If a response is ambiguous, check the exchange using the known client order ID. Do not place a replacement order on uncertainty.
+6. Save a redacted record of observed venue order and fill IDs, timestamps, final position, and the tested commit. Only actual venue evidence qualifies this procedure.
+
+The automated suites use synthetic data or mocked exchange responses. Real venue acceptance remains unverified. The current store uses application-level tenant/member scoping and a shared restricted database role. Independent review of the venue-account isolation and emergency-stop behavior is required before arming.

@@ -18,10 +18,11 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  const authorizeScope:AuthorizeScopeFn=async scope=>{
   const active=mergeBindings(bindings,directory?await directory.list(undefined,undefined,scope.tenantId,scope.memberId):[]);
   const match=active.find(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId);
-  return Boolean(match&&['bot.manage','account.read','audit.read'].every(p=>match.permissions.includes(p)));
+  return Boolean(match&&['bot.manage','audit.read'].every(p=>match.permissions.includes(p)));
  };
+ try{
  if(testnet)await testnet.reconcileOnStartup(authorizeScope);
- try{while(!signal.aborted){
+ while(!signal.aborted){
   for(const b of mergeBindings(bindings,directory?await directory.list():[])){
    if(signal.aborted)break;
    const scope={tenantId:b.tenantId,memberId:b.memberId,accountId:b.accounts.PAPER};
