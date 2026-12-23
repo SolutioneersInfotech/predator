@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {Socket} from "node:net";
+import {Socket,createServer} from "node:net";
 import {admin} from "../db/scripts/admin.mjs";
 import {startDemo} from "../src/demo/server.ts";
 import {draftTerms,experiment} from "../src/demo/profile.ts";
@@ -15,7 +15,8 @@ test("loopback authenticated vertical slice commits isolated synthetic replay an
         assert.equal(typeof opt==="object"?(opt.host??opt.hostname):args[1],"127.0.0.1");
         return raw.apply(this,args);
     });
-    const config={...process.env,B11_PORT:"35582",B11_OFFLINE_DEMO:"1",B11_UI_DIST:undefined};
+    const port=await new Promise((resolve,reject)=>{const probe=createServer();probe.once("error",reject);probe.listen(0,"127.0.0.1",()=>{const selected=probe.address().port;probe.close(()=>resolve(selected));});});
+    const config={...process.env,B11_PORT:String(port),B11_OFFLINE_DEMO:"1",B11_UI_DIST:undefined};
     const env=new Proxy(config,{get(obj,key){assert.ok(allowed.has(key));accessed.add(key);return obj[key];}});
     let runtime=await startDemo(env);
     const paper=await admin("ta_paper"),back=await admin("ta_backtest");
