@@ -421,10 +421,11 @@ test("emergency worker cancels only reconciled bot order and recovers a lost can
   const scope={tenantId:randomUUID(),memberId:randomUUID()};
   const nowSec=1_700_000_000;
   const canceled=[];
+  let badRemainder=true;
   const accountOrders=[{id:"501",product_id:27,side:"buy",size:"1",unfilled_size:"1",state:"open"},
     {id:"502",product_id:27,side:"buy",size:"1",unfilled_size:"1",state:"open"}];
   const mock=mockDeltaTransport({nowSec,openOrders:()=>accountOrders, fills:()=>[],
-    lookupOrder:id=>({id:"501",client_order_id:id,product_id:27,side:"buy",size:"1",unfilled_size:"1",
+    lookupOrder:id=>({id:"501",client_order_id:id,product_id:27,side:"buy",size:"1",unfilled_size:canceled.length&&badRemainder?"-1":"1",
       state:canceled.length?"canceled":"open",reduce_only:false})});
   const transport=async(url,init)=>{
     if(init.method==="DELETE"){
@@ -444,6 +445,8 @@ test("emergency worker cancels only reconciled bot order and recovers a lost can
     terms:{action:"open",product:"27",side:"buy",size:1,limit:null},reservation:"1"});
   await service.command(scope,{action:"emergency_stop",id:bot.id});
   await make().tickAll(async()=>true);
+  assert.equal((await store.getBot(scope,bot.id)).stopPending,true);
+  badRemainder=false;
   await make().tickAll(async()=>true);
   assert.deepEqual(canceled,["501"]);
   assert.deepEqual(accountOrders.map(order=>order.id),["502"]);
