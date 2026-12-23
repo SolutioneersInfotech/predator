@@ -3,6 +3,7 @@ import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {configuration,validateStorage,mergeBindings} from './config.js';
 import {continuousRuntime} from '../derivatives/continuous/runtime.js';
+import {diagnosticFor} from './diagnostics.js';
 export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  const {bindings}=configuration(env);
  const directory=env.TA_IDENTITY_STORE==='database'?identityDirectory(env):undefined;
@@ -18,4 +19,4 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
  }}finally{await runtime.close();await directory?.close();}
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();for(const s of ['SIGINT','SIGTERM'] as const)process.once(s,()=>c.abort());runWorker(process.env,c.signal).catch(()=>{console.error('{"event":"runtime_worker_unavailable"}');process.exitCode=1;});}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();for(const s of ['SIGINT','SIGTERM'] as const)process.once(s,()=>c.abort());runWorker(process.env,c.signal).catch(error=>{const diagnostic=diagnosticFor(error,"worker");console.error('{"event":"runtime_worker_unavailable"}');process.stderr.write(JSON.stringify({code:diagnostic.code,action:diagnostic.action})+"\n");process.exitCode=1;});}

@@ -1,4 +1,5 @@
 import {identityDirectory} from './directory.js';
+import {diagnosticFor} from './diagnostics.js';
 import express from 'express';
 import {verifiedOidc} from '../session/oidc/issuer.js';
 import {createServer} from 'node:http';
@@ -54,5 +55,5 @@ export async function main(){let directory:ReturnType<typeof identityDirectory>|
  let shutdown:Promise<void>|undefined;
  for(const signal of ['SIGTERM','SIGINT'] as const)process.once(signal,()=>{void(shutdown??=(async()=>{await runtime.close();await directory?.close();})());});
  console.info('{"event":"runtime_ready","live":false}');
- }catch{await directory?.close();console.error('{"event":"runtime_start_rejected"}');process.exitCode=1;}}
+ }catch(error){await directory?.close();const issue=diagnosticFor(error,'api');console.error('{"event":"runtime_start_rejected"}');process.stderr.write(JSON.stringify({code:issue.code,action:issue.action})+'\n');process.exitCode=1;}}
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)void main();

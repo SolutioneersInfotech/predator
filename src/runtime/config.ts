@@ -1,3 +1,4 @@
+import {RuntimeDiagnosticError} from './diagnostics.js';
 import {Pool} from "pg";
 import {validateContract} from "../contracts/validation.js";
 export const allowedPermissions=["picks.read","notifications.manageOwn","operation.read","strategy.read","research.run","research.read","bot.manage","audit.read"];
@@ -5,13 +6,13 @@ export const credentialNames=['B04_PAPER_PASSWORD','B04_BACKTEST_PASSWORD','B12_
 export type Binding={issuer:string;subject:string;tenantId:string;memberId:string;accounts:{PAPER:string;BACKTEST:string};permissions:string[]};
 export function configuration(env:NodeJS.ProcessEnv){
  const port=Number(env.PORT??3000),origin=env.TA_ORIGIN;
- if(env.B03_HOST!=='127.0.0.1'||(!/^\d+$/.test(env.B03_PORT??'')||Number(env.B03_PORT)<1||Number(env.B03_PORT)>65535))throw Error('Explicit local PostgreSQL required');
+ if(env.B03_HOST!=='127.0.0.1'||(!/^\d+$/.test(env.B03_PORT??'')||Number(env.B03_PORT)<1||Number(env.B03_PORT)>65535))throw new RuntimeDiagnosticError('CONFIGURATION_MISSING','Set B03_HOST=127.0.0.1 and a valid B03_PORT.');
  const proxied=env.TA_LOCAL_HTTPS_PROXY==='1'&&!!origin&&new URL(origin).protocol==='https:'&&new URL(origin).hostname==='127.0.0.1'&&Number(new URL(origin).port)>=1024&&Number(new URL(origin).port)<=65535;
  if(!origin||new URL(origin).origin!==origin||!Number.isInteger(port)||port<1024||port>65535||
  (!['http://127.0.0.1:'+port,'https://127.0.0.1:'+port].includes(origin)&&!proxied))throw Error('Runtime requires a canonical loopback origin');
  if(env.TA_IDENTITY_STORE&&env.TA_IDENTITY_STORE!=='database')throw Error('Identity store denied');
  if(env.B11_OFFLINE_DEMO==='1'||env.TA_EXECUTION_MODE&&env.TA_EXECUTION_MODE!=='PAPER')throw Error('Runtime environment denied');
- if(credentialNames.some(k=>!env[k]||env[k]!.length<32))throw Error('Runtime service configuration missing');
+ if(credentialNames.some(k=>!env[k]||env[k]!.length<32))throw new RuntimeDiagnosticError('CONFIGURATION_MISSING','Add restricted role credentials: '+credentialNames.filter(k=>!env[k]||env[k]!.length<32).join(', '));
  return {port,origin,bindings:env.TA_IDENTITY_STORE==='database'&&!env.TA_BINDINGS?[]:parseBindings(env.TA_BINDINGS)};
 }
 export async function validateStorage(env:NodeJS.ProcessEnv,bindings:Binding[]){
@@ -36,16 +37,16 @@ export async function validateStorage(env:NodeJS.ProcessEnv,bindings:Binding[]){
 export function permissionsForIdentity(bindings:Binding[],r:{issuer:string;subject:string;tenant_id:string;user_id:string}){const b=bindings.find(b=>b.tenantId===r.tenant_id&&b.memberId===r.user_id&&b.issuer===r.issuer&&b.subject===r.subject);if(!b||r.issuer==="fixture")throw Error("unauthorized");return b.permissions;}
 
 export function parseBindings(raw:string|undefined){
- const bindings=JSON.parse(raw??'null') as Binding[];
- if(!Array.isArray(bindings)||!bindings.length||bindings.length>256)throw Error('Runtime bindings required');
+ let bindings:Binding[];try{bindings=JSON.parse(raw??'null') as Binding[];}catch{throw new RuntimeDiagnosticError('IDENTITY_BINDINGS_INVALID','Correct TA_BINDINGS JSON in the protected configuration.');}
+ if(!Array.isArray(bindings)||!bindings.length||bindings.length>256)throw new RuntimeDiagnosticError('IDENTITY_BINDINGS_MISSING','Configure exact legacy TA_BINDINGS or TA_IDENTITY_STORE=database.');
  const seen=new Set();
  for(const b of bindings){
   if(!b||Object.keys(b).sort().join()!=['accounts','issuer','memberId','permissions','subject','tenantId'].sort().join()||
    typeof b.issuer!=='string'||!b.issuer||b.issuer==='fixture'||typeof b.subject!=='string'||!b.subject||
    !validateContract('Id',b.tenantId)||!validateContract('Id',b.memberId)||!b.accounts||
    Object.keys(b.accounts).sort().join()!=='BACKTEST,PAPER'||!Object.values(b.accounts).every(id=>validateContract('Id',id))||
-   !Array.isArray(b.permissions)||new Set(b.permissions).size!==b.permissions.length||b.permissions.some(p=>!allowedPermissions.includes(p)))throw Error('Invalid runtime binding');
-  const key=b.tenantId+':'+b.memberId;if(seen.has(key))throw Error('Ambiguous runtime binding');seen.add(key);
+   !Array.isArray(b.permissions)||new Set(b.permissions).size!==b.permissions.length||b.permissions.some(p=>!allowedPermissions.includes(p)))throw new RuntimeDiagnosticError('IDENTITY_BINDINGS_INVALID','Correct the scoped identity mapping.');
+  const key=b.tenantId+':'+b.memberId;if(seen.has(key))throw new RuntimeDiagnosticError('IDENTITY_BINDINGS_INVALID','Duplicate scoped identity mapping.');seen.add(key);
  }
  return bindings;
 }

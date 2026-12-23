@@ -30,3 +30,5 @@ jobs:
       - name: Smoke start contract validators from compiled Node 24 output
         shell: pwsh
         run: node --input-type=module -e "await import('./dist/contracts/validation.js'); await import('./dist/derivatives/api/validation.js'); console.log('Contract validators started successfully')"
+      - name: Verify protected local environment and startup diagnostics on Windows
+        run: node --import tsx --test tests/runtime-diagnostics.test.mjs
