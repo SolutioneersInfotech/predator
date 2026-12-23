@@ -27,10 +27,10 @@ export async function validateStorage(env:NodeJS.ProcessEnv,bindings:Binding[]){
   try{await pool.query('select 1');for(const b of bindings){
    const member=await pool.query('select * from ta.identity_memberships($1,$2) where tenant_id=$3 and user_id=$4',[b.issuer,b.subject,b.tenantId,b.memberId]);
    const accounts=await pool.query('select * from ta.identity_accounts($1,$2,$3) where account_id=$4',[b.issuer,b.subject,b.tenantId,b.accounts[mode]]);
-   if(member.rowCount!==1||accounts.rowCount!==1)throw Error('Runtime identity/account unavailable');
-   if(mode==='PAPER'){await pool.query('begin');try{const fence=await pool.query('select ta.runtime_identity_fence($1,$2,$3,$4) as allowed',[b.tenantId,b.memberId,b.issuer,b.subject]);if(fence.rows[0].allowed!==true)throw Error('Runtime identity migration unavailable');}finally{await pool.query('rollback');}}
+   if(member.rowCount!==1||accounts.rowCount!==1)throw new RuntimeDiagnosticError('IDENTITY_BINDING_NOT_PROVISIONED','Check active membership and the configured account grant.');
+   if(mode==='PAPER'){await pool.query('begin');try{const fence=await pool.query('select ta.runtime_identity_fence($1,$2,$3,$4) as allowed',[b.tenantId,b.memberId,b.issuer,b.subject]);if(fence.rows[0].allowed!==true)throw new RuntimeDiagnosticError('IDENTITY_BINDING_NOT_PROVISIONED','The identity mapping did not pass the database admission fence.');}finally{await pool.query('rollback');}}
   }
-  const schema=await pool.query("select to_regprocedure('ta.bot_dashboard(text,uuid,jsonb)') is not null and to_regprocedure('ta.runtime_identity_fence(uuid,uuid,text,text)') is not null as ready");if(!schema.rows[0].ready)throw Error('Runtime migrations missing');
+  const schema=await pool.query("select to_regprocedure('ta.bot_dashboard(text,uuid,jsonb)') is not null and to_regprocedure('ta.runtime_identity_fence(uuid,uuid,text,text)') is not null as ready");if(!schema.rows[0].ready)throw new RuntimeDiagnosticError('DATABASE_MIGRATIONS_MISSING','Apply local versioned migrations with npm run setup:local.');
   }catch(error){const issue=diagnosticFor(error,'database');throw new RuntimeDiagnosticError(issue.code,'Role '+pool.options.user+' on '+pool.options.database+'. '+issue.action);}
   finally{await pool.end();}
  }
