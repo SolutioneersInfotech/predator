@@ -1,3 +1,4 @@
+import {Client} from "pg";
 import {randomBytes,randomUUID} from "node:crypto";
 import {execFileSync,spawnSync} from "node:child_process";
 import net from "node:net";
@@ -110,6 +111,18 @@ async function main(){
  }
  run(process.execPath,["--import","tsx","db/scripts/admin.mjs","provision"],executionEnv,{quiet:true});
  run(process.execPath,["--import","tsx","db/scripts/admin.mjs","migrate"],executionEnv,{quiet:true});
+ // A replacement key cannot decrypt existing broker credentials.
+ if(values.TA_TESTNET_SECRET_KEY===undefined){
+  const db=new Client({host:"127.0.0.1",port:Number(values.B03_PORT),database:"ta_paper",
+   user:"postgres",password:values.B03_ADMIN_PASSWORD,connectionTimeoutMillis:3000,statement_timeout:3000});
+  try{
+   await db.connect();
+   const result=await db.query("select exists(select 1 from ta_testnet.broker_account) as enrolled");
+   if(result.rows[0].enrolled)throw Error("Restore the original protected TA_TESTNET_SECRET_KEY before setup.");
+  }finally{await db.end();}
+  values.TA_TESTNET_SECRET_KEY=credential();
+  await repairProtectedEnvironment(envPath,values);
+ }else if(values.TA_TESTNET_SECRET_KEY.length<32)throw Error("Restore the original valid TA_TESTNET_SECRET_KEY.");
  for(const script of ["provision-identity.mjs","provision-risk.mjs","provision-execution.mjs","provision-replay.mjs","provision-forward.mjs","provision-linear.mjs"])
   run(process.execPath,["--import","tsx","db/scripts/"+script],executionEnv,{quiet:true});
  if(values.TA_IDENTITY_STORE==="database")run(process.execPath,["db/scripts/provision-onboarding.mjs"],executionEnv,{quiet:true});
