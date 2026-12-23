@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createConnection } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 
 export function validLocalDatabase(values) {
     return values.B03_HOST === "127.0.0.1" && /^\d+$/.test(values.B03_PORT ?? "") &&
@@ -27,9 +28,16 @@ export async function resumeLocalDatabase(values, execute = spawnSync, listening
     if (values.TA_LOCAL_POSTGRES_PROFILE !== "container") throw Error("LOCAL_DATABASE_UNREACHABLE");
     if (!values.B03_ADMIN_PASSWORD) throw Error("LOCAL_DATABASE_CONFIGURATION");
     const result = execute("docker", ["compose", "-p", "tradeastra-b03", "-f", "compose.postgres.yml",
-        "start", "--wait", "--wait-timeout", "45", "postgres"], {
+        "start", "postgres"], {
         env: {...process.env, B03_PORT: values.B03_PORT, B03_ADMIN_PASSWORD: values.B03_ADMIN_PASSWORD},
-        stdio: "ignore", windowsHide: true, timeout: 50_000,
+        stdio: "ignore", windowsHide: true, timeout: 20_000,
     });
-    if (result.status !== 0 || !await listening(values)) throw Error("LOCAL_DATABASE_UNREACHABLE");
+    if (result.status === 0) {
+        const deadline = performance.now() + 30_000;
+        do {
+            if (await listening(values)) return;
+            await delay(250);
+        } while (performance.now() < deadline);
+    }
+    throw Error("LOCAL_DATABASE_UNREACHABLE");
 }
