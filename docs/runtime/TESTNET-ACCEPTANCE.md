@@ -23,3 +23,13 @@ Use the authenticated session and the schema in `contracts/futures-v1/openapi.js
 6. Save a redacted record of observed venue order and fill IDs, timestamps, final position, and the tested commit. Only actual venue evidence qualifies this procedure.
 
 The automated suites use synthetic data or mocked exchange responses. Real venue acceptance remains unverified. The current store uses application-level tenant/member scoping and a shared restricted database role. Independent review of the venue-account isolation and emergency-stop behavior is required before arming.
+
+## Release fence verification on migration 027
+
+Leave `TA_TESTNET_ARMED` unset during verification. Authenticate to the standard workspace, enroll the dedicated TESTNET account, and compare the dashboard account ID with the authenticated `GET /v2/profile` and `GET /v2/users/trading_preferences` identities. The app requires their IDs to match and treats the optional enrollment account ID as an assertion. Confirm a different authorized app scope cannot enroll the same venue identity. Disconnection retains the ownership binding and generation tombstone. Existing unverified enrollments with order history require owner reconciliation.
+
+Only after venue evidence and approval, set `TA_TESTNET_ARMED=1` in Predator's protected local environment and restart the API and worker for the approved test. Repeat a bot command with the same UUID and body and confirm the original reply. Reuse the UUID with a changed body and confirm HTTP 409.
+
+Emergency stop now commits a pending request immediately. Observe the worker reconcile bot-attributed orders after any execution lock clears. A prior admitted request may already be in flight and is reconciled by client order ID. An indeterminate cancellation is not blindly replayed. Confirm an unrelated order is untouched, and confirm residual exposure remains reported and holds admission until the owner reconciles it. Emergency stop does not flatten the account. Verify these outcomes in the venue dashboard before disconnecting.
+
+The hosted suite uses mocked Delta responses. It does not establish actual venue identity, position, fill, isolated-margin, leverage or daily-loss qualification.
