@@ -1,13 +1,15 @@
+import {validateRuntimeStorage} from './storage-readiness.js';
 import {identityDirectory} from './directory.js';
 import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
-import {configuration,validateStorage,mergeBindings} from './config.js';
+import {configuration,mergeBindings} from './config.js';
 import {continuousRuntime} from '../derivatives/continuous/runtime.js';
 import {diagnosticFor} from './diagnostics.js';
 export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
- const {bindings}=configuration(env);
+ const config=configuration(env);
+ const {bindings}=config;
  const directory=env.TA_IDENTITY_STORE==='database'?identityDirectory(env):undefined;
- try{await directory?.health();await validateStorage(env,mergeBindings(bindings,directory?await directory.list():[]));}catch(error){await directory?.close();throw error;}
+ try{await validateRuntimeStorage(env,config,directory,false);}catch(error){await directory?.close();throw error;}
  const runtime=continuousRuntime(env);
  try{while(!signal.aborted){
   for(const b of mergeBindings(bindings,directory?await directory.list():[])){

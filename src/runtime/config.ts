@@ -1,4 +1,4 @@
-import {RuntimeDiagnosticError} from './diagnostics.js';
+import {diagnosticFor,RuntimeDiagnosticError} from './diagnostics.js';
 import {Pool} from "pg";
 import {validateContract} from "../contracts/validation.js";
 export const allowedPermissions=["picks.read","notifications.manageOwn","operation.read","strategy.read","research.run","research.read","bot.manage","audit.read"];
@@ -18,19 +18,21 @@ export function configuration(env:NodeJS.ProcessEnv){
 export async function validateStorage(env:NodeJS.ProcessEnv,bindings:Binding[]){
  for(const [database,user,key] of [['ta_paper','ta_paper_linear','B12_LINEAR_PAPER_PASSWORD'],['ta_backtest','ta_backtest_linear','B12_LINEAR_BACKTEST_PASSWORD'],['ta_backtest','ta_backtest_replay','B09_BACKTEST_PASSWORD'],['ta_paper','ta_paper_operator','B10_OPERATOR_PASSWORD'],['ta_paper','ta_paper_forward','B10_FORWARD_PASSWORD']]){
   const pool=new Pool({host:env.B03_HOST,port:Number(env.B03_PORT),database,user,password:env[key!],max:1,connectionTimeoutMillis:2000,query_timeout:3000});
-  try{await pool.query('select 1');if(user!.endsWith('_linear'))for(const b of bindings){const mode=database==='ta_paper'?'PAPER':'BACKTEST';await pool.query('begin');await pool.query("select set_config('ta.tenant_id',$1,true),set_config('ta.member_id',$2,true),set_config('ta.account_id',$3,true)",[b.tenantId,b.memberId,b.accounts[mode]]);await pool.query("select ta.futures_api('entitlement',null,'{}'::jsonb)");await pool.query('rollback');}}finally{await pool.end();}
+  try{await pool.query('select 1');if(user!.endsWith('_linear'))for(const b of bindings){const mode=database==='ta_paper'?'PAPER':'BACKTEST';await pool.query('begin');await pool.query("select set_config('ta.tenant_id',$1,true),set_config('ta.member_id',$2,true),set_config('ta.account_id',$3,true)",[b.tenantId,b.memberId,b.accounts[mode]]);await pool.query("select ta.futures_api('entitlement',null,'{}'::jsonb)");await pool.query('rollback');}}catch(error){const issue=diagnosticFor(error,'database');throw new RuntimeDiagnosticError(issue.code,'Role '+user+' on '+database+'. '+issue.action);}
+  finally{await pool.end();}
  }
 
  for(const mode of ['PAPER','BACKTEST'] as const){
   const pool=new Pool({host:env.B03_HOST,port:Number(env.B03_PORT),database:'ta_'+mode.toLowerCase(),user:'ta_'+mode.toLowerCase()+'_identity',password:env['B04_'+mode+'_PASSWORD'],max:1,connectionTimeoutMillis:2000,query_timeout:3000});
-  try{for(const b of bindings){
+  try{await pool.query('select 1');for(const b of bindings){
    const member=await pool.query('select * from ta.identity_memberships($1,$2) where tenant_id=$3 and user_id=$4',[b.issuer,b.subject,b.tenantId,b.memberId]);
    const accounts=await pool.query('select * from ta.identity_accounts($1,$2,$3) where account_id=$4',[b.issuer,b.subject,b.tenantId,b.accounts[mode]]);
    if(member.rowCount!==1||accounts.rowCount!==1)throw Error('Runtime identity/account unavailable');
    if(mode==='PAPER'){await pool.query('begin');try{const fence=await pool.query('select ta.runtime_identity_fence($1,$2,$3,$4) as allowed',[b.tenantId,b.memberId,b.issuer,b.subject]);if(fence.rows[0].allowed!==true)throw Error('Runtime identity migration unavailable');}finally{await pool.query('rollback');}}
   }
   const schema=await pool.query("select to_regprocedure('ta.bot_dashboard(text,uuid,jsonb)') is not null and to_regprocedure('ta.runtime_identity_fence(uuid,uuid,text,text)') is not null as ready");if(!schema.rows[0].ready)throw Error('Runtime migrations missing');
-  }finally{await pool.end();}
+  }catch(error){const issue=diagnosticFor(error,'database');throw new RuntimeDiagnosticError(issue.code,'Role '+pool.options.user+' on '+pool.options.database+'. '+issue.action);}
+  finally{await pool.end();}
  }
 }
 
