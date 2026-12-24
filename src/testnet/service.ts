@@ -1,7 +1,8 @@
+import { verifyTestnetIdentity } from "./identity.js";
 import type {StoredBrokerRecord} from "./store.js";
 import { canonical } from "../backtest/manifest.js";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { deltaTestnetRest } from "../brokers/deltaRead.js";
+import { deltaFailure, deltaTestnetRest } from "../brokers/deltaRead.js";
 import type { StoredBotRecord, StoredIntentRecord, TestnetStore } from "./store.js";
 
 export type TestnetScope = { tenantId: string; memberId: string };
@@ -151,12 +152,6 @@ function strOrNull(v: unknown): string | null {
   if (typeof v === "string") return v;
   if (typeof v === "number" && Number.isFinite(v)) return String(v);
   return null;
-}
-
-function venueIdentity(value: unknown): string | null {
-  if (typeof value === "number" && !Number.isSafeInteger(value)) return null;
-  const id = strOrNull(value);
-  return id && /^[1-9][0-9]{0,19}$/.test(id) ? id : null;
 }
 
 function strOrZero(v: unknown): string {
@@ -410,10 +405,23 @@ export function createTestnetService(
     cred: { apiKey: string; apiSecret: string; accountId?: string },
     accountHint: string,
     priorStatus?: TestnetBrokerStatus | null,
+    verifiedBalances?: {status: number; json: Record<string, unknown>},
   ): Promise<TestnetBrokerStatus> {
+    async function snapshotRead(path: string, query: Record<string, string>, auth?: typeof cred) {
+      try {
+        return await deltaRequest("GET", path, query, auth);
+      } catch (error) {
+        if (!verifiedBalances) throw error;
+        return {status: 0, json: null};
+      }
+    }
+    function diagnostic(path: string, response: {status: number; json: Record<string, unknown> | null}) {
+      if (!response.status) return path + " HTTP unavailable transport_failure";
+      return `${path} HTTP ${response.status} ${deltaFailure(response.json, response.status)}`;
+    }
     const [balRes, prodRes] = await Promise.all([
-      deltaRequest("GET", "/v2/wallet/balances", {}, cred),
-      deltaRequest("GET", "/v2/products", { page_size: "50" }),
+      verifiedBalances ?? snapshotRead("/v2/wallet/balances", {}, cred),
+      snapshotRead("/v2/products", { page_size: "50" }),
     ]);
 
     if (balRes.status === 401 || balRes.status === 403) {
@@ -434,13 +442,13 @@ export function createTestnetService(
         lastError: `Delta Exchange India TESTNET balances unavailable (HTTP ${balRes.status}).`,
       };
     }
-    if (prodRes.status !== 200 || !prodRes.json || prodRes.json.success === false) {
+    if (prodRes.status !== 200 || prodRes.json?.success !== true || !Array.isArray(prodRes.json.result)) {
       return {
         ...(priorStatus ?? emptyStatus("error")),
         state: "error",
         enrolled: true,
         accountHint,
-        lastError: `Delta Exchange India TESTNET products unavailable (HTTP ${prodRes.status}).`,
+        lastError: diagnostic("/v2/products", prodRes),
       };
     }
 
@@ -448,16 +456,16 @@ export function createTestnetService(
     const symbolById = new Map(instruments.map((i) => [i.id, i.symbol]));
 
     const [posRes, ordRes, fillRes] = await Promise.all([
-      deltaRequest("GET", "/v2/positions/margined", {}, cred),
-      deltaRequest("GET", "/v2/orders", { page_size: "50", state: "open,pending" }, cred),
-      deltaRequest("GET", "/v2/fills", { page_size: "50" }, cred),
+      snapshotRead("/v2/positions/margined", {}, cred),
+      snapshotRead("/v2/orders", { page_size: "50", state: "open,pending" }, cred),
+      snapshotRead("/v2/fills", { page_size: "50" }, cred),
     ]);
 
     // Fail closed: never interpret failed position, order, or fill calls as empty.
     for (const [label, r] of [
-      ["positions", posRes],
-      ["orders", ordRes],
-      ["fills", fillRes],
+      ["/v2/positions/margined", posRes],
+      ["/v2/orders", ordRes],
+      ["/v2/fills", fillRes],
     ] as const) {
       if (r.status === 401 || r.status === 403) {
         return {
@@ -465,16 +473,16 @@ export function createTestnetService(
           state: "unauthorized",
           enrolled: true,
           accountHint,
-          lastError: `Delta TESTNET rejected ${label} query (HTTP ${r.status}).`,
+          lastError: diagnostic(label, r),
         };
       }
-      if (r.status !== 200 || !r.json || r.json.success === false || (r.json.meta as Record<string, unknown> | undefined)?.after) {
+      if (r.status !== 200 || r.json?.success !== true || !Array.isArray(r.json.result) || (r.json.meta as Record<string, unknown> | undefined)?.after) {
         return {
           ...(priorStatus ?? emptyStatus("error")),
           state: "error",
           enrolled: true,
           accountHint,
-          lastError: `Delta TESTNET ${label} unavailable or incomplete (HTTP ${r.status}).`,
+          lastError: r.status === 200 && r.json?.success === true ? label + " HTTP 200 incomplete" : diagnostic(label, r),
         };
       }
     }
@@ -914,21 +922,10 @@ export function createTestnetService(
       let status: TestnetBrokerStatus;
       let venueId: string;
       try {
-        const [profile, preferences] = await Promise.all([
-          deltaRequest("GET","/v2/profile",{},input),
-          deltaRequest("GET","/v2/users/trading_preferences",{},input),
-        ]);
-        const profileFact = profile.json?.result as Record<string, unknown> | undefined;
-        const preferenceFact = preferences.json?.result as Record<string, unknown> | undefined;
-        const id = venueIdentity(profileFact?.id);
-        if (profile.status !== 200 || preferences.status !== 200 ||
-          profile.json?.success !== true || preferences.json?.success !== true ||
-          !id || id !== venueIdentity(preferenceFact?.user_id) ||
-          (input.accountId !== undefined && input.accountId !== id)) {
-          return emptyStatus("unauthorized","Authenticated TESTNET account identity could not be verified.");
-        }
-        venueId = id;
-        status = await fetchLiveSnapshot(input,hint);
+        const identity = await verifyTestnetIdentity(input, transport, now);
+        if (identity.ok === false) return emptyStatus(identity.state, identity.error);
+        venueId = identity.id;
+        status = await fetchLiveSnapshot(input, hint, null, identity.balances);
       } catch {
         return {...emptyStatus("error","Unable to reach Delta Exchange India TESTNET."),accountHint:hint};
       }
