@@ -1,3 +1,4 @@
+import {catalogue,variants} from "../derivatives/futuresProfiles.js";
 import {pickChartFrame} from "./chart.js";
 import {digest} from "../derivatives/futuresRunner.js";
 import express from "express";
@@ -91,7 +92,7 @@ export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createS
                 const notifications=orderedNotices.slice(noticeOffset,noticeOffset+20);
                 const notificationNextCursor=noticeOffset+20<orderedNotices.length?Buffer.from(JSON.stringify({snapshot:noticeSnapshot,offset:noticeOffset+20})).toString("base64url"):null;
                 const result={...board,notifications,notificationNextCursor,items:page,nextCursor:next,
-                    ...(req.query.chart?{chartFrame:pickChartFrame(items[0]!)}:{}),origin:"SIMULATED",facets:{categories:[...new Set(board.items.map(item=>item.category))],strategies:[...new Set(board.items.map(item=>item.strategyId))]},asOf:board.items.map(item=>item.asOf).sort().at(-1)??null,capabilities:{preview:true,externalDelivery:false},count:items.length,...(preview?{preview}: {})};
+                    ...(req.query.chart?{chartFrame:pickChartFrame(items[0]!)}:{}),origin:"SIMULATED",facets:{categories:[...new Set(catalogue.map(item=>item.market))],strategies:[...variants]},asOf:board.items.map(item=>item.asOf).sort().at(-1)??null,capabilities:{preview:true,externalDelivery:false},count:items.length,...(preview?{preview}: {})};
                 return futuresValid("ExpertPickBoard",result)?res.json(result):fail(503);
             };
             return await auth.withSession(token,session,work,scope.accountId);
