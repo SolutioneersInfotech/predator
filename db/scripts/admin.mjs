@@ -27,7 +27,7 @@ export async function admin(database) {
         /^[a-z0-9-]+\.railway\.internal$/.test(host??"") && process.env.TA_POSTGRES_CA?.includes("BEGIN CERTIFICATE");
     if ((!privateHost && host !== "127.0.0.1") || !Number.isInteger(port) || port < 1 || port > 65535)
         throw Error("Use explicit loopback host and port");
-    const client = new pg.Client({host, port, database, user:"postgres", password:password("ADMIN"),
+    const client = new pg.Client({host, port, database, user:process.env.B03_ADMIN_USER??"postgres", password:password("ADMIN"),
         ssl:privateHost?{ca:process.env.TA_POSTGRES_CA,rejectUnauthorized:true,servername:host}:false, application_name:"b03_disposable_admin", connectionTimeoutMillis:5000});
     await client.connect();
     return client;
@@ -66,8 +66,8 @@ export async function provision() {
                     throw Error("Unsafe existing application role");
             }
             const {rows:dbs} = await client.query("SELECT pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname=$1",[database]);
-            if (!dbs.length) await client.query("CREATE DATABASE "+database+" OWNER postgres TEMPLATE template0");
-            else if (dbs[0].owner !== "postgres") throw Error("Unexpected database owner");
+            if (!dbs.length) await client.query("CREATE DATABASE "+database+" TEMPLATE template0");
+            else if (dbs[0].owner !== client.user) throw Error("Unexpected database owner");
             await client.query("REVOKE ALL ON DATABASE "+database+" FROM PUBLIC");
             await client.query("REVOKE CREATE, TEMPORARY ON DATABASE "+database+" FROM "+role);
             await client.query("GRANT CONNECT ON DATABASE "+database+" TO "+role);
@@ -96,7 +96,7 @@ export async function migrate(mode, files) {
     const client = await admin(identifiers(mode).database);
     try {
         await client.query("SELECT pg_advisory_lock(30302)");
-        await client.query("CREATE SCHEMA IF NOT EXISTS b03_admin AUTHORIZATION postgres");
+        await client.query("CREATE SCHEMA IF NOT EXISTS b03_admin AUTHORIZATION CURRENT_USER");
         await client.query("CREATE TABLE IF NOT EXISTS b03_admin.migrations(version integer PRIMARY KEY, name text NOT NULL, digest text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())");
         const {rows:applied} = await client.query("SELECT version,name,digest FROM b03_admin.migrations ORDER BY version");
         if (applied.length > files.length) throw Error("Database is ahead of this release");

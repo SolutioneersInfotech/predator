@@ -7,9 +7,14 @@ export type Binding={issuer:string;subject:string;tenantId:string;memberId:strin
 export function configuration(env:NodeJS.ProcessEnv){
  const port=Number(env.PORT??3000),origin=env.TA_ORIGIN;
  if(env.B03_HOST!=='127.0.0.1'||(!/^\d+$/.test(env.B03_PORT??'')||Number(env.B03_PORT)<1||Number(env.B03_PORT)>65535))throw new RuntimeDiagnosticError('CONFIGURATION_MISSING','Set B03_HOST=127.0.0.1 and a valid B03_PORT.');
+ const cloud=env.TA_PROFILE==="gcp-loopback";
+ if(cloud&&(origin!=="https://tradeastra.solutioneers.in"||env.TA_OIDC_ISSUER!=="https://auth.solutioneers.in"||
+   !env.TA_OIDC_CLIENT_ID||env.TA_IDENTITY_STORE!=="database"||env.TA_BINDINGS||env.TA_ISSUER_MODULE||
+   env.TA_LOCAL_HTTPS_PROXY||env.TA_TESTNET_ARMED==="1"||env.B03_ADMIN_PASSWORD||env.B03_ADMIN_USER||
+   env.TA_EXECUTION_MODE!=="PAPER"||env.TA_OIDC_ALLOWED_ORIGINS))throw Error("Invalid GCP runtime profile");
  const proxied=env.TA_LOCAL_HTTPS_PROXY==='1'&&!!origin&&new URL(origin).protocol==='https:'&&new URL(origin).hostname==='127.0.0.1'&&Number(new URL(origin).port)>=1024&&Number(new URL(origin).port)<=65535;
  if(!origin||new URL(origin).origin!==origin||!Number.isInteger(port)||port<1024||port>65535||
- (!['http://127.0.0.1:'+port,'https://127.0.0.1:'+port].includes(origin)&&!proxied))throw Error('Runtime requires a canonical loopback origin');
+ (!['http://127.0.0.1:'+port,'https://127.0.0.1:'+port].includes(origin)&&!proxied&&!cloud))throw Error('Runtime requires a canonical loopback origin');
  if(env.TA_IDENTITY_STORE&&env.TA_IDENTITY_STORE!=='database')throw Error('Identity store denied');
  if(env.B11_OFFLINE_DEMO==='1'||env.TA_EXECUTION_MODE&&env.TA_EXECUTION_MODE!=='PAPER')throw Error('Runtime environment denied');
  if(credentialNames.some(k=>!env[k]||env[k]!.length<32))throw new RuntimeDiagnosticError('CONFIGURATION_MISSING','Add restricted role credentials: '+credentialNames.filter(k=>!env[k]||env[k]!.length<32).join(', '));

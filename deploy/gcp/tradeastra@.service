@@ -1,0 +1,36 @@
+[Unit]
+Description=TradeAstra %i
+After=network-online.target docker.service
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+User=tradeastra
+WorkingDirectory=/opt/tradeastra/current
+EnvironmentFile=/etc/tradeastra/runtime.env
+EnvironmentFile=/etc/tradeastra/roles.env
+EnvironmentFile=-/etc/tradeastra/%i.env
+ExecStart=/usr/bin/env node --max-old-space-size=160 dist/runtime/%i.js
+Restart=always
+RestartSec=15s
+TimeoutStopSec=35s
+MemoryHigh=220M
+MemoryMax=300M
+MemorySwapMax=384M
+TasksMax=40
+CPUQuota=65%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+UMask=0077
+LogNamespace=tradeastra
+LogRateLimitIntervalSec=60s
+LogRateLimitBurst=100
+
+[Install]
+WantedBy=multi-user.target
