@@ -281,32 +281,33 @@ export function createTestnetService(
   }
 
   function mapInstruments(raw: unknown): TestnetInstrument[] {
-    if (!Array.isArray(raw)) return [];
+    if (!Array.isArray(raw)) throw Error("testnet_product_schema_invalid");
     const out: TestnetInstrument[] = [];
     for (const item of raw) {
       if (!item || typeof item !== "object") continue;
       const r = item as Record<string, unknown>;
       const id = strOrNull(r.id);
       const symbol = strOrNull(r.symbol);
-      const kind = strOrNull(r.contract_type) ?? strOrNull(r.product_type) ?? "perpetual_futures";
+      const kind = strOrNull(r.contract_type) ?? strOrNull(r.product_type) ?? "unknown";
       const state = strOrNull(r.state);
       if (!id || !symbol) continue;
       if (state && state !== "live") continue;
       if (kind !== "perpetual_futures") continue;
-      const tick = strOrNull(r.tick_size) ?? "0.5";
-      const lot = strOrNull(r.contract_value) ?? "1";
-      if (!(Number(tick) > 0) || !(Number(lot) > 0)) continue;
+      const tick = strOrNull(r.tick_size);
+      const lot = strOrNull(r.contract_value);
+      const settlementCurrency = strOrNull((r.settling_asset as Record<string, unknown> | undefined)?.symbol ?? r.settlement_currency);
+      if (!tick || !lot || !settlementCurrency || !(Number(tick) > 0) || !(Number(lot) > 0)) continue;
       out.push({
         id,
         symbol,
         kind,
         tick,
         lot,
-        settlementCurrency: strOrNull((r.settling_asset as Record<string, unknown> | undefined)?.symbol ?? r.settlement_currency),
+        settlementCurrency,
         markPrice: strOrNull(r.mark_price),
         maxLeverage: strOrNull(r.default_leverage ?? r.max_leverage_notional),
       });
-      if (out.length >= 40) break;
+
     }
     return out;
   }
@@ -419,40 +420,36 @@ export function createTestnetService(
       if (!response.status) return path + " HTTP unavailable transport_failure";
       return `${path} HTTP ${response.status} ${deltaFailure(response.json, response.status)}`;
     }
-    const [balRes, prodRes] = await Promise.all([
-      verifiedBalances ?? snapshotRead("/v2/wallet/balances", {}, cred),
-      snapshotRead("/v2/products", { page_size: "50" }),
-    ]);
-
-    if (balRes.status === 401 || balRes.status === 403) {
-      return {
-        ...(priorStatus ?? emptyStatus("unauthorized")),
-        state: "unauthorized",
-        enrolled: true,
-        accountHint,
-        lastError: "Delta Exchange India TESTNET rejected credentials.",
-      };
+    const balRes = verifiedBalances ?? await snapshotRead("/v2/wallet/balances", {}, cred);
+    if (balRes.status !== 200 || balRes.json?.success !== true) {
+      return {...(priorStatus ?? emptyStatus("error")), state: "error", enrolled: true,
+        accountHint, lastError: diagnostic("/v2/wallet/balances", balRes)};
     }
-    if (balRes.status < 200 || balRes.status >= 300 || !balRes.json || balRes.json.success === false) {
-      return {
-        ...(priorStatus ?? emptyStatus("error")),
-        state: "error",
-        enrolled: true,
-        accountHint,
-        lastError: `Delta Exchange India TESTNET balances unavailable (HTTP ${balRes.status}).`,
-      };
+    const products: unknown[] = [];
+    const cursors = new Set<string>();
+    let cursor: string | null = null;
+    try {
+      for (let page = 0; page < 20; page++) {
+        const query: Record<string,string> = {contract_types:"perpetual_futures",states:"live",page_size:"100"};
+        if (cursor) query.after = cursor;
+        const response = await snapshotRead("/v2/products", query);
+        if (response.status !== 200 || response.json?.success !== true || !Array.isArray(response.json.result))
+          throw Error(diagnostic("/v2/products", response));
+        products.push(...response.json.result);
+        const next = (response.json.meta as Record<string,unknown> | undefined)?.after;
+        if (next == null || next === "") {cursor = null; break;}
+        if (typeof next !== "string" || next.length > 2048 || cursors.has(next)) throw Error("/v2/products pagination_invalid");
+        cursors.add(next); cursor = next;
+      }
+      if (cursor) throw Error("/v2/products pagination_limit");
+    } catch (error) {
+      return {...(priorStatus ?? emptyStatus("error")), state:"error", enrolled:true,
+        accountHint, lastError: error instanceof Error ? error.message : "/v2/products discovery_failed"};
     }
-    if (prodRes.status !== 200 || prodRes.json?.success !== true || !Array.isArray(prodRes.json.result)) {
-      return {
-        ...(priorStatus ?? emptyStatus("error")),
-        state: "error",
-        enrolled: true,
-        accountHint,
-        lastError: diagnostic("/v2/products", prodRes),
-      };
-    }
-
-    const instruments = mapInstruments(prodRes.json.result);
+    const instruments = [...new Map(mapInstruments(products).map(item => [item.id,item])).values()]
+      .sort((a,b) => a.symbol.localeCompare(b.symbol) || a.id.localeCompare(b.id));
+    if (!instruments.length) return {...(priorStatus ?? emptyStatus("error")), state:"error", enrolled:true,
+      accountHint, lastError:"/v2/products empty_eligible_catalogue"};
     const symbolById = new Map(instruments.map((i) => [i.id, i.symbol]));
 
     const [posRes, ordRes, fillRes] = await Promise.all([

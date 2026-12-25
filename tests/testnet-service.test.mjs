@@ -516,3 +516,31 @@ test("identity failures disclose only endpoint, HTTP status and safe reasons; no
     assert.ok(futuresValid("TestnetBrokerStatus",result));
   }
 });
+
+
+test("public product pages deduplicate, sort and retain BTCUSD 84", async () => {
+  const store = createMemoryStore();
+  const base = mockDeltaTransport();
+  const scope = {tenantId:randomUUID(),memberId:randomUUID()};
+  const product = (id,symbol) => ({id,symbol,contract_type:"perpetual_futures",state:"live",tick_size:"0.5",contract_value:"0.001",settling_asset:{symbol:"USD"}});
+  const service = createTestnetService(SECRET_ENV,store,async (url,init) => {
+    if (url.pathname !== "/v2/products") return base.fn(url,init);
+    assert.equal(url.searchParams.get("contract_types"),"perpetual_futures");
+    assert.equal(url.searchParams.get("states"),"live");
+    if (!url.searchParams.has("after")) return Response.json({success:true,meta:{after:"next"},result:[product(85,"ETHUSD"),product(84,"BTCUSD")]});
+    return Response.json({success:true,meta:{after:null},result:[product(84,"BTCUSD"),product(86,"SOLUSD"),{...product(87,"BADUSD"),tick_size:null}]});
+  });
+  const status = await service.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  assert.equal(status.state,"connected");
+  assert.deepEqual(status.instruments.map(x=>x.id),["84","85","86"]);
+});
+
+test("empty and malformed product catalogues fail closed", async () => {
+  for (const result of [[],null]) {
+    const store = createMemoryStore(),base = mockDeltaTransport();
+    const service = createTestnetService(SECRET_ENV,store,(url,init)=>url.pathname === "/v2/products" ? Response.json({success:true,result,meta:{after:null}}) : base.fn(url,init));
+    const status = await service.enroll({tenantId:randomUUID(),memberId:randomUUID()},{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+    assert.equal(status.state,"error");
+    assert.match(status.lastError,/empty_eligible_catalogue|response_schema_failure/);
+  }
+});
