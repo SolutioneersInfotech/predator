@@ -386,7 +386,7 @@ export function createTestnetService(
       const r = item as Record<string, unknown>;
       const id = strOrNull(r.id);
       const productId = strOrNull(r.product_id);
-      if (!id || !productId) continue;
+      if (!id || !productId || !strOrNull(r.size) || !strOrNull(r.price)) continue;
       const side = r.side === "buy" || r.side === "sell" ? r.side : null;
       out.push({
         id,
@@ -526,9 +526,9 @@ export function createTestnetService(
 
   async function toReport(b: StoredBotRecord, liveStatus?: TestnetBrokerStatus | null): Promise<TestnetBotReport> {
     const activity = await store.listActivity(b.id, 20);
-    const orders = liveStatus ? liveStatus.orders.filter((o) => o.productId === b.instrumentId) : [];
-    const fills = liveStatus ? liveStatus.fills.filter((f) => f.productId === b.instrumentId) : [];
-    const matchingPos = liveStatus?.positions.find((p) => p.productId === b.instrumentId);
+    const evidence = await store.botEvidence(b);
+    const orders = liveStatus?.orders.filter(o => o.productId === b.instrumentId && evidence.ids.has(o.id)) ?? [];
+    const fills = mapFills(evidence.fills,new Map([[b.instrumentId,b.symbol]]));
     return {
       id: b.id,
       revision: String(b.revision),
@@ -549,8 +549,8 @@ export function createTestnetService(
       orders,
       fills,
       pnl: {
-        realized: b.cumulativeLoss === "0" ? "0" : (-Number(b.cumulativeLoss)).toFixed(4),
-        unrealized: matchingPos?.unrealizedPnl ?? null,
+        // Account marks and the loss guard cannot establish bot-level P&L.
+        realized: null, unrealized: null,
       },
     };
   }
@@ -675,7 +675,11 @@ export function createTestnetService(
       }
     }
 
-    if (env.TA_TESTNET_ARMED !== "1" || !(await authorizeScope(scope))) return false;
+    if (env.TA_TESTNET_ARMED !== "1" || !(await authorizeScope(scope))) {
+      await store.appendActivity(bot.id,scope,"signal_only",env.TA_TESTNET_ARMED !== "1"
+        ? "Execution disarmed. Signal recorded without an order." : "Execution authorization unavailable.");
+      return false;
+    }
     const seq = (await store.countIntents(bot.id)) + 1;
     const clientId = createHash("sha256")
       .update(JSON.stringify(["delta-india-testnet", scope.tenantId, scope.memberId, bot.id, seq]))
@@ -908,6 +912,7 @@ export function createTestnetService(
   }
 
   return {
+    executionArmed: () => env.TA_TESTNET_ARMED === "1",
     async getStatus(scope: TestnetScope): Promise<TestnetBrokerStatus> {
       const acct = await store.getBroker(scope);
       if (!acct?.venueUserId || acct.state === "disconnected") return emptyStatus("disconnected");

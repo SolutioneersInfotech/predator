@@ -1,3 +1,4 @@
+import {marketRouter} from "./market.js";
 import {validateRuntimeStorage} from './storage-readiness.js';
 import {identityDirectory} from './directory.js';
 import {diagnosticFor} from './diagnostics.js';
@@ -35,6 +36,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  let testnetClose:(()=>Promise<void>)|undefined;
  const extension=express.Router();
  extension.use(async(_,res,next)=>{const s=res.locals.session;const b=(await bindings(undefined,undefined,s.tenantId,s.userId)).find(b=>b.tenantId===s.tenantId&&b.memberId===s.userId);if(!b)return res.sendStatus(403);bindSessionAccounts(s,b.accounts);next();});
+ extension.use("/market",marketRouter());
  extension.use('/futures',futures.router);extension.use('/continuous',bots.router);extension.use('/expert-picks',picks.router);
  if(env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32){
   const testnetStore=createPostgresTestnetStore(createTestnetPool(env));

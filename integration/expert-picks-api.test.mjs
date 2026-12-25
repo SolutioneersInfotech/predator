@@ -33,6 +33,7 @@ test("Expert Picks API preserves scoped history, cursor, preview authority and p
  await call("a","","POST",{action:"subscribe",enabled:true},200,{"Idempotency-Key":preferenceKey});
  assert.equal((await call("a")).subscribed,false);
  await call("a","","POST",{action:"subscribe",enabled:true});
+ const initial=await call("a");assert.equal(initial.facets.strategies.length,4);assert.equal(initial.items.length,0);
  const before=await audit.query("select count(*) n from ta.journal");
  const feed=await call("a","","POST",{action:"publish"});
  assert.ok(feed.items.length);
