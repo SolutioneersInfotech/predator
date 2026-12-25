@@ -84,6 +84,8 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>) 
     });
   }
 
+  router.get("/execution", (_req,res) => res.set("Cache-Control","no-store").json({armed:service.executionArmed()}));
+
   router.get("/broker", async (_req, res) => {
     const session = res.locals.session as Session;
     try {

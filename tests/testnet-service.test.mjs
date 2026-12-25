@@ -94,6 +94,10 @@ function createMemoryStore() {
     async appendActivity(botId, scope, event, detail) {
       activities.push({ botId, tenantId: scope.tenantId, memberId: scope.memberId, event, detail, at: new Date().toISOString() });
     },
+    async botEvidence(bot) {
+      return {fills:[...fills.values()].filter(f=>f.botId===bot.id).map(f=>f.facts),
+        ids:new Set([...intents.values()].filter(i=>i.botId===bot.id).map(i=>i.venueOrderId))};
+    },
     async listActivity(botId, limit = 20) {
       return activities.filter((a) => a.botId === botId).slice(-limit).map((a) => ({ at: a.at, event: a.event, detail: a.detail }));
     },
@@ -288,6 +292,8 @@ test("enforces single active bot per instrument, journaled client_order_id befor
     action: "create", instrumentId: "27", strategyId: "TA-001.futures@1", frame: "5m",
     positionSize: "1", maxPositionSize: "2", maxDailyLoss: "100", stopLossPct: "2", takeProfitPct: "4", leverage: "2",
   });
+  assert.deepEqual(b1.bot.fills, []);
+  assert.equal(b1.bot.pnl.realized, null);
   const b2 = await svc.command(scope, {
     action: "create", instrumentId: "27", strategyId: "TA-002.futures@1", frame: "5m",
     positionSize: "1", maxPositionSize: "2", maxDailyLoss: "100", stopLossPct: "2", takeProfitPct: "4",

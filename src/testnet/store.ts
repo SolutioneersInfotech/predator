@@ -454,6 +454,17 @@ export function createPostgresTestnetStore(pool: Pool) {
       );
     },
 
+    async botEvidence(bot: StoredBotRecord) {
+      const params = [bot.id, bot.tenantId, bot.memberId, bot.instrumentId];
+      const scope = "i.bot_id=$1 and i.tenant_id=$2 and i.member_id=$3 and i.instrument_id=$4";
+      const fills = await db().query<{facts:unknown}>(`select f.facts from ta_testnet.fill f
+        join ta_testnet.intent i using(client_id,bot_id) where ${scope}
+        order by f.recorded_at desc,f.venue_id limit 100`, params);
+      const orders = await db().query<{venue_order_id:string}>(`select i.venue_order_id from ta_testnet.intent i
+        where ${scope} and i.venue_order_id is not null order by i.created_at desc limit 100`, params);
+      return {fills:fills.rows.map(f=>f.facts), ids:new Set(orders.rows.map(o=>o.venue_order_id))};
+    },
+
     async listActivity(botId: string, limit = 20): Promise<TestnetBotReport["activity"]> {
       const res = await db().query<{ recorded_at: Date; event: string; detail: string }>(
         `select recorded_at, event, detail
