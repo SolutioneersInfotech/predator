@@ -386,7 +386,7 @@ export function createTestnetService(
       const r = item as Record<string, unknown>;
       const id = strOrNull(r.id);
       const productId = strOrNull(r.product_id);
-      if (!id || !productId) continue;
+      if (!id || !productId || !strOrNull(r.size) || !strOrNull(r.price)) continue;
       const side = r.side === "buy" || r.side === "sell" ? r.side : null;
       out.push({
         id,
