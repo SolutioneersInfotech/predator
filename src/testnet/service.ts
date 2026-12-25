@@ -1,7 +1,8 @@
+import { verifyTestnetIdentity } from "./identity.js";
 import type {StoredBrokerRecord} from "./store.js";
 import { canonical } from "../backtest/manifest.js";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { deltaTestnetRest } from "../brokers/deltaRead.js";
+import { deltaFailure, deltaTestnetRest } from "../brokers/deltaRead.js";
 import type { StoredBotRecord, StoredIntentRecord, TestnetStore } from "./store.js";
 
 export type TestnetScope = { tenantId: string; memberId: string };
@@ -153,12 +154,6 @@ function strOrNull(v: unknown): string | null {
   return null;
 }
 
-function venueIdentity(value: unknown): string | null {
-  if (typeof value === "number" && !Number.isSafeInteger(value)) return null;
-  const id = strOrNull(value);
-  return id && /^[1-9][0-9]{0,19}$/.test(id) ? id : null;
-}
-
 function strOrZero(v: unknown): string {
   return strOrNull(v) ?? "0";
 }
@@ -286,32 +281,33 @@ export function createTestnetService(
   }
 
   function mapInstruments(raw: unknown): TestnetInstrument[] {
-    if (!Array.isArray(raw)) return [];
+    if (!Array.isArray(raw)) throw Error("testnet_product_schema_invalid");
     const out: TestnetInstrument[] = [];
     for (const item of raw) {
       if (!item || typeof item !== "object") continue;
       const r = item as Record<string, unknown>;
       const id = strOrNull(r.id);
       const symbol = strOrNull(r.symbol);
-      const kind = strOrNull(r.contract_type) ?? strOrNull(r.product_type) ?? "perpetual_futures";
+      const kind = strOrNull(r.contract_type) ?? strOrNull(r.product_type) ?? "unknown";
       const state = strOrNull(r.state);
       if (!id || !symbol) continue;
       if (state && state !== "live") continue;
       if (kind !== "perpetual_futures") continue;
-      const tick = strOrNull(r.tick_size) ?? "0.5";
-      const lot = strOrNull(r.contract_value) ?? "1";
-      if (!(Number(tick) > 0) || !(Number(lot) > 0)) continue;
+      const tick = strOrNull(r.tick_size);
+      const lot = strOrNull(r.contract_value);
+      const settlementCurrency = strOrNull((r.settling_asset as Record<string, unknown> | undefined)?.symbol ?? r.settlement_currency);
+      if (!tick || !lot || !settlementCurrency || !(Number(tick) > 0) || !(Number(lot) > 0)) continue;
       out.push({
         id,
         symbol,
         kind,
         tick,
         lot,
-        settlementCurrency: strOrNull((r.settling_asset as Record<string, unknown> | undefined)?.symbol ?? r.settlement_currency),
+        settlementCurrency,
         markPrice: strOrNull(r.mark_price),
         maxLeverage: strOrNull(r.default_leverage ?? r.max_leverage_notional),
       });
-      if (out.length >= 40) break;
+
     }
     return out;
   }
@@ -410,54 +406,67 @@ export function createTestnetService(
     cred: { apiKey: string; apiSecret: string; accountId?: string },
     accountHint: string,
     priorStatus?: TestnetBrokerStatus | null,
+    verifiedBalances?: {status: number; json: Record<string, unknown>},
   ): Promise<TestnetBrokerStatus> {
-    const [balRes, prodRes] = await Promise.all([
-      deltaRequest("GET", "/v2/wallet/balances", {}, cred),
-      deltaRequest("GET", "/v2/products", { page_size: "50" }),
-    ]);
-
-    if (balRes.status === 401 || balRes.status === 403) {
-      return {
-        ...(priorStatus ?? emptyStatus("unauthorized")),
-        state: "unauthorized",
-        enrolled: true,
-        accountHint,
-        lastError: "Delta Exchange India TESTNET rejected credentials.",
-      };
+    async function snapshotRead(path: string, query: Record<string, string>, auth?: typeof cred) {
+      try {
+        return await deltaRequest("GET", path, query, auth);
+      } catch (error) {
+        if (!verifiedBalances) throw error;
+        return {status: 0, json: null};
+      }
     }
-    if (balRes.status < 200 || balRes.status >= 300 || !balRes.json || balRes.json.success === false) {
-      return {
-        ...(priorStatus ?? emptyStatus("error")),
-        state: "error",
-        enrolled: true,
-        accountHint,
-        lastError: `Delta Exchange India TESTNET balances unavailable (HTTP ${balRes.status}).`,
-      };
+    function diagnostic(path: string, response: {status: number; json: Record<string, unknown> | null}) {
+      if (!response.status) return path + " HTTP unavailable transport_failure";
+      return `${path} HTTP ${response.status} ${deltaFailure(response.json, response.status)}`;
     }
-    if (prodRes.status !== 200 || !prodRes.json || prodRes.json.success === false) {
-      return {
-        ...(priorStatus ?? emptyStatus("error")),
-        state: "error",
-        enrolled: true,
-        accountHint,
-        lastError: `Delta Exchange India TESTNET products unavailable (HTTP ${prodRes.status}).`,
-      };
+    const balRes = verifiedBalances ?? await snapshotRead("/v2/wallet/balances", {}, cred);
+    if (balRes.status !== 200 || balRes.json?.success !== true) {
+      return {...(priorStatus ?? emptyStatus("error")), state: "error", enrolled: true,
+        accountHint, lastError: diagnostic("/v2/wallet/balances", balRes)};
     }
-
-    const instruments = mapInstruments(prodRes.json.result);
+    const products: unknown[] = [];
+    const cursors = new Set<string>();
+    let rejectedMetadata = 0;
+    let cursor: string | null = null;
+    try {
+      for (let page = 0; page < 20; page++) {
+        const query: Record<string,string> = {contract_types:"perpetual_futures",states:"live",page_size:"100"};
+        if (cursor) query.after = cursor;
+        const response = await snapshotRead("/v2/products", query);
+        if (response.status !== 200 || response.json?.success !== true || !Array.isArray(response.json.result))
+          throw Error(diagnostic("/v2/products", response));
+        products.push(...response.json.result);
+        const next = (response.json.meta as Record<string,unknown> | undefined)?.after;
+        if (next == null || next === "") {cursor = null; break;}
+        if (typeof next !== "string" || next.length > 2048 || cursors.has(next)) throw Error("/v2/products pagination_invalid");
+        cursors.add(next); cursor = next;
+      }
+      if (cursor) throw Error("/v2/products pagination_limit");
+    } catch (error) {
+      return {...(priorStatus ?? emptyStatus("error")), state:"error", enrolled:true,
+        accountHint, lastError: error instanceof Error ? error.message : "/v2/products discovery_failed"};
+    }
+    const eligible = products.filter(item => item && typeof item === "object" && (item as Record<string,unknown>).contract_type === "perpetual_futures" && (item as Record<string,unknown>).state === "live");
+    const mapped = mapInstruments(products);
+    rejectedMetadata = eligible.length - mapped.length;
+    const instruments = [...new Map(mapped.map(item => [item.id,item])).values()]
+      .sort((a,b) => a.symbol.localeCompare(b.symbol) || a.id.localeCompare(b.id));
+    if (!instruments.length) return {...(priorStatus ?? emptyStatus("error")), state:"error", enrolled:true,
+      accountHint, lastError: rejectedMetadata ? `/v2/products rejected_metadata count=${rejectedMetadata}` : "/v2/products empty_eligible_catalogue"};
     const symbolById = new Map(instruments.map((i) => [i.id, i.symbol]));
 
     const [posRes, ordRes, fillRes] = await Promise.all([
-      deltaRequest("GET", "/v2/positions/margined", {}, cred),
-      deltaRequest("GET", "/v2/orders", { page_size: "50", state: "open,pending" }, cred),
-      deltaRequest("GET", "/v2/fills", { page_size: "50" }, cred),
+      snapshotRead("/v2/positions/margined", {}, cred),
+      snapshotRead("/v2/orders", { page_size: "50", state: "open,pending" }, cred),
+      snapshotRead("/v2/fills", { page_size: "50" }, cred),
     ]);
 
     // Fail closed: never interpret failed position, order, or fill calls as empty.
     for (const [label, r] of [
-      ["positions", posRes],
-      ["orders", ordRes],
-      ["fills", fillRes],
+      ["/v2/positions/margined", posRes],
+      ["/v2/orders", ordRes],
+      ["/v2/fills", fillRes],
     ] as const) {
       if (r.status === 401 || r.status === 403) {
         return {
@@ -465,16 +474,16 @@ export function createTestnetService(
           state: "unauthorized",
           enrolled: true,
           accountHint,
-          lastError: `Delta TESTNET rejected ${label} query (HTTP ${r.status}).`,
+          lastError: diagnostic(label, r),
         };
       }
-      if (r.status !== 200 || !r.json || r.json.success === false || (r.json.meta as Record<string, unknown> | undefined)?.after) {
+      if (r.status !== 200 || r.json?.success !== true || !Array.isArray(r.json.result) || (r.json.meta as Record<string, unknown> | undefined)?.after) {
         return {
           ...(priorStatus ?? emptyStatus("error")),
           state: "error",
           enrolled: true,
           accountHint,
-          lastError: `Delta TESTNET ${label} unavailable or incomplete (HTTP ${r.status}).`,
+          lastError: r.status === 200 && r.json?.success === true ? label + " HTTP 200 incomplete" : diagnostic(label, r),
         };
       }
     }
@@ -914,21 +923,10 @@ export function createTestnetService(
       let status: TestnetBrokerStatus;
       let venueId: string;
       try {
-        const [profile, preferences] = await Promise.all([
-          deltaRequest("GET","/v2/profile",{},input),
-          deltaRequest("GET","/v2/users/trading_preferences",{},input),
-        ]);
-        const profileFact = profile.json?.result as Record<string, unknown> | undefined;
-        const preferenceFact = preferences.json?.result as Record<string, unknown> | undefined;
-        const id = venueIdentity(profileFact?.id);
-        if (profile.status !== 200 || preferences.status !== 200 ||
-          profile.json?.success !== true || preferences.json?.success !== true ||
-          !id || id !== venueIdentity(preferenceFact?.user_id) ||
-          (input.accountId !== undefined && input.accountId !== id)) {
-          return emptyStatus("unauthorized","Authenticated TESTNET account identity could not be verified.");
-        }
-        venueId = id;
-        status = await fetchLiveSnapshot(input,hint);
+        const identity = await verifyTestnetIdentity(input, transport, now);
+        if (identity.ok === false) return emptyStatus(identity.state, identity.error);
+        venueId = identity.id;
+        status = await fetchLiveSnapshot(input, hint, null, identity.balances);
       } catch {
         return {...emptyStatus("error","Unable to reach Delta Exchange India TESTNET."),accountHint:hint};
       }
@@ -953,6 +951,7 @@ export function createTestnetService(
     },
 
     async refresh(scope: TestnetScope): Promise<TestnetBrokerStatus> {
+      return store.withLock(scope,"refresh",async () => {
       const acct = await store.getBroker(scope);
       if (!acct?.venueUserId || acct.state === "disconnected") return emptyStatus("disconnected");
       let next: TestnetBrokerStatus;
@@ -963,6 +962,7 @@ export function createTestnetService(
       }
       const saved = await store.refreshBroker({...acct,state:next.state,lastVerifiedAt:next.lastVerifiedAt,lastError:next.lastError,snapshot:next});
       return saved ? next : this.getStatus(scope);
+      });
     },
 
     async disconnect(scope: TestnetScope): Promise<TestnetBrokerStatus> {

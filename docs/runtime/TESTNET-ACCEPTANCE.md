@@ -11,6 +11,28 @@ npm run dev
 
 Setup records the TESTNET encryption key in the protected local configuration. Keep the original key when restarting. If setup reports enrolled credentials but no key, restore the original protected file before continuing. Use the registered local OIDC client and same-origin HTTPS frontend. Authenticate with an approved tenant member that has bot management and audit permissions.
 
+## Read-only identity diagnostic (Node 24, PowerShell)
+
+Leave TESTNET disarmed and LIVE disabled. In the Predator checkout after installing dependencies, run the following locally. Use a dedicated India demo key with IP restrictions and no withdrawals. Do not paste credentials into the shell command, chat or logs. The hidden prompts pipe them to a short-lived process. This does not enroll credentials, connect to PostgreSQL, or place orders.
+
+```powershell
+$k = Read-Host 'Delta India TESTNET API key' -AsSecureString
+$s = Read-Host 'Delta India TESTNET API secret' -AsSecureString
+try {
+  @{
+    apiKey = ([System.Net.NetworkCredential]::new('', $k)).Password
+    apiSecret = ([System.Net.NetworkCredential]::new('', $s)).Password
+  } | ConvertTo-Json -Compress | node --import tsx scripts/testnet-identity.mjs
+} finally {
+  $k.Dispose()
+  $s.Dispose()
+}
+```
+
+[Delta India documentation](https://docs.delta.exchange/) withdrew API-key access to GET /v2/profile on 19 August 2026. The check signs GET /v2/users/trading_preferences and GET /v2/wallet/balances on https://cdn-ind.testnet.deltaex.org. Preferences requires authentication. Delta lists Trading permission for wallets, orders and positions, so a Read Data key alone is insufficient. Trading permission does not arm TradeAstra. The signature uses HMAC-SHA256 over GET + Unix seconds + path (empty query and body). Delta allows five seconds. For clock errors, synchronize Windows time and check latency.
+
+Success requires result.user_id and every wallet result[].user_id to agree. Empty wallets or missing IDs block enrollment. Only share the sanitized diagnostic line. For permission errors check the demo key, permissions and IP allowlist. For identity mismatch stop and verify the dedicated account with Delta. The optional Integrations account field must be blank or the exact numeric TESTNET user ID. Success does not verify order permission or authorize execution.
+
 ## Verify the API with an authorized local client
 
 Use the authenticated session and the schema in `contracts/futures-v1/openapi.json`. Mutations require the session CSRF header. Bot commands require a fresh UUID in `Idempotency-Key`. Enter the key and secret through a protected input and never include them in evidence.
@@ -26,7 +48,7 @@ The automated suites use synthetic data or mocked exchange responses. Real venue
 
 ## Release fence verification on migration 027
 
-Leave `TA_TESTNET_ARMED` unset during verification. Authenticate to the standard workspace, enroll the dedicated TESTNET account, and compare the dashboard account ID with the authenticated `GET /v2/profile` and `GET /v2/users/trading_preferences` identities. The app requires their IDs to match and treats the optional enrollment account ID as an assertion. Confirm a different authorized app scope cannot enroll the same venue identity. Disconnection retains the ownership binding and generation tombstone. Existing unverified enrollments with order history require owner reconciliation.
+Leave `TA_TESTNET_ARMED` unset during verification. Authenticate to the standard workspace, enroll the dedicated TESTNET account, and compare the dashboard account ID with the authenticated trading preferences and wallet user IDs. The app requires their IDs to match and treats the optional enrollment account ID as an assertion. Confirm a different authorized app scope cannot enroll the same venue identity. Disconnection retains the ownership binding and generation tombstone. Existing unverified enrollments with order history require owner reconciliation.
 
 Only after venue evidence and approval, set `TA_TESTNET_ARMED=1` in Predator's protected local environment and restart the API and worker for the approved test. Repeat a bot command with the same UUID and body and confirm the original reply. Reuse the UUID with a changed body and confirm HTTP 409.
 

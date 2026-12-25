@@ -23,7 +23,7 @@ export function deltaHmac(secret:string,timestamp:string,path:string,query="") {
     return createHmac("sha256",secret).update("GET"+timestamp+path+query).digest("hex");
 }
 
-async function bounded(response:Response) {
+export async function boundedDeltaResponse(response:Response) {
     const reader=response.body?.getReader();
     if(!reader)throw Error("broker_wire_invalid");
     const decoder=new TextDecoder("utf-8",{fatal:true});
@@ -88,7 +88,7 @@ export function openDeltaReadBroker(credential:TestnetCredential,publicData:Mark
             await response.body?.cancel().catch(()=>{});
             throw Error("broker_throttled");
         }
-        const doc=await bounded(response).catch(()=>{timedOut=timeout.aborted;throw Error("broker_wire_invalid");});
+        const doc=await boundedDeltaResponse(response).catch(()=>{timedOut=timeout.aborted;throw Error("broker_wire_invalid");});
         const code=typeof doc.error==="string"?doc.error:
             doc.error&&typeof doc.error==="object"?(doc.error as Record<string,unknown>).code:null;
         if(typeof code==="string"&&deltaCodes.has(code))deltaCode=code;
@@ -255,3 +255,11 @@ export function testnetTransport(expiresAt:number,ownerLease:AbortSignal):Transp
     };
 }
 export const testnetPublicMarketData=()=>deltaPublic("india-testnet");
+
+export function deltaFailure(doc: Record<string, unknown> | null, status: number): string {
+    const error = doc?.error;
+    const code = typeof error === "string" ? error : (error as {code?: unknown} | null)?.code;
+    if (typeof code === "string" && deltaCodes.has(code)) return deltaCodes.get(code) + " code=" + code;
+    return status === 403 ? "permission_denied" : status === 401 ? "authentication_denied" :
+        status === 429 ? "rate_limited" : status === 200 ? "response_schema_failure" : "http_failure";
+}

@@ -139,8 +139,7 @@ function mockDeltaTransport(opts = {}) {
     const parsedBody = init.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ method, path: u.pathname, search: u.search, headers: init.headers, body: parsedBody });
 
-    if (u.pathname === "/v2/profile") return Response.json({success:true,result:{id:"42"}});
-    if (u.pathname === "/v2/users/trading_preferences") return Response.json({success:true,result:{user_id:"42"}});
+    if (u.pathname === "/v2/users/trading_preferences") return Response.json({success:true,result:{user_id:42,default_auto_topup:true}});
     if (u.pathname === "/v2/products") {
       return Response.json({
         success: true,
@@ -163,7 +162,7 @@ function mockDeltaTransport(opts = {}) {
       if (opts.rejectAuth) return Response.json({ success: false, error: { code: "invalid_api_key" } }, { status: 401 });
       return Response.json({
         success: true,
-        result: [{ asset_symbol: "USD", balance: "1000.0", available_balance: "950.0", blocked_margin: "50.0" }],
+        result: [{ user_id: 42, asset_symbol: "USD", balance: "1000.0", available_balance: "950.0", blocked_margin: "50.0" }],
       });
     }
     if (u.pathname === "/v2/positions/margined") {
@@ -251,6 +250,7 @@ test("enrollment rejects invalid credentials, isolates scopes, and fails closed 
   const errPos = await failPos.enroll(scopeA, { apiKey: "testkey1234", apiSecret: "testsecret1234" });
   assert.equal(errPos.state, "error");
   assert.equal(errPos.enrolled, false);
+  assert.equal(errPos.lastError, "/v2/positions/margined HTTP 503 http_failure");
 
   const okSvc = createTestnetService(SECRET_ENV, store, mockDeltaTransport().fn);
   const good = await okSvc.enroll(scopeA, { apiKey: "testkey1234", apiSecret: "testsecret1234", accountId: "42" });
@@ -452,4 +452,111 @@ test("emergency worker cancels only reconciled bot order and recovers a lost can
   assert.deepEqual(accountOrders.map(order=>order.id),["502"]);
   assert.equal((await store.getBot(scope,bot.id)).stopPending,false);
   assert.equal(mock.calls.filter(call=>call.method==="POST").length,0);
+});
+
+test("disarmed enrollment signs TESTNET GETs, verifies both identities losslessly and reuses wallet snapshot", async () => {
+  const store = createMemoryStore();
+  const scope = {tenantId:randomUUID(), memberId:randomUUID()};
+  const input = {apiKey:randomUUID(), apiSecret:randomUUID(), accountId:"9007199254740993"};
+  const {createHmac} = await import("node:crypto");
+  const paths = [];
+  const fallback = mockDeltaTransport();
+  let valid = true;
+  const svc = createTestnetService({TA_TESTNET_SECRET_KEY:randomUUID()},store,async (url, init) => {
+    paths.push(url.pathname);
+    valid &&= url.origin === "https://cdn-ind.testnet.deltaex.org" && init.method === "GET" && init.redirect === "error";
+    if (paths.length <= 2) {
+      const expected = createHmac("sha256", input.apiSecret).update("GET1700000000"+url.pathname).digest("hex");
+      valid &&= init.headers.timestamp === "1700000000" && init.headers.signature === expected &&
+        init.headers["api-key"] === input.apiKey && !url.search && !init.body;
+      return new Response(paths.length === 1 ?
+        '{"success":true,"result":{"user_id":9007199254740993,"default_auto_topup":true}}' :
+        '{"success":true,"result":[{"user_id":"9007199254740993","asset_symbol":"USD","balance":"1","available_balance":"1"}]}');
+    }
+    return fallback.fn(url,init);
+  },()=>1700000000999);
+  const status = await svc.enroll(scope,input);
+  assert.equal(status.state,"connected");
+  assert.equal(valid,true);
+  assert.deepEqual(paths.slice(0,2),["/v2/users/trading_preferences","/v2/wallet/balances"]);
+  assert.equal(paths.filter(p=>p==="/v2/wallet/balances").length,1);
+  assert.equal(paths.includes("/v2/profile"),false);
+  assert.equal((await store.getBroker(scope)).venueUserId,input.accountId);
+});
+
+test("identity failures disclose only endpoint, HTTP status and safe reasons; no binding on ambiguity", async () => {
+  const sensitive = randomUUID();
+  const scope = {tenantId:randomUUID(), memberId:randomUUID()};
+  for (const [wallet, status, body, expected] of [
+    [false,403,{error:"UnauthorizedApiAccess",message:sensitive},/403 permission_denied code=UnauthorizedApiAccess/],
+    [false,401,{error:{code:"SignatureExpired",context:sensitive}},/401 clock_skew code=SignatureExpired/],
+    [false,401,{error:"Signature Mismatch"},/401 signature_mismatch/],
+    [false,200,{success:true,result:{id:42}},/missing_or_invalid result.user_id/],
+    [false,200,{success:true,result:{user_id:43}},/accountId mismatch/],
+    [true,401,{error:{code:sensitive}},/401 authentication_denied/],
+    [true,200,{success:true,result:[]},/missing_or_invalid/],
+    [true,200,{success:true,result:[{id:42}]},/missing_or_invalid/],
+    [true,200,{success:true,result:[{user_id:42},{user_id:43}]},/identity mismatch/],
+    [true,503,{error:{code:sensitive}},/503 http_failure/],
+    [true,0,null,/HTTP unavailable transport_failure/],
+  ]) {
+    const store = createMemoryStore();
+    const svc = createTestnetService({TA_TESTNET_SECRET_KEY:randomUUID()},store,async url=>{
+      if (wallet && url.pathname.endsWith("trading_preferences")) return Response.json({success:true,result:{user_id:42}});
+      if (!status) throw Error(sensitive);
+      return Response.json(body,{status});
+    });
+    const result = await svc.enroll(scope,{apiKey:sensitive,apiSecret:sensitive,accountId:"42"});
+    assert.equal(result.enrolled,false);
+    assert.equal(result.state, status === 0 || status === 503 ? "error" : "unauthorized");
+    assert.ok(result.lastError.startsWith(wallet?"/v2/wallet/balances HTTP":"/v2/users/trading_preferences HTTP"));
+    assert.match(result.lastError,expected);
+    assert.ok(!JSON.stringify(result).includes(sensitive));
+    assert.ok(!await store.getBroker(scope));
+    assert.ok(futuresValid("TestnetBrokerStatus",result));
+  }
+});
+
+
+test("public product pages deduplicate, sort and retain BTCUSD 84", async () => {
+  const store = createMemoryStore();
+  const base = mockDeltaTransport();
+  const scope = {tenantId:randomUUID(),memberId:randomUUID()};
+  const product = (id,symbol) => ({id,symbol,contract_type:"perpetual_futures",state:"live",tick_size:"0.5",contract_value:"0.001",settling_asset:{symbol:"USD"}});
+  const service = createTestnetService(SECRET_ENV,store,async (url,init) => {
+    if (url.pathname !== "/v2/products") return base.fn(url,init);
+    assert.equal(url.searchParams.get("contract_types"),"perpetual_futures");
+    assert.equal(url.searchParams.get("states"),"live");
+    if (!url.searchParams.has("after")) return Response.json({success:true,meta:{after:"next"},result:[product(85,"ETHUSD"),product(84,"BTCUSD")]});
+    return Response.json({success:true,meta:{after:null},result:[product(84,"BTCUSD"),product(86,"SOLUSD"),{...product(87,"BADUSD"),tick_size:null}]});
+  });
+  const status = await service.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  assert.equal(status.state,"connected");
+  assert.deepEqual(status.instruments.map(x=>x.id),["84","85","86"]);
+});
+
+test("empty and malformed product catalogues fail closed", async () => {
+  for (const result of [[],null]) {
+    const store = createMemoryStore(),base = mockDeltaTransport();
+    const service = createTestnetService(SECRET_ENV,store,(url,init)=>url.pathname === "/v2/products" ? Response.json({success:true,result,meta:{after:null}}) : base.fn(url,init));
+    const status = await service.enroll({tenantId:randomUUID(),memberId:randomUUID()},{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+    assert.equal(status.state,"error");
+    assert.match(status.lastError,/empty_eligible_catalogue|response_schema_failure/);
+  }
+});
+
+test("zero-bot enrolled broker repairs an empty stored catalogue without arming", async () => {
+  const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const base=mockDeltaTransport();
+  const svc=createTestnetService({TA_TESTNET_SECRET_KEY:SECRET_ENV.TA_TESTNET_SECRET_KEY},store,base.fn);
+  const enrolled=await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  assert.equal(enrolled.state,"connected");
+  const prior=await store.getBroker(scope);
+  await store.refreshBroker({...prior,snapshot:{...prior.snapshot,instruments:[]}});
+  assert.equal((await svc.board(scope)).items.length,0);
+  assert.equal((await svc.board(scope)).instruments.length,0);
+  const repaired=await svc.refresh(scope);
+  assert.equal(repaired.instruments.some(x=>x.symbol==="BTCUSD"),true);
+  assert.equal((await svc.board(scope)).instruments.some(x=>x.symbol==="BTCUSD"),true);
+  assert.equal((await store.getBroker(scope)).generation,prior.generation);
 });
