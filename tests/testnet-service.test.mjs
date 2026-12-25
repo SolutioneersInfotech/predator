@@ -544,3 +544,19 @@ test("empty and malformed product catalogues fail closed", async () => {
     assert.match(status.lastError,/empty_eligible_catalogue|response_schema_failure/);
   }
 });
+
+test("zero-bot enrolled broker repairs an empty stored catalogue without arming", async () => {
+  const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const base=mockDeltaTransport();
+  const svc=createTestnetService({TA_TESTNET_SECRET_KEY:SECRET_ENV.TA_TESTNET_SECRET_KEY},store,base.fn);
+  const enrolled=await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  assert.equal(enrolled.state,"connected");
+  const prior=await store.getBroker(scope);
+  await store.refreshBroker({...prior,snapshot:{...prior.snapshot,instruments:[]}});
+  assert.equal((await svc.board(scope)).items.length,0);
+  assert.equal((await svc.board(scope)).instruments.length,0);
+  const repaired=await svc.refresh(scope);
+  assert.equal(repaired.instruments.some(x=>x.symbol==="BTCUSD"),true);
+  assert.equal((await svc.board(scope)).instruments.some(x=>x.symbol==="BTCUSD"),true);
+  assert.equal((await store.getBroker(scope)).generation,prior.generation);
+});

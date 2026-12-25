@@ -427,6 +427,7 @@ export function createTestnetService(
     }
     const products: unknown[] = [];
     const cursors = new Set<string>();
+    let rejectedMetadata = 0;
     let cursor: string | null = null;
     try {
       for (let page = 0; page < 20; page++) {
@@ -446,10 +447,13 @@ export function createTestnetService(
       return {...(priorStatus ?? emptyStatus("error")), state:"error", enrolled:true,
         accountHint, lastError: error instanceof Error ? error.message : "/v2/products discovery_failed"};
     }
-    const instruments = [...new Map(mapInstruments(products).map(item => [item.id,item])).values()]
+    const eligible = products.filter(item => item && typeof item === "object" && (item as Record<string,unknown>).contract_type === "perpetual_futures" && (item as Record<string,unknown>).state === "live");
+    const mapped = mapInstruments(products);
+    rejectedMetadata = eligible.length - mapped.length;
+    const instruments = [...new Map(mapped.map(item => [item.id,item])).values()]
       .sort((a,b) => a.symbol.localeCompare(b.symbol) || a.id.localeCompare(b.id));
     if (!instruments.length) return {...(priorStatus ?? emptyStatus("error")), state:"error", enrolled:true,
-      accountHint, lastError:"/v2/products empty_eligible_catalogue"};
+      accountHint, lastError: rejectedMetadata ? `/v2/products rejected_metadata count=${rejectedMetadata}` : "/v2/products empty_eligible_catalogue"};
     const symbolById = new Map(instruments.map((i) => [i.id, i.symbol]));
 
     const [posRes, ordRes, fillRes] = await Promise.all([
@@ -947,6 +951,7 @@ export function createTestnetService(
     },
 
     async refresh(scope: TestnetScope): Promise<TestnetBrokerStatus> {
+      return store.withLock(scope,"refresh",async () => {
       const acct = await store.getBroker(scope);
       if (!acct?.venueUserId || acct.state === "disconnected") return emptyStatus("disconnected");
       let next: TestnetBrokerStatus;
@@ -957,6 +962,7 @@ export function createTestnetService(
       }
       const saved = await store.refreshBroker({...acct,state:next.state,lastVerifiedAt:next.lastVerifiedAt,lastError:next.lastError,snapshot:next});
       return saved ? next : this.getStatus(scope);
+      });
     },
 
     async disconnect(scope: TestnetScope): Promise<TestnetBrokerStatus> {
