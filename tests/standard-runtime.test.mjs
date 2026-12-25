@@ -33,3 +33,9 @@ test('persisted revoked mapping defeats legacy authority; absence preserves exis
  assert.throws(()=>mergeBindings([binding],[{...binding,tenantId:'20000000-0000-4000-8000-000000000001',state:'ready'}]),/Conflicting runtime identity/);
  assert.throws(()=>mergeBindings([binding],[{...binding,issuer:'another-issuer',state:'revoked'}]),/Conflicting runtime identity/);
 });
+
+test('cloud admission pins the origin and issuer and rejects administrative and execution overrides',()=>{
+ const cloud={...env,TA_BINDINGS:undefined,TA_PROFILE:'gcp-loopback',TA_ORIGIN:'https://tradeastra.solutioneers.in',TA_OIDC_ISSUER:'https://auth.solutioneers.in',TA_OIDC_CLIENT_ID:'test',TA_IDENTITY_STORE:'database',TA_EXECUTION_MODE:'PAPER'};
+ assert.equal(configuration(cloud).origin,cloud.TA_ORIGIN);
+ for(const patch of [{TA_PROFILE:undefined},{TA_ORIGIN:'https://other.invalid'},{TA_OIDC_ISSUER:'https://other.invalid'},{TA_TESTNET_ARMED:'1'},{B03_ADMIN_PASSWORD:'forbidden'},{TA_LOCAL_HTTPS_PROXY:'1'},{TA_ISSUER_MODULE:'override'}])assert.throws(()=>configuration({...cloud,...patch}));
+});
