@@ -34,18 +34,25 @@ test("issuer handoff, session cookies, same-origin scope controls and rotation",
     const server=await new Promise(resolve=>{const srv=app.listen(0,"127.0.0.1",()=>resolve(srv));});
     t.after(()=>new Promise(resolve=>server.close(resolve)));
     const request=(path,init={})=>fetch("http://127.0.0.1:"+server.address().port+"/api/v1"+path,{redirect:"manual",...init});
+    const events=[];
+    t.mock.method(console,'error',line=>events.push(JSON.parse(line)));
     const begin=await request("/auth/login");
     assert.equal(begin.status,303);
     authorization=new URL(begin.headers.get("Location"));
     const browser=begin.headers.getSetCookie()[0].split(";")[0];
     const callback="/auth/callback?code=fixture&state="+authorization.searchParams.get("state");
-    assert.equal((await request(callback)).status,400);
+    const missing=await request(callback);
+    assert.equal(missing.status,400);
+    const problem=await missing.json();
+    assert.equal(problem.code,'invalid_login');
+    assert.deepEqual(events.pop(),{event:'oidc_callback',correlationId:problem.correlationId,reason:'login_cookie_missing'});
     const finish=await request(callback,{headers:{cookie:browser}});
     assert.equal(finish.status,303);
     const setCookie=finish.headers.getSetCookie().find(v=>v.startsWith("__Host-ta_session="));
     for(const attr of ["Secure","HttpOnly","Path=/","SameSite=Lax"])assert.ok(setCookie.includes(attr));
     const cookie=setCookie.split(";")[0];
     assert.equal((await request(callback,{headers:{cookie:browser}})).status,400);
+    assert.deepEqual(events.map(e=>e.reason),['session_created','pending_missing']);
     assert.deepEqual([exchanges,issueCount],[1,1]);
     const read=await request("/session",{headers:{cookie}});
     assert.equal(read.headers.get("cache-control"),"no-store");
@@ -82,4 +89,35 @@ test("both compositions block unsupported private routes before downstream handl
         assert.equal((await fetch(base+"/api/test/delta-products")).status,200);
         if(!enabled)assert.ok(validateContract("Problem",await (await fetch(base+"/api/v1/session")).json()));
     }
+});
+
+test('callback state, expiry, enrollment and session failures stay private',async t=>{
+ const events=[];
+ t.mock.method(console,'error',line=>events.push(JSON.parse(line)));
+ const {loginStage}=await import('../src/session/loginDiagnostics.ts');
+ let stage;
+ const reject=()=>{throw Error('private');};
+ const issuer={authorizationEndpoint:'https://example.org/login',clientId:'fixture',async exchange(){
+  if(stage==='identity_enrollment'){loginStage(stage);reject();}
+  return {issuer:'private',subject:'private',tenantId:'private'};
+ }};
+ const app=express();
+ app.use(sessionRouter('https://workspace.invalid',{issue:reject},{},issuer));
+ const server=app.listen(0,'127.0.0.1');
+ await new Promise(resolve=>server.once('listening',resolve));
+ t.after(()=>server.close());
+ const base='http://127.0.0.1:'+server.address().port;
+ const now=Date.now;
+ let offset=0;
+ t.mock.method(Date,'now',()=>now()+offset);
+ for(stage of ['state_mismatch','pending_expired','identity_enrollment','session_creation']){
+  const begin=await fetch(base+'/auth/login',{redirect:'manual'});
+  const cookie=begin.headers.getSetCookie()[0].split(';')[0];
+  const state=new URL(begin.headers.get('location')).searchParams.get('state');
+  if(stage==='pending_expired')offset+=301000;
+  const res=await fetch(base+'/auth/callback?code=private&state='+(stage==='state_mismatch'?'wrong':state),{headers:{cookie}});
+  assert.equal(res.status,stage==='session_creation'?503:400);
+  assert.deepEqual(events.pop(),{event:'oidc_callback',correlationId:res.headers.get('x-correlation-id'),reason:stage});
+  assert.doesNotMatch(await res.text(),/private/);
+ }
 });

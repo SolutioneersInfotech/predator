@@ -1,3 +1,4 @@
+import {traceCallback,loginStage} from "./loginDiagnostics.js";
 import express from "express";
 import type {Request,Response,NextFunction} from "express";
 import {timingSafeEqual} from "node:crypto";
@@ -31,11 +32,13 @@ export function sessionRouter(origin:string,auth:ReturnType<typeof createSession
     });
     router.use(express.json({limit:"16kb"}));
     router.get("/auth/login",(_req,res)=>login.begin(res));
-    router.get("/auth/callback",async(req,res)=>{
+    router.get("/auth/callback",(req,res)=>traceCallback(res.get("X-Correlation-Id"),async()=>{
         const identity=await login.finish(req,res);
+        loginStage("session_creation");
         const result=await auth.issue(identity.issuer,identity.subject,identity.tenantId);
         res.cookie(sessionCookie,result.token,cookieOptions).redirect(303,"/");
-    });
+        loginStage("session_created");
+    }));
     router.use(async(req,res,next)=>{
         const token=cookie(req,sessionCookie);
         const session=token && await auth.read(token);

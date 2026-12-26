@@ -117,14 +117,42 @@ test("invalid startup key stops bootstrap before database access", async t => {
 test("application logging sites accept only static messages during containment", async () => {
     const { readdirSync, readFileSync } = await import("node:fs");
     const { default: ts } = await import("typescript");
+    let emitters=0;
     for (const file of readdirSync("src",{recursive:true}).filter(path=>path.endsWith(".ts"))) {
         const source=ts.createSourceFile(file,readFileSync("src/"+file,"utf8"),ts.ScriptTarget.Latest,true);
         function check(node) {
             if (ts.isCallExpression(node) && /^(console|logger)\.(log|warn|error|info|debug|trace|fatal)$/.test(node.expression.getText(source))) {
-                assert.ok(node.arguments.every(ts.isStringLiteral), file+" contains a dynamic diagnostic");
+                const fn=node.parent.parent.parent;
+                const oidc=file.replaceAll('\\','/')==='session/loginDiagnostics.ts' &&
+                    ts.isFunctionDeclaration(fn) && fn.name?.text==='emitCallback' &&
+                    node.getText(source)==='console.error(JSON.stringify(record))';
+                if(oidc) emitters++;
+                else assert.ok(node.arguments.every(ts.isStringLiteral), file+" contains a dynamic diagnostic");
             }
             ts.forEachChild(node,check);
         }
         check(source);
     }
+    assert.equal(emitters,1);
+});
+
+test('OIDC journal rejects arbitrary stages and excludes untrusted fields',async t=>{
+ const {traceCallback,loginStage,upstreamStatus,classifyExchange}=await import('../src/session/loginDiagnostics.ts');
+ const logs=[],marker=randomBytes(20).toString('hex');
+ t.mock.method(console,'error',(...args)=>logs.push(args));
+ for(const reason of [marker,{toJSON:()=>marker},Error(marker),null])
+  await traceCallback(marker,async()=>loginStage(reason));
+ assert.equal(logs.length,0);
+ for(const status of [99,600,400.5,'400',NaN,{toJSON:()=>marker}]){
+  await traceCallback(marker,async()=>{
+   loginStage('token_rejected');
+   upstreamStatus(status);
+   classifyExchange(Object.assign(Error(marker),{error:marker,token:marker,cause:Error(marker)}));
+  });
+  const args=logs.pop();
+  assert.equal(args.length,1);
+  const entry=JSON.parse(args[0]);
+  assert.match(entry.correlationId,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.deepEqual(entry,{event:'oidc_callback',reason:'token_rejected',correlationId:entry.correlationId});
+ }
 });

@@ -1,3 +1,4 @@
+import {loginStage} from '../session/loginDiagnostics.js';
 import {marketRouter} from "./market.js";
 import {validateRuntimeStorage} from './storage-readiness.js';
 import {identityDirectory} from './directory.js';
@@ -63,7 +64,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
 export async function main(){let directory:ReturnType<typeof identityDirectory>|undefined;try{
  const config=configuration(process.env);
  directory=process.env.TA_IDENTITY_STORE==='database'?identityDirectory(process.env):undefined;
- const resolveIdentity=directory?async(iss:string,sub:string)=>{const persisted=(await directory!.list(iss,sub))[0];if(persisted?.state==='revoked')throw Error('Identity unavailable');const existing=config.bindings.filter(b=>b.issuer===iss&&b.subject===sub);if(existing.length===1)return existing[0]!;if(existing.length)throw Error('Ambiguous identity');return directory!.enroll(iss,sub);}:undefined;
+ const resolveIdentity=directory?async(iss:string,sub:string)=>{const persisted=(await directory!.list(iss,sub))[0];if(persisted?.state==='revoked')throw Error('Identity unavailable');const existing=config.bindings.filter(b=>b.issuer===iss&&b.subject===sub);if(existing.length===1)return existing[0]!;if(existing.length)throw Error('Ambiguous identity');loginStage('identity_enrollment');return directory!.enroll(iss,sub);}:undefined;
  const issuer=process.env.TA_ISSUER_MODULE?(await import(pathToFileURL(resolve(process.env.TA_ISSUER_MODULE)).href)).default as VerifiedIssuer:await verifiedOidc(process.env,config.bindings,fetch,resolveIdentity);
  const runtime=await startRuntime(process.env,issuer);
  let shutdown:Promise<void>|undefined;

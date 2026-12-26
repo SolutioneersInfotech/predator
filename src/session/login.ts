@@ -1,3 +1,4 @@
+import {loginStage} from "./loginDiagnostics.js";
 // The existing issuer must qualify a server-side code exchange before this port is registered.
 import {createHash,randomBytes} from "node:crypto";
 import {readCookie} from "./cookies.js";
@@ -40,8 +41,11 @@ export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
             pending.delete(browser);
             res.clearCookie("__Host-ta_login",cookieOptions);
             const {code,state,iss}=req.query;
+            const now=Date.now();
+            loginStage(!browser?"login_cookie_missing":!login?"pending_missing":
+                login.expires<=now?"pending_expired":state!==login.state?"state_mismatch":"authorization_response_invalid");
             if(iss!==undefined&&typeof iss!=="string")throw Error("invalid_login");
-            if(!login || login.expires<=Date.now() || state!==login.state || typeof code!=="string" || !code || code.length>4096)
+            if(!login || login.expires<=now || state!==login.state || typeof code!=="string" || !code || code.length>4096)
                 throw Error("invalid_login");
             try {return await issuer.exchange({code,nonce:login.nonce,verifier:login.verifier,redirectUri,state:login.state,...(typeof iss==="string"?{responseIssuer:iss}:{})});}
             catch {throw Error("invalid_login");}
