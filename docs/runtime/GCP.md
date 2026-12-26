@@ -143,3 +143,5 @@ Owner acceptance proceeds as follows.
 6. Resolve outstanding exposure using the approved owner procedure before disarming. Setting TA_TESTNET_ARMED=0 blocks external cancellation as well as submission. Restart both services after changing it.
 
 No new paid infrastructure is required. Actual venue acceptance and GCP resource performance remain owner-operated checks.
+
+For automated upgrades see [GCP release workflow](GCP-CD.md).
