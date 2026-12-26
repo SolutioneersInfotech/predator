@@ -22,6 +22,7 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  };
  try{
  if(testnet)await testnet.reconcileOnStartup(authorizeScope);
+ let announced=false;
  while(!signal.aborted){
   for(const b of mergeBindings(bindings,directory?await directory.list():[])){
    if(signal.aborted)break;
@@ -30,6 +31,7 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
    for(const job of jobs.filter(j=>j.started)){if(signal.aborted)break;await runtime.pass(scope,job.id,1);}
   }
   if(testnet&&!signal.aborted)await testnet.tickAll(authorizeScope);
+  if(!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");announced=true;}
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
  }}finally{await runtime.close();await testnetStore?.close();await directory?.close();}
 }

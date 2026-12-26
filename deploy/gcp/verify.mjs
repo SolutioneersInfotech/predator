@@ -27,6 +27,9 @@ assert(!env.B03_ADMIN_PASSWORD);
 env.TA_TESTNET_ARMED='1';env.TA_TESTNET_SECRET_KEY='disposable-qualification-only-'+crypto.randomUUID();
 // No enrolled venue accounts exist. Armed startup must not contact an exchange.
 globalThis.fetch=async()=>{throw Error('Unexpected exchange transport');};
+const {maintenance}=await import('./maintenance.mjs');
+await maintenance(env);
+await assert.rejects(maintenance({...env,TA_TESTNET_ARMED:'0'}),/Profile denied/);
 const api=await startRuntime({...env,...parseEnv(readFileSync(path+'.onboarding','utf8'))},{clientId:'test',authorizationEndpoint:env.TA_OIDC_ISSUER+'/authorize'});
 const controller=new AbortController();
 const worker=runWorker(env,controller.signal);

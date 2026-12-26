@@ -1,0 +1,108 @@
+import io
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'deploy/gcp'))
+import activate as cd
+import receive
+
+class Deployment(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root=Path(temp.name)
+        self.old=root/('a'*40)
+        self.new=root/('b'*40)
+        for release in [self.old,self.new]:
+            for name in ['deploy/gcp/maintenance.mjs','dist/runtime/worker.js']:
+                path=release/name
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_text('tradeastra_worker_ready')
+        (root/'current').symlink_to(self.old)
+        self.enterContext(patch.multiple(cd,BASE=root,CURRENT=root/'current',HOLD=root/'hold',BACKUPS=root/'backup'))
+        self.enterContext(patch('shutil.disk_usage',return_value=type('Disk',(),{'free':10**10})))
+        self.enterContext(patch('shutil.which',return_value='/usr/bin/node'))
+        for name in ['record','run','query','backup','schema','manifest','migrate','doctor','health','reconcile','prune']:
+            self.enterContext(patch.object(cd,name))
+        self.enterContext(patch('time.sleep'))
+        cd.run.side_effect=lambda *a,**kw:{'node':'24','docker':'127.0.0.1:5432','systemctl':
+            'ConditionPathExists=!/opt/tradeastra/maintenance.hold' if a[1]=='cat' else 'inactive'}.get(a[0],'')
+        cd.query.return_value='1024'
+        cd.schema.return_value=['schema']*2
+        cd.manifest.return_value='schema'
+        cd.backup.side_effect=lambda path:path.mkdir()
+
+    def test_concurrent_receiver(self):
+        path=cd.BASE/'lock'
+        with receive.acquire(path):
+            with self.assertRaises(BlockingIOError):
+                receive.acquire(path)
+
+    def test_unsafe_preflight(self):
+        cd.reconcile.side_effect=RuntimeError()
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        cd.backup.assert_not_called()
+        self.assertFalse(cd.HOLD.exists())
+
+    def test_partial_migration_stays_held(self):
+        cd.migrate.side_effect=RuntimeError()
+        cd.schema.side_effect=[['schema']*2,['schema','changed']]
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        self.assertTrue(cd.HOLD.exists())
+        cd.health.assert_not_called()
+        self.assertEqual(cd.CURRENT.resolve(),self.old)
+
+    def test_health_failure_rolls_back_compatible_only(self):
+        cd.health.side_effect=[RuntimeError()]*12+[None]
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        self.assertEqual(cd.CURRENT.resolve(),self.old)
+        self.assertFalse(cd.HOLD.exists())
+        cd.record.assert_called_with(self.new.name,'rolled-back')
+
+    def test_changed_schema_blocks_rollback(self):
+        cd.health.side_effect=RuntimeError()
+        cd.schema.side_effect=[['schema']*2,['changed']*2]
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        self.assertTrue(cd.HOLD.exists())
+        self.assertEqual(cd.CURRENT.resolve(),self.new)
+
+    def test_backup_failure_blocks_migration(self):
+        cd.backup.side_effect=RuntimeError()
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        cd.migrate.assert_not_called()
+        self.assertTrue(cd.HOLD.exists())
+        self.assertEqual(cd.CURRENT.resolve(),self.old)
+
+    def test_first_release_does_not_guess_worker_readiness(self):
+        (self.old/'dist/runtime/worker.js').write_text('legacy')
+        cd.health.side_effect=RuntimeError()
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        self.assertTrue(cd.HOLD.exists())
+        self.assertEqual(cd.CURRENT.resolve(),self.new)
+
+    def test_success(self):
+        cd.deploy(self.new)
+        self.assertEqual(cd.CURRENT.resolve(),self.new)
+        cd.doctor.assert_called_once_with(self.new)
+        cd.backup.assert_called_once()
+        self.assertFalse(cd.HOLD.exists())
+
+    def test_archive_path_escape(self):
+        archive=cd.BASE/'release.tgz'
+        with tarfile.open(archive,'w:gz') as bundle:
+            bundle.addfile(tarfile.TarInfo('../escape'),io.BytesIO())
+        with self.assertRaises(tarfile.FilterError):
+            receive.unpack(archive,self.new,self.new.name)
+        self.assertFalse((cd.BASE/'escape').exists())
+
+if __name__=='__main__':
+    unittest.main()

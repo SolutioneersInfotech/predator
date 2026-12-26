@@ -1,0 +1,116 @@
+name: GCP release
+on:
+  push:
+    branches: [testing]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full validated testing commit SHA
+        required: true
+        type: string
+permissions: {}
+jobs:
+  package:
+    if: github.ref == 'refs/heads/testing'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sha: ${{ steps.gate.outputs.sha }}
+      digest: ${{ steps.bundle.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET" =~ ^[a-f0-9]{40}$ ]]
+          git merge-base --is-ancestor "$TARGET" "$GITHUB_SHA"
+          for workflow in foundation postgres-foundation staging-containers windows-contracts demo-launcher; do
+            while true; do
+              result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow.yml/runs?branch=testing&event=push&head_sha=$TARGET&per_page=1" --jq '.workflow_runs[0].conclusion // "waiting"')
+              case "$result" in
+                success) break ;;
+                waiting) sleep 20 ;;
+                *) echo "Validation failed for $workflow"; exit 1 ;;
+              esac
+            done
+          done
+          echo "sha=$TARGET" >> "$GITHUB_OUTPUT"
+          git checkout --detach "$TARGET"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - id: bundle
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit
+          npm run build
+          npm prune --omit=dev --ignore-scripts --no-audit
+          python3 scripts/scan-secrets.py dist
+          git rev-parse HEAD > RELEASE
+          tar --exclude='*/.bin' -czf release.tgz RELEASE dist src contracts db deploy node_modules package.json package-lock.json
+          echo "digest=$(sha256sum release.tgz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: predator-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release.tgz
+          retention-days: 5
+          compression-level: 0
+  deploy:
+    needs: package
+    if: vars.TA_CD_ENABLED == 'true'
+    environment: gcp-india-maintenance
+    concurrency:
+      group: gcp-india-maintenance
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SHA: ${{ needs.package.outputs.sha }}
+      DIGEST: ${{ needs.package.outputs.digest }}
+      PROJECT: ${{ vars.GCP_PROJECT }}
+      ZONE: ${{ vars.GCP_ZONE }}
+      VM: ${{ vars.GCP_INSTANCE }}
+      INSTANCE_ID: ${{ vars.GCP_INSTANCE_ID }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: predator-${{ github.run_id }}-${{ github.run_attempt }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$DIGEST  release.tgz" | sha256sum -c -
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/testing" --jq .commit.sha)" == "$GITHUB_SHA" ]]
+          gh api "repos/$GITHUB_REPOSITORY/environments/gcp-india-maintenance" --jq '.protection_rules[] | select(.type=="required_reviewers" and .prevent_self_review and (.reviewers|length)>0)' | grep -q .
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
+      - env:
+          HOST_KEY: ${{ vars.GCP_HOST_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$ZONE" =~ ^asia-south[12]-[a-z]$ && "$INSTANCE_ID" =~ ^[0-9]+$ ]]
+          [[ "$(gcloud compute instances describe "$VM" --zone="$ZONE" --project="$PROJECT" --format='value(id)')" == "$INSTANCE_ID" ]]
+          mkdir -p ~/.ssh
+          printf 'compute.%s %s\n' "$INSTANCE_ID" "$HOST_KEY" > ~/.ssh/google_compute_known_hosts
+          audience="tradeastra-$INSTANCE_ID-$SHA-$DIGEST"
+          proof=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -er .value)
+          { printf '%s %s %s\n' "$SHA" "$DIGEST" "$proof"; cat release.tgz; } |
+            gcloud compute ssh "$VM" --zone="$ZONE" --project="$PROJECT" --tunnel-through-iap --quiet \
+              --ssh-key-expire-after=25m --strict-host-key-checking=yes --ssh-flag=-T \
+              --command='sudo -n /usr/local/sbin/tradeastra-release'
