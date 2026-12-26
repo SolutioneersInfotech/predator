@@ -10,8 +10,14 @@ export function configuration(env:NodeJS.ProcessEnv){
  const cloud=env.TA_PROFILE==="gcp-loopback";
  if(cloud&&(origin!=="https://tradeastra.solutioneers.in"||env.TA_OIDC_ISSUER!=="https://auth.solutioneers.in"||
    !env.TA_OIDC_CLIENT_ID||env.TA_IDENTITY_STORE!=="database"||env.TA_BINDINGS||env.TA_ISSUER_MODULE||
-   env.TA_LOCAL_HTTPS_PROXY||env.TA_TESTNET_ARMED==="1"||env.B03_ADMIN_PASSWORD||env.B03_ADMIN_USER||
-   env.TA_EXECUTION_MODE!=="PAPER"||env.TA_OIDC_ALLOWED_ORIGINS))throw Error("Invalid GCP runtime profile");
+   env.TA_LOCAL_HTTPS_PROXY||env.B03_ADMIN_PASSWORD||env.B03_ADMIN_USER||
+   env.TA_EXECUTION_MODE!=="PAPER"||env.TA_OIDC_ALLOWED_ORIGINS))throw new RuntimeDiagnosticError("CONFIGURATION_INVALID","Check canonical GCP origin, issuer, database identity policy and restricted service environment. Administrator credentials and issuer overrides are prohibited.");
+ if(cloud){
+  if(env.TA_TESTNET_ARMED!==undefined&&!["0","1"].includes(env.TA_TESTNET_ARMED))throw new RuntimeDiagnosticError("CONFIGURATION_INVALID","TA_TESTNET_ARMED must be 0 or 1.");
+  if(env.TA_TESTNET_ARMED==="1"&&(!env.TA_TESTNET_SECRET_KEY||env.TA_TESTNET_SECRET_KEY.length<32||
+    !env.B10_OPERATOR_PASSWORD||env.B10_OPERATOR_PASSWORD.length<32))
+    throw new RuntimeDiagnosticError("CONFIGURATION_MISSING","Armed GCP TESTNET requires the original persistent TA_TESTNET_SECRET_KEY and restricted B10_OPERATOR_PASSWORD in both services.");
+ }
  const proxied=env.TA_LOCAL_HTTPS_PROXY==='1'&&!!origin&&new URL(origin).protocol==='https:'&&new URL(origin).hostname==='127.0.0.1'&&Number(new URL(origin).port)>=1024&&Number(new URL(origin).port)<=65535;
  if(!origin||new URL(origin).origin!==origin||!Number.isInteger(port)||port<1024||port>65535||
  (!['http://127.0.0.1:'+port,'https://127.0.0.1:'+port].includes(origin)&&!proxied&&!cloud))throw Error('Runtime requires a canonical loopback origin');

@@ -50,7 +50,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  extension.use(scoped.router);
  const app=express();app.disable('x-powered-by');
  app.use((req,res,next)=>{res.set('Cache-Control','no-store');if((env.TA_PROFILE==='gcp-loopback'&&(req.socket.remoteAddress!=='127.0.0.1'||req.headers['x-forwarded-proto']!=='https'))||req.headers.host!==new URL(config.origin).host||req.headers.forwarded||req.headers['x-forwarded-for']||req.headers['x-forwarded-host'])return res.sendStatus(403);next();});
- app.get('/health',(_,res)=>res.json({status:'ready',execution:'synthetic PAPER only',live:false}));
+ app.get('/health',(_,res)=>res.json({status:'ready',execution:env.TA_TESTNET_ARMED==='1'?'PAPER and Delta India TESTNET':'synthetic PAPER only',live:false,capabilities:{paper:true,backtest:true,testnet:{configured:!!env.TA_TESTNET_SECRET_KEY,armed:env.TA_TESTNET_ARMED==='1',environment:'india-testnet'}}}));
  app.use('/api/v1',sessionRouter(config.origin,auth,streams,issuer,extension));
  app.use((_:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(503).json({code:'runtime_request_unavailable'}));
  const server=createServer(app);server.requestTimeout=30000;server.headersTimeout=10000;

@@ -5,7 +5,7 @@ export async function validateTestnetStorage(env: NodeJS.ProcessEnv): Promise<vo
   const key = env.TA_TESTNET_SECRET_KEY;
   if (key === undefined) return;
   if (key.length < 32) {
-    throw new RuntimeDiagnosticError("CONFIGURATION_INVALID", "Restore the stable local TA_TESTNET_SECRET_KEY.");
+    throw new RuntimeDiagnosticError("CONFIGURATION_INVALID", "Restore the original persistent TA_TESTNET_SECRET_KEY.");
   }
   const pool = createTestnetPool(env);
   try {
@@ -13,10 +13,17 @@ export async function validateTestnetStorage(env: NodeJS.ProcessEnv): Promise<vo
       select to_regclass('ta_testnet.command_receipt') is not null
         and has_table_privilege(current_user, to_regclass('ta_testnet.broker_account'), 'SELECT')
         and has_table_privilege(current_user, to_regclass('ta_testnet.intent'), 'INSERT')
-        and has_table_privilege(current_user, to_regclass('ta_testnet.event'), 'INSERT') as ready
+        and has_table_privilege(current_user, to_regclass('ta_testnet.event'), 'INSERT')
+        and not (select rolsuper or rolbypassrls or rolcreatedb or rolcreaterole from pg_roles where rolname=current_user)
+        and has_table_privilege(current_user, to_regclass('ta_testnet.broker_account'), 'UPDATE')
+        and has_table_privilege(current_user, to_regclass('ta_testnet.bot'), 'UPDATE')
+        and has_table_privilege(current_user, to_regclass('ta_testnet.fill'), 'INSERT')
+        and has_table_privilege(current_user, to_regclass('ta_testnet.command_receipt'), 'SELECT,INSERT,UPDATE')
+        and not exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace
+          where n.nspname='ta_testnet' and c.relkind='S' and not has_sequence_privilege(current_user,c.oid,'USAGE')) as ready
     `);
     if (row.ready !== true) {
-      throw new RuntimeDiagnosticError("DATABASE_MIGRATIONS_MISSING", "Apply TESTNET migration 027 with npm run setup:local.");
+      throw new RuntimeDiagnosticError("DATABASE_MIGRATIONS_MISSING", "Apply existing TESTNET migrations 026/027 with db/scripts/admin.mjs migrate using the dedicated administrator. Preserve keys and restricted role passwords.");
     }
   } finally {
     await pool.end();

@@ -111,3 +111,35 @@ systemctl start tradeastra@api tradeastra@worker
 ```
 
 Repeat health checks. If compatible with the applied schema, stop both services, run sudo ln -sfn "$previous" /opt/tradeastra/current with previous set to the recorded release, restore matching unit and Worker versions and repeat startup. Otherwise keep both stopped and recover the verified backup under DBA supervision or apply a reviewed forward fix. Never edit migration history or replace role passwords.
+
+## B17-B autonomous TESTNET
+
+GCP accepts TA_TESTNET_ARMED=1 with the original persistent TA_TESTNET_SECRET_KEY (minimum 32 characters) and restricted B10_OPERATOR_PASSWORD. Keep TA_EXECUTION_MODE=PAPER. This preserves virtual workspace semantics. The health response retains status and live and adds paper, backtest and TESTNET capability metadata. It describes the API process.
+
+Stop both services, back up protected configuration and database, and install the reviewed release using the upgrade steps above. Run only admin.mjs migrate with the existing administrator. Migrations 026/027 already provide the TESTNET schema, generations, receipt idempotency and grants to ta_paper_operator. The B17-A roles.env already contains B10_OPERATOR_PASSWORD. No new migration or role activation is required. Never rerun bootstrap or rotate existing role passwords.
+
+Using sudoedit /etc/tradeastra/runtime.env, set TA_TESTNET_SECRET_KEY to the original enrollment encryption key and TA_TESTNET_ARMED=0. Both services must inherit identical values. Check api.env and worker.env for overrides. If no encrypted records have ever existed, create a random key once in the protected file and retain it in encrypted backup. Never replace an existing encryption key.
+
+Run from the compiled release with Node 24. The doctor reads only these explicit protected files and never contacts the exchange or reads developer.env.
+
+```bash
+sudo node deploy/gcp/doctor.mjs /etc/tradeastra/runtime.env /etc/tradeastra/roles.env /etc/tradeastra/api.env
+sudo node deploy/gcp/doctor.mjs --worker /etc/tradeastra/runtime.env /etc/tradeastra/roles.env
+sudo systemctl restart tradeastra@api tradeastra@worker
+sudo systemctl is-active tradeastra@api tradeastra@worker
+curl -fsS -H 'Host: tradeastra.solutioneers.in' -H 'X-Forwarded-Proto: https' http://127.0.0.1:3000/health
+sudo journalctl --namespace=tradeastra -n 30
+```
+
+Include worker.env in its doctor command if it exists. The doctor checks configuration, migrations and restricted privileges. It cannot prove the key decrypts historical records, successful OIDC discovery, worker liveness or venue qualification.
+
+Owner acceptance proceeds as follows.
+
+1. Refresh the existing broker while disarmed. Verify account identity, permissions, balances, products and open positions in the venue. If credentials cannot decrypt, restore the original key.
+2. Follow TESTNET-ACCEPTANCE.md and independently qualify the product, margin, size and account. Use a dedicated TESTNET account.
+3. After explicit owner approval, change TA_TESTNET_ARMED to 1 in runtime.env, rerun both doctor commands and restart both services. Start a stopped bot separately.
+4. Record strategy signal, journal intent, exchange order ID, confirmed fill and reconciled position. Restart the worker and confirm no duplicate order.
+5. Exercise pause, stop and emergency stop. Emergency stop cancels only attributed orders and reports residual account exposure. Confirm venue state rather than inferring flatness.
+6. Resolve outstanding exposure using the approved owner procedure before disarming. Setting TA_TESTNET_ARMED=0 blocks external cancellation as well as submission. Restart both services after changing it.
+
+No new paid infrastructure is required. Actual venue acceptance and GCP resource performance remain owner-operated checks.

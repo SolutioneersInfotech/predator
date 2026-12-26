@@ -37,5 +37,12 @@ test('persisted revoked mapping defeats legacy authority; absence preserves exis
 test('cloud admission pins the origin and issuer and rejects administrative and execution overrides',()=>{
  const cloud={...env,TA_BINDINGS:undefined,TA_PROFILE:'gcp-loopback',TA_ORIGIN:'https://tradeastra.solutioneers.in',TA_OIDC_ISSUER:'https://auth.solutioneers.in',TA_OIDC_CLIENT_ID:'test',TA_IDENTITY_STORE:'database',TA_EXECUTION_MODE:'PAPER'};
  assert.equal(configuration(cloud).origin,cloud.TA_ORIGIN);
- for(const patch of [{TA_PROFILE:undefined},{TA_ORIGIN:'https://other.invalid'},{TA_OIDC_ISSUER:'https://other.invalid'},{TA_TESTNET_ARMED:'1'},{B03_ADMIN_PASSWORD:'forbidden'},{TA_LOCAL_HTTPS_PROXY:'1'},{TA_ISSUER_MODULE:'override'}])assert.throws(()=>configuration({...cloud,...patch}));
+ for(const patch of [{TA_PROFILE:undefined},{TA_ORIGIN:'https://other.invalid'},{TA_OIDC_ISSUER:'https://other.invalid'},{B03_ADMIN_PASSWORD:'forbidden'},{TA_LOCAL_HTTPS_PROXY:'1'},{TA_ISSUER_MODULE:'override'}])assert.throws(()=>configuration({...cloud,...patch}));
+});
+
+test('GCP arming needs persistent secrets and leaves PAPER mode unchanged',()=>{
+ const c={...env,TA_BINDINGS:undefined,TA_PROFILE:'gcp-loopback',TA_ORIGIN:'https://tradeastra.solutioneers.in',TA_OIDC_ISSUER:'https://auth.solutioneers.in',TA_OIDC_CLIENT_ID:'test',TA_IDENTITY_STORE:'database',TA_EXECUTION_MODE:'PAPER',TA_TESTNET_ARMED:'1'};
+ assert.throws(()=>configuration(c));
+ assert.equal(configuration({...c,TA_TESTNET_SECRET_KEY:'x'.repeat(64)}).origin,c.TA_ORIGIN);
+ for(const patch of [{TA_TESTNET_SECRET_KEY:'short'},{B10_OPERATOR_PASSWORD:undefined},{TA_TESTNET_ARMED:'true'},{TA_EXECUTION_MODE:'LIVE'}])assert.throws(()=>configuration({...c,TA_TESTNET_SECRET_KEY:'x'.repeat(64),...patch}));
 });

@@ -1,3 +1,4 @@
+import {spawnSync} from 'node:child_process';
 // Disposable cluster only. Run via integration/gcp.sh.
 import {bootstrap} from './bootstrap.mjs';
 import {admin,migrate,migrations,modes} from '../../db/scripts/admin.mjs';
@@ -23,6 +24,9 @@ for(const mode of modes){
 }
 const env={...parseEnv(readFileSync('deploy/gcp/runtime.env.example','utf8')),...parseEnv(readFileSync(path,'utf8')),B03_PORT:process.env.B03_PORT,PORT:'35172',TA_OIDC_CLIENT_ID:'test'};
 assert(!env.B03_ADMIN_PASSWORD);
+env.TA_TESTNET_ARMED='1';env.TA_TESTNET_SECRET_KEY='disposable-qualification-only-'+crypto.randomUUID();
+// No enrolled venue accounts exist. Armed startup must not contact an exchange.
+globalThis.fetch=async()=>{throw Error('Unexpected exchange transport');};
 const api=await startRuntime({...env,...parseEnv(readFileSync(path+'.onboarding','utf8'))},{clientId:'test',authorizationEndpoint:env.TA_OIDC_ISSUER+'/authorize'});
 const controller=new AbortController();
 const worker=runWorker(env,controller.signal);
@@ -35,4 +39,6 @@ try{
  assert.equal(await get({origin:'https://evil.invalid'},'/api/v1/session'),403);
  await new Promise(r=>setTimeout(r,700));
 }finally{controller.abort();await worker;await api.close();}
+const checks=spawnSync(process.execPath,['--import','tsx','--test','integration/testnet-storage.test.mjs'],{stdio:'inherit'});
+assert.equal(checks.status,0);
 console.log('GCP provisioning, migration replay, worker and ingress checks passed');
