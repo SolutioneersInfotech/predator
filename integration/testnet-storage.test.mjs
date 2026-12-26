@@ -102,3 +102,58 @@ test("canonical account, generation, durable stop, and command receipt fences ac
   release();
   assert.deepEqual(await Promise.all([leader,follower]),[{committed:true},{committed:true}]);
 });
+
+test("idle worker and API share one venue refresh across pools and recover persisted failures",async t=>{
+ const {createTestnetService}=await import('../src/testnet/service.ts');
+ const stores=[0,1].map(()=>createPostgresTestnetStore(createTestnetPool(process.env)));
+ t.after(()=>Promise.all(stores.map(s=>s.close())));
+ const scope={tenantId:randomUUID(),memberId:randomUUID()};
+ const env={TA_TESTNET_SECRET_KEY:randomUUID()};
+ let now=1700000000000, fail=false,barrier,release;
+ const calls=[];
+ const transport=async(url,options)=>{
+  assert.equal(options.method,'GET');
+  const path=url.pathname;
+  calls.push(path);
+  if(path.endsWith('/balances')){
+   if(barrier){barrier();await new Promise(r=>release=r);}
+   if(fail)throw Error('private');
+   return Response.json({success:true,result:[{user_id:421997,asset_symbol:'USD',balance:'1'}]});
+  }
+  const result=path.endsWith('trading_preferences')?{user_id:421997}:path.endsWith('products')?
+    [{id:27,symbol:'BTCUSD',contract_type:'perpetual_futures',state:'live',tick_size:'0.5',contract_value:'0.001',settling_asset:{symbol:'USD'}}]:[];
+  return Response.json({success:true,result});
+ };
+ const make=i=>createTestnetService(env,stores[i],transport,()=>now);
+ const worker=make(0),api=make(1);
+ const allowed=async s=>s.memberId===scope.memberId;
+ assert.equal((await api.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()})).state,'connected');
+ calls.length=0;
+ now+=16000;
+ assert.equal((await worker.getStatus(scope)).state,'error');
+ const started=new Promise(r=>barrier=r);
+ const tick=worker.tickAll(allowed);
+ await started;
+ try{await assert.rejects(api.refresh(scope),TestnetBusyError);}finally{barrier=null;release();}
+ await tick;
+ assert.equal(calls.length,4);
+ assert.equal((await api.getStatus(scope)).state,'connected');
+ now+=16000;fail=true;
+ await worker.tickAll(allowed);
+ const stale=await api.getStatus(scope);
+ assert.equal(stale.state,'error');
+ assert.equal(stale.balances.length,1);
+ assert.doesNotMatch(stale.lastError,/private/);
+ await make(1).tickAll(allowed);
+ assert.equal(calls.length,5);
+ fail=false;now+=6000;
+ const before=performance.now();
+ await make(1).tickAll(allowed);
+ assert.equal((await api.getStatus(scope)).state,'connected');
+ assert.equal(calls.length,9);
+ t.diagnostic(JSON.stringify({recoveryMs:performance.now()-before,requests:calls.length,rss:process.memoryUsage().rss}));
+ now+=301000;
+ await worker.tickAll(allowed);
+ assert.equal(calls.filter(x=>x==='/v2/products').length,1);
+ await api.disconnect(scope);
+});

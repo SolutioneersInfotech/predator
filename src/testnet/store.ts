@@ -248,9 +248,9 @@ export function createPostgresTestnetStore(pool: Pool) {
 
     async listAllConnectedScopes(): Promise<StoredBrokerRecord[]> {
       const {rows} = await db().query<TestnetScope>(`select tenant_id as "tenantId",member_id as "memberId"
-        from ta_testnet.broker_account where state='connected' and verified_venue_id is not null`);
+        from ta_testnet.broker_account where state<>'disconnected' and verified_venue_id is not null`);
       const records = await Promise.all(rows.map(scope => this.getBroker(scope)));
-      return records.filter((record): record is StoredBrokerRecord => record?.state === "connected" && !!record.venueUserId);
+      return records.filter((record): record is StoredBrokerRecord => !!record && record.state !== "disconnected" && !!record.venueUserId);
     },
 
     async requestStop(scope: TestnetScope, id?: string): Promise<number> {
