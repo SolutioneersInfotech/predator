@@ -22,7 +22,13 @@ try{
  const config=configuration(env);
  directory=identityDirectory(env);
  await validateRuntimeStorage(env,config,directory,!worker);
- console.log(JSON.stringify({ready:true,paper:true,testnetConfigured:!!env.TA_TESTNET_SECRET_KEY,testnetArmed:env.TA_TESTNET_ARMED==='1',live:false}));
+ let testnetQuota;
+ if(env.TA_TESTNET_SECRET_KEY){
+  const {createPostgresTestnetStore,createTestnetPool}=await import(pathToFileURL(root+'/dist/testnet/store.js'));
+  const store=createPostgresTestnetStore(createTestnetPool(env));
+  try{testnetQuota=await store.requestMetrics();}finally{await store.close();}
+ }
+ console.log(JSON.stringify({ready:true,paper:true,testnetQuota,testnetConfigured:!!env.TA_TESTNET_SECRET_KEY,testnetArmed:env.TA_TESTNET_ARMED==='1',live:false}));
 }catch(error){
  const issue=diagnosticFor(error,'database');
  console.error(JSON.stringify({ready:false,code:issue.code,action:issue.action}));

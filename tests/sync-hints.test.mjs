@@ -33,6 +33,29 @@ test('optional tenant hints, eviction, notification loss and outage are advisory
  assert.equal(await hints.read(scope),false);
  assert.equal(hints.metrics.errors,1);
  assert.equal(hints.metrics.commands,11);
+ clients[0].status='reconnecting';
+ await hints.mark(scope);
+ assert.equal(hints.metrics.dropped,2);
+ clients[0].status='ready';
+ await hints.mark(scope);
+ assert.equal(data.size,1);
  t.diagnostic(JSON.stringify(hints.metrics));
  hints.close();
+});
+
+import {localQuota,retrySeconds} from '../src/testnet/quota.ts';
+test('local quota reserves priority and respects Retry-After across reconnects',async()=>{
+ let now=1700000000000;
+ const admit=localQuota(()=>now);
+ for(let i=0;i<32;i++)assert.ok(await admit('poll',0));
+ assert.equal(await admit('poll',0),false);
+ assert.ok(await admit('reconcile',0));
+ assert.ok(await admit('emergency',0));
+ assert.equal(retrySeconds(new Date(now+5000).toUTCString(),now),5);
+ assert.equal(retrySeconds(null,now),60);
+ await admit('poll',retrySeconds('10',now));
+ now+=9000;
+ assert.equal(await admit('poll',0),false);
+ now+=1000;
+ assert.ok(await admit('poll',0));
 });
