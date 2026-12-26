@@ -113,9 +113,27 @@ export function createPostgresTestnetStore(pool: Pool) {
   const lockedConnection = new AsyncLocalStorage<PoolClient>();
   const db = () => transaction.getStore() ?? lockedConnection.getStore() ?? pool;
   return {
-    async withCommand<T>(scope: TestnetScope, key: string, fingerprint: string, fn: () => Promise<T>): Promise<T> {
-      const client = await pool.connect();
+    async admitRequest(kind:import('./quota.js').Priority,cooldown:number):Promise<boolean>{
+      if(transaction.getStore())throw Error("Exchange request inside command transaction");
+      const result=await db().query("select ta_testnet.admit_request($1,$2) as allowed",[kind,cooldown]);
+      return result.rows[0]?.allowed===true;
+    },
+    async requestMetrics(){
+      const result=await db().query("select admitted,denied,throttles,cooling,recent from ta_testnet.request_metrics");
+      return result.rows[0];
+    },
+    async withCommand<T>(scope: TestnetScope, key: string, fingerprint: string, fn: () => Promise<T>, prepare?:()=>Promise<void>): Promise<T> {
       const params = [scope.tenantId, scope.memberId, key];
+      // Fast replay before network I/O. The locked check below still decides concurrent races.
+      if(prepare){
+        const prior=await pool.query("select fingerprint,response from ta_testnet.command_receipt where tenant_id=$1 and member_id=$2 and request_key=$3",params);
+        if(prior.rows[0]){
+          if(prior.rows[0].fingerprint!==fingerprint)throw new TestnetCommandConflict();
+          if(prior.rows[0].response!==null)return prior.rows[0].response;
+        }
+        await prepare();
+      }
+      const client = await pool.connect();
       try {
         await client.query("begin");
         await client.query(
@@ -248,9 +266,9 @@ export function createPostgresTestnetStore(pool: Pool) {
 
     async listAllConnectedScopes(): Promise<StoredBrokerRecord[]> {
       const {rows} = await db().query<TestnetScope>(`select tenant_id as "tenantId",member_id as "memberId"
-        from ta_testnet.broker_account where state='connected' and verified_venue_id is not null`);
+        from ta_testnet.broker_account where state<>'disconnected' and verified_venue_id is not null`);
       const records = await Promise.all(rows.map(scope => this.getBroker(scope)));
-      return records.filter((record): record is StoredBrokerRecord => record?.state === "connected" && !!record.venueUserId);
+      return records.filter((record): record is StoredBrokerRecord => !!record && record.state !== "disconnected" && !!record.venueUserId);
     },
 
     async requestStop(scope: TestnetScope, id?: string): Promise<number> {

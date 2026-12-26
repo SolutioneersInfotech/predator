@@ -1,3 +1,5 @@
+import {localQuota,retrySeconds,type Priority} from './quota.js';
+import {syncHints} from './hints.js';
 import { verifyTestnetIdentity } from "./identity.js";
 import type {StoredBrokerRecord} from "./store.js";
 import { canonical } from "../backtest/manifest.js";
@@ -62,6 +64,7 @@ export type TestnetFill = {
 };
 
 export type TestnetBrokerStatus = {
+  sync?: {metadataAt:number; retryAt:number; failures:number; attemptedAt:number};
   provider: "delta-india";
   environment: "india-testnet";
   mode: "TESTNET";
@@ -219,6 +222,22 @@ export function createTestnetService(
   const inFlight = new Set<string>();
   const lastTickByBot = new Map<string, number>();
 
+  if(env.TA_TESTNET_QUOTA_MODE!==undefined && env.TA_TESTNET_QUOTA_MODE!=="postgres")
+    throw Error("Unsupported TESTNET quota mode. All replicas must share PostgreSQL.");
+  if(!store.admitRequest && (transport===fetch || env.TA_PROFILE==="gcp-loopback" || env.TA_TESTNET_QUOTA_MODE))
+    throw Error("Shared TESTNET quota required");
+  const admit=store.admitRequest?.bind(store)??localQuota(now);
+  const hints=syncHints(env);
+  const metrics={requests:0,syncs:0,lastLatencyMs:0,failures:0,redis:hints.metrics};
+  function snapshotFresh(status?:TestnetBrokerStatus|null){
+    const age=now()-Date.parse(status?.lastVerifiedAt??"");
+    return status?.state==="connected" && status.instruments.length>0 && age>=0 && age<15000;
+  }
+  function view(status:TestnetBrokerStatus){
+    const {sync,...visible}=status;
+    return status.state==="connected"&&!snapshotFresh(status)
+      ? {...visible,state:"error" as const,lastError:"Stale TESTNET snapshot. Refresh required."}:visible;
+  }
   function seal(scope: TestnetScope, payload: { apiKey: string; apiSecret: string; accountId?: string }): Buffer {
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", aesKey, iv);
@@ -237,16 +256,31 @@ export function createTestnetService(
     return JSON.parse(Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8"));
   }
 
+  const send:typeof fetch=async(input,init)=>{
+    metrics.requests++;
+    const response=await transport(input,init);
+    if(response.status===429)await admit("poll",retrySeconds(response.headers.get("retry-after"),now()));
+    return response;
+  };
+  const identityRead:typeof fetch=async(input,init)=>{
+    if(!await admit("poll",0))return Response.json({success:false},{status:429});
+    return send(input,init);
+  };
+
   async function deltaRequest(
     method: "GET" | "POST" | "DELETE",
     path: string,
     query: Record<string, string> = {},
     cred?: { apiKey: string; apiSecret: string },
     bodyObj?: unknown,
+    deadline?:AbortSignal,
+    priority:Priority="poll",
   ): Promise<{ status: number; json: Record<string, unknown> | null }> {
     if (method !== "GET" && (env.TA_TESTNET_ARMED !== "1" || path !== "/v2/orders")) {
       throw Error("testnet_execution_disarmed");
     }
+    // Mutations reserve capacity before journaling so local throttling cannot strand an intent.
+    if(method==="GET"&&!await admit(priority,0))return {status:429,json:null};
     const url = new URL(path, deltaTestnetRest);
     if (url.origin !== deltaTestnetRest || url.username || url.password || url.hash) {
       throw Error("testnet_endpoint_denied");
@@ -264,11 +298,11 @@ export function createTestnetService(
       headers["timestamp"] = timestamp;
       headers["signature"] = deltaSign(cred.apiSecret, method, timestamp, url.pathname, url.search, body);
     }
-    const response = await transport(url, {
+    const response = await send(url, {
       method,
       headers,
       redirect: "error",
-      signal: AbortSignal.timeout(8000),
+      signal: deadline?AbortSignal.any([deadline,AbortSignal.timeout(8000)]):AbortSignal.timeout(8000),
       ...(body ? { body } : {}),
     });
     let json: Record<string, unknown> | null = null;
@@ -402,15 +436,18 @@ export function createTestnetService(
     return out;
   }
 
+
   async function fetchLiveSnapshot(
     cred: { apiKey: string; apiSecret: string; accountId?: string },
     accountHint: string,
     priorStatus?: TestnetBrokerStatus | null,
     verifiedBalances?: {status: number; json: Record<string, unknown>},
+    priority:Priority="poll",
   ): Promise<TestnetBrokerStatus> {
+    const deadline=AbortSignal.timeout(12000);
     async function snapshotRead(path: string, query: Record<string, string>, auth?: typeof cred) {
       try {
-        return await deltaRequest("GET", path, query, auth);
+        return await deltaRequest("GET", path, query, auth,undefined,deadline,priority);
       } catch (error) {
         if (!verifiedBalances) throw error;
         return {status: 0, json: null};
@@ -421,10 +458,14 @@ export function createTestnetService(
       return `${path} HTTP ${response.status} ${deltaFailure(response.json, response.status)}`;
     }
     const balRes = verifiedBalances ?? await snapshotRead("/v2/wallet/balances", {}, cred);
-    if (balRes.status !== 200 || balRes.json?.success !== true) {
+    if (balRes.status !== 200 || balRes.json?.success !== true || !Array.isArray(balRes.json.result)) {
       return {...(priorStatus ?? emptyStatus("error")), state: "error", enrolled: true,
         accountHint, lastError: diagnostic("/v2/wallet/balances", balRes)};
     }
+    const metadataAt=priorStatus?.sync?.metadataAt??0;
+    let instruments=priorStatus?.instruments??[];
+    const renew=!instruments.length||now()<metadataAt||now()-metadataAt>=300000||!metadataAt;
+    if(renew){
     const products: unknown[] = [];
     const cursors = new Set<string>();
     let rejectedMetadata = 0;
@@ -445,15 +486,17 @@ export function createTestnetService(
       if (cursor) throw Error("/v2/products pagination_limit");
     } catch (error) {
       return {...(priorStatus ?? emptyStatus("error")), state:"error", enrolled:true,
-        accountHint, lastError: error instanceof Error ? error.message : "/v2/products discovery_failed"};
+        accountHint, lastError: error instanceof Error && /^\/v2\/products (pagination_invalid|pagination_limit|HTTP (unavailable|\d{3}) [a-z_]+)$/.test(error.message) ? error.message : "/v2/products discovery_failed"};
     }
     const eligible = products.filter(item => item && typeof item === "object" && (item as Record<string,unknown>).contract_type === "perpetual_futures" && (item as Record<string,unknown>).state === "live");
     const mapped = mapInstruments(products);
     rejectedMetadata = eligible.length - mapped.length;
-    const instruments = [...new Map(mapped.map(item => [item.id,item])).values()]
+    instruments = [...new Map(mapped.map(item => [item.id,item])).values()]
       .sort((a,b) => a.symbol.localeCompare(b.symbol) || a.id.localeCompare(b.id));
     if (!instruments.length) return {...(priorStatus ?? emptyStatus("error")), state:"error", enrolled:true,
       accountHint, lastError: rejectedMetadata ? `/v2/products rejected_metadata count=${rejectedMetadata}` : "/v2/products empty_eligible_catalogue"};
+    }
+    else instruments=instruments.map(i=>({...i,markPrice:null}));
     const symbolById = new Map(instruments.map((i) => [i.id, i.symbol]));
 
     const [posRes, ordRes, fillRes] = await Promise.all([
@@ -510,6 +553,7 @@ export function createTestnetService(
       enrolled: true,
       accountHint,
       lastVerifiedAt: new Date(now()).toISOString(),
+      sync:{metadataAt:renew?now():metadataAt,retryAt:0,failures:0,attemptedAt:now()},
       lastError: null,
       balances,
       positions,
@@ -559,13 +603,14 @@ export function createTestnetService(
     const record = await store.getBroker(scope);
     const acct = record?.venueUserId && record.state !== "disconnected" ? record : null;
     const bots = await store.listBots(scope);
-    const items = await Promise.all(bots.map((b) => toReport(b, acct?.snapshot)));
+    const valid=snapshotFresh(acct?.snapshot);
+    const items = await Promise.all(bots.map((b) => toReport(b, valid?acct?.snapshot:null)));
     return {
       mode: "TESTNET",
-      brokerState: acct ? acct.state : "disconnected",
+      brokerState: acct ? (valid?acct.state:"error") : "disconnected",
       strategies: STRATEGIES,
       frames: FRAMES,
-      instruments: acct?.snapshot?.instruments ?? [],
+      instruments: valid?acct?.snapshot?.instruments??[]:[],
       items,
     };
   }
@@ -575,9 +620,10 @@ export function createTestnetService(
     bot: StoredBotRecord,
     intent: StoredIntentRecord,
     cred: { apiKey: string; apiSecret: string },
+    priority:Priority="reconcile",
   ): Promise<boolean> {
     try {
-      const ordRes = await deltaRequest("GET", `/v2/orders/client_order_id/${intent.clientId}`, {}, cred);
+      const ordRes = await deltaRequest("GET", `/v2/orders/client_order_id/${intent.clientId}`, {}, cred,undefined,undefined,priority);
       if (ordRes.status !== 200 || !ordRes.json || ordRes.json.success === false || !ordRes.json.result) {
         await store.recordEvent(intent.clientId, "unknown", "unknown", { status: ordRes.status });
         return false;
@@ -610,7 +656,7 @@ export function createTestnetService(
         return false;
       }
 
-      const fillsRes = await deltaRequest("GET", "/v2/fills", { product_ids: intent.instrumentId, page_size: "100" }, cred);
+      const fillsRes = await deltaRequest("GET", "/v2/fills", { product_ids: intent.instrumentId, page_size: "100" }, cred,undefined,undefined,priority);
       if (fillsRes.status !== 200 || !fillsRes.json || fillsRes.json.success === false || !Array.isArray(fillsRes.json.result)) {
         await store.recordEvent(intent.clientId, "unknown", "unknown", { reason: "fills_unavailable" }, venueId);
         return false;
@@ -687,6 +733,7 @@ export function createTestnetService(
       .slice(0, 32);
 
     const terms = { action, product: bot.instrumentId, side, size, limit: null };
+    if(!await admit(action==="close"?"emergency":"entry",0))return false;
     await store.beginIntent({
       clientId,
       botId: bot.id,
@@ -844,6 +891,8 @@ export function createTestnetService(
       }
     }
 
+    // Retired instruments may still require reconciliation and protective exits.
+    if(!status.instruments.some(i=>i.id===bot.instrumentId && i.symbol===bot.symbol))return;
     const latest = latestCandle.close;
     const prev = closedCandles[closedCandles.length - 2]!.close;
     const avg = closedCandles.slice(-5).reduce((s, c) => s + c.close, 0) / 5;
@@ -885,10 +934,11 @@ export function createTestnetService(
     if (env.TA_TESTNET_ARMED !== "1" || !authorizeScope || !(await authorizeScope(scope))) return;
     const credential = unseal(scope, account.encryptedCredentials);
     for (const intent of await store.listUnresolvedIntents(bot.id)) {
-      if (await reconcileIntent(scope,bot,intent,credential)) continue;
+      if (await reconcileIntent(scope,bot,intent,credential,"emergency")) continue;
       const observed = (await store.listUnresolvedIntents(bot.id)).find(row => row.clientId === intent.clientId);
       if (observed?.state !== "observed_working" || !observed.venueOrderId) continue;
       if (await store.cancelAttempted(intent.clientId) || !(await authorizeScope(scope))) continue;
+      if(!await admit("emergency",0))return;
       // A crash after journaling leaves a reconciliation obligation, never a blind cancel replay.
       await store.recordEvent(intent.clientId,"canceling","canceling");
       try {
@@ -897,10 +947,10 @@ export function createTestnetService(
           id:Number(observed.venueOrderId),product_id:Number(observed.instrumentId),
         });
       } catch { /* Exchange observation determines the outcome. */ }
-      await reconcileIntent(scope,bot,observed,credential);
+      await reconcileIntent(scope,bot,observed,credential,"emergency");
     }
     if ((await store.listUnresolvedIntents(bot.id)).length) return;
-    const snapshot = await fetchLiveSnapshot(credential,account.accountHint,account.snapshot);
+    const snapshot = await fetchLiveSnapshot(credential,account.accountHint,account.snapshot,undefined,"emergency");
     if (snapshot.state !== "connected") return;
     const residual = snapshot.positions.find(p => p.productId === bot.instrumentId && Number(p.size) !== 0);
     const note = residual
@@ -911,12 +961,51 @@ export function createTestnetService(
     await store.appendActivity(bot.id,scope,"emergency_reconciled",note);
   }
 
+  async function synchronize(scope:TestnetScope,urgent=false){
+    const expected=await store.getBroker(scope);
+    if(!expected?.venueUserId||expected.state==="disconnected")return emptyStatus();
+    return store.withLock(scope,"refresh",async()=>{
+      const acct=await store.getBroker(scope);
+      if(!acct?.venueUserId||acct.generation!==expected.generation||acct.state==="disconnected")return emptyStatus();
+      const prior=acct.snapshot,started=now();
+      if(prior && ((prior.sync?.retryAt??0)>started ||
+        (snapshotFresh(prior)&&started-Date.parse(prior.lastVerifiedAt!)<(urgent?2000:10000))))return prior;
+      let next:TestnetBrokerStatus;
+      try{
+        next=await fetchLiveSnapshot(unseal(scope,acct.encryptedCredentials),acct.accountHint,prior);
+      }catch{
+        next={...(prior??emptyStatus()),state:"error",enrolled:true,lastError:"TESTNET transport unavailable"};
+      }
+      metrics.syncs++;
+      metrics.lastLatencyMs=now()-started;
+      if(next.state!=="connected"){
+        metrics.failures++;
+        const failures=Math.min(6,(prior?.sync?.failures??0)+1);
+        next.sync={metadataAt:prior?.sync?.metadataAt??0,failures,attemptedAt:started,
+          retryAt:now()+Math.min(60000,2000*2**failures)+Math.floor(Math.random()*1000)};
+      }
+      const saved=await store.refreshBroker({...acct,state:next.state,lastVerifiedAt:next.lastVerifiedAt,lastError:next.lastError,snapshot:next});
+      if(!saved)return emptyStatus();
+      if(next.state==="connected")void hints.mark(scope);
+      else void hints.invalidate(scope);
+      return next;
+    },expected.venueUserId);
+  }
+
   return {
+    async monitoring(scope:TestnetScope){
+      const record=await store.getBroker(scope);
+      const snapshot=record?.snapshot;
+      return {fresh:snapshotFresh(snapshot),state:record?.state??"disconnected",
+        lastVerifiedAt:record?.lastVerifiedAt??null,failures:snapshot?.sync?.failures??0,
+        retryAt:snapshot?.sync?.retryAt??null};
+    },
+    metrics,close:()=>hints.close(),
     executionArmed: () => env.TA_TESTNET_ARMED === "1",
     async getStatus(scope: TestnetScope): Promise<TestnetBrokerStatus> {
       const acct = await store.getBroker(scope);
       if (!acct?.venueUserId || acct.state === "disconnected") return emptyStatus("disconnected");
-      return acct.snapshot ?? emptyStatus(acct.state, acct.lastError);
+      return view(acct.snapshot ?? emptyStatus(acct.state, acct.lastError));
     },
 
     async enroll(
@@ -928,7 +1017,7 @@ export function createTestnetService(
       let status: TestnetBrokerStatus;
       let venueId: string;
       try {
-        const identity = await verifyTestnetIdentity(input, transport, now);
+        const identity = await verifyTestnetIdentity(input, identityRead, now);
         if (identity.ok === false) return emptyStatus(identity.state, identity.error);
         venueId = identity.id;
         status = await fetchLiveSnapshot(input, hint, null, identity.balances);
@@ -947,7 +1036,8 @@ export function createTestnetService(
             lastVerifiedAt:status.lastVerifiedAt,lastError:null,snapshot:status,
           },previous?.generation??"0");
           if (!saved) throw new TestnetError(409,"TESTNET enrollment changed. Refresh before retrying.");
-          return status;
+          void hints.invalidate(scope);
+          return view(status);
         },venueId);
       } catch (error) {
         if ((error as {code?: string}).code === "23505") throw new TestnetError(409,"TESTNET venue account already assigned.");
@@ -956,22 +1046,12 @@ export function createTestnetService(
     },
 
     async refresh(scope: TestnetScope): Promise<TestnetBrokerStatus> {
-      return store.withLock(scope,"refresh",async () => {
-      const acct = await store.getBroker(scope);
-      if (!acct?.venueUserId || acct.state === "disconnected") return emptyStatus("disconnected");
-      let next: TestnetBrokerStatus;
-      try {
-        next = await fetchLiveSnapshot(unseal(scope,acct.encryptedCredentials),acct.accountHint,acct.snapshot);
-      } catch {
-        next = {...emptyStatus("error","Unable to refresh Delta Exchange India TESTNET snapshot."),enrolled:true};
-      }
-      const saved = await store.refreshBroker({...acct,state:next.state,lastVerifiedAt:next.lastVerifiedAt,lastError:next.lastError,snapshot:next});
-      return saved ? next : this.getStatus(scope);
-      });
+      return view(await synchronize(scope,true));
     },
 
     async disconnect(scope: TestnetScope): Promise<TestnetBrokerStatus> {
       await store.withLock(scope,"disconnect",async () => {await store.deleteBroker(scope);});
+      void hints.invalidate(scope);
       return emptyStatus("disconnected");
     },
 
@@ -980,14 +1060,18 @@ export function createTestnetService(
     },
 
     async command(scope: TestnetScope, cmd: TestnetBotCommand, requestKey?: string): Promise<{ bot: TestnetBotReport | null; board: TestnetBotBoard }> {
-      if (requestKey) {
-        const fingerprint = createHash("sha256").update(canonical(cmd)).digest("hex");
-        return store.withCommand(scope,requestKey,fingerprint,()=>this.command(scope,cmd));
-      }
+      let expected:StoredBrokerRecord|null|undefined;
+      const prepare=async()=>{
+        if(cmd.action==="create"||cmd.action==="start"||cmd.action==="resume"){
+          expected=await store.getBroker(scope);
+          if(!expected?.venueUserId||!snapshotFresh(await synchronize(scope)))throw new TestnetError(422,"Fresh TESTNET snapshot required.");
+        }
+      };
+      const apply=async()=>{
       const acct = await store.getBroker(scope);
 
       if (cmd.action === "create") {
-        if (!acct || acct.state !== "connected" || !acct.snapshot) {
+        if (!acct || acct.state !== "connected" || !acct.snapshot || !snapshotFresh(acct.snapshot)) {
           throw new TestnetError(422, "Connect and verify Delta Exchange India TESTNET before creating bots.");
         }
         const instrument = acct.snapshot.instruments.find((i) => i.id === cmd.instrumentId || i.symbol === cmd.instrumentId);
@@ -1050,7 +1134,7 @@ export function createTestnetService(
           const current = await store.getBroker(scope);
           if (bot.stopPending || bot.state === "emergency_stopped")
             throw new TestnetError(409,"Emergency-stopped bots cannot be restarted.");
-          if (!current?.venueUserId || current.state !== "connected") {
+          if (!current?.venueUserId || current.generation!==expected?.generation || current.venueUserId!==expected?.venueUserId || current.state !== "connected" || !snapshotFresh(current.snapshot) || !current.snapshot?.instruments.some(i=>i.id===bot.instrumentId&&i.symbol===bot.symbol)) {
             throw new TestnetError(422, "Connected Delta Exchange India TESTNET broker required.");
           }
           const peers = await store.listBots(scope);
@@ -1072,6 +1156,24 @@ export function createTestnetService(
       });
 
       return { bot: await toReport(updated, acct?.snapshot), board: await buildBoard(scope) };
+      };
+      const commit=async()=>{
+        if(cmd.action!=="create"||!expected?.venueUserId)return apply();
+        const pinned=expected;
+        return store.withLock(scope,"admission",async()=>{
+          const current=await store.getBroker(scope);
+          if(current?.generation!==pinned.generation||current.venueUserId!==pinned.venueUserId||
+             current.state!=="connected"||!snapshotFresh(current.snapshot))
+            throw new TestnetError(409,"TESTNET account changed. Refresh before retrying.");
+          return apply();
+        },expected.venueUserId);
+      };
+      if(requestKey){
+        const fingerprint=createHash("sha256").update(canonical(cmd)).digest("hex");
+        return store.withCommand(scope,requestKey,fingerprint,commit,prepare);
+      }
+      await prepare();
+      return commit();
     },
 
     async reconcileOnStartup(authorizeScope?: AuthorizeScopeFn): Promise<void> {
@@ -1113,11 +1215,12 @@ export function createTestnetService(
 
     async tickAll(authorizeScope?: AuthorizeScopeFn): Promise<void> {
       const scopes = await store.listAllConnectedScopes();
-      for (const s of scopes) {
+      let index=0;
+      const processAccount=async(s:StoredBrokerRecord)=>{
         const scope: TestnetScope = { tenantId: s.tenantId, memberId: s.memberId };
         const allBots = await store.listBots(scope);
         const pending = allBots.filter(b => b.stopPending);
-        if (pending.length) {
+        if (pending.length && s.state==="connected") {
           for (const stop of pending) {
             if (now() - (lastTickByBot.get(stop.id) ?? 0) < 5000) continue;
             await store.withLock(scope,stop.instrumentId,async () => {
@@ -1128,10 +1231,9 @@ export function createTestnetService(
               }
             }).catch(() => {});
           }
-          continue;
         }
         const bots = allBots.filter(b => b.state === "running");
-        if (!bots.length) continue;
+
         if (!authorizeScope || !(await authorizeScope(scope))) {
           for (const b of bots) {
             await store.withLock(scope,b.instrumentId,async () => {
@@ -1143,13 +1245,14 @@ export function createTestnetService(
               await store.updateBot(fresh,revision);
             }).catch(() => {});
           }
-          continue;
+          return;
         }
-        const cred = unseal(scope,s.encryptedCredentials);
-        const nextStatus = await fetchLiveSnapshot(cred,s.accountHint,s.snapshot);
-        const saved = await store.refreshBroker({...s,state:nextStatus.state,lastVerifiedAt:nextStatus.lastVerifiedAt,
-          lastError:nextStatus.lastError,snapshot:nextStatus});
-        if (!saved || nextStatus.state !== "connected") continue;
+        if(!bots.length && s.snapshot && ((s.snapshot.sync?.retryAt??0)>now() ||
+          (snapshotFresh(s.snapshot)&&now()-Date.parse(s.snapshot.lastVerifiedAt!)<10000)))return;
+        const due=bots.some(b=>now()-(lastTickByBot.get(b.id)??0)>=Math.max(5000,(RESOLUTION_SECONDS[b.frame]??60)*250));
+        const nextStatus=await synchronize(scope,due);
+        if(!bots.length||pending.length||!snapshotFresh(nextStatus))return;
+        const cred=unseal(scope,s.encryptedCredentials);
         for (const b of bots) {
           const flightKey = `${scope.tenantId}:${scope.memberId}:${b.instrumentId}`;
           if (inFlight.has(flightKey)) continue;
@@ -1161,7 +1264,9 @@ export function createTestnetService(
             await store.withLock(scope, b.instrumentId, async () => {
               const fresh = await store.getBot(scope, b.id);
               if (!fresh || fresh.state !== "running") return;
-              const allowed = async () => await authorizeScope(scope) && await store.mayDispatch(scope,b.id,s.generation);
+              const latest=await store.getBroker(scope);
+              if(latest?.generation!==s.generation||!snapshotFresh(latest.snapshot)||latest.lastVerifiedAt!==nextStatus.lastVerifiedAt)return;
+              const allowed = async () => snapshotFresh(nextStatus) && await authorizeScope(scope) && await store.mayDispatch(scope,b.id,s.generation);
               if (!(await allowed())) return;
               lastTickByBot.set(fresh.id,now());
               await evaluateAndExecuteBot(scope,fresh,cred,nextStatus,allowed,s.generation);
@@ -1172,7 +1277,14 @@ export function createTestnetService(
             inFlight.delete(flightKey);
           }
         }
+      };
+      async function lane(){
+        while(index<scopes.length){
+          const s=scopes[index++]!;
+          await processAccount(s).catch(()=>{metrics.failures++;});
+        }
       }
+      await Promise.all([lane(),lane()]);
     },
   };
 }

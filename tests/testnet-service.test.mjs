@@ -70,7 +70,7 @@ function createMemoryStore() {
     },
     async hasOrders(scope) {return [...intents.values()].some(i=>i.tenantId===scope.tenantId&&i.memberId===scope.memberId);},
     async cancelAttempted(id) {return events.some(row=>row.clientId===id&&row.kind==="canceling");},
-    async withCommand(_scope,_key,_fingerprint,fn) {return fn();},
+    async withCommand(_scope,_key,_fingerprint,fn,prepare) {await prepare?.();return fn();},
     async listBots(scope) {
       return [...bots.values()]
         .filter((b) => b.tenantId === scope.tenantId && b.memberId === scope.memberId)
@@ -408,6 +408,15 @@ test("router enforces CSRF, permissions, and 409 when per-instrument lock is bus
   t.after(() => new Promise((r) => srv.close(r)));
   const base = `http://127.0.0.1:${srv.address().port}/testnet`;
 
+  store.requestMetrics=async()=>({recent:2,cooling:false});
+  const health=await fetch(base+"/sync-health");
+  assert.equal(health.headers.get("cache-control"),"no-store");
+  const payload=await health.json();
+  assert.equal(payload.provider,undefined);
+  assert.equal(payload.api,undefined);
+  assert.equal(payload.fresh,true);
+  for(const value of [scope.memberId,scope.tenantId,"testkey1234","testsecret1234"])
+    assert.equal(JSON.stringify(payload).includes(value),false);
   // Simulate held advisory lock
   store._debug.locks.add(`${scope.tenantId}:${scope.memberId}:27`);
   const busyRes = await fetch(base + "/bots", {
@@ -419,6 +428,7 @@ test("router enforces CSRF, permissions, and 409 when per-instrument lock is bus
   store._debug.locks.clear();
 
   perms = ["account.read"];
+  assert.equal((await fetch(base+"/sync-health")).status,403);
   assert.equal((await fetch(base + "/broker")).status, 403);
 });
 
@@ -565,4 +575,28 @@ test("zero-bot enrolled broker repairs an empty stored catalogue without arming"
   assert.equal(repaired.instruments.some(x=>x.symbol==="BTCUSD"),true);
   assert.equal((await svc.board(scope)).instruments.some(x=>x.symbol==="BTCUSD"),true);
   assert.equal((await store.getBroker(scope)).generation,prior.generation);
+});
+
+test("idle synchronization bounds reads, expires marks and honors revocation and disarmed stops",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ let now=1700000000000;
+ const mock=mockDeltaTransport();
+ const svc=createTestnetService({TA_TESTNET_SECRET_KEY:SECRET_ENV.TA_TESTNET_SECRET_KEY},store,mock.fn,()=>now);
+ await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+ mock.calls.length=0;
+ for(let i=0;i<60;i++){now+=1000;await svc.tickAll(async()=>true);}
+ assert.equal(mock.calls.length,24);
+ assert.equal((await svc.getStatus(scope)).instruments[0].markPrice,null);
+ now+=20000;
+ await svc.tickAll(async()=>false);
+ assert.equal(mock.calls.length,24);
+ assert.equal((await svc.board(scope)).brokerState,"error");
+ const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+  positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+ assert.equal(mock.calls.length,28);
+ await svc.command(scope,{action:"emergency_stop",id:bot.id});
+ now+=20000;
+ await svc.tickAll(async()=>true);
+ assert.equal(mock.calls.length,32);
+ assert.ok(mock.calls.every(c=>c.method==="GET"));
 });
