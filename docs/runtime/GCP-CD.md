@@ -112,7 +112,73 @@ Success requires the worker's current invocation marker, matching process workin
 
 If a migration fails or health checks fail, automatic application rollback requires unchanged digests in both databases, an intact previous release with its own readiness marker and maintenance helper, a passing doctor and safe reconciliation. The first pre-CD release lacks these markers and requires manual recovery. Any uncertainty leaves services stopped with /opt/tradeastra/maintenance.hold. Do not remove it until both database histories, backup SHA256SUMS, protected files and account state are verified. For a partial migration, repair forward with the same reviewed release and existing admin.mjs migrate procedure in GCP.md. Never blindly downgrade or restore over newer execution evidence. Rehearse restoration into an isolated cluster before any DBA-directed recovery. Use only the supervised recovery procedure below. An interrupted SSH transfer can leave an incomplete attempt. Inspect the journal and hold before retrying.
 
-Successful retention keeps the latest three managed releases plus active and predecessor and five verified backup sets. Incomplete attempts are preserved for recovery. Review and archive them before exceeding three incomplete backup sets or four unmanaged SHA slots. The receiver refuses more attempts at those limits. Existing non-CD directories are never pruned.
+## CD-R4 helper upgrade on an existing R3 VM
+
+These helpers live outside the application symlink. Upgrade **both** before approving the first deployment with the new workflow. The old receiver does not emit the activation receipt. Leave TA_CD_ENABLED false, drain any previously approved jobs and have the maintainer confirm no owner recovery or maintenance operation is active. Keep the existing environment approval rule, IAP tunnel, OS Login, pinned host key, WIF and exact no-argument sudoers entry. Do not grant the deploy identity direct activator access.
+
+Use a trusted administrator shell in the reviewed Predator checkout on the VM. The following commands verify this revision's helper bytes and hold the VM deployment lock while replacing the helpers. They do not deploy an application, run migrations, restart services or touch keys. If either install fails, keep CD disabled and rerun the complete verified pair before approval. Never replace just one helper to resume normal deployments.
+
+```bash
+set -euo pipefail
+git diff --exit-code HEAD -- deploy/gcp/receive.py deploy/gcp/activate.py
+sudo flock -n /run/tradeastra-release.lock /bin/bash -s -- "$PWD" <<'ROOT'
+set -euo pipefail
+umask 077
+src=$1/deploy/gcp
+test ! -e /opt/tradeastra/maintenance.hold
+test ! -e /opt/tradeastra/.recovery
+test -L /opt/tradeastra/current
+test "$(stat -c %u /opt/tradeastra)" = 0
+test -z "$(find /opt/tradeastra -maxdepth 0 -perm /022 -print)"
+/usr/bin/python3 -I -c 'import jwt,cryptography'
+visudo -c
+tmp=$(mktemp -d /root/tradeastra-cd.XXXXXXXX)
+install -m 0600 /usr/local/sbin/tradeastra-release "$tmp/previous-receiver"
+install -m 0600 /usr/local/libexec/tradeastra-activate "$tmp/previous-activator"
+install -m 0600 "$src/receive.py" "$tmp/receive.py"
+install -m 0600 "$src/activate.py" "$tmp/activate.py"
+cd "$tmp"
+sha256sum --check <<'HASH'
+964ad381aa42c157102faebc24a49fad34f18ffda0a2c595fba2384a957c25e8  receive.py
+9159afa23e69d7926bddd8f8fbcc7927aa1a8eba5d6bf06b1e6f55c34c6f24c5  activate.py
+HASH
+/usr/bin/python3 -I -m py_compile receive.py activate.py
+install -o root -g root -m 0755 activate.py /usr/local/libexec/.tradeastra-activate.new
+install -o root -g root -m 0755 receive.py /usr/local/sbin/.tradeastra-release.new
+mv -Tf /usr/local/libexec/.tradeastra-activate.new /usr/local/libexec/tradeastra-activate
+mv -Tf /usr/local/sbin/.tradeastra-release.new /usr/local/sbin/tradeastra-release
+cmp activate.py /usr/local/libexec/tradeastra-activate
+cmp receive.py /usr/local/sbin/tradeastra-release
+printf 'Previous helpers retained in %s\n' "$tmp"
+ROOT
+```
+
+Review the retained helper copies under the existing administrative backup policy. No unit changes or daemon reload are required for this upgrade. If the VM is held, follow the existing recovery procedure first. Never remove a hold or recovery record to get past the installer.
+
+R3 through 029 stays on the existing runtime with TA_TESTNET_ARMED=1 and LIVE disabled. This CD change contains no migration 030. When a separately reviewed target includes 030, both live histories must first match the current manifest exactly and the target must extend that prefix. Keep all backup, doctor, worker, HTTP and GET-only reconciliation gates. Once either database advances, never restart the 029 application against the changed schema. If histories diverge, repair forward under maintenance. Use supervised target recovery only after both match the target, with a verified backup and fresh reconciliation. No bootstrap or migration ledger edits.
+
+After helper verification and owner approval, re-enable CD for an approved testing release using the dispatch procedure above. Check the exact SHA and service health independently. The receiver prints verified-staged only after authenticated payload verification and publication or exact payload comparison. A hold with both units inactive produces maintenance-held and staged-only, with a failing job and no activation. A stale recovery record, uncertain service state or failed check requires investigation. Only matching activator and receiver receipts for the requested SHA after readiness and reconciliation allow the workflow to report activation. A lost SSH response is inconclusive. Inspect the VM before retrying.
+
+### Retention and diagnosis
+
+| VM contents | Capacity and cleanup |
+|---|---|
+| New CD SHA release or timestamp-SHA deployment backup | The helper writes a .cd-managed marker bound to the directory name. Only a separate trusted cd-success marker after activation allows pruning. |
+| Managed staging or backup without verified success | Preserve and count toward four incomplete stages or three incomplete deployment backups. Existing identical stages can be verified again at the stage limit. |
+| Legacy releases, pre-upgrade backups and ambiguous directories | Never adopt or prune automatically, even with SHA names or an old success file. |
+| Owner-resolution owner-* sets, manual archives and preserved recovery records | Excluded from attempt limits and automatic deletion. Preserve referenced releases and backups. |
+
+Keep the newest three managed successful releases and five successful deployment backups plus protected active, predecessor and recovery dependencies. Successful roll-forward through manual recovery does not create a CD success marker. Do not manufacture either marker. Review incomplete attempts with an administrator before moving resolved sets to separately protected storage. Preserve unresolved evidence. All files still consume space. Staging requires over 2 GiB free and backup requires more than twice the summed database sizes plus 1 GiB with over 1 GiB on the release filesystem.
+
+For a capacity or disk phase inspect the following locally. For proof or digest failure verify workflow provenance and rebuild through CI. For maintenance diagnostics resolve the indicated execution condition. For a retention warning the release passed health but cleanup needs review. Check archived recovery references before the next deployment.
+
+```bash
+df -h /opt/tradeastra /var/backups/tradeastra
+sudo find /opt/tradeastra /var/backups/tradeastra -mindepth 2 -maxdepth 2 -name .cd-managed -print
+sudo journalctl -t tradeastra-cd -n 30 --no-pager
+sudo readlink -f /opt/tradeastra/current
+sudo systemctl show -p ActiveState tradeastra@api.service tradeastra@worker.service
+```
 
 ## First rollout and recovery (B19-A-CD-R1)
 
