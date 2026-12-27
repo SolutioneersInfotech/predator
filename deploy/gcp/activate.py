@@ -1,5 +1,7 @@
 #!/usr/bin/python3 -I
 import fcntl
+import uuid
+import getpass
 import hashlib
 import json
 import os
@@ -47,12 +49,22 @@ def manifest(release):
     require(files)
     return '\n'.join(f'{i}:{p.name}:{hashlib.sha256(p.read_bytes()).hexdigest()}' for i,p in enumerate(files,1))
 
-def reconcile(release,runner):
-    run('systemd-run','--wait','--quiet','--collect','--pipe','-p','User=tradeastra',
+def reconcile(release,runner,owner=None):
+    try:
+        return run('systemd-run','--wait','--quiet','--collect','--pipe','-p','User=tradeastra',
         '-p','RuntimeMaxSec=100','-p','NoNewPrivileges=yes','-p','MemoryMax=220M',
         '-p','EnvironmentFile=/etc/tradeastra/runtime.env','-p','EnvironmentFile=/etc/tradeastra/roles.env',
         '-p','EnvironmentFile=-/etc/tradeastra/worker.env','--working-directory='+str(release),
-        '/usr/bin/node',runner/'deploy/gcp/maintenance.mjs')
+        '/usr/bin/node',runner/'deploy/gcp/maintenance.mjs',*([owner] if owner else []))
+    except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as exc:
+        code=(exc.stdout or b'').strip()
+        if code not in {b'MAINTENANCE_'+name.encode() for name in (
+          'PROFILE_INVALID','DATABASE_PROFILE','QUOTA_SCHEMA_MISMATCH','PENDING_STOP','RUNNING_BOTS',
+          'AUTHORITY_DENIED','IDENTITY_UNVERIFIED','FLATNESS_UNVERIFIED','FRESH_READS_REQUIRED',
+          'SNAPSHOT_UNSAFE','AUTHORITY_CHANGED','OWNER_SCOPE_MISSING','UNSAFE_ACCOUNT','STATE_CHANGED','UNRESOLVED_INTENT')}:
+            code=b'MAINTENANCE_CHECK_FAILED'
+        record(runner.name,code.decode())
+        raise RuntimeError(code.decode()) from None
 
 def backup(dest):
     dest.mkdir(mode=0o700)
@@ -143,10 +155,13 @@ def prune(parent,pattern,keep,protected):
 def record(sha,stage):
     run('logger','-t','tradeastra-cd','--',sha+' '+stage)
 
-def deploy(target):
+def deploy(target,held_resume=False):
     old=CURRENT.resolve(strict=True)
     require(CURRENT.is_symlink() and old.parent==BASE and target.parent==BASE)
-    require(not HOLD.exists())
+    if held_resume:
+        held()
+    else:
+        require(not HOLD.exists())
     if target==old:
         health(old)
         require(schema()==[manifest(old)]*2)
@@ -246,8 +261,94 @@ def recover(choice):
         stop()
         raise
 
+def held():
+    require(HOLD.is_file() and not HOLD.is_symlink())
+    for unit in UNITS:
+        require('ConditionPathExists=!/opt/tradeastra/maintenance.hold' in run('systemctl','cat',unit))
+        require(run('systemctl','show','-p','ActiveState','--value',unit)=='inactive')
+
+def owner_config():
+    path=ETC/'recovery-owner'
+    require(path.is_file() and not path.is_symlink() and path.stat().st_uid==0 and not path.stat().st_mode&0o077)
+    uid,tenant,member=path.read_text().split()
+    require(uid==os.environ.get('SUDO_UID') and uid.isdecimal() and int(uid)>0)
+    return int(uid),str(uuid.UUID(tenant)),str(uuid.UUID(member))
+
+def confirm(symbol,client,count):
+    require(re.fullmatch('[A-Z0-9_-]{1,40}',symbol) and re.fullmatch('[a-f0-9]{32}',client))
+    require(sys.stdin.isatty())
+    print('UNKNOWN historical intent on',symbol,'ending',client[-6:],flush=True)
+    print('This stops',count,'running/paused TESTNET bots on the authorized account.')
+    print('No cancellation, fill or financial adjustment. Attribution remains unknown. Permanent bot quarantine.')
+    answer=getpass.getpass('Type QUARANTINE <full client ID> STOP '+str(count)+' to confirm: ')
+    require(answer==f'QUARANTINE {client} STOP {count}')
+
+def owner_action(choice,sha):
+    require(re.fullmatch('[a-f0-9]{40}',sha))
+    uid,tenant,member=owner_config()
+    target=BASE/sha
+    old=CURRENT.resolve(strict=True)
+    require(CURRENT.is_symlink() and old.parent==BASE and target.resolve(strict=True)==target and old!=target)
+    require(target.stat().st_uid==0 and not target.stat().st_mode&0o022 and (target/'RELEASE').read_text().strip()==sha)
+    held()
+    before=manifest(old)
+    require(schema()==[before]*2 and (manifest(target)+'\n').startswith(before+'\n'))
+    sql=target/'db/derivative-migrations/029-owner-quarantine.sql'
+    require(sql.is_file() and not sql.is_symlink() and sql.stat().st_uid==0 and not sql.stat().st_mode&0o022)
+    if choice=='--resume-held':
+        record(sha,'owner-resume-validation')
+        require(query('ta_paper',f"select ta_testnet.owner_resume_allowed({uid},'{tenant}','{member}','{sha}')")=='t')
+        # Keep the original failed deployment record alongside its backup.
+        prior=BASE/'.recovery'
+        if prior.exists():
+            shutil.copyfile(prior,BACKUPS/('before-owner-resume-'+str(time.time_ns())+'.json'))
+        deploy(target,held_resume=True)
+        return
+    require(len(before.splitlines()) in (27,28))
+    # Never pass operator data, client IDs or administrator credentials to the probe.
+    rows=query('ta_paper',f"""select i.client_id,b.symbol,
+      encode(sha256(convert_to(concat_ws(':',a.tenant_id,a.member_id,a.verified_venue_id,a.generation),'UTF8')),'hex'),
+      (select count(*) from ta_testnet.bot x where (x.tenant_id,x.member_id)=(a.tenant_id,a.member_id)
+        and x.state in ('running','paused'))
+      from ta_testnet.intent i join ta_testnet.bot b on b.id=i.bot_id
+      join ta_testnet.broker_account a on (a.tenant_id,a.member_id)=(i.tenant_id,i.member_id)
+      where i.state='unknown' and i.tenant_id='{tenant}' and i.member_id='{member}' and a.verified_venue_id is not null""")
+    client,symbol,key,total=rows.split('|')
+    require(re.fullmatch('[0-9a-f]{64}',key))
+    record(sha,'owner-confirmation-required')
+    confirm(symbol,client,int(total))
+    held()
+    BACKUPS.mkdir(mode=0o700,parents=True,exist_ok=True)
+    require(not BACKUPS.stat().st_mode&0o077)
+    require(shutil.disk_usage(BACKUPS).free>2*sum(int(query(db,'select pg_database_size(current_database())')) for db in DATABASES)+1024**3)
+    record(sha,'owner-backup')
+    backup(BACKUPS/('owner-'+str(time.time_ns())+'-'+sha))
+    held()
+    record(sha,'owner-identity-flatness-check')
+    proof=reconcile(old,target,key)
+    require(re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z',proof))
+    held()
+    # One atomic transaction. No migration ledger entries until normal deployment.
+    statement=sql.read_text()+f"\nselect ta_testnet.owner_quarantine('{client}','{key}',{int(total)},{uid},'{sha}','{proof}');"
+    record(sha,'owner-atomic-disposition-check')
+    subprocess.run(['psql','-Xq','-1','-v','ON_ERROR_STOP=1','-d','ta_paper','-f','-'],
+        input=statement.encode(),check=True,cwd=BASE,env=admin(),timeout=12,
+        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    record(sha,'owner-quarantine-committed-held')
+    print('Owner disposition committed. Services remain held.')
+
+
 if __name__=='__main__':
     os.umask(0o077)
+    if sys.argv[1] in ('--owner-resolve','--resume-held'):
+        try:
+            require(os.geteuid()==0 and len(sys.argv)==3)
+            with open('/run/tradeastra-release.lock','a') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                owner_action(sys.argv[1],sys.argv[2])
+        except Exception:
+            sys.exit('Owner operation blocked. Inspect tradeastra-cd journal, hold, owner binding and history.')
+        sys.exit(0)
     if sys.argv[1]=='--recover':
         require(os.geteuid()==0 and len(sys.argv)==3)
         with open('/run/tradeastra-release.lock','a') as lock:

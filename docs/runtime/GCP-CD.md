@@ -159,3 +159,103 @@ bash integration/gcp.sh
 ```
 
 Both archived releases and current passed disposable startup, mocked GET checks, migration replay and four storage tests per run. The warm 3b8dd05 ordinary refresh performed zero GETs. The deployment check read both endpoints. Systemd failures and recovery were simulated. No VM, exchange or cloud deployment acceptance is implied.
+
+## B19-A-CD-R3 — one historical closed observation with missing attribution
+
+This procedure is **only** for a single TESTNET unknown with a matching earlier closed observation, no recorded fill for that intent, and latest unknown event HTTP 400. The owner must independently verify that the historical order cannot execute and that no other process can trade on this venue account. An HTTP 400 and a flat account do not establish a fill or cancellation. If in doubt, keep the hold and obtain exchange evidence.
+
+### Prepare the approved recovery release
+
+1. Keep ingress mutations blocked and both units stopped. Keep the original keys, roles, runtime configuration, TESTNET arming, symlink and databases. Never run bootstrap. The active migration histories must match the current release exactly, through 027 or 028 on both databases.
+2. Use the authorized OS Login owner's interactive shell on the India VM. Confirm the hold before approving any staging attempt. Do not grant these local commands to CI or the application account.
+
+```bash
+set -eu
+sudo touch /opt/tradeastra/maintenance.hold
+for role in api worker; do
+  unit="tradeastra@$role.service"
+  test "$(sudo systemctl show -p ActiveState --value "$unit")" = inactive
+  sudo systemctl cat "$unit" | grep -Fx 'ConditionPathExists=!/opt/tradeastra/maintenance.hold'
+done
+sudo readlink -f /opt/tradeastra/current
+sudo journalctl -t tradeastra-cd -n 20 --no-pager
+```
+
+3. An older staged 028 bundle cannot perform this recovery. After review and CI, stage the approved **R3** release through the signed receiver described above, with the hold in place. The receiver verifies and unpacks the artifact before activation checks the hold. The activation job will fail closed at the hold. Verify the staging result and digest with the operator. Never edit the old artifact, clear the hold, run from a writable checkout or treat any other failed validation as successful staging.
+4. From the same shell select that exact approved SHA. Install the reviewed root helper from the verified root-controlled release. Stop if the path, ownership, unit guard or artifact provenance is uncertain.
+
+```bash
+read -rp 'Approved staged R3 commit SHA: ' SHA
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+R="/opt/tradeastra/$SHA"
+test "$(sudo realpath "$R")" = "$R"
+test "$(sudo cat "$R/RELEASE")" = "$SHA"
+sudo test -f "$R/db/derivative-migrations/029-owner-quarantine.sql"
+test -z "$(sudo find "$R" \( ! -user root -o -perm /022 -o -type l \) -print -quit)"
+sudo install -o root -g root -m 0755 "$R/deploy/gcp/activate.py" /usr/local/libexec/tradeastra-activate
+id -u
+```
+
+### Verify the owner and exact intent privately
+
+Use the protected VM console only. Compare the tenant/member IDs with independently approved account records. The SQL below is read-only. Keep identifiers, database output and the full client ID out of logs, issue comments and AI prompts. Never source environment files into an interactive shell.
+
+```bash
+owner_sql() {
+  sudo sh -c 'set +x; export PGPASSWORD="$(cat /etc/tradeastra/deploy-password)"
+    exec psql -X -v ON_ERROR_STOP=1 -P pager=off -h 127.0.0.1 -p 5432 -U tradeastra_admin -d ta_paper'
+}
+owner_sql <<'SQL'
+BEGIN READ ONLY;
+SELECT max(version) FROM b03_admin.migrations;
+SELECT i.tenant_id,i.member_id,b.symbol,i.client_id,i.state,
+ (SELECT count(*) FROM ta_testnet.fill f WHERE f.client_id=i.client_id) AS fills,
+ (SELECT e.facts->>'status' FROM ta_testnet.event e WHERE e.client_id=i.client_id ORDER BY sequence DESC LIMIT 1) AS latest_status
+FROM ta_testnet.intent i JOIN ta_testnet.bot b ON b.id=i.bot_id
+WHERE i.state NOT IN ('observed_filled','observed_canceled');
+SELECT tenant_id,member_id,symbol,state,stop_pending FROM ta_testnet.bot
+WHERE state IN ('running','paused') OR stop_pending;
+COMMIT;
+SQL
+sudo sh -c 'umask 077; test -e /etc/tradeastra/recovery-owner || touch /etc/tradeastra/recovery-owner'
+sudoedit /etc/tradeastra/recovery-owner
+sudo chown root:root /etc/tradeastra/recovery-owner
+sudo chmod 0600 /etc/tradeastra/recovery-owner
+```
+
+The designated administrator must authorize exactly one whitespace-separated line in recovery-owner containing the nonzero numeric OS Login UID, tenant UUID and member UUID, in that order. Use the actual caller UID, never root or the deployment service account. The bound member must retain effective bot.manage and audit.read authority. A pending emergency stop, another running account, mismatched tenant or ambiguous history blocks this path.
+
+### Commit disposition while held
+
+```bash
+sudo /usr/local/libexec/tradeastra-activate --owner-resolve "$SHA"
+sudo test -f /opt/tradeastra/maintenance.hold
+owner_sql <<'SQL'
+SELECT disposition,verified_at,recorded_at,operator_uid,release_sha,
+       v.client_id IS NOT NULL AS valid
+FROM ta_testnet.owner_resolution r LEFT JOIN ta_testnet.valid_owner_resolution v USING(client_id);
+SELECT state,count(*) FROM ta_testnet.intent GROUP BY state;
+SELECT state,stop_pending,count(*) FROM ta_testnet.bot GROUP BY state,stop_pending;
+SQL
+```
+
+Check DOGEUSD, the displayed suffix and the total number of running/paused bots on that account. At the hidden prompt type `QUARANTINE <full-client-id> STOP <count>` with actual values. This confirms stopping **all running and paused TESTNET bots on that account**. The helper acquires the release lock, verifies backups and uses the restricted worker identity for fresh signed preferences, wallet, positions, open orders and fills GETs. A mismatch, incomplete pagination, nonzero position, open order or stale proof blocks the decision. Only the privileged offline transaction can install the additive 029 objects early and record the disposition. It never advances the migration ledger. It records each stop, preserves the UNKNOWN intent and existing evidence and permanently fences that bot. No reservation release, P&L correction or fabricated execution occurs.
+
+### Separately authorize resumption
+
+Only proceed after reviewing the valid disposition and matching SHA. This next command **migrates and starts services**. It reuses the approved staged release and all normal deployment checks.
+
+```bash
+sudo /usr/local/libexec/tradeastra-activate --resume-held "$SHA"
+sudo systemctl is-active tradeastra@api tradeastra@worker
+sudo journalctl -t tradeastra-cd -n 20 --no-pager
+sudo readlink -f /opt/tradeastra/current
+owner_sql <<'SQL'
+SELECT version,name FROM b03_admin.migrations WHERE version>=27 ORDER BY version;
+SELECT count(*) AS valid_quarantines FROM ta_testnet.valid_owner_resolution;
+SQL
+```
+
+Resume is scoped to the same UID, member, tenant and release. Migration 028 installs quotas where missing. Migration 029 adopts the existing evidence. Retain the extra protected owner backup and any previous recovery record. Recheck the worker readiness marker, TESTNET flatness, disabled LIVE and stopped bots before restoring ingress. Do not restart the quarantined bot. New events, fills or broker binding changes invalidate the exception. Escalate any inconsistent attribution to a separate financial review.
+
+On failure inspect the protected tradeastra-cd journal. PENDING_STOP and RUNNING_BOTS require operator review. IDENTITY_UNVERIFIED, AUTHORITY_DENIED and AUTHORITY_CHANGED require identity and grant checks. FLATNESS_UNVERIFIED, SNAPSHOT_UNSAFE and FRESH_READS_REQUIRED require fresh complete exchange evidence after any cooldown. UNRESOLVED_INTENT blocks activation until every exception is valid. CHECK_FAILED includes transport, service and storage failures. Never suppress a failed check. If an owner transaction committed, do not repeat it. If migrations advanced, use the forward recovery rules above and never downgrade history.

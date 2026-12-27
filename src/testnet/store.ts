@@ -499,6 +499,12 @@ export function createPostgresTestnetStore(pool: Pool) {
       }));
     },
 
+    async isQuarantined(id:string):Promise<boolean>{
+      // The staged GET-only reader also runs before the additive migration.
+      if(!(await db().query("select to_regclass('ta_testnet.owner_resolution') as installed")).rows[0].installed)return false;
+      return (await db().query("select bot_id from ta_testnet.owner_resolution where bot_id=$1",[id])).rowCount===1;
+    },
+
     async listUnresolvedIntents(botId: string): Promise<StoredIntentRecord[]> {
       const res = await db().query<{
         client_id: string;
@@ -604,6 +610,7 @@ export function createPostgresTestnetStore(pool: Pool) {
     },
 
     async netConfirmedLots(botId: string): Promise<number> {
+      if(await this.isQuarantined(botId))throw Error("testnet_attribution_quarantined");
       const {rows:[row]} = await db().query(`select coalesce(sum(
         case i.terms->>'side' when 'buy' then (f.facts->>'size')::numeric else -(f.facts->>'size')::numeric end
       ),0)::text as net from ta_testnet.fill f join ta_testnet.intent i using(client_id)

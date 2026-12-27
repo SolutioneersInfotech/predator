@@ -1126,6 +1126,13 @@ export function createTestnetService(
       }
     },
 
+    async verifyMaintenanceIdentity(scope:TestnetScope,generation:string,venue:string){
+      const account=await store.getBroker(scope);
+      if(!account||account.state==="disconnected"||account.generation!==generation||account.venueUserId!==venue)return false;
+      const result=await verifyTestnetIdentity(unseal(scope,account.encryptedCredentials),identityRead,now);
+      return result.ok&&result.id===venue;
+    },
+
     async maintenanceSnapshot(scope: TestnetScope): Promise<TestnetBrokerStatus> {
       return view(await synchronize(scope,true,true));
     },
@@ -1217,6 +1224,7 @@ export function createTestnetService(
 
         if (cmd.action === "start" || cmd.action === "resume") {
           const current = await store.getBroker(scope);
+          if(await store.isQuarantined(bot.id))throw new TestnetError(409,"Historical attribution quarantined. Restart prohibited.");
           if (bot.stopPending || bot.state === "emergency_stopped")
             throw new TestnetError(409,"Emergency-stopped bots cannot be restarted.");
           if (!current?.venueUserId || current.generation!==expected?.generation || current.venueUserId!==expected?.venueUserId || current.state !== "connected" || !snapshotFresh(current.snapshot) || !current.snapshot?.instruments.some(i=>i.id===bot.instrumentId&&i.symbol===bot.symbol)) {
@@ -1280,6 +1288,7 @@ export function createTestnetService(
               }
               return;
             }
+            if(await store.isQuarantined(freshBot.id))return;
             const unresolved = await store.listUnresolvedIntents(freshBot.id);
             if (!unresolved.length) return;
             const cred = unseal(scope, account.encryptedCredentials);

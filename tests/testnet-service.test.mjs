@@ -101,6 +101,7 @@ function createMemoryStore() {
     async listActivity(botId, limit = 20) {
       return activities.filter((a) => a.botId === botId).slice(-limit).map((a) => ({ at: a.at, event: a.event, detail: a.detail }));
     },
+    async isQuarantined() { return false; },
     async listUnresolvedIntents(botId) {
       return [...intents.values()]
         .filter((i) => i.botId === botId && !["observed_filled", "observed_canceled"].includes(i.state))
@@ -754,4 +755,22 @@ test("invalid fill timestamps and unproven order or fill termination fail closed
   for(const meta of [undefined,null,{},[],{after:false},{after:0},{after:""},{after:" next"}])
    await check(path,meta,[],/invalid_page|pagination_invalid/);
  await check("/v2/fills",{after:null},Array(51).fill(sample),/invalid_page/);
+});
+
+test("quarantined historical attribution cannot restart or issue another lookup on startup",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ const mock=mockDeltaTransport();
+ const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>1700000000000);
+ await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+ const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+   positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+ store.isQuarantined=async id=>id===bot.id;
+ let lookups=0;
+ store.listUnresolvedIntents=async()=>{lookups++;return [];};
+ mock.calls.length=0;
+ await assert.rejects(svc.command(scope,{action:"start",id:bot.id,revision:bot.revision}),e=>e.status===409&&/quarantined/.test(e.message));
+ await svc.reconcileOnStartup(async()=>true);
+ assert.equal(lookups,0);
+ assert.equal(mock.calls.length,0);
+ assert.equal((await svc.board(scope)).items[0].state,"stopped");
 });
