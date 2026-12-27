@@ -89,6 +89,49 @@ class Deployment(unittest.TestCase):
         self.assertTrue(cd.HOLD.exists())
         self.assertEqual(cd.CURRENT.resolve(),self.new)
 
+    def test_owner_recovers_markerless_previous_only_on_exact_history(self):
+        (self.old/'dist/runtime/worker.js').write_text('pre-CD')
+        (self.old/'deploy/gcp/maintenance.mjs').unlink()
+        cd.migrate.side_effect=RuntimeError()
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        self.assertTrue(cd.HOLD.exists())
+        cd.schema.return_value=['schema','other']
+        with self.assertRaises(RuntimeError):
+            cd.recover('previous')
+        cd.schema.return_value=['schema']*2
+        cd.reconcile.side_effect=RuntimeError()
+        with self.assertRaises(RuntimeError):
+            cd.recover('previous')
+        self.assertTrue(cd.HOLD.exists())
+        cd.reconcile.side_effect=None
+        cd.recover('previous')
+        cd.health.assert_called_with(self.old,True)
+        cd.reconcile.assert_called_with(self.old,self.new)
+        self.assertFalse(cd.HOLD.exists())
+        with self.assertRaises(RuntimeError):
+            cd.recover('previous')
+
+    def test_028_after_027_requires_forward_recovery(self):
+        cd.manifest.side_effect=lambda release:'schema' if release==self.old else 'schema\n028'
+        cd.migrate.side_effect=lambda release:setattr(cd.schema,'return_value',['schema\n028']*2)
+        cd.doctor.side_effect=RuntimeError()
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        cd.doctor.side_effect=None
+        with self.assertRaises(RuntimeError):
+            cd.recover('previous')
+        self.assertTrue(cd.HOLD.exists())
+        cd.health.side_effect=RuntimeError()
+        with self.assertRaises(RuntimeError):
+            cd.recover('target')
+        self.assertTrue(cd.HOLD.exists())
+        cd.health.side_effect=None
+        cd.recover('target')
+        self.assertEqual(cd.CURRENT.resolve(),self.new)
+        self.assertFalse(cd.HOLD.exists())
+        cd.migrate.assert_called_once()
+
     def test_success(self):
         cd.deploy(self.new)
         self.assertEqual(cd.CURRENT.resolve(),self.new)

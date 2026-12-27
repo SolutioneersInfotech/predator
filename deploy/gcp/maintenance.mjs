@@ -3,7 +3,10 @@
 import {pathToFileURL} from 'node:url';
 const compiled=path=>import(pathToFileURL(process.cwd()+'/dist/'+path+'.js'));
 const {createTestnetPool,createPostgresTestnetStore}=await compiled('testnet/store');
-const {createTestnetService}=await compiled('testnet/service');
+// Run the staged force-read implementation with the active release's quota
+// store. Only the pre-quota 027 service has an unconditional refresh.
+import {createTestnetService as stagedService} from '../../dist/testnet/service.js';
+const {createTestnetService:activeService}=await compiled('testnet/service');
 const {configuration,mergeBindings}=await compiled('runtime/config');
 const {identityDirectory}=await compiled('runtime/directory');
 const {deltaTestnetRest}=await compiled('brokers/deltaRead');
@@ -14,7 +17,8 @@ if(env.TA_PROFILE!=='gcp-loopback'||env.TA_TESTNET_ARMED!=='1')throw Error('Prof
 const directory=identityDirectory(env);
 const pool=createTestnetPool(env);
 const store=createPostgresTestnetStore(pool);
-const service=createTestnetService(env,store,async(input,init)=>{
+const quota=typeof store.admitRequest==="function";
+const service=(quota?stagedService:activeService)(env,store,async(input,init)=>{
  const url=new URL(input);
  if(init?.method!=='GET'||url.origin!==deltaTestnetRest||url.username||url.password)throw Error('Read denied');
  const response=await fetch(url,{...init,redirect:'error'});
@@ -33,6 +37,8 @@ async function allowed(scope){
    ['bot.manage','audit.read'].every(p=>b.permissions.includes(p)));
 }
 try{
+ const installed=(await pool.query("select to_regclass('ta_testnet.request_budget') is not null as present")).rows[0].present;
+ if(installed!==quota)throw Error('Quota schema mismatch');
  const unsafe=async()=> (await pool.query(`select exists(select from ta_testnet.bot where state='running' or stop_pending)
    or exists(select from ta_testnet.broker_account where state<>'disconnected' and
    (state<>'connected' or verified_venue_id is null)) as blocked`)).rows[0].blocked;
@@ -41,7 +47,7 @@ try{
  for(const scope of await store.listAllConnectedScopes()){
   if(!await allowed(scope))throw Error();
   observed.clear();
-  const snapshot=service.maintenanceSnapshot
+  const snapshot=quota
    ? await service.maintenanceSnapshot(scope) : await service.refresh(scope);
   if(observed.size!==2)throw Error('Fresh order and position reads required');
   if(snapshot.state!=='connected'||snapshot.orders.length||snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size)))throw Error();

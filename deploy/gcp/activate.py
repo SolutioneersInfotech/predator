@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+import fcntl
 import hashlib
 import json
 import os
@@ -93,16 +94,22 @@ def stop():
     for unit in UNITS:
         require(run('systemctl','show','-p','ActiveState','--value',unit)=='inactive')
 
-def health(release):
+def health(release,legacy=False):
     for unit in UNITS:
         require(run('systemctl','is-active',unit)=='active')
         pid=run('systemctl','show','-p','MainPID','--value',unit)
         require((Path('/proc')/pid/'cwd').resolve()==release)
     invocation=run('systemctl','show','-p','InvocationID','--value',UNITS[1])
     require(re.fullmatch('[a-f0-9]{32}',invocation))
-    lines=run('journalctl','--namespace=tradeastra','--no-pager','-o','cat',
-              '_SYSTEMD_INVOCATION_ID='+invocation,'--grep=^tradeastra_worker_ready$')
-    require('tradeastra_worker_ready' in lines.splitlines())
+    if legacy:
+        # Explicit owner recovery only. Process stability is not scan readiness.
+        time.sleep(15)
+        require(invocation==run('systemctl','show','-p','InvocationID','--value',UNITS[1]))
+        require(run('systemctl','is-active',UNITS[1])=='active')
+    else:
+        lines=run('journalctl','--namespace=tradeastra','--no-pager','-o','cat',
+                  '_SYSTEMD_INVOCATION_ID='+invocation,'--grep=^tradeastra_worker_ready$')
+        require('tradeastra_worker_ready' in lines.splitlines())
     local=json.loads(run('curl','-fsS','--max-time','5','-H','Host: tradeastra.solutioneers.in',
                          '-H','X-Forwarded-Proto: https','http://127.0.0.1:3000/health'))
     require(local['status']=='ready' and local['live'] is False and local['capabilities']['testnet']['armed'])
@@ -110,20 +117,20 @@ def health(release):
                'https://tradeastra.solutioneers.in/api/v1/session')
     require(public.startswith('401 application/json'))
 
-def start(release):
+def start(release,runner=None,legacy=False):
     switch(release)
     HOLD.unlink()
     run('systemctl','start',*UNITS)
     for attempt in range(12):
         try:
-            health(release)
+            health(release,legacy)
             break
         except Exception:
             if attempt==11:
                 raise
             time.sleep(3)
     require(schema()==[manifest(release)]*2)
-    reconcile(release,release)
+    reconcile(release,runner or release)
 
 def prune(parent,pattern,keep,protected):
     entries=sorted((p for p in parent.iterdir() if re.fullmatch(pattern,p.name) and
@@ -169,11 +176,15 @@ def deploy(target):
     require((target/'deploy/gcp/maintenance.mjs').is_file())
     require('tradeastra_worker_ready' in (target/'dist/runtime/worker.js').read_text())
     reconcile(old,target)
+    # Keep the pair independent of the potentially already switched symlink.
+    pending=BASE/'.recovery.tmp'
+    pending.write_text(json.dumps([old.name,target.name,dest.name,
+        hashlib.sha256(before[0].encode()).hexdigest(),hashlib.sha256(manifest(target).encode()).hexdigest()]))
+    pending.replace(BASE/'.recovery')
     stage='stop'
     try:
         stop()
         stage='maintenance'
-        time.sleep(3)
         reconcile(old,target)
         stage='backup'
         backup(dest)
@@ -194,17 +205,54 @@ def deploy(target):
                 doctor(old)
                 start(old)
                 record(target.name,'rolled-back')
+                (BASE/'.recovery').unlink()
             except BaseException:
                 stop()
                 record(target.name,'rollback-failed-held')
         raise
+    (BASE/'.recovery').unlink()
     record(target.name,'success')
     (dest/'cd-success').touch()
     (target/'cd-success').touch()
     prune(BASE,r'[a-f0-9]{40}',3,{target,old})
     prune(BACKUPS,r'[0-9]+-[a-f0-9]{40}',5,{dest})
 
+def recover(choice):
+    require(choice in ('previous','target') and HOLD.is_file())
+    for unit in UNITS:
+        require(run('systemctl','show','-p','ActiveState','--value',unit)=='inactive')
+    previous,attempt,backup_name,digest,expected=json.loads((BASE/'.recovery').read_text())
+    old,target=BASE/previous,BASE/attempt
+    for path in (old,target):
+        require(path.resolve(strict=True)==path and path.parent==BASE and path.is_dir())
+    require(CURRENT.resolve(strict=True) in (old,target))
+    require(hashlib.sha256(manifest(old).encode()).hexdigest()==digest)
+    require((manifest(target)+'\n').startswith(manifest(old)+'\n'))
+    require(hashlib.sha256(manifest(target).encode()).hexdigest()==expected)
+    if choice=='target':
+        require(re.fullmatch('[0-9]+-'+re.escape(attempt),backup_name))
+        run('sha256sum','-c','SHA256SUMS',cwd=BACKUPS/backup_name)
+    release=old if choice=='previous' else target
+    require(schema()==[manifest(release)]*2)
+    legacy='tradeastra_worker_ready' not in (release/'dist/runtime/worker.js').read_text()
+    require(not legacy or choice=='previous')
+    doctor(release)
+    reconcile(release,target)
+    try:
+        start(release,target,legacy)
+        record(release.name,'recovered-process-only-verify-scans' if legacy else 'recovered')
+        (BASE/'.recovery').unlink()
+    except BaseException:
+        stop()
+        raise
+
 if __name__=='__main__':
     os.umask(0o077)
+    if sys.argv[1]=='--recover':
+        require(os.geteuid()==0 and len(sys.argv)==3)
+        with open('/run/tradeastra-release.lock','a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            recover(sys.argv[2])
+        sys.exit(0)
     require(re.fullmatch('[a-f0-9]{40}',sys.argv[1]))
     deploy(BASE/sys.argv[1])

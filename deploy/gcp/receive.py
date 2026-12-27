@@ -66,6 +66,9 @@ def main():
     req=urllib.request.Request('http://169.254.169.254/computeMetadata/v1/instance/id',
                                headers={'Metadata-Flavor':'Google'})
     instance=urllib.request.urlopen(req,timeout=3).read().decode()
+    zone=urllib.request.Request('http://169.254.169.254/computeMetadata/v1/instance/zone',
+                                headers={'Metadata-Flavor':'Google'})
+    require(urllib.request.urlopen(zone,timeout=3).read().decode().endswith('/zones/asia-south2-a'))
     nonce=verify(token,sha,digest,instance)
     used=Path('/var/lib/tradeastra-cd')
     used.mkdir(mode=0o700,exist_ok=True)

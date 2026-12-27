@@ -95,6 +95,7 @@ jobs:
           echo "$DIGEST  release.tgz" | sha256sum -c -
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/testing" --jq .commit.sha)" == "$GITHUB_SHA" ]]
           gh api "repos/$GITHUB_REPOSITORY/environments/gcp-india-maintenance" --jq '.protection_rules[] | select(.type=="required_reviewers" and .prevent_self_review and (.reviewers|length)>0)' | grep -q .
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" --jq '.[] | select(.state=="approved" and any(.environments[]; .name=="gcp-india-maintenance")) | .user.login' | grep -Fxv "$GITHUB_ACTOR" >/dev/null
       - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
@@ -104,13 +105,18 @@ jobs:
           HOST_KEY: ${{ vars.GCP_HOST_KEY }}
         run: |
           set -euo pipefail
-          [[ "$ZONE" =~ ^asia-south[12]-[a-z]$ && "$INSTANCE_ID" =~ ^[0-9]+$ ]]
+          [[ "$ZONE" == asia-south2-a && "$INSTANCE_ID" =~ ^[0-9]+$ ]]
           [[ "$(gcloud compute instances describe "$VM" --zone="$ZONE" --project="$PROJECT" --format='value(id)')" == "$INSTANCE_ID" ]]
+          [[ "$HOST_KEY" =~ ^ssh-ed25519[[:blank:]][A-Za-z0-9+/]{68}$ ]]
+          gcloud compute instances describe "$VM" --zone="$ZONE" --project="$PROJECT" --format=json |
+            jq -e 'any(.metadata.items[]; .key=="enable-oslogin" and (.value|ascii_upcase)=="TRUE")' >/dev/null
           mkdir -p ~/.ssh
           printf 'compute.%s %s\n' "$INSTANCE_ID" "$HOST_KEY" > ~/.ssh/google_compute_known_hosts
+          ssh-keygen -lf ~/.ssh/google_compute_known_hosts >/dev/null
           audience="tradeastra-$INSTANCE_ID-$SHA-$DIGEST"
           proof=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -er .value)
           { printf '%s %s %s\n' "$SHA" "$DIGEST" "$proof"; cat release.tgz; } |
             gcloud compute ssh "$VM" --zone="$ZONE" --project="$PROJECT" --tunnel-through-iap --quiet \
               --ssh-key-expire-after=25m --strict-host-key-checking=yes --ssh-flag=-T \
+              --ssh-flag="-oHostKeyAlias=compute.$INSTANCE_ID" --ssh-flag="-oUserKnownHostsFile=$HOME/.ssh/google_compute_known_hosts" \
               --command='sudo -n /usr/local/sbin/tradeastra-release'
