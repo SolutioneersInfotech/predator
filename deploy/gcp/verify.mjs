@@ -47,14 +47,19 @@ const store=createPostgresTestnetStore(createTestnetPool(env));
 const {createTestnetService}=await import((previous||root)+'/dist/testnet/service.js');
 const deny=globalThis.fetch;
 const reads=[];
+let paginate=false;
 globalThis.fetch=async(url,options)=>{
  assert.equal(options.method,'GET');
  const p=new URL(url).pathname;
  reads.push(p);
+ if(paginate&&['/v2/orders','/v2/fills'].includes(p)){
+  if(!new URL(url).searchParams.has('after'))return Response.json({success:true,result:[],meta:{after:'opaque+/='}});
+  assert.equal(new URL(url).searchParams.get('after'),'opaque+/=');
+ }
  const result=p.endsWith('balances')?[{user_id:834110,asset_symbol:'USD',balance:'1'}]:
   p.endsWith('trading_preferences')?{user_id:834110}:p.endsWith('products')?
   [{id:27,symbol:'BTCUSD',contract_type:'perpetual_futures',state:'live',tick_size:'0.5',contract_value:'0.001',settling_asset:{symbol:'USD'}}]:[];
- return Response.json({success:true,result});
+ return Response.json({success:true,result,meta:{after:null}});
 };
 const service=createTestnetService(env,store,globalThis.fetch);
 try{
@@ -65,16 +70,25 @@ try{
   if(store.admitRequest){
    await service.refresh(scope);
    assert.equal(reads.length,0);
+  }else{
+   // Reproduce the persisted pre-028 failure before running the staged reader.
+   paginate=true;
+   assert.equal((await service.refresh(scope)).state,'error');
+   assert.equal((await store.getBroker(scope)).state,'error');
+   reads.length=0;
   }
   process.chdir(previous);
  }
+ paginate=true;
  const probe=await import('./maintenance.mjs?preflight');
  await probe.maintenance(env);
+ for(const p of ['/v2/orders','/v2/fills'])assert.equal(reads.filter(r=>r===p).length,2);
  assert.ok(reads.includes('/v2/orders')&&reads.includes('/v2/positions/margined'));
  process.chdir(root);
  for(const mode of modes)await migrate(mode,await migrations());
  reads.length=0;
  await maintenance(env);
+ for(const p of ['/v2/orders','/v2/fills'])assert.equal(reads.filter(r=>r===p).length,2);
  assert.ok(reads.includes('/v2/orders')&&reads.includes('/v2/positions/margined'));
  await service.disconnect(scope);
 }finally{process.chdir(root);globalThis.fetch=deny;service.close?.();await store.close();}

@@ -122,7 +122,7 @@ test("idle worker and API share one venue refresh across pools and recover persi
   }
   const result=path.endsWith('trading_preferences')?{user_id:421997}:path.endsWith('products')?
     [{id:27,symbol:'BTCUSD',contract_type:'perpetual_futures',state:'live',tick_size:'0.5',contract_value:'0.001',settling_asset:{symbol:'USD'}}]:[];
-  return Response.json({success:true,result});
+  return Response.json({success:true,result,meta:{after:null}});
  };
  const make=i=>createTestnetService(env,stores[i],transport,()=>now);
  const worker=make(0),api=make(1);

@@ -176,7 +176,7 @@ function mockDeltaTransport(opts = {}) {
     }
     if (u.pathname === "/v2/orders" && method === "GET") {
       const ords = typeof opts.openOrders === "function" ? opts.openOrders() : (opts.openOrders ?? []);
-      return Response.json({ success: true, result: ords });
+      return Response.json({ success: true, result: ords, meta:{after:null} });
     }
     if (u.pathname.startsWith("/v2/orders/client_order_id/")) {
       const cid = u.pathname.split("/").pop();
@@ -187,10 +187,10 @@ function mockDeltaTransport(opts = {}) {
       });
     }
     if (u.pathname === "/v2/fills") {
-      if (opts.fills) return Response.json({ success: true, result: opts.fills() });
+      if (opts.fills) return Response.json({ success: true, result: opts.fills(), meta:{after:null} });
       return Response.json({
         success: true,
-        result: [{ id: "f1", order_id: "999", product_id: 27, product_symbol: "BTCUSD", side: "buy", size: "1", price: "95000", commission: "0.05", created_at: "2026-12-23T12:00:00Z" }],
+        meta:{after:null}, result: [{ id: "f1", order_id: "999", product_id: 27, product_symbol: "BTCUSD", side: "buy", size: "1", price: "95000", commission: "0.05", created_at: "2026-12-23T12:00:00Z" }],
       });
     }
     if (u.pathname === "/v2/history/candles") {
@@ -276,8 +276,24 @@ test("enforces single active bot per instrument, journaled client_order_id befor
     nowSec,
     get failOrderSubmit() { return failOrderSubmit; },
   });
+  let historicalPages=0, missingMeta=true;
   // Override POST /v2/orders dynamically
   const transport = async (url, init) => {
+    if (url.pathname==="/v2/fills"&&url.searchParams.has("product_ids")){
+      assert.equal(url.searchParams.has("start_time"),false);
+      if(missingMeta)return Response.json({success:true,result:[
+        {id:"f1",order_id:"999",product_id:27,side:"buy",size:1,price:"95000",created_at:1700000000123456}
+      ]});
+      historicalPages++;
+      assert.equal(url.searchParams.get("page_size"),"50");
+      const page=Number(url.searchParams.get("after"));
+      if(page<11){
+        const result=Array.from({length:50},(_,i)=>({id:"old-"+(page*50+i),order_id:"888",product_id:27,
+          price:"95000",size:1,side:"buy",created_at:1700000000123456-page*50-i}));
+        return Response.json({success:true,result,meta:{after:String(page+1)}});
+      }
+      assert.equal(page,11);
+    }
     if (new URL(String(url)).pathname === "/v2/orders" && init?.method === "POST" && failOrderSubmit) {
       throw Error("simulated_crash_after_submit");
     }
@@ -315,8 +331,13 @@ test("enforces single active bot per instrument, journaled client_order_id befor
   // Restart reconciliation settles unknown intent via client_order_id lookup & fills
   failOrderSubmit = false;
   await svc.reconcileOnStartup(async()=>true);
+  assert.equal(store._debug.intents.get(intents[0].clientId).state,"unknown");
+  assert.equal(store._debug.fills.size,0);
+  missingMeta=false;
+  await svc.reconcileOnStartup(async()=>true);
   assert.equal(store._debug.intents.get(intents[0].clientId).state, "observed_filled");
   assert.equal(store._debug.fills.size, 1);
+  assert.equal(historicalPages,12);
 });
 
 test("halting on stale candles, authorization revocation, and emergency stop verification", async () => {
@@ -615,4 +636,122 @@ test("maintenance bypasses a warm refresh while retaining quota and persisted ba
  await svc.maintenanceSnapshot(scope);
  assert.equal(mock.calls.length,4);
  assert.ok(mock.calls.every(c=>c.method==="GET"));
+});
+
+test("paged account snapshot overlaps fills, retains history and preserves enrollment on loop or rotation failure",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ const mock=mockDeltaTransport(),requests=[];
+ let now=1700000000000,phase="first";
+ const fill={id:"abc",product_id:27,price:"90000",size:"1",side:"buy",created_at:new Date(now).toISOString()};
+ const order={id:65,product_id:27,state:"open",size:"1",side:"buy"};
+ const transport=async(url,init)=>{
+  assert.equal(init.method,"GET");
+  if(!["/v2/orders","/v2/fills"].includes(url.pathname))return mock.fn(url,init);
+  requests.push(url);
+  const after=url.searchParams.get("after");
+  const isFill=url.pathname==="/v2/fills";
+  if(phase==="changed"&&isFill)return Response.json({success:true,meta:{after:null},result:[{...fill,price:"1"}]});
+  if(phase==="loop"&&isFill)return Response.json({success:true,result:[],meta:{after:"private-cursor"}});
+  if(phase==="delta"&&isFill)return Response.json({success:true,meta:{after:null},result:[{...fill,id:"new"}]});
+  const row=isFill?fill:order;
+  return Response.json({success:true,result:after?[row,{...row,id:isFill?"def":66}]:[row],meta:{after:after?null:"a+/="}});
+ };
+ const svc=createTestnetService(SECRET_ENV,store,transport,()=>now);
+ const initial=await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+ assert.equal(initial.state,"connected");
+ assert.deepEqual(initial.fills.map(f=>f.id),["abc","def"]);
+ assert.deepEqual(initial.orders.map(o=>o.id),["65","66"]);
+ assert.ok(requests.filter(u=>u.pathname==="/v2/orders").every(u=>u.searchParams.get("state")==="open,pending"));
+ assert.equal(requests.filter(u=>u.searchParams.get("after")==="a+/=").length,2);
+ const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+  positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+ now+=20000;phase="delta";
+ const delta=await svc.refresh(scope);
+ assert.equal(requests.filter(u=>u.pathname==="/v2/fills").at(-1).searchParams.get("start_time"),"1699999940000000");
+ assert.deepEqual(delta.fills.map(f=>f.id),["new","abc","def"]);
+ now+=20000;phase="changed";
+ const conflict=await svc.refresh(scope);
+ assert.equal(conflict.lastError,"/v2/fills conflicting_duplicate");
+ assert.deepEqual(conflict.fills,delta.fills);
+ now+=20000;phase="loop";
+ const failed=await svc.refresh(scope);
+ assert.equal(failed.state,"error");
+ assert.equal(failed.lastError,"/v2/fills pagination_invalid");
+ assert.equal(failed.enrolled,true);
+ assert.deepEqual(failed.fills,delta.fills);
+ const saved=structuredClone(await store.getBroker(scope));
+ const rotation=await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+ assert.equal(rotation.enrolled,true);
+ assert.equal(rotation.state,"error");
+ assert.ok(futuresValid("TestnetBrokerStatus",rotation));
+ assert.deepEqual(rotation.orders,delta.orders);
+ assert.deepEqual(structuredClone(await store.getBroker(scope)),saved);
+ const count=requests.length;
+ await svc.refresh(scope);
+ assert.equal(requests.length,count);
+ const board=await svc.board(scope);
+ assert.equal(board.brokerState,"error");
+ assert.equal(board.items[0].id,bot.id);
+ assert.deepEqual(board.instruments,[]);
+ assert.ok(futuresValid("TestnetBotBoard",board));
+ await assert.rejects(svc.command(scope,{action:"start",id:bot.id,revision:bot.revision}),/Fresh TESTNET/);
+ await svc.disconnect(scope);
+ assert.equal((await svc.board(scope)).items[0].id,bot.id);
+});
+
+test("open order pagination rejects conflicting rows, exhausted windows and throttled continuations",async()=>{
+ for(const [kind,count] of [["conflict",2],["limit",10],["quota",2]]){
+  let pages=0;
+  const mock=mockDeltaTransport();
+  const service=createTestnetService(SECRET_ENV,createMemoryStore(),async(url,init)=>{
+   if(url.pathname!=="/v2/orders")return mock.fn(url,init);
+   pages++;
+   if(kind==="quota"&&pages===2)return Response.json({success:false},{status:429,headers:{"Retry-After":"30"}});
+   return Response.json({success:true,result:[{id:1,product_id:27,size:kind==="conflict"?pages:1}],meta:{after:String(pages)}});
+  });
+  const status=await service.enroll({tenantId:randomUUID(),memberId:randomUUID()},{apiKey:randomUUID(),apiSecret:randomUUID()});
+  assert.equal(status.state,"error");
+  assert.equal(status.enrolled,false);
+  assert.equal(pages,count);
+  assert.match(status.lastError,/conflicting_duplicate|pagination_limit|HTTP 429/);
+ }
+});
+
+test("incremental fills preserve Delta epoch and zoned ISO microseconds across refresh",async()=>{
+ for(const timestamp of [1700000000123456,"1700000000123456","2023-11-14T22:13:20.123456Z","2023-11-15T03:43:20.123456+05:30"]){
+  const scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const starts=[];
+  let now=1700000001000;
+  const mock=mockDeltaTransport({fills:()=>[{id:"ab",product_id:27,price:"90000",size:"1",created_at:timestamp}]});
+  const svc=createTestnetService(SECRET_ENV,createMemoryStore(),(url,init)=>{
+   if(url.pathname==="/v2/fills"){
+    assert.equal(url.searchParams.get("page_size"),"50");
+    starts.push(url.searchParams.get("start_time"));
+   }
+   return mock.fn(url,init);
+  },()=>now);
+  assert.equal((await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()})).state,"connected");
+  now+=20000;
+  assert.equal((await svc.refresh(scope)).state,"connected");
+  assert.deepEqual(starts,[null,"1699999940123456"]);
+ }
+});
+
+test("invalid fill timestamps and unproven order or fill termination fail closed",async()=>{
+ const sample={id:"abc",product_id:27,price:"90000",size:1};
+ const check=async(path,meta,result,error)=>{
+  const mock=mockDeltaTransport();
+  const svc=createTestnetService(SECRET_ENV,createMemoryStore(),(url,init)=>url.pathname===path?
+    Response.json({success:true,result,meta}):mock.fn(url,init));
+  const status=await svc.enroll({tenantId:randomUUID(),memberId:randomUUID()},{apiKey:randomUUID(),apiSecret:randomUUID()});
+  assert.equal(status.state,"error");
+  assert.equal(status.enrolled,false);
+  assert.match(status.lastError,error);
+ };
+ for(const created_at of [1700000000,1700000000000,"9999999999999999","2024-02-31T12:00:00Z","2024-01-01","bad"])
+  await check("/v2/fills",{after:null},[{...sample,created_at}],/invalid_timestamp/);
+ for(const path of ["/v2/orders","/v2/fills"])
+  for(const meta of [undefined,null,{},[],{after:false},{after:0},{after:""},{after:" next"}])
+   await check(path,meta,[],/invalid_page|pagination_invalid/);
+ await check("/v2/fills",{after:null},Array(51).fill(sample),/invalid_page/);
 });
