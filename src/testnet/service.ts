@@ -157,6 +157,24 @@ function strOrNull(v: unknown): string | null {
   return null;
 }
 
+// Both the venue and persisted snapshots may encode epoch micros as text.
+// Parse only zoned ISO timestamps and keep sub-millisecond precision.
+function fillMicros(value:unknown):number|null {
+  const text=strOrNull(value);
+  if(!text)return null;
+  if(/^[1-9]\d{15}$/.test(text)){
+    const micros=Number(text);
+    return Number.isSafeInteger(micros)?micros:null;
+  }
+  const parts=/^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,6}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(text);
+  if(!parts)return null;
+  const [,date,hour,minute,second,fraction="",zone]=parts;
+  const midnight=Date.parse(date!);
+  if(!Number.isFinite(midnight)||new Date(midnight).toISOString().slice(0,10)!==date)return null;
+  const micros=Date.parse(`${date}T${hour}:${minute}:${second}${zone}`)*1000+Number(fraction.padEnd(6,"0"));
+  return Number.isSafeInteger(micros)&&micros>0?micros:null;
+}
+
 function strOrZero(v: unknown): string {
   return strOrNull(v) ?? "0";
 }
@@ -446,25 +464,27 @@ export function createTestnetService(
     const cursors=new Set<string>();
     const invalid=(failure:string)=>({status:200,json:null,failure});
     let after="";
-    for(let page=0;page<10;page++){
+    const pageSize=path==="/v2/fills"?50:100;
+    for(let page=0;page<1000/pageSize;page++){
       if(deadline.aborted) return {status:0,json:null};
-      const response=await deltaRequest("GET",path,{...query,page_size:"100",...(after?{after}:{})},
+      const response=await deltaRequest("GET",path,{...query,page_size:String(pageSize),...(after?{after}:{})},
         cred,undefined,deadline,priority);
       const data=response.json;
       if(response.status!==200 || data?.success!==true) return response;
-      if(!Array.isArray(data.result)||data.result.length>100||
-         (data.meta!=null&&(typeof data.meta!=="object"||Array.isArray(data.meta)))) return invalid("invalid_page");
+      if(!Array.isArray(data.result)||data.result.length>pageSize||
+         (!data.meta||typeof data.meta!=="object"||Array.isArray(data.meta)||!Object.hasOwn(data.meta,"after"))) return invalid("invalid_page");
       for(const item of data.result){
         const id=strOrNull(item?.id);
         if(!id||!strOrNull(item.product_id)||(typeof item.id==="number"&&!Number.isSafeInteger(item.id))||
            (path==="/v2/fills"&&(!strOrNull(item.size)||!strOrNull(item.price))))return invalid("invalid_record");
+        if(path==="/v2/fills"&&item.created_at!=null&&fillMicros(item.created_at)===null)return invalid("invalid_timestamp");
         const prior=rows.get(id);
         if(prior&&canonical(prior)!==canonical(item))return invalid("conflicting_duplicate");
         rows.set(id,item);
       }
       const next=(data.meta as {after?:unknown}|undefined)?.after;
-      if(next==null||next==="")return {status:200,json:{success:true,result:[...rows.values()]}};
-      if(typeof next!=="string"||!next.trim()||next.length>2048||cursors.has(next))return invalid("pagination_invalid");
+      if(next===null)return {status:200,json:{success:true,result:[...rows.values()]}};
+      if(typeof next!=="string"||!next||/\s|[\x00-\x1f\x7f]/.test(next)||next.length>2048||cursors.has(next))return invalid("pagination_invalid");
       cursors.add(next);
       after=next;
     }
@@ -536,12 +556,13 @@ export function createTestnetService(
     // Delta start_time uses microseconds. Overlap the last confirmed fill
     // by one minute for delayed receipts. Intent reconciliation never uses this cursor.
     const previous=priorStatus?.fills??[];
+    const cutoff=now()*1000;
     const latest=previous.reduce((max,f)=>{
-      const time=Date.parse(f.createdAt??"");
-      return time>max&&time<=now()?time:max;
+      const time=fillMicros(f.createdAt)??0;
+      return time>max&&time<=cutoff?time:max;
     },0);
     const fillQuery:Record<string,string>={};
-    if(latest>60000)fillQuery.start_time=String((latest-60000)*1000);
+    if(latest>60000000)fillQuery.start_time=String(latest-60000000);
     const [posRes, ordRes, fillRes] = await Promise.all([
       snapshotRead("/v2/positions/margined", {}, cred),
       accountPages("/v2/orders",{state:"open,pending"},cred,priority,deadline),

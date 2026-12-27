@@ -176,7 +176,7 @@ function mockDeltaTransport(opts = {}) {
     }
     if (u.pathname === "/v2/orders" && method === "GET") {
       const ords = typeof opts.openOrders === "function" ? opts.openOrders() : (opts.openOrders ?? []);
-      return Response.json({ success: true, result: ords });
+      return Response.json({ success: true, result: ords, meta:{after:null} });
     }
     if (u.pathname.startsWith("/v2/orders/client_order_id/")) {
       const cid = u.pathname.split("/").pop();
@@ -187,10 +187,10 @@ function mockDeltaTransport(opts = {}) {
       });
     }
     if (u.pathname === "/v2/fills") {
-      if (opts.fills) return Response.json({ success: true, result: opts.fills() });
+      if (opts.fills) return Response.json({ success: true, result: opts.fills(), meta:{after:null} });
       return Response.json({
         success: true,
-        result: [{ id: "f1", order_id: "999", product_id: 27, product_symbol: "BTCUSD", side: "buy", size: "1", price: "95000", commission: "0.05", created_at: "2026-12-23T12:00:00Z" }],
+        meta:{after:null}, result: [{ id: "f1", order_id: "999", product_id: 27, product_symbol: "BTCUSD", side: "buy", size: "1", price: "95000", commission: "0.05", created_at: "2026-12-23T12:00:00Z" }],
       });
     }
     if (u.pathname === "/v2/history/candles") {
@@ -276,14 +276,23 @@ test("enforces single active bot per instrument, journaled client_order_id befor
     nowSec,
     get failOrderSubmit() { return failOrderSubmit; },
   });
-  let historicalPages=0;
+  let historicalPages=0, missingMeta=true;
   // Override POST /v2/orders dynamically
   const transport = async (url, init) => {
     if (url.pathname==="/v2/fills"&&url.searchParams.has("product_ids")){
       assert.equal(url.searchParams.has("start_time"),false);
+      if(missingMeta)return Response.json({success:true,result:[
+        {id:"f1",order_id:"999",product_id:27,side:"buy",size:1,price:"95000",created_at:1700000000123456}
+      ]});
       historicalPages++;
-      if(!url.searchParams.has("after"))return Response.json({success:true,result:[],meta:{after:"historical"}});
-      assert.equal(url.searchParams.get("after"),"historical");
+      assert.equal(url.searchParams.get("page_size"),"50");
+      const page=Number(url.searchParams.get("after"));
+      if(page<11){
+        const result=Array.from({length:50},(_,i)=>({id:"old-"+(page*50+i),order_id:"888",product_id:27,
+          price:"95000",size:1,side:"buy",created_at:1700000000123456-page*50-i}));
+        return Response.json({success:true,result,meta:{after:String(page+1)}});
+      }
+      assert.equal(page,11);
     }
     if (new URL(String(url)).pathname === "/v2/orders" && init?.method === "POST" && failOrderSubmit) {
       throw Error("simulated_crash_after_submit");
@@ -322,9 +331,13 @@ test("enforces single active bot per instrument, journaled client_order_id befor
   // Restart reconciliation settles unknown intent via client_order_id lookup & fills
   failOrderSubmit = false;
   await svc.reconcileOnStartup(async()=>true);
+  assert.equal(store._debug.intents.get(intents[0].clientId).state,"unknown");
+  assert.equal(store._debug.fills.size,0);
+  missingMeta=false;
+  await svc.reconcileOnStartup(async()=>true);
   assert.equal(store._debug.intents.get(intents[0].clientId).state, "observed_filled");
   assert.equal(store._debug.fills.size, 1);
-  assert.equal(historicalPages,2);
+  assert.equal(historicalPages,12);
 });
 
 test("halting on stale candles, authorization revocation, and emergency stop verification", async () => {
@@ -637,9 +650,9 @@ test("paged account snapshot overlaps fills, retains history and preserves enrol
   requests.push(url);
   const after=url.searchParams.get("after");
   const isFill=url.pathname==="/v2/fills";
-  if(phase==="changed"&&isFill)return Response.json({success:true,result:[{...fill,price:"1"}]});
+  if(phase==="changed"&&isFill)return Response.json({success:true,meta:{after:null},result:[{...fill,price:"1"}]});
   if(phase==="loop"&&isFill)return Response.json({success:true,result:[],meta:{after:"private-cursor"}});
-  if(phase==="delta"&&isFill)return Response.json({success:true,result:[{...fill,id:"new"}]});
+  if(phase==="delta"&&isFill)return Response.json({success:true,meta:{after:null},result:[{...fill,id:"new"}]});
   const row=isFill?fill:order;
   return Response.json({success:true,result:after?[row,{...row,id:isFill?"def":66}]:[row],meta:{after:after?null:"a+/="}});
  };
@@ -702,4 +715,43 @@ test("open order pagination rejects conflicting rows, exhausted windows and thro
   assert.equal(pages,count);
   assert.match(status.lastError,/conflicting_duplicate|pagination_limit|HTTP 429/);
  }
+});
+
+test("incremental fills preserve Delta epoch and zoned ISO microseconds across refresh",async()=>{
+ for(const timestamp of [1700000000123456,"1700000000123456","2023-11-14T22:13:20.123456Z","2023-11-15T03:43:20.123456+05:30"]){
+  const scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const starts=[];
+  let now=1700000001000;
+  const mock=mockDeltaTransport({fills:()=>[{id:"ab",product_id:27,price:"90000",size:"1",created_at:timestamp}]});
+  const svc=createTestnetService(SECRET_ENV,createMemoryStore(),(url,init)=>{
+   if(url.pathname==="/v2/fills"){
+    assert.equal(url.searchParams.get("page_size"),"50");
+    starts.push(url.searchParams.get("start_time"));
+   }
+   return mock.fn(url,init);
+  },()=>now);
+  assert.equal((await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()})).state,"connected");
+  now+=20000;
+  assert.equal((await svc.refresh(scope)).state,"connected");
+  assert.deepEqual(starts,[null,"1699999940123456"]);
+ }
+});
+
+test("invalid fill timestamps and unproven order or fill termination fail closed",async()=>{
+ const sample={id:"abc",product_id:27,price:"90000",size:1};
+ const check=async(path,meta,result,error)=>{
+  const mock=mockDeltaTransport();
+  const svc=createTestnetService(SECRET_ENV,createMemoryStore(),(url,init)=>url.pathname===path?
+    Response.json({success:true,result,meta}):mock.fn(url,init));
+  const status=await svc.enroll({tenantId:randomUUID(),memberId:randomUUID()},{apiKey:randomUUID(),apiSecret:randomUUID()});
+  assert.equal(status.state,"error");
+  assert.equal(status.enrolled,false);
+  assert.match(status.lastError,error);
+ };
+ for(const created_at of [1700000000,1700000000000,"9999999999999999","2024-02-31T12:00:00Z","2024-01-01","bad"])
+  await check("/v2/fills",{after:null},[{...sample,created_at}],/invalid_timestamp/);
+ for(const path of ["/v2/orders","/v2/fills"])
+  for(const meta of [undefined,null,{},[],{after:false},{after:0},{after:""},{after:" next"}])
+   await check(path,meta,[],/invalid_page|pagination_invalid/);
+ await check("/v2/fills",{after:null},Array(51).fill(sample),/invalid_page/);
 });

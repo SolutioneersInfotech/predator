@@ -59,7 +59,7 @@ globalThis.fetch=async(url,options)=>{
  const result=p.endsWith('balances')?[{user_id:834110,asset_symbol:'USD',balance:'1'}]:
   p.endsWith('trading_preferences')?{user_id:834110}:p.endsWith('products')?
   [{id:27,symbol:'BTCUSD',contract_type:'perpetual_futures',state:'live',tick_size:'0.5',contract_value:'0.001',settling_asset:{symbol:'USD'}}]:[];
- return Response.json({success:true,result});
+ return Response.json({success:true,result,meta:{after:null}});
 };
 const service=createTestnetService(env,store,globalThis.fetch);
 try{
