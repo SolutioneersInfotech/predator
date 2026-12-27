@@ -74,12 +74,59 @@ class Approval(unittest.TestCase):
             self.assertIn('::error::Cannot read maintenance environment',out.getvalue())
             self.assertNotIn('sensitive detail',out.getvalue())
 
-    def test_workflow_requires_exact_activation_receipt(self):
-        check=self.workflow[self.workflow.index('          [[ "$outcome"'):].splitlines()[0]
-        script='fail() { exit 1; }\n'+check
-        for outcome in ('','verified-staged abc','activated def','activated abc extra','activated abc'):
-            result=subprocess.run(['bash','-c',script],env={'SHA':'abc','outcome':outcome})
-            self.assertEqual(result.returncode==0,outcome=='activated abc')
+    def receipt(self,stdout,status=0,stderr=b''):
+        sha='a'*40
+        # Execute the workflow pipeline itself. Only the SSH transport is replaced.
+        shell=textwrap.dedent(self.workflow.split('          # Keep SSH stdout')[1].split('\n',1)[1])
+        self.assertIn('set -euo pipefail',self.workflow.rsplit('        run: |',1)[1])
+        prefix="""set -euo pipefail
+fail() { echo "::error::$1"; exit 1; }
+gcloud() {
+    cat >/dev/null
+    cat fixture
+    cat diagnostic >&2
+    return "$SSH_STATUS"
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/'fixture').write_bytes(stdout)
+            (root/'diagnostic').write_bytes(stderr)
+            (root/'release.tgz').write_bytes(b'opaque')
+            summary=root/'summary'
+            result=subprocess.run(['bash','-c',prefix+shell],cwd=root,capture_output=True,timeout=5,
+                env=dict(SHA=sha,SSH_STATUS=str(status),VM='vm',ZONE='zone',INSTANCE_ID='1',
+                         PROJECT='project',HOME=directory,DIGEST='digest',proof='opaque',
+                         GITHUB_STEP_SUMMARY=str(summary)))
+            self.assertNotIn(b'opaque',result.stdout+result.stderr)
+            self.assertEqual(summary.exists(),result.returncode==0)
+            if summary.exists():
+                self.assertEqual(summary.read_text(),'Activated verified release '+sha+'\n')
+            return result
+
+    def test_workflow_accepts_one_receipt_with_transport_framing(self):
+        receipt=b'activated '+b'a'*40
+        noise=(b'Generating public/private rsa key pair.\nYour identification has been saved in /opaque\n'
+               b'Your public key has been saved in /opaque.pub\nThe key fingerprint is:\nSHA256:opaque runner\n'
+               b"The key's randomart image is:\n+---[RSA 3072]----+\n|   .B.  |\n+----[SHA256]-----+\n")
+        for stdout in (receipt,receipt+b'\n',b'\r\n'+receipt+b'\r\n',noise+receipt+b'\nWARNING: opaque\n'):
+            with self.subTest(length=len(stdout)):
+                result=self.receipt(stdout,stderr=b'verified-staged '+b'a'*40+b'\nopaque')
+                self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_workflow_rejects_ambiguous_or_untrusted_output(self):
+        valid=b'activated '+b'a'*40+b'\n'
+        wrong=b'activated '+b'b'*40+b'\n'
+        for stdout in (b'',b'verified-staged '+b'a'*40,b'maintenance-held',wrong,valid+valid,
+                       valid+wrong,valid+b'activated opaque',valid+b'maintenance-held',
+                       b'WARNING: '+valid,b' '+valid,valid.rstrip()+b' opaque',valid+b'\r',
+                       valid+b'\x00',b'\x1b[32m'+valid,b'opaque\n'+valid,b' '*65537+valid):
+            with self.subTest(length=len(stdout)):
+                result=self.receipt(stdout,stderr=valid)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn(b'Activation receipt rejected',result.stderr)
+                self.assertLess(len(result.stdout+result.stderr),350)
+        self.assertNotEqual(self.receipt(valid,status=255).returncode,0)
 
     def test_receiver_failure_does_not_echo_exception_or_input(self):
         with patch('os.geteuid',side_effect=OSError('sensitive payload')),patch('sys.stderr',new_callable=io.StringIO) as err:

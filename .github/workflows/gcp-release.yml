@@ -161,10 +161,49 @@ jobs:
           ssh-keygen -lf ~/.ssh/google_compute_known_hosts >/dev/null || fail "SSH host key validation failed"
           audience="tradeastra-$INSTANCE_ID-$SHA-$DIGEST"
           proof=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -er .value) || fail "Cannot obtain release-bound GitHub OIDC proof"
-          outcome=$({ printf '%s %s %s\n' "$SHA" "$DIGEST" "$proof"; cat release.tgz; } |
+          # Keep SSH stdout byte-exact until validation. Never echo transport output.
+          check_receipt() {
+            python3 -c '
+          import os, re, sys
+          raw = sys.stdin.buffer.read(65537)
+          def reject(reason):
+              sys.exit("::error::Activation receipt rejected (" + reason + ")")
+          if len(raw) > 65536:
+              reject("oversize")
+          sha = os.environ["SHA"].encode()
+          if not re.fullmatch(rb"[0-9a-f]{40}", sha):
+              reject("invalid requested SHA")
+          lines = raw.replace(b"\r\n", b"\n").split(b"\n")
+          receipts = []
+          wrapper = re.compile(
+              rb"Generating public/private |Your (identification|public key) has been saved in |"
+              rb"The key(?: fingerprint|\x27s randomart image) is:|SHA256:|[+|]|WARNING: |INFO: |"
+              rb"Generated SSH keys at |Uploading public SSH key |Using private SSH key |"
+              rb"Deleted temporary OS Login SSH certificate "
+          )
+          for line in lines:
+              if not line.strip(b" "):
+                  continue
+              if not re.fullmatch(rb"[ -~]+", line):
+                  reject("invalid framing")
+              if re.fullmatch(rb"activated [0-9a-f]{40}", line):
+                  receipts.append(line)
+              elif re.search(rb"activat|maintenance-held|staged-only|verified-staged|failed phase", line, re.I):
+                  reject("malformed or conflicting status")
+              elif not wrapper.match(line):
+                  reject("unexpected stdout")
+          if len(receipts) != 1:
+              reject("duplicate or conflicting" if receipts else "missing")
+          if receipts[0] != b"activated " + sha:
+              reject("wrong SHA")
+          print("Receipt validated: wrapper_lines=%d crlf=%d" % (sum(bool(x.strip()) for x in lines)-1, raw.count(b"\r\n")))
+          '
+          }
+          stats=$({ printf '%s %s %s\n' "$SHA" "$DIGEST" "$proof"; cat release.tgz; } |
             gcloud compute ssh "$VM" --zone="$ZONE" --project="$PROJECT" --tunnel-through-iap --quiet \
               --ssh-key-expire-after=25m --strict-host-key-checking=yes --ssh-flag=-T \
               --ssh-flag="-oHostKeyAlias=compute.$INSTANCE_ID" --ssh-flag="-oUserKnownHostsFile=$HOME/.ssh/google_compute_known_hosts" \
-              --command='sudo -n /usr/local/sbin/tradeastra-release') || fail "Activation unconfirmed. Check IAP, receiver phase, hold and VM journal before retrying."
-          [[ "$outcome" == "activated $SHA" ]] || fail "No exact activation receipt. Check installed helper versions and VM state."
+              --command='sudo -n /usr/local/sbin/tradeastra-release' 2>/dev/null |
+            check_receipt) || fail "Activation unconfirmed. Check SSH/IAP, hold and VM journal before retrying."
+          echo "$stats"
           echo "Activated verified release $SHA" >> "$GITHUB_STEP_SUMMARY"
