@@ -437,6 +437,40 @@ export function createTestnetService(
   }
 
 
+  // Every page uses the normal signed GET, quota priority and shared deadline.
+  // Only return a complete window. Never infer a terminal order from a prefix.
+  async function accountPages(path: "/v2/orders"|"/v2/fills", query: Record<string,string>,
+    cred: {apiKey:string;apiSecret:string}, priority:Priority, deadline:AbortSignal
+  ): Promise<{status:number;json:Record<string,unknown>|null;failure?:string}> {
+    const rows=new Map<string,Record<string,unknown>>();
+    const cursors=new Set<string>();
+    const invalid=(failure:string)=>({status:200,json:null,failure});
+    let after="";
+    for(let page=0;page<10;page++){
+      if(deadline.aborted) return {status:0,json:null};
+      const response=await deltaRequest("GET",path,{...query,page_size:"100",...(after?{after}:{})},
+        cred,undefined,deadline,priority);
+      const data=response.json;
+      if(response.status!==200 || data?.success!==true) return response;
+      if(!Array.isArray(data.result)||data.result.length>100||
+         (data.meta!=null&&(typeof data.meta!=="object"||Array.isArray(data.meta)))) return invalid("invalid_page");
+      for(const item of data.result){
+        const id=strOrNull(item?.id);
+        if(!id||!strOrNull(item.product_id)||(typeof item.id==="number"&&!Number.isSafeInteger(item.id))||
+           (path==="/v2/fills"&&(!strOrNull(item.size)||!strOrNull(item.price))))return invalid("invalid_record");
+        const prior=rows.get(id);
+        if(prior&&canonical(prior)!==canonical(item))return invalid("conflicting_duplicate");
+        rows.set(id,item);
+      }
+      const next=(data.meta as {after?:unknown}|undefined)?.after;
+      if(next==null||next==="")return {status:200,json:{success:true,result:[...rows.values()]}};
+      if(typeof next!=="string"||!next.trim()||next.length>2048||cursors.has(next))return invalid("pagination_invalid");
+      cursors.add(next);
+      after=next;
+    }
+    return invalid("pagination_limit");
+  }
+
   async function fetchLiveSnapshot(
     cred: { apiKey: string; apiSecret: string; accountId?: string },
     accountHint: string,
@@ -499,10 +533,19 @@ export function createTestnetService(
     else instruments=instruments.map(i=>({...i,markPrice:null}));
     const symbolById = new Map(instruments.map((i) => [i.id, i.symbol]));
 
+    // Delta start_time uses microseconds. Overlap the last confirmed fill
+    // by one minute for delayed receipts. Intent reconciliation never uses this cursor.
+    const previous=priorStatus?.fills??[];
+    const latest=previous.reduce((max,f)=>{
+      const time=Date.parse(f.createdAt??"");
+      return time>max&&time<=now()?time:max;
+    },0);
+    const fillQuery:Record<string,string>={};
+    if(latest>60000)fillQuery.start_time=String((latest-60000)*1000);
     const [posRes, ordRes, fillRes] = await Promise.all([
       snapshotRead("/v2/positions/margined", {}, cred),
-      snapshotRead("/v2/orders", { page_size: "50", state: "open,pending" }, cred),
-      snapshotRead("/v2/fills", { page_size: "50" }, cred),
+      accountPages("/v2/orders",{state:"open,pending"},cred,priority,deadline),
+      accountPages("/v2/fills",fillQuery,cred,priority,deadline),
     ]);
 
     // Fail closed: never interpret failed position, order, or fill calls as empty.
@@ -526,7 +569,7 @@ export function createTestnetService(
           state: "error",
           enrolled: true,
           accountHint,
-          lastError: r.status === 200 && r.json?.success === true ? label + " HTTP 200 incomplete" : diagnostic(label, r),
+          lastError: "failure" in r && r.failure ? label+" "+r.failure : r.status === 200 && r.json?.success === true ? label + " HTTP 200 incomplete" : diagnostic(label, r),
         };
       }
     }
@@ -534,7 +577,18 @@ export function createTestnetService(
     const balances = mapBalances(balRes.json.result);
     const positions = mapPositions(posRes.json!.result, symbolById);
     const orders = mapOrders(ordRes.json!.result, symbolById);
-    const fills = mapFills(fillRes.json!.result, symbolById);
+    const incoming=mapFills(fillRes.json!.result,symbolById);
+    const priorById=new Map(previous.map(f=>[f.id,f]));
+    for(const fill of incoming){
+      const old=priorById.get(fill.id);
+      if(priorStatus&&old&&(old.productId!==fill.productId||old.side!==fill.side||old.size!==fill.size||
+          old.price!==fill.price||old.fee!==fill.fee)){
+        return {...priorStatus,state:"error",lastError:"/v2/fills conflicting_duplicate"};
+      }
+    }
+    const seen=new Set(incoming.map(f=>f.id));
+    // Bound only the display history. Execution evidence remains in PostgreSQL.
+    const fills=[...incoming,...previous.filter(f=>!seen.has(f.id))].slice(0,1000);
 
     let unrealizedSum = 0;
     let hasUnrealized = false;
@@ -656,8 +710,8 @@ export function createTestnetService(
         return false;
       }
 
-      const fillsRes = await deltaRequest("GET", "/v2/fills", { product_ids: intent.instrumentId, page_size: "100" }, cred,undefined,undefined,priority);
-      if (fillsRes.status !== 200 || !fillsRes.json || fillsRes.json.success === false || !Array.isArray(fillsRes.json.result)) {
+      const fillsRes = await accountPages("/v2/fills",{product_ids:intent.instrumentId},cred,priority,AbortSignal.timeout(12000));
+      if (fillsRes.status !== 200 || !fillsRes.json || fillsRes.json.success !== true || !Array.isArray(fillsRes.json.result)) {
         await store.recordEvent(intent.clientId, "unknown", "unknown", { reason: "fills_unavailable" }, venueId);
         return false;
       }
@@ -1005,7 +1059,7 @@ export function createTestnetService(
     async getStatus(scope: TestnetScope): Promise<TestnetBrokerStatus> {
       const acct = await store.getBroker(scope);
       if (!acct?.venueUserId || acct.state === "disconnected") return emptyStatus("disconnected");
-      return view(acct.snapshot ?? emptyStatus(acct.state, acct.lastError));
+      return view(acct.snapshot ?? {...emptyStatus("error",acct.lastError??"TESTNET snapshot unavailable."),enrolled:true,accountHint:acct.accountHint});
     },
 
     async enroll(
@@ -1013,18 +1067,24 @@ export function createTestnetService(
       input: { apiKey: string; apiSecret: string; accountId?: string },
     ): Promise<TestnetBrokerStatus> {
       const previous = await store.getBroker(scope);
+      const failed=async(failure:TestnetBrokerStatus)=>{
+        const current=await store.getBroker(scope);
+        if(!current?.venueUserId||current.state==="disconnected")return view({...failure,enrolled:false});
+        return view({...current.snapshot??emptyStatus(),state:failure.state,enrolled:true,
+          accountHint:current.accountHint,lastError:failure.lastError});
+      };
       const hint = maskKey(input.apiKey);
       let status: TestnetBrokerStatus;
       let venueId: string;
       try {
         const identity = await verifyTestnetIdentity(input, identityRead, now);
-        if (identity.ok === false) return emptyStatus(identity.state, identity.error);
+        if (identity.ok === false) return failed(emptyStatus(identity.state, identity.error));
         venueId = identity.id;
         status = await fetchLiveSnapshot(input, hint, null, identity.balances);
       } catch {
-        return {...emptyStatus("error","Unable to reach Delta Exchange India TESTNET."),accountHint:hint};
+        return failed({...emptyStatus("error","Unable to reach Delta Exchange India TESTNET."),accountHint:hint});
       }
-      if (status.state !== "connected") return {...status,enrolled:false};
+      if (status.state !== "connected") return failed(status);
       try {
         return await store.withLock(scope,"enroll",async () => {
           if (previous && !previous.venueUserId && await store.hasOrders(scope)) {
