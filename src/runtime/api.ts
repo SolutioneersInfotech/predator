@@ -40,10 +40,10 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  extension.use("/market",marketRouter());
  extension.use('/futures',futures.router);extension.use('/continuous',bots.router);extension.use('/expert-picks',picks.router);
  if(env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32){
-  const testnetStore=createPostgresTestnetStore(createTestnetPool(env));
+  const testnetStore=createPostgresTestnetStore(createTestnetPool(env),env);
   const service=createTestnetService(env,testnetStore);
   testnetClose=()=>{service.close();return testnetStore.close();};disposers.push(testnetClose);
-  extension.use('/testnet',testnetRouter(service));
+  extension.use('/testnet',testnetRouter(service,auth));
  }else{
   extension.use('/testnet',(_req,res)=>res.status(503).json({code:'testnet_unavailable',status:503,message:'TA_TESTNET_SECRET_KEY not configured.',retryable:false,correlationId:res.get('X-Correlation-Id'),issues:[]}));
  }

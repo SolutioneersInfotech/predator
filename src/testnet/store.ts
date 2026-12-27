@@ -108,7 +108,12 @@ function lockKey(scope: TestnetScope, instrumentId: string, venue?: string | nul
 
 export class TestnetCommandConflict extends Error {}
 
-export function createPostgresTestnetStore(pool: Pool) {
+export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv) {
+  // Only the standard API can attest. No TESTNET table access for identity.
+  const identity=apiEnv?.B04_PAPER_PASSWORD && apiEnv.B03_HOST==="127.0.0.1" ?
+    new Pool({host:"127.0.0.1",port:Number(apiEnv.B03_PORT),database:"ta_paper",user:"ta_paper_identity",
+      password:apiEnv.B04_PAPER_PASSWORD,max:1,connectionTimeoutMillis:3000,query_timeout:5000}) : null;
+  identity?.on("error",()=>console.error("Retirement identity connection lost"));
   const transaction = new AsyncLocalStorage<PoolClient>();
   const lockedConnection = new AsyncLocalStorage<PoolClient>();
   const db = () => transaction.getStore() ?? lockedConnection.getStore() ?? pool;
@@ -122,7 +127,7 @@ export function createPostgresTestnetStore(pool: Pool) {
       const result=await db().query("select admitted,denied,throttles,cooling,recent from ta_testnet.request_metrics");
       return result.rows[0];
     },
-    async withCommand<T>(scope: TestnetScope, key: string, fingerprint: string, fn: () => Promise<T>, prepare?:()=>Promise<void>): Promise<T> {
+    async withCommand<T>(scope: TestnetScope, key: string, fingerprint: string, fn: () => Promise<T>, prepare?:()=>Promise<void>, fence?:(work:()=>Promise<T>)=>Promise<T>): Promise<T> {
       const params = [scope.tenantId, scope.memberId, key];
       // Fast replay before network I/O. The locked check below still decides concurrent races.
       if(prepare){
@@ -133,6 +138,7 @@ export function createPostgresTestnetStore(pool: Pool) {
         }
         await prepare();
       }
+      const commit=async()=>{
       const client = await pool.connect();
       try {
         await client.query("begin");
@@ -154,6 +160,8 @@ export function createPostgresTestnetStore(pool: Pool) {
       } finally {
         client.release();
       }
+      };
+      return fence?fence(commit):commit();
     },
 
     async withLock<T>(scope: TestnetScope, instrumentId: string, fn: (db: PoolClient) => Promise<T>, venue?: string): Promise<T> {
@@ -296,6 +304,7 @@ export function createPostgresTestnetStore(pool: Pool) {
         select 1 from ta_testnet.bot b join ta_testnet.broker_account a using (tenant_id,member_id)
         where b.id=$3 and b.tenant_id=$1 and b.member_id=$2 and b.state='running'
           and a.state='connected' and a.verified_venue_id is not null and a.generation=$4
+          and not ta_testnet.instrument_blocked(b.tenant_id,b.member_id,b.instrument_id,b.symbol)
           and not exists(select 1 from ta_testnet.bot pending where
              (pending.tenant_id,pending.member_id)=(b.tenant_id,b.member_id) and pending.stop_pending)
       ) as allowed`, [scope.tenantId,scope.memberId,id,generation]);
@@ -306,7 +315,7 @@ export function createPostgresTestnetStore(pool: Pool) {
       return (await db().query("select 1 from ta_testnet.event where client_id=$1 and kind='canceling' limit 1",[clientId])).rowCount === 1;
     },
 
-    async listBots(scope: TestnetScope): Promise<StoredBotRecord[]> {
+    async listBots(scope: TestnetScope,filter:"active"|"archived"|"all"="active"): Promise<StoredBotRecord[]> {
       const res = await db().query<{
         id: string;
         tenant_id: string;
@@ -333,6 +342,8 @@ export function createPostgresTestnetStore(pool: Pool) {
                 stop_loss_pct, take_profit_pct, leverage, cumulative_loss, stop_pending, last_signal, last_error
            from ta_testnet.bot
           where tenant_id = $1 and member_id = $2
+          ${await this.retirementInstalled() ? `and not exists(select from ta_testnet.retirement r where r.bot_id=bot.id and kind='delete')
+            ${filter==="all"?"":(filter==="active"?"and not ":"and ")+"exists(select from ta_testnet.retirement r where r.bot_id=bot.id and kind='archive')"}` : ""}
           order by updated_at desc`,
         [scope.tenantId, scope.memberId],
       );
@@ -385,7 +396,8 @@ export function createPostgresTestnetStore(pool: Pool) {
                 strategy_id, frame, position_size, max_position_size, max_daily_loss,
                 stop_loss_pct, take_profit_pct, leverage, cumulative_loss, stop_pending, last_signal, last_error
            from ta_testnet.bot
-          where id = $1 and tenant_id = $2 and member_id = $3`,
+          where id = $1 and tenant_id = $2 and member_id = $3
+            ${await this.retirementInstalled()?"and not exists(select from ta_testnet.retirement r where r.bot_id=bot.id and kind in ('archive','delete'))":""}`,
         [id, scope.tenantId, scope.memberId],
       );
       const r = res.rows[0];
@@ -499,6 +511,49 @@ export function createPostgresTestnetStore(pool: Pool) {
       }));
     },
 
+    async retirementInstalled(){
+      return !!(await db().query("select to_regclass('ta_testnet.retirement') as installed")).rows[0].installed;
+    },
+    async hasDisposition(id:string){
+      return !!(await db().query("select from ta_testnet.retirement where bot_id=$1",[id])).rowCount;
+    },
+    async instrumentBlocked(scope:TestnetScope,product:string,symbol:string){
+      return (await db().query("select ta_testnet.instrument_blocked($1,$2,$3,$4) as blocked",
+        [scope.tenantId,scope.memberId,product,symbol])).rows[0].blocked===true;
+    },
+    async retirementFacts(scope:TestnetScope,id:string,lock=false){
+      const args=[scope.tenantId,scope.memberId,id];
+      if(lock){
+        await db().query("select generation from ta_testnet.broker_account where tenant_id=$1 and member_id=$2 for update",args.slice(0,2));
+        await db().query("select id from ta_testnet.bot where tenant_id=$1 and member_id=$2 and id=$3 for update",args);
+      }
+      const {rows:[row]}=await db().query(`select
+        exists(select from ta_testnet.retirement_admin where tenant_id=$1 and member_id=$2) as admin,
+        exists(select from ta_testnet.owner_resolution where bot_id=b.id) as legacy,
+        exists(select from ta_testnet.valid_owner_resolution v join ta_testnet.intent i using(client_id) where i.bot_id=b.id) as valid,
+        exists(select from ta_testnet.activity where bot_id=b.id and event<>'created') as used,
+        exists(select from ta_testnet.bot x where x.tenant_id=$1 and x.member_id=$2 and (x.state='running' or x.stop_pending)) as busy,
+        exists(select from ta_testnet.intent i where i.tenant_id=$1 and i.member_id=$2
+          and i.state not in ('observed_filled','observed_canceled') and i.client_id not in(select client_id from ta_testnet.valid_owner_resolution)) as pending,
+        exists(select from ta_testnet.intent i where i.tenant_id=$1 and i.member_id=$2 and i.instrument_id=b.instrument_id and i.bot_id<>b.id) as shared,
+        (select jsonb_agg(jsonb_build_object('kind',kind,'at',recorded_at,'generation',generation::text,'venue',venue) order by recorded_at)
+           from ta_testnet.retirement where bot_id=b.id) as decisions,
+        (select jsonb_agg(jsonb_build_object('client',i.client_id,'order',i.venue_order_id,'state',i.state,'terms',i.terms,
+           'owned',(i.tenant_id,i.member_id,i.instrument_id)=(b.tenant_id,b.member_id,b.instrument_id)) order by i.client_id)
+           from ta_testnet.intent i where i.bot_id=b.id) as intents,
+        (select jsonb_agg(jsonb_build_object('id',f.venue_id,'client',f.client_id,'facts',f.facts) order by f.venue_id)
+           from ta_testnet.fill f where f.bot_id=b.id) as fills
+        from ta_testnet.bot b where b.tenant_id=$1 and b.member_id=$2 and b.id=$3`,args);
+      return row;
+    },
+    async retire(scope:TestnetScope,id:string,revision:string,generation:string,kind:string,evidence:object){
+      if(identity && transaction.getStore()){
+        const {rows:[{tx}]}=await db().query("select pg_current_xact_id()::text tx");
+        await identity.query("insert into ta.retirement_attestation values($1,sha256(convert_to($2::jsonb::text,'UTF8')))",[tx,evidence]);
+      }
+      await db().query("select ta_testnet.retire($1,$2,$3,$4,$5,$6,$7)",
+        [scope.tenantId,scope.memberId,id,revision,generation,kind,evidence]);
+    },
     async isQuarantined(id:string):Promise<boolean>{
       // The staged GET-only reader also runs before the additive migration.
       if(!(await db().query("select to_regclass('ta_testnet.owner_resolution') as installed")).rows[0].installed)return false;
@@ -610,7 +665,7 @@ export function createPostgresTestnetStore(pool: Pool) {
     },
 
     async netConfirmedLots(botId: string): Promise<number> {
-      if(await this.isQuarantined(botId))throw Error("testnet_attribution_quarantined");
+      if(await this.isQuarantined(botId)|| (await this.retirementInstalled() && (await db().query("select from ta_testnet.retirement where bot_id=$1",[botId])).rowCount))throw Error("testnet_attribution_quarantined");
       const {rows:[row]} = await db().query(`select coalesce(sum(
         case i.terms->>'side' when 'buy' then (f.facts->>'size')::numeric else -(f.facts->>'size')::numeric end
       ),0)::text as net from ta_testnet.fill f join ta_testnet.intent i using(client_id)
@@ -631,6 +686,7 @@ export function createPostgresTestnetStore(pool: Pool) {
     },
 
     async close(): Promise<void> {
+      await identity?.end();
       await pool.end();
     },
   };

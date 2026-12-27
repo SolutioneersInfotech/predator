@@ -204,3 +204,98 @@ test("shared request quota reserves emergency capacity and honors shared cooldow
  assert.equal((await stores[1].requestMetrics()).cooling,true);
  assert.equal(await stores[1].admitRequest('emergency',0),false);
 });
+
+test("TESTNET retirement isolates history, confirms manual closure and rejects ambiguous attribution",async t=>{
+ const {createTestnetService}=await import('../src/testnet/service.ts');
+ const {futuresValid}=await import('../src/derivatives/api/validation.ts');
+ const db=await admin("ta_paper"),pool=createTestnetPool(process.env),store=createPostgresTestnetStore(pool,process.env);
+ const scope={tenantId:randomUUID(),memberId:randomUUID()};
+ const env={TA_TESTNET_SECRET_KEY:randomUUID()};
+ const venue=881991;
+ const fills=[0,2].map(n=>({id:"r4-entry-"+n,order_id:4411,product_id:91,side:"buy",size:1,price:"101",created_at:1700000000000000+n}));
+ const exit={id:'r4-exit',order_id:4412,product_id:91,side:'sell',size:2,price:'99',created_at:1700000000000003};
+ let mixed=false,open=false,requests=0;
+ const transport=async(url,init)=>{
+  assert.equal(init.method,'GET');requests++;
+  const p=url.pathname;
+  const result=p.endsWith('balances')?[{user_id:venue,asset_symbol:'USD',balance:'1'}]:
+   p.endsWith('trading_preferences')?{user_id:venue}:p.endsWith('products')?
+   [{id:91,symbol:'BTCUSD',contract_type:'perpetual_futures',state:'live',tick_size:'0.5',contract_value:'0.001',settling_asset:{symbol:'USD'}}]:
+   p.endsWith('/orders/4412')?{id:4412,product_id:91,reduce_only:true,state:'closed',side:'sell',size:2,unfilled_size:0}:
+   p.endsWith('fills')?[...fills,exit,...(mixed?[{...exit,id:'unrelated',order_id:9921,created_at:1700000000000001}]:[])]:
+   p.endsWith('margined')&&open?[{product_id:91,size:1}]:[];
+  return Response.json({success:true,result,meta:{after:null}});
+ };
+ const service=createTestnetService(env,store,transport);
+ t.after(async()=>{service.close();await store.close();await db.end();});
+ // Isolate the previous throttle test's deliberately persisted provider cooldown.
+ await db.query("update ta_testnet.request_budget set admissions='{}',blocked_until='-infinity'");
+ assert.equal((await service.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()})).state,'connected');
+ const make=async()=> (await service.command(scope,{action:'create',instrumentId:'91',strategyId:'TA-001.futures@1',frame:'5m',
+  positionSize:'1',maxPositionSize:'2',maxDailyLoss:'10',stopLossPct:'1',takeProfitPct:'2'})).bot;
+ const bot=await make(),unused=await make(),unused2=await make();
+ const base={id:bot.id,revision:'1',generation:'1'};
+ const fence=work=>work();
+ const call=(action,payload,key=randomUUID())=>service.retirement.apply(scope,action,payload,key,fence);
+ const wait=()=>new Promise(resolve=>setTimeout(resolve,1100));
+ const client=randomUUID().replaceAll('-','');
+ await db.query(`insert into ta_testnet.intent(client_id,bot_id,tenant_id,member_id,instrument_id,terms,reservation,state,venue_order_id)
+   values($1,$2,$3,$4,'91','{"product":"91","size":2,"side":"buy","action":"open"}','2','observed_filled','4411')`,[client,bot.id,scope.tenantId,scope.memberId]);
+ for(const f of fills)await store.recordFill(f.id,client,bot.id,f);
+ const input={...base,orderId:'4412'};
+ await assert.rejects(service.retirement.apply({...scope,memberId:randomUUID()},'preview',input,randomUUID(),fence),/unavailable/);
+ await assert.rejects(call('preview',{...input,generation:'2'}),/account changed/);
+ await assert.rejects(call('delete',{...base,confirmation:'delete'}),/inventory mismatch/);
+ await assert.rejects(store.retire(scope,bot.id,'1','1','manual_close',{}),/invalid retirement evidence/);
+ await assert.rejects(call('archive',{...base,confirmation:'archive'}),/inventory mismatch/);
+ mixed=true;
+ await assert.rejects(call('preview',input),/intervening fills/);
+ mixed=false;
+ await wait();
+ const preview=await call('preview',input);
+ assert.ok(futuresValid('TestnetReconciliationPreview',preview));
+ const confirm={...input,confirmation:'manual_close',disposition:'manual_close',token:preview.token,expiresAt:preview.expiresAt};
+ await assert.rejects(call('confirm',{...confirm,token:'a'.repeat(64)}),/expired or changed/);
+ const key=randomUUID(),reply=await call('confirm',confirm,key);
+ assert.ok(futuresValid('TestnetRetirementReceipt',reply));
+ const count=requests;
+ assert.deepEqual(await call('confirm',confirm,key),reply);
+ assert.equal(requests,count);
+ await assert.rejects(call('archive',{...base,confirmation:'archive'},key),TestnetCommandConflict);
+ assert.equal((await store.botEvidence(await store.getBot(scope,bot.id))).fills.length,2);
+ await assert.rejects(service.command(scope,{action:'start',id:bot.id,revision:'1'}),/Restart prohibited/);
+ await wait();
+ await call('archive',{...base,confirmation:'archive'});
+ const archived=await service.retirement.list(scope,'archived');
+ assert.ok(futuresValid('TestnetLifecycle',archived));
+ assert.equal(archived.items[0].disposition,'manual_close');
+ assert.equal((await service.board(scope)).items.some(b=>b.id===bot.id),false);
+ await assert.rejects(pool.query("update ta_testnet.bot set state='running' where id=$1",[bot.id]),/retired bot/);
+ open=true;
+ await assert.rejects(call('delete',{...base,id:unused.id,confirmation:'delete'}),/flat TESTNET/);
+ open=false;
+ await call('delete',{...base,id:unused.id,confirmation:'delete'});
+ assert.equal(await store.getBot(scope,unused.id),null);
+ assert.equal((await store.listActivity(unused.id,10)).at(-1).event,'owner_delete');
+ await wait();
+ const race=await Promise.allSettled(['archive','delete'].map(action=>call(action,{...base,id:unused2.id,confirmation:action})));
+ assert.equal(race.filter(r=>r.status==='fulfilled').length,1);
+ assert.equal((await db.query("select from ta_testnet.retirement where bot_id=$1",[unused2.id])).rowCount,1);
+ await wait();
+ assert.equal((await db.query("select has_table_privilege('ta_paper_operator','ta.retirement_attestation','INSERT') ok")).rows[0].ok,false);
+ const disputed=await make(),other=randomUUID().replaceAll('-','');
+ await db.query(`insert into ta_testnet.intent(client_id,bot_id,tenant_id,member_id,instrument_id,terms,reservation,state,venue_order_id)
+   values($1,$2,$3,$4,'91','{"product":"91","size":1,"side":"buy","action":"open"}','1','observed_filled','7788')`,[other,disputed.id,scope.tenantId,scope.memberId]);
+ await store.recordFill('ambiguous',other,disputed.id,{...fills[0],id:'ambiguous',order_id:7788});
+ const quarantine={...base,id:disputed.id};
+ await assert.rejects(call('preview',quarantine),/inventory mismatch/);
+ await db.query('insert into ta_testnet.retirement_admin values ($1,$2)',[scope.tenantId,scope.memberId]);
+ const q=await call('preview',quarantine);
+ assert.equal(q.disposition,'quarantine');
+ await call('confirm',{...quarantine,token:q.token,expiresAt:q.expiresAt,disposition:q.disposition,confirmation:q.disposition});
+ await wait();
+ await call('archive',{...quarantine,confirmation:'archive'});
+ assert.equal((await service.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()})).state,'connected');
+ assert.equal(await store.instrumentBlocked(scope,'91','BTCUSD'),true);
+ await assert.rejects(make(),/quarantined/);
+});

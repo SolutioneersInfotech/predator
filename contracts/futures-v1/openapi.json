@@ -1594,6 +1594,271 @@
           }
         }
       }
+    },
+    "/testnet/bots/lifecycle": {
+      "get": {
+        "operationId": "listTestnetLifecycle",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "filter",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "archived",
+                "all"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped TESTNET lifecycle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetLifecycle"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized rejection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testnet/bots/archive": {
+      "post": {
+        "operationId": "archiveTestnetBot",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestnetArchiveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Scoped TESTNET lifecycle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetRetirementReceipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized rejection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testnet/bots/delete": {
+      "post": {
+        "operationId": "deleteUnusedTestnetBot",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestnetDeleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Scoped TESTNET lifecycle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetRetirementReceipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized rejection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testnet/bots/reconciliation/preview": {
+      "post": {
+        "operationId": "previewTestnetReconciliation",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestnetPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Scoped TESTNET lifecycle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetReconciliationPreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized rejection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/testnet/bots/reconciliation/confirm": {
+      "post": {
+        "operationId": "confirmTestnetReconciliation",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestnetConfirmRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Scoped TESTNET lifecycle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetRetirementReceipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized rejection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6691,6 +6956,319 @@
             "$ref": "#/components/schemas/TestnetBotBoard"
           }
         }
+      },
+      "TestnetLifecycle": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "TESTNET"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "revision": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$"
+                },
+                "generation": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "symbol": {
+                  "type": "string"
+                },
+                "instrumentId": {
+                  "type": "string"
+                },
+                "lifecycle": {
+                  "type": "string",
+                  "enum": [
+                    "running",
+                    "paused",
+                    "stopped",
+                    "emergency_stopped",
+                    "archived",
+                    "quarantined",
+                    "reconciled"
+                  ]
+                },
+                "quarantined": {
+                  "type": "boolean"
+                },
+                "archivedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "disposition": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "confirmedLots": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "actions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "archive",
+                      "delete",
+                      "preview"
+                    ]
+                  }
+                },
+                "snapshotFresh": {
+                  "type": "boolean"
+                },
+                "verifiedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "revision",
+                "generation",
+                "symbol",
+                "instrumentId",
+                "lifecycle",
+                "quarantined",
+                "archivedAt",
+                "disposition",
+                "confirmedLots",
+                "reason",
+                "actions",
+                "snapshotFresh",
+                "verifiedAt"
+              ]
+            }
+          }
+        },
+        "required": [
+          "mode",
+          "items"
+        ]
+      },
+      "TestnetArchiveRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "generation": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "confirmation": {
+            "type": "string",
+            "enum": [
+              "archive"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "generation",
+          "confirmation"
+        ]
+      },
+      "TestnetDeleteRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "generation": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "confirmation": {
+            "type": "string",
+            "enum": [
+              "delete"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "generation",
+          "confirmation"
+        ]
+      },
+      "TestnetPreviewRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "generation": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "orderId": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,14}$"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "generation"
+        ]
+      },
+      "TestnetConfirmRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "generation": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "orderId": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,14}$"
+          },
+          "token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "expiresAt": {
+            "type": "integer"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "manual_close",
+              "quarantine"
+            ]
+          },
+          "confirmation": {
+            "type": "string",
+            "enum": [
+              "manual_close",
+              "quarantine"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "generation",
+          "token",
+          "expiresAt",
+          "disposition",
+          "confirmation"
+        ]
+      },
+      "TestnetReconciliationPreview": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "manual_close",
+              "quarantine"
+            ]
+          },
+          "token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "expiresAt": {
+            "type": "integer"
+          },
+          "confirmedLots": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "disposition",
+          "token",
+          "expiresAt",
+          "confirmedLots"
+        ]
+      },
+      "TestnetRetirementReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "archive",
+              "delete",
+              "manual_close",
+              "quarantine"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "disposition"
+        ]
       }
     },
     "securitySchemes": {

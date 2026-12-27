@@ -16,11 +16,16 @@ await assert.rejects(bootstrap(path),/not fresh/);
 await db.query('drop table public.existing');
 await db.end();
 const previous=process.env.TA_PRE_CD_FIXTURE;
-if(previous){
- const prior=await import(previous+'/deploy/gcp/bootstrap.mjs');
+if(previous||process.env.TA_029_FIXTURE){
+ const prior=await import((previous||process.env.TA_029_FIXTURE)+'/deploy/gcp/bootstrap.mjs');
  await prior.bootstrap(path);
 }else await bootstrap(path);
 await assert.rejects(bootstrap(path),/not fresh/);
+if(process.env.TA_029_FIXTURE){
+ const check=await admin('ta_paper');
+ assert.equal((await check.query('select max(version) v from b03_admin.migrations')).rows[0].v,29);
+ await check.end();
+}
 for(const mode of modes){
 
  const conn=await admin('ta_'+mode.toLowerCase());
