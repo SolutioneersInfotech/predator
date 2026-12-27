@@ -9,7 +9,7 @@ Use an existing India VM, project, dedicated deploy service account and dedicate
 In an authenticated administrator shell fill in the existing resource names. Record the numeric VM ID and check its zone and attached identity.
 
 ```bash
-export P=YOUR_PROJECT Z=asia-south1-a VM=YOUR_INSTANCE POOL=YOUR_DEDICATED_POOL
+export P=YOUR_PROJECT Z=asia-south2-a VM=YOUR_INSTANCE POOL=YOUR_DEDICATED_POOL
 export SA=YOUR_DEPLOY_ACCOUNT@YOUR_PROJECT.iam.gserviceaccount.com
 export N=$(gcloud projects describe "$P" --format='value(projectNumber)')
 gcloud compute instances describe "$VM" --project="$P" --zone="$Z" --format='yaml(id,zone,serviceAccounts)'
@@ -29,10 +29,9 @@ gcloud iam service-accounts add-iam-policy-binding "$SA" --project="$P" \
  --member="$PRINCIPAL" --role=roles/iam.workloadIdentityUser
 gcloud compute instances add-iam-policy-binding "$VM" --project="$P" --zone="$Z" \
  --member="serviceAccount:$SA" --role=roles/compute.osLogin
-gcloud iap tcp add-iam-policy-binding --project="$P" --zone="$Z" --instance="$VM" \
- --member="serviceAccount:$SA" --role=roles/iap.tunnelResourceAccessor \
- --condition='expression=destination.port == 22,title=ssh-only'
 ```
+
+In the [IAP console](https://console.cloud.google.com/security/iap) select the project, SSH and TCP Resources, then only the verified VM in asia-south2-a. Grant the deploy service account IAP-secured Tunnel User (roles/iap.tunnelResourceAccessor) with condition destination.port == 22. Check inherited grants for broader access. See [Google TCP forwarding](https://cloud.google.com/iap/docs/using-tcp-forwarding).
 
 Grant a project custom role containing compute.projects.get, compute.instances.list and serviceusage.services.use to the deploy identity for CLI discovery. Grant compute.instances.get on this VM if missing. For a VM with an attached service account, grant roles/iam.serviceAccountUser to the deploy identity on that specific attached identity only. Review its privileges first since a shell on the VM may use instance credentials. Confirm an independent owner login works before enabling OS Login. Preserve the recovery session.
 
@@ -107,6 +106,52 @@ sudo ls -l /var/backups/tradeastra
 
 Success requires the worker's current invocation marker, matching process working directories, local armed TESTNET and LIVE-disabled health, anonymous public JSON 401, exact migration digests and a final reconciliation. Restore normal ingress only after verification. Keep encrypted off-host recovery copies through the existing owner backup process. Dump verification decodes each archive and verifies checksums. Restore rehearsal remains an owner responsibility.
 
-If a migration fails or health checks fail, automatic application rollback requires unchanged digests in both databases, an intact previous release with its own readiness marker and maintenance helper, a passing doctor and safe reconciliation. The first pre-CD release lacks these markers and requires manual recovery. Any uncertainty leaves services stopped with /opt/tradeastra/maintenance.hold. Do not remove it until both database histories, backup SHA256SUMS, protected files and account state are verified. For a partial migration, repair forward with the same reviewed release and existing admin.mjs migrate procedure in GCP.md. Never blindly downgrade or restore over newer execution evidence. Rehearse restoration into an isolated cluster before any DBA-directed recovery. After verification, atomically repoint current to the compatible release, remove the hold under operator supervision, restart both units and repeat health checks. An interrupted SSH transfer can leave an incomplete attempt. Inspect the journal and hold before retrying.
+If a migration fails or health checks fail, automatic application rollback requires unchanged digests in both databases, an intact previous release with its own readiness marker and maintenance helper, a passing doctor and safe reconciliation. The first pre-CD release lacks these markers and requires manual recovery. Any uncertainty leaves services stopped with /opt/tradeastra/maintenance.hold. Do not remove it until both database histories, backup SHA256SUMS, protected files and account state are verified. For a partial migration, repair forward with the same reviewed release and existing admin.mjs migrate procedure in GCP.md. Never blindly downgrade or restore over newer execution evidence. Rehearse restoration into an isolated cluster before any DBA-directed recovery. Use only the supervised recovery procedure below. An interrupted SSH transfer can leave an incomplete attempt. Inspect the journal and hold before retrying.
 
 Successful retention keeps the latest three managed releases plus active and predecessor and five verified backup sets. Incomplete attempts are preserved for recovery. Review and archive them before exceeding three incomplete backup sets or four unmanaged SHA slots. The receiver refuses more attempts at those limits. Existing non-CD directories are never pruned.
+
+## First rollout and recovery (B19-A-CD-R1)
+
+Leave TA_CD_ENABLED absent or false until the owner approves setup. No bootstrap of existing databases. Install the reviewed receiver, activator and systemd unit above **before** the first approved attempt. Keep ingress mutations blocked through independent operator acceptance. Confirm the existing processor and database manifests match on both databases. Retain the previous root-controlled release under /opt/tradeastra.
+
+* With history through 027, the old service always fetches under its refresh lock. After backups, migration 028 adds the shared request budget and restricted operator functions. With 028 already installed, the staged reader uses the active store, authorization, venue locks, quotas, backoff and generation checks. It bypasses the snapshot age shortcut only. Every connected account requires observed fresh GETs for orders and margined positions. Cooldown, non-flat exposure, unresolved intents or uncertain reads block activation.
+* Confirm numeric instance ID and asia-south2-a via Compute description. Both workflow and receiver enforce that zone. Verify instance-level enable-oslogin=TRUE, independent emergency access, IAP-only firewall, deploy account IAM and exact WIF attributes above. Pin the public Ed25519 key from the trusted console without a comment. Verify its fingerprint independently. Do not trust an initial network scan.
+* Before enabling, verify the environment exists, requires a different reviewer, prohibits bypass and permits testing only. The job checks approval history before requesting cloud access. Verify the repository variable directly under Actions settings. An inaccessible setting is unverified. A PR run cannot dispatch this workflow. Until the file exists on the default branch, use the first reviewed testing push with deployment disabled to validate packaging. Manual dispatch requires registration on main and execution on testing. Never change the trusted ref to main to work around dispatch. Review the package and all five validations before approving a subsequent run.
+
+### Operator recovery while held
+
+Keep the maintenance window open. Inspect the failed stage, root-owned .recovery record (previous, attempt, backup directory and both history hashes), both database histories, protected environment and keys, current symlink, release ownership and venue state. Check backup sums where created. Do not proceed if any execution evidence is missing or uncertain.
+
+```bash
+sudo journalctl -t tradeastra-cd -n 25
+sudo cat /opt/tradeastra/.recovery
+sudo systemctl is-active tradeastra@api tradeastra@worker  # both must be inactive
+sudo test -f /opt/tradeastra/maintenance.hold
+```
+
+Run **one** command locally as the approving administrator. Never delegate recovery sudo access to the deploy identity.
+
+* Both histories exactly match the previous release and its recorded digest, including an unchanged 028 → 028 upgrade or 027 before migration. Use `sudo /usr/local/libexec/tradeastra-activate --recover previous`.
+* Both histories match the attempted release after migration, verified backup present and root cause repaired. Use `sudo /usr/local/libexec/tradeastra-activate --recover target`. After 027 → 028 the 027 binary is ineligible. Split histories require reviewed forward repair before retrying. No recovery command runs migrations or restores dumps.
+
+The same VM lock serializes recovery. A failed doctor, execution check or startup keeps or reinstates the hold. For markerless previous workers, successful process checks prove only a stable invocation over 15 seconds, service paths, API health and post-start reconciliation. Independently confirm worker scans and broker freshness before reopening ingress. If inconclusive, reapply the hold and stop both units. Escalate to manual incident recovery if the record is missing. Never discard newer journals or execution evidence.
+
+### Disposable rehearsal
+
+Implementation 3c5d835 passed 11 Python deployment tests and 30 focused Node tests. With Node 24, installed dependencies, compiled current dist and disposable PostgreSQL 16 binaries, run the following from the repository. The historical sources require full Git history. Use a temporary location outside version control with access to the matching installed modules.
+
+```bash
+python3 -B tests/gcp_deploy.py
+node --import tsx --test tests/{testnet-service,sync-hints,standard-runtime,containment}.test.mjs
+export F03_PG_NATIVE=/path/to/postgres16-native
+for ref in 60d3a79 3b8dd05; do
+  prior=$(mktemp -d)
+  git archive "$ref" src db contracts deploy tsconfig.json package.json package-lock.json | tar -x -C "$prior"
+  ln -s "$PWD/node_modules" "$prior/node_modules"
+  (cd "$prior" && node_modules/.bin/tsc) || exit 1
+  TA_PRE_CD_FIXTURE="$prior" bash integration/gcp.sh || exit 1
+done
+bash integration/gcp.sh
+```
+
+Both archived releases and current passed disposable startup, mocked GET checks, migration replay and four storage tests per run. The warm 3b8dd05 ordinary refresh performed zero GETs. The deployment check read both endpoints. Systemd failures and recovery were simulated. No VM, exchange or cloud deployment acceptance is implied.
