@@ -73,7 +73,7 @@ Keep /opt/tradeastra, release directories, both helper scripts, unit files and t
 
 ## GitHub controls and dispatch
 
-Protect testing and require reviewed changes including workflow and deploy files. Restrict the gcp-india-maintenance environment to testing, set required maintenance reviewers, prevent self-review and disable administrator bypass. Use the default GitHub OIDC subject format. Set these environment variables under Settings → Environments.
+Protect testing and require reviewed changes including workflow and deploy files. Restrict the gcp-india-maintenance environment to testing, enable Required reviewers, add the authorized repository maintainer directly as a User and disable administrator bypass. For single-maintainer operation uncheck Prevent self-review and save the protection rule. Keep the required reviewer in place. For separate approval, enable Prevent self-review and add another authorized user. Use the default GitHub OIDC subject format. Set these environment variables under Settings → Environments.
 
 | Name | Value |
 |---|---|
@@ -91,6 +91,10 @@ gh workflow run gcp-release.yml --ref testing -f sha=FULL_40_CHARACTER_TESTING_S
 ```
 
 ## Maintenance and recovery
+
+The maintainer must still open the waiting GCP release run, select **Review deployments**, select **gcp-india-maintenance**, then **Approve and deploy**. Pushing, dispatching or having repository write access alone grants no approval. Team-only rules are unsupported. Before cloud authentication the job reads the environment and this run’s approval history with the existing GitHub token. It checks the environment ID and name, approved state and current direct reviewer ID. A matching initiator is allowed only when GitHub explicitly permits self-review.
+
+If validation fails, inspect the first Actions error annotation. For missing or conflicting history, verify the protection settings and start a fresh run with a new approval. For API errors check Actions read permission and environment visibility. For a moved tip or digest mismatch, rebuild from a validated testing commit. Resolve VM identity, OS Login or pinned key errors through the trusted console. Never bypass the gate by removing the environment or disabling SSH verification.
 
 Before approval, confirm the SHA, backups, VM disk space and one operator in charge. Quiesce UI mutations at ingress for the window, retaining anonymous GET /api/v1/session for health. Stop bots through existing controls, resolve emergency stops and confirm no open orders or exposure. Confirm no other processes trade on the same venue accounts. Approval authorizes downtime. The restricted worker checks grants and reconciles pending intents using GET only. Unresolved orders, authorization failures, unverified accounts and non-flat states block release. The API and worker stop together and a second check precedes backup. Release scripts never call bootstrap or issue test orders.
 
@@ -116,7 +120,7 @@ Leave TA_CD_ENABLED absent or false until the owner approves setup. No bootstrap
 
 * With history through 027, the old service always fetches under its refresh lock. After backups, migration 028 adds the shared request budget and restricted operator functions. With 028 already installed, the staged reader uses the active store, authorization, venue locks, quotas, backoff and generation checks. It bypasses the snapshot age shortcut only. Every connected account requires observed fresh GETs for orders and margined positions. Cooldown, non-flat exposure, unresolved intents or uncertain reads block activation.
 * Confirm numeric instance ID and asia-south2-a via Compute description. Both workflow and receiver enforce that zone. Verify instance-level enable-oslogin=TRUE, independent emergency access, IAP-only firewall, deploy account IAM and exact WIF attributes above. Pin the public Ed25519 key from the trusted console without a comment. Verify its fingerprint independently. Do not trust an initial network scan.
-* Before enabling, verify the environment exists, requires a different reviewer, prohibits bypass and permits testing only. The job checks approval history before requesting cloud access. Verify the repository variable directly under Actions settings. An inaccessible setting is unverified. A PR run cannot dispatch this workflow. Until the file exists on the default branch, use the first reviewed testing push with deployment disabled to validate packaging. Manual dispatch requires registration on main and execution on testing. Never change the trusted ref to main to work around dispatch. Review the package and all five validations before approving a subsequent run.
+* Before enabling, verify the environment exists, requires an authorized user reviewer, prohibits bypass and permits testing only. The job checks approval history before requesting cloud access. Verify the repository variable directly under Actions settings. An inaccessible setting is unverified. A PR run cannot dispatch this workflow. Until the file exists on the default branch, use the first reviewed testing push with deployment disabled to validate packaging. Manual dispatch requires registration on main and execution on testing. Never change the trusted ref to main to work around dispatch. Review the package and all five validations before approving a subsequent run.
 
 ### Operator recovery while held
 
