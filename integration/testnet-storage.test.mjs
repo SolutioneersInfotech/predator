@@ -102,3 +102,105 @@ test("canonical account, generation, durable stop, and command receipt fences ac
   release();
   assert.deepEqual(await Promise.all([leader,follower]),[{committed:true},{committed:true}]);
 });
+
+test("idle worker and API share one venue refresh across pools and recover persisted failures",async t=>{
+ const {createTestnetService}=await import('../src/testnet/service.ts');
+ const stores=[0,1].map(()=>createPostgresTestnetStore(createTestnetPool(process.env)));
+ t.after(()=>Promise.all(stores.map(s=>s.close())));
+ const scope={tenantId:randomUUID(),memberId:randomUUID()};
+ const env={TA_TESTNET_SECRET_KEY:randomUUID()};
+ let now=1700000000000, fail=false,barrier,release;
+ const calls=[];
+ const transport=async(url,options)=>{
+  assert.equal(options.method,'GET');
+  const path=url.pathname;
+  calls.push(path);
+  if(path.endsWith('/balances')){
+   if(barrier){barrier();await new Promise(r=>release=r);}
+   if(fail)throw Error('private');
+   return Response.json({success:true,result:[{user_id:421997,asset_symbol:'USD',balance:'1'}]});
+  }
+  const result=path.endsWith('trading_preferences')?{user_id:421997}:path.endsWith('products')?
+    [{id:27,symbol:'BTCUSD',contract_type:'perpetual_futures',state:'live',tick_size:'0.5',contract_value:'0.001',settling_asset:{symbol:'USD'}}]:[];
+  return Response.json({success:true,result});
+ };
+ const make=i=>createTestnetService(env,stores[i],transport,()=>now);
+ const worker=make(0),api=make(1);
+ assert.throws(()=>createTestnetService({...env,TA_TESTNET_QUOTA_MODE:"local"},stores[0],transport),/Unsupported TESTNET/);
+ const allowed=async s=>s.memberId===scope.memberId;
+ assert.equal((await api.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()})).state,'connected');
+ calls.length=0;
+ now+=16000;
+ assert.equal((await worker.getStatus(scope)).state,'error');
+ const started=new Promise(r=>barrier=r);
+ const tick=worker.tickAll(allowed);
+ await started;
+ try{await assert.rejects(api.refresh(scope),TestnetBusyError);}finally{barrier=null;release();}
+ await tick;
+ assert.equal(calls.length,4);
+ assert.equal((await api.getStatus(scope)).state,'connected');
+ now+=16000;fail=true;
+ await worker.tickAll(allowed);
+ const stale=await api.getStatus(scope);
+ assert.equal(stale.state,'error');
+ assert.equal(stale.balances.length,1);
+ assert.doesNotMatch(stale.lastError,/private/);
+ await make(1).tickAll(allowed);
+ assert.equal(calls.length,5);
+ fail=false;now+=6000;
+ const before=performance.now();
+ await make(1).tickAll(allowed);
+ assert.equal((await api.getStatus(scope)).state,'connected');
+ assert.equal(calls.length,9);
+ t.diagnostic(JSON.stringify({recoveryMs:performance.now()-before,requests:calls.length,rss:process.memoryUsage().rss}));
+ now+=301000;
+ await worker.tickAll(allowed);
+ assert.equal(calls.filter(x=>x==='/v2/products').length,1);
+ const create={action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"};
+ const key=randomUUID();
+ const created=await api.command(scope,create,key);
+ const running=await api.command(scope,{action:"start",id:created.bot.id,revision:created.bot.revision});
+ const paused=await api.command(scope,{action:"pause",id:created.bot.id,revision:running.bot.revision});
+ assert.equal(paused.bot.state,"paused");
+ fail=true;
+ for(const [index,action] of ["create","start","resume"].entries()){
+  now+=70000;
+  const command=action==="create"?create:{action,id:created.bot.id,revision:created.bot.revision};
+  await assert.rejects(api.command(scope,command,randomUUID()),/Fresh TESTNET/);
+  const health=await worker.monitoring(scope);
+  assert.equal(health.failures,index+1);
+  assert.ok(health.retryAt>now);
+  assert.equal(health.fresh,false);
+  assert.equal(JSON.stringify(health).includes(scope.memberId),false);
+ }
+ const count=calls.length;
+ assert.deepEqual(await api.command(scope,create,key),created);
+ assert.equal(calls.length,count);
+ await api.disconnect(scope);
+});
+
+test("shared request quota reserves emergency capacity and honors shared cooldown",async t=>{
+ const stores=[0,1].map(()=>createPostgresTestnetStore(createTestnetPool(process.env)));
+ t.after(()=>Promise.all(stores.map(s=>s.close())));
+ const db=await admin("ta_paper");
+ t.after(()=>db.end());
+ await db.query("update ta_testnet.request_budget set admissions='{}',blocked_until='-infinity'");
+ const burst=async(kind,n)=>(await Promise.all(Array.from({length:n},(_,i)=>stores[i%2].admitRequest(kind,0)))).filter(Boolean).length;
+ assert.equal(await burst('poll',40),32);
+ assert.equal(await burst('entry',6),4);
+ assert.equal(await burst('reconcile',10),8);
+ assert.equal(await burst('emergency',6),4);
+ // Simulate provider throttling after the rolling window drains. Redis is unreachable.
+ await db.query("update ta_testnet.request_budget set admissions='{}'");
+ const {createTestnetService}=await import('../src/testnet/service.ts');
+ let calls=0;
+ const svc=createTestnetService({TA_TESTNET_SECRET_KEY:randomUUID(),TA_REDIS_URL:'redis://127.0.0.1:1'},stores[0],async()=>{
+   calls++;
+   return Response.json({success:false},{status:429,headers:{'Retry-After':'60'}});
+ });
+ t.after(()=>svc.close());
+ await svc.enroll({tenantId:randomUUID(),memberId:randomUUID()},{apiKey:randomUUID(),apiSecret:randomUUID()});
+ assert.equal(calls,1);
+ assert.equal((await stores[1].requestMetrics()).cooling,true);
+ assert.equal(await stores[1].admitRequest('emergency',0),false);
+});

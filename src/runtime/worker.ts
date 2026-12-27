@@ -20,9 +20,22 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
   const match=active.find(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId);
   return Boolean(match&&['bot.manage','audit.read'].every(p=>match.permissions.includes(p)));
  };
+ let announced=false,scanned=!testnet;
+ let syncing:Promise<void>|undefined;
+ const stopSync=new AbortController();
+ async function synchronize(){
+  const shutdown=AbortSignal.any([signal,stopSync.signal]);
+  while(testnet&&!shutdown.aborted){
+   try{await testnet.tickAll(authorizeScope);scanned=true;}
+   catch{testnet.metrics.failures++;}
+   await delay(1000,undefined,{signal:shutdown}).catch(()=>{});
+  }
+ }
  try{
- if(testnet)await testnet.reconcileOnStartup(authorizeScope);
- let announced=false;
+ if(testnet){
+  await testnet.reconcileOnStartup(authorizeScope);
+  syncing=synchronize();
+ }
  while(!signal.aborted){
   for(const b of mergeBindings(bindings,directory?await directory.list():[])){
    if(signal.aborted)break;
@@ -30,9 +43,9 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
    const jobs=await runtime.list(scope);
    for(const job of jobs.filter(j=>j.started)){if(signal.aborted)break;await runtime.pass(scope,job.id,1);}
   }
-  if(testnet&&!signal.aborted)await testnet.tickAll(authorizeScope);
-  if(!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");announced=true;}
+
+  if(scanned&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");announced=true;}
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
- }}finally{await runtime.close();await testnetStore?.close();await directory?.close();}
+ }}finally{stopSync.abort();await syncing;testnet?.close();await runtime.close();await testnetStore?.close();await directory?.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();for(const s of ['SIGINT','SIGTERM'] as const)process.once(s,()=>c.abort());runWorker(process.env,c.signal).catch(error=>{const diagnostic=diagnosticFor(error,"worker");console.error('{"event":"runtime_worker_unavailable"}');process.stderr.write(JSON.stringify({code:diagnostic.code,action:diagnostic.action})+"\n");process.exitCode=1;});}

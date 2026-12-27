@@ -41,7 +41,8 @@ try{
  for(const scope of await store.listAllConnectedScopes()){
   if(!await allowed(scope))throw Error();
   observed.clear();
-  const snapshot=await service.refresh(scope);
+  const snapshot=service.maintenanceSnapshot
+   ? await service.maintenanceSnapshot(scope) : await service.refresh(scope);
   if(observed.size!==2)throw Error('Fresh order and position reads required');
   if(snapshot.state!=='connected'||snapshot.orders.length||snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size)))throw Error();
  }
