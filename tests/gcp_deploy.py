@@ -1,4 +1,7 @@
 import io
+import json
+import os
+import textwrap
 import sys
 import tarfile
 import tempfile
@@ -8,6 +11,72 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'deploy/gcp'))
 import activate as cd
 import receive
+
+class Approval(unittest.TestCase):
+    def setUp(self):
+        self.workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/gcp-release.yml').read_text()
+        block=self.workflow.split('      - name: Verify maintenance approval\n')[1]
+        code=block.split('        run: |\n',1)[1].split('\n      - ',1)[0]
+        self.script=compile(textwrap.dedent(code),'approval-gate','exec')
+        self.rule=dict(type='required_reviewers',prevent_self_review=False,
+                       reviewers=[dict(type='User',reviewer=dict(id=17))])
+        self.env=dict(name='gcp-india-maintenance',id=42,protection_rules=[self.rule])
+        self.review=dict(state='approved',user=dict(type='User',id=17),
+                         environments=[dict(name=self.env['name'],id=42)])
+        self.history=[self.review]
+        self.enterContext(patch.dict(os.environ,GITHUB_REPOSITORY='owner/repo',
+                                    GITHUB_ACTOR_ID='17',GITHUB_RUN_ID='123'))
+
+    def verify(self,reason=None):
+        def api(args,**options):
+            self.assertEqual(args[:2],['gh','api'])
+            return json.dumps({'repos/owner/repo/environments/gcp-india-maintenance':self.env,
+                'repos/owner/repo/actions/runs/123/approvals':self.history}[args[2]])
+        with patch('subprocess.check_output',side_effect=api),patch('sys.stdout',new_callable=io.StringIO) as out:
+            if reason is None:
+                exec(self.script,{})
+                self.assertIn('Verified maintenance approval',out.getvalue())
+            else:
+                with self.assertRaises(SystemExit):
+                    exec(self.script,{})
+                self.assertIn('::error::'+reason,out.getvalue())
+
+    def test_explicit_self_approval_and_separate_reviewer(self):
+        self.verify()
+        self.rule['prevent_self_review']=True
+        self.verify('Environment does not allow self-review')
+        os.environ['GITHUB_ACTOR_ID']='18'
+        self.verify()
+
+    def test_wrong_identity_or_missing_protection(self):
+        self.review['user']['id']=18
+        self.verify('Approval does not match')
+        self.rule['reviewers']=[]
+        self.verify('Assign the authorized')
+        self.env['protection_rules']=[]
+        self.verify('Configure required')
+
+    def test_wrong_environment_rejection_and_no_approval(self):
+        self.history=[]
+        self.verify('Missing or conflicting')
+        self.history=[self.review,dict(self.review,state='rejected')]
+        self.verify('Missing or conflicting')
+        self.history=[self.review]
+        self.review['environments'][0]['id']=43
+        self.verify('Missing or conflicting')
+
+    def test_api_failure_is_sanitized(self):
+        with patch('subprocess.check_output',side_effect=OSError('sensitive detail')),patch('sys.stdout',new_callable=io.StringIO) as out:
+            with self.assertRaises(SystemExit):
+                exec(self.script,{})
+            self.assertIn('::error::Cannot read maintenance environment',out.getvalue())
+            self.assertNotIn('sensitive detail',out.getvalue())
+
+    def test_approval_precedes_cloud_access(self):
+        deploy=self.workflow.split('\n  deploy:\n')[1]
+        self.assertIn('environment: gcp-india-maintenance',deploy)
+        self.assertIn("if: vars.TA_CD_ENABLED == 'true'",deploy)
+        self.assertLess(deploy.index('Verify maintenance approval'),deploy.index('google-github-actions/auth@'))
 
 class Deployment(unittest.TestCase):
     def setUp(self):
