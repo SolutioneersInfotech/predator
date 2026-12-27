@@ -2,6 +2,8 @@ import io
 import json
 import os
 import textwrap
+import runpy
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -72,6 +74,19 @@ class Approval(unittest.TestCase):
             self.assertIn('::error::Cannot read maintenance environment',out.getvalue())
             self.assertNotIn('sensitive detail',out.getvalue())
 
+    def test_workflow_requires_exact_activation_receipt(self):
+        check=self.workflow[self.workflow.index('          [[ "$outcome"'):].splitlines()[0]
+        script='fail() { exit 1; }\n'+check
+        for outcome in ('','verified-staged abc','activated def','activated abc extra','activated abc'):
+            result=subprocess.run(['bash','-c',script],env={'SHA':'abc','outcome':outcome})
+            self.assertEqual(result.returncode==0,outcome=='activated abc')
+
+    def test_receiver_failure_does_not_echo_exception_or_input(self):
+        with patch('os.geteuid',side_effect=OSError('sensitive payload')),patch('sys.stderr',new_callable=io.StringIO) as err:
+            with self.assertRaisesRegex(SystemExit,'failed phase=lock') as failure:
+                runpy.run_path(receive.__file__,run_name='__main__')
+        self.assertNotIn('sensitive payload',str(failure.exception)+err.getvalue())
+
     def test_approval_precedes_cloud_access(self):
         deploy=self.workflow.split('\n  deploy:\n')[1]
         self.assertIn('environment: gcp-india-maintenance',deploy)
@@ -109,6 +124,122 @@ class OwnerMaintenance(unittest.TestCase):
             with patch.object(cd,'run',side_effect=[guard,'inactive',guard,'inactive']):
                 cd.held()
 
+class Retention(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        self.backups=self.root/'backups'
+        self.backups.mkdir(mode=0o700)
+        self.enterContext(patch.object(receive,'ROOT',self.root))
+        self.enterContext(patch.multiple(cd,BASE=self.root,BACKUPS=self.backups,CURRENT=self.root/'current'))
+
+    def make(self,n,backup=False,success=True):
+        sha=f'{n:040x}'
+        directory=self.backups/(str(n)+'-'+sha) if backup else self.root/sha
+        directory.mkdir(mode=0o700)
+        (directory/'.cd-managed').write_text(directory.name)
+        if success:
+            cd.mark_success(directory)
+            os.utime(directory/'cd-success',(n,n))
+        return directory
+
+    def stage(self,n):
+        path=self.root/'staging'
+        path.mkdir(exist_ok=True)
+        sha=f'{n:040x}'
+        (path/'RELEASE').write_text(sha)
+        receive.publish(path,sha)
+        return self.root/sha
+
+    def test_stage_capacity_counts_only_managed_incomplete(self):
+        for n in range(10,16):
+            legacy=self.root/f'{n:040x}'
+            legacy.mkdir()
+            self.assertEqual(cd.category(legacy),'legacy')
+        targets=[self.stage(n) for n in range(4)]
+        self.assertTrue(all(cd.category(t)=='incomplete-stage' for t in targets))
+        with self.assertRaises(ValueError):
+            self.stage(5)
+        self.stage(1)  # same SHA can still be compared and resumed
+        self.assertFalse((targets[1]/'cd-success').exists())
+        cd.mark_success(targets[0])
+        self.stage(5)
+
+    def test_symlink_and_writable_target_refused(self):
+        target=self.stage(3)
+        secret=self.root/'other'
+        secret.write_text('unchanged')
+        (target/'cd-success').symlink_to(secret)
+        with self.assertRaises(RuntimeError):
+            cd.mark_success(target)
+        with self.assertRaises(ValueError):
+            self.stage(3)
+        self.assertEqual(cd.category(target),'incomplete-stage')
+        (target/'cd-success').unlink()
+        target.chmod(0o777)
+        with self.assertRaises(ValueError):
+            self.stage(3)
+
+    def test_retention_protects_recovery_and_unmanaged_paths(self):
+        releases=[self.make(n) for n in range(12)]
+        sets=[self.make(n,True) for n in range(12)]
+        cd.CURRENT.symlink_to(releases[0])
+        owner=self.backups/('owner-42-'+'b'*40)
+        manual=self.backups/('42-'+'c'*40)
+        legacy=self.root/('d'*40)
+        for path in (owner,manual,legacy):
+            path.mkdir()
+            (path/'cd-success').touch()
+        self.assertEqual([cd.category(p) for p in (owner,manual,legacy)],
+                         ['owner-resolution','manual-recovery','legacy'])
+        incomplete=self.make(16,True,False)
+        stage=self.make(16,False,False)
+        (self.backups/'before-owner-resume-1.json').write_text(json.dumps(
+            [releases[2].name,releases[3].name,sets[3].name,'old','new']))
+        cd.retain(releases[0],releases[1],sets[0])
+        for p in [*releases[:4],*releases[-3:],sets[0],sets[1],sets[3],*sets[-5:],owner,manual,legacy,incomplete,stage]:
+            self.assertTrue(p.exists())
+        self.assertFalse(releases[4].exists())
+        self.assertFalse(sets[4].exists())
+
+    def test_verified_stage_is_not_an_activation_receipt(self):
+        target=self.make(1,success=False)
+        cd.CURRENT.symlink_to(target)
+        lock=self.enterContext(receive.acquire(self.root/'lock'))
+        out=self.enterContext(patch('sys.stdout',new_callable=io.StringIO))
+        self.enterContext(patch('sys.stderr',new_callable=io.StringIO))
+        run=self.enterContext(patch('subprocess.run'))
+        (self.root/'maintenance.hold').touch()
+        run.return_value.stdout=b'inactive'
+        with self.assertRaisesRegex(SystemExit,'maintenance-held staged-only'):
+            receive.activate(target.name,lock)
+        self.assertEqual(run.call_count,2)
+        run.return_value.stdout=b'active'
+        with self.assertRaisesRegex(SystemExit,'check-service-state'):
+            receive.activate(target.name,lock)
+        (self.root/'maintenance.hold').unlink()
+        (self.root/'.recovery').touch()
+        with self.assertRaisesRegex(SystemExit,'unresolved recovery'):
+            receive.activate(target.name,lock)
+        (self.root/'.recovery').unlink()
+        run.return_value.returncode=0
+        run.return_value.stdout=b''
+        with self.assertRaises(ValueError):
+            receive.activate(target.name,lock)
+        self.assertEqual(out.getvalue(),'')
+        run.return_value.stdout=('activated '+target.name+'\n').encode()
+        receive.activate(target.name,lock)
+        self.assertEqual(out.getvalue(),'activated '+target.name+'\n')
+
+    def test_package_cannot_assert_own_success(self):
+        for name in ('cd-success','.cd-managed'):
+            archive=self.root/'forged.tgz'
+            with tarfile.open(archive,'w:gz') as bundle:
+                bundle.addfile(tarfile.TarInfo(name),io.BytesIO())
+            with self.assertRaises(ValueError):
+                receive.unpack(archive,self.root/('unpack-'+name),'a'*40)
+
 class Deployment(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory()
@@ -134,6 +265,54 @@ class Deployment(unittest.TestCase):
         cd.schema.return_value=['schema']*2
         cd.manifest.return_value='schema'
         cd.backup.side_effect=lambda path:path.mkdir()
+
+    def test_backup_limit_excludes_manual_and_owner_archives(self):
+        cd.BACKUPS.mkdir(mode=0o700)
+        for n in range(6):
+            for prefix in ('manual-','owner-'):
+                (cd.BACKUPS/(prefix+str(n)+'-'+self.new.name)).mkdir()
+        cd.deploy(self.new)
+        cd.backup.assert_called_once()
+
+    def test_backup_guard_and_disk_rejections_precede_stop(self):
+        cd.BACKUPS.mkdir(mode=0o700)
+        for n in range(3):
+            attempt=cd.BACKUPS/(str(n)+'-'+self.new.name)
+            attempt.mkdir()
+            (attempt/'.cd-managed').write_text(attempt.name)
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        self.assertIn('backup-capacity',cd.phase)
+        cd.mark_success(attempt)
+        with patch('shutil.disk_usage',return_value=type('Disk',(),{'free':128})),self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        self.assertIn('backup-disk',cd.phase)
+        cd.backup.assert_not_called()
+        self.assertFalse(cd.HOLD.exists())
+
+    def test_recovery_record_cannot_be_overwritten(self):
+        record=cd.BASE/'.recovery'
+        record.write_text('protected')
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        self.assertEqual(record.read_text(),'protected')
+        cd.backup.assert_not_called()
+
+    def test_030_failure_after_029_never_rolls_back_schema(self):
+        cd.schema.return_value=['029']*2
+        cd.manifest.side_effect=lambda release:'029' if release==self.old else '029\n030'
+        cd.migrate.side_effect=lambda release:setattr(cd.schema,'return_value',['029\n030']*2)
+        cd.doctor.side_effect=RuntimeError()
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        self.assertTrue(cd.HOLD.exists())
+        self.assertFalse((self.new/'cd-success').exists())
+        with self.assertRaises(RuntimeError):
+            cd.recover('previous')
+        cd.doctor.side_effect=None
+        cd.recover('target')
+        self.assertEqual(cd.CURRENT.resolve(),self.new)
+        self.assertFalse((self.new/'cd-success').exists())
 
     def test_concurrent_receiver(self):
         path=cd.BASE/'lock'
@@ -238,6 +417,16 @@ class Deployment(unittest.TestCase):
         cd.doctor.assert_called_once_with(self.new)
         cd.backup.assert_called_once()
         self.assertFalse(cd.HOLD.exists())
+
+    def test_retention_problem_after_activation_preserves_running_release(self):
+        cd.BACKUPS.mkdir(mode=0o700)
+        (cd.BACKUPS/'before-owner-resume-123.json').write_text('invalid')
+        with patch('sys.stderr',new_callable=io.StringIO) as warnings:
+            cd.deploy(self.new)
+        self.assertIn('retention warning',warnings.getvalue())
+        self.assertEqual(cd.CURRENT.resolve(),self.new)
+        self.assertFalse(cd.HOLD.exists())
+        cd.prune.assert_not_called()
 
     def test_archive_path_escape(self):
         archive=cd.BASE/'release.tgz'

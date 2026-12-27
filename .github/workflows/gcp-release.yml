@@ -161,8 +161,10 @@ jobs:
           ssh-keygen -lf ~/.ssh/google_compute_known_hosts >/dev/null || fail "SSH host key validation failed"
           audience="tradeastra-$INSTANCE_ID-$SHA-$DIGEST"
           proof=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -er .value) || fail "Cannot obtain release-bound GitHub OIDC proof"
-          { printf '%s %s %s\n' "$SHA" "$DIGEST" "$proof"; cat release.tgz; } |
+          outcome=$({ printf '%s %s %s\n' "$SHA" "$DIGEST" "$proof"; cat release.tgz; } |
             gcloud compute ssh "$VM" --zone="$ZONE" --project="$PROJECT" --tunnel-through-iap --quiet \
               --ssh-key-expire-after=25m --strict-host-key-checking=yes --ssh-flag=-T \
               --ssh-flag="-oHostKeyAlias=compute.$INSTANCE_ID" --ssh-flag="-oUserKnownHostsFile=$HOME/.ssh/google_compute_known_hosts" \
-              --command='sudo -n /usr/local/sbin/tradeastra-release'
+              --command='sudo -n /usr/local/sbin/tradeastra-release') || fail "Activation unconfirmed. Check IAP, receiver phase, hold and VM journal before retrying."
+          [[ "$outcome" == "activated $SHA" ]] || fail "No exact activation receipt. Check installed helper versions and VM state."
+          echo "Activated verified release $SHA" >> "$GITHUB_STEP_SUMMARY"

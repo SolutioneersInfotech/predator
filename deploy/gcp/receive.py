@@ -43,6 +43,7 @@ def unpack(archive, directory, sha):
             total += member.size
             require(total < 1024**3 and (member.isfile() or member.isdir()))
             bundle.extract(member, directory, filter='data')
+    require(not (directory/'cd-success').exists() and not (directory/'.cd-managed').exists())
     require((directory/'RELEASE').read_text().strip()==sha)
     for path in ['dist/runtime/api.js','dist/runtime/worker.js','src/backtest','db/scripts/admin.mjs',
                  'contracts','package-lock.json','package.json','deploy/gcp/doctor.mjs','node_modules/pg']:
@@ -57,27 +58,65 @@ def acquire(path):
         lock.close()
         raise
 
+def staged(path):
+    if not re.fullmatch('[a-f0-9]{40}',path.name) or path.is_symlink() or not path.is_dir():
+        return False
+    marker=path/'.cd-managed'
+    return (not marker.is_symlink() and marker.is_file() and marker.read_text()==path.name
+            and ((path/'cd-success').is_symlink() or not (path/'cd-success').is_file()))
+
+def publish(stage,sha):
+    target=ROOT/sha
+    require(not target.is_symlink())
+    if target.exists():
+        require(target.is_dir() and target.stat().st_uid==os.geteuid() and not target.stat().st_mode&0o022)
+        for metadata in ('cd-success','.cd-managed'):
+            entry=target/metadata
+            require(not entry.is_symlink() and (not entry.exists() or (entry.is_file()
+                    and entry.stat().st_uid==os.geteuid() and entry.stat().st_nlink==1)))
+        require(not (target/'RELEASE').is_symlink() and (target/'RELEASE').read_text().strip()==sha)
+        # Compare every payload entry, including nested files named like metadata.
+        names={p.name for p in stage.iterdir()}
+        require(names=={p.name for p in target.iterdir()}-{'cd-success','.cd-managed'})
+        for name in sorted(names):
+            subprocess.run(['diff','--no-dereference','-qr','--',target/name,stage/name],
+                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+        return
+    require(sum(staged(p) for p in ROOT.iterdir())<4)
+    (stage/'.cd-managed').write_text(sha)
+    stage.rename(target)
+
+phase='lock'
 def main():
+    global phase
     os.umask(0o077)
+    require(os.geteuid()==0 and ROOT.resolve(strict=True)==ROOT and ROOT.stat().st_uid==0
+            and not ROOT.stat().st_mode&0o022)
     os.chdir(ROOT)
     lock = acquire('/run/tradeastra-release.lock')
+    phase='release-header'
     sha,digest,token=sys.stdin.buffer.readline(16384).decode().split()
     require(re.fullmatch('[a-f0-9]{40}',sha) and re.fullmatch('[a-f0-9]{64}',digest))
+    phase='instance-zone'
     req=urllib.request.Request('http://169.254.169.254/computeMetadata/v1/instance/id',
                                headers={'Metadata-Flavor':'Google'})
     instance=urllib.request.urlopen(req,timeout=3).read().decode()
     zone=urllib.request.Request('http://169.254.169.254/computeMetadata/v1/instance/zone',
                                 headers={'Metadata-Flavor':'Google'})
     require(urllib.request.urlopen(zone,timeout=3).read().decode().endswith('/zones/asia-south2-a'))
+    phase='oidc-proof'
     nonce=verify(token,sha,digest,instance)
+    phase='nonce-replay'
     used=Path('/var/lib/tradeastra-cd')
     used.mkdir(mode=0o700,exist_ok=True)
     (used/nonce).touch(exist_ok=False)
     for old in used.iterdir():
         if old.stat().st_mtime < (used/nonce).stat().st_mtime-86400:
             old.unlink()
+    phase='disk-require-over-2-GiB'
     require(shutil.disk_usage(ROOT).free>2*1024**3)
     with tempfile.TemporaryDirectory(dir=ROOT) as work:
+        phase='bundle-size-or-digest'
         archive=Path(work)/'bundle'
         h=hashlib.sha256()
         with archive.open('wb') as out:
@@ -88,23 +127,37 @@ def main():
         require(h.hexdigest()==digest)
         stage=Path(work)/'stage'
         stage.mkdir()
+        phase='archive-validation'
         unpack(archive,stage,sha)
         subprocess.run(['chmod','-R','u+rwX,go+rX,go-w',stage],check=True)
-        target=ROOT/sha
-        if target.exists():
-            require(not target.is_symlink() and (target/'RELEASE').read_text().strip()==sha)
-            if (target/'cd-success').is_file():
-                (stage/'cd-success').touch()
-            subprocess.run(['diff','-qr',target,stage],stdout=subprocess.DEVNULL,check=True)
-        else:
-            require(sum(1 for p in ROOT.iterdir() if re.fullmatch('[0-9a-f]{40}',p.name)
-                        and not (p/'cd-success').exists())<4)
-            stage.rename(target)
-    subprocess.run(['/usr/local/libexec/tradeastra-activate',sha],check=True,
-                   env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},pass_fds=(lock.fileno(),))
+        phase='existing-release-content' if (ROOT/sha).exists() else 'staging-capacity-check-four-incomplete'
+        publish(stage,sha)
+    phase='activation-helper'
+    activate(sha,lock)
+
+def activate(sha,lock):
+    print('verified-staged '+sha,file=sys.stderr,flush=True)
+    if (ROOT/'maintenance.hold').is_symlink() or (ROOT/'.recovery').is_symlink():
+        sys.exit('failed staged-only unsafe maintenance metadata')
+    if (ROOT/'maintenance.hold').exists():
+        stopped=all(subprocess.run(['systemctl','show','-p','ActiveState','--value',unit],
+            capture_output=True,timeout=10,check=True).stdout.strip()==b'inactive'
+            for unit in ('tradeastra@api.service','tradeastra@worker.service'))
+        status='maintenance-held' if stopped else 'failed hold-present-check-service-state'
+        sys.exit(status+' staged-only '+sha+' inspect hold and recovery record before resuming')
+    if (ROOT/'.recovery').exists():
+        sys.exit('failed staged-only '+sha+' unresolved recovery record requires owner review')
+    result=subprocess.run(['/usr/local/libexec/tradeastra-activate',sha],stdout=subprocess.PIPE,
+        env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},pass_fds=(lock.fileno(),))
+    if result.returncode:
+        sys.exit('failed activation unconfirmed. Inspect the helper phase and tradeastra-cd journal.')
+    require(result.stdout==('activated '+sha+'\n').encode() and (ROOT/'current').is_symlink()
+            and (ROOT/'current').resolve(strict=True)==ROOT/sha and not (ROOT/'maintenance.hold').exists()
+            and not (ROOT/'.recovery').exists())
+    print('activated '+sha)
 
 if __name__=='__main__':
     try:
         main()
     except Exception:
-        sys.exit('Release rejected or activation failed. Check protected VM deployment records.')
+        sys.exit('failed phase='+phase+' inspect receiver prerequisites and tradeastra-cd journal')

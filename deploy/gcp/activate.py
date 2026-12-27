@@ -20,6 +20,8 @@ HOLD=BASE/'maintenance.hold'
 UNITS=['tradeastra@api.service','tradeastra@worker.service']
 DATABASES=('ta_backtest','ta_paper')
 
+# Only constant phase names reach stderr. Never include command arguments or exceptions.
+phase='arguments'
 def require(ok):
     if not ok:
         raise RuntimeError('deployment check failed')
@@ -64,10 +66,13 @@ def reconcile(release,runner,owner=None):
           'SNAPSHOT_UNSAFE','AUTHORITY_CHANGED','OWNER_SCOPE_MISSING','UNSAFE_ACCOUNT','STATE_CHANGED','UNRESOLVED_INTENT')}:
             code=b'MAINTENANCE_CHECK_FAILED'
         record(runner.name,code.decode())
+        print(code.decode(),file=sys.stderr)
         raise RuntimeError(code.decode()) from None
 
 def backup(dest):
     dest.mkdir(mode=0o700)
+    if re.fullmatch(r'[0-9]+-[a-f0-9]{40}',dest.name):
+        (dest/'.cd-managed').write_text(dest.name)
     for db in DATABASES:
         path=dest/(db+'.dump')
         run('pg_dump','-Fc','-f',path,db,env=admin(),timeout=300)
@@ -130,9 +135,13 @@ def health(release,legacy=False):
     require(public.startswith('401 application/json'))
 
 def start(release,runner=None,legacy=False):
+    global phase
+    phase='switch-current'
     switch(release)
+    phase='start-units'
     HOLD.unlink()
     run('systemctl','start',*UNITS)
+    phase='health-worker-journal-loopback-public'
     for attempt in range(12):
         try:
             health(release,legacy)
@@ -141,73 +150,145 @@ def start(release,runner=None,legacy=False):
             if attempt==11:
                 raise
             time.sleep(3)
+    phase='post-start-schema'
     require(schema()==[manifest(release)]*2)
+    phase='post-start-reconciliation'
     reconcile(release,runner or release)
 
-def prune(parent,pattern,keep,protected):
-    entries=sorted((p for p in parent.iterdir() if re.fullmatch(pattern,p.name) and
-                    not p.is_symlink() and p.is_dir() and (p/'cd-success').is_file()),
-                   key=lambda p:p.stat().st_mtime,reverse=True)
+def trusted_file(path):
+    return (not path.is_symlink() and path.is_file() and path.stat().st_uid==os.geteuid()
+            and not path.stat().st_mode&0o022 and path.stat().st_nlink==1)
+
+def mark_success(directory):
+    marker=directory/'cd-success'
+    # Never follow or modify an existing inode, even for an idempotent retry.
+    try:
+        marker.touch(exist_ok=False)
+    except FileExistsError:
+        require(trusted_file(marker))
+
+def category(path):
+    if path.is_symlink() or not path.is_dir() or path.stat().st_uid!=os.geteuid() or path.stat().st_mode&0o022:
+        return 'unmanaged'
+    release=path.parent==BASE
+    if not release and path.name.startswith('owner-'):
+        return 'owner-resolution'
+    fallback='legacy' if release else 'manual-recovery'
+    pattern=r'[a-f0-9]{40}' if release else r'[0-9]+-[a-f0-9]{40}'
+    marker=path/'.cd-managed'
+    if (not re.fullmatch(pattern,path.name) or not trusted_file(marker)
+            or marker.read_text()!=path.name):
+        return fallback
+    success=path/'cd-success'
+    if not trusted_file(success):
+        return 'incomplete-stage' if release else 'incomplete-backup'
+    return 'managed-release' if release else 'deployment-backup'
+
+def retain(target,old,dest):
+    releases={target,old,CURRENT.resolve(strict=True)}
+    backups={dest}
+    # Owner resume preserves the prior attempt independently of .recovery.
+    for record_path in BACKUPS.glob('before-owner-resume-*.json'):
+        if not re.fullmatch(r'before-owner-resume-[0-9]+[.]json',record_path.name):
+            continue
+        require(trusted_file(record_path))
+        previous,attempt,name,_,_=json.loads(record_path.read_text())
+        require(Path(previous).name==previous and re.fullmatch('[a-f0-9]{40}',attempt)
+                and re.fullmatch('[0-9]+-'+attempt,name))
+        releases.update((BASE/previous,BASE/attempt))
+        backups.add(BACKUPS/name)
+    previous_sets=[]
+    for path in BACKUPS.iterdir():
+        kind=category(path)
+        if kind=='deployment-backup' and path.name.endswith('-'+old.name):
+            previous_sets.append(path)
+        if kind=='incomplete-backup':
+            releases.add(BASE/path.name.split('-',1)[1])
+    if previous_sets:
+        backups.add(max(previous_sets,key=lambda p:(p/'cd-success').stat().st_mtime_ns))
+    prune(BASE,'managed-release',3,releases)
+    prune(BACKUPS,'deployment-backup',5,backups)
+
+def prune(parent,kind,keep,protected):
+    entries=sorted((p for p in parent.iterdir() if category(p)==kind),
+                   key=lambda p:(p/'cd-success').stat().st_mtime_ns,reverse=True)
     for p in entries[keep:]:
         if p not in protected:
             shutil.rmtree(p)
 
 def record(sha,stage):
+    global phase
+    if stage.startswith('owner-'):
+        phase=stage
     run('logger','-t','tradeastra-cd','--',sha+' '+stage)
 
 def deploy(target,held_resume=False):
+    global phase
+    phase='release-paths'
     old=CURRENT.resolve(strict=True)
-    require(CURRENT.is_symlink() and old.parent==BASE and target.parent==BASE)
+    require(CURRENT.is_symlink() and old.parent==BASE and target.parent==BASE and target.resolve(strict=True)==target)
+    require(not HOLD.is_symlink() and not (BASE/'.recovery').is_symlink())
+    require(target.stat().st_uid==os.geteuid() and not target.stat().st_mode&0o022)
+    phase='maintenance-guard'
     if held_resume:
         held()
     else:
-        require(not HOLD.exists())
+        require(not HOLD.exists() and not (BASE/'.recovery').exists())
     if target==old:
+        require(not held_resume)
+        phase='active-health'
         health(old)
         require(schema()==[manifest(old)]*2)
         reconcile(old,target)
         record(target.name,'already-active')
         return
     BACKUPS.mkdir(mode=0o700,parents=True,exist_ok=True)
-    require(not BACKUPS.stat().st_mode&0o077)
+    require(not BACKUPS.is_symlink() and BACKUPS.stat().st_uid==os.geteuid() and not BACKUPS.stat().st_mode&0o077)
     # Preserve failed recovery evidence. Require operator review instead of
     # filling the disk or silently deleting a potentially required backup.
-    require(sum(1 for p in BACKUPS.iterdir() if p.is_dir() and not (p/'cd-success').exists())<3)
+    phase='backup-capacity-review-three-incomplete'
+    require(sum(category(p)=='incomplete-backup' for p in BACKUPS.iterdir())<3)
     dest=BACKUPS/(str(time.time_ns())+'-'+target.name)
+    phase='backup-disk-check-two-db-copies-plus-1-GiB'
     size=sum(int(query(db,'select pg_database_size(current_database())')) for db in DATABASES)
     require(shutil.disk_usage(BACKUPS).free>2*size+1024**3)
     require(shutil.disk_usage(BASE).free>1024**3)
+    phase='node24-docker-loopback-tools'
     require(run('node','-p','process.versions.node.split(".")[0]')=='24')
     require(run('docker','port','tradeastra-postgres','5432/tcp')=='127.0.0.1:5432')
     require(shutil.which('node')=='/usr/bin/node')
     for cmd in ['pg_dump','pg_restore','pg_dumpall','tar','curl','systemd-run','journalctl']:
         require(shutil.which(cmd))
+    phase='systemd-hold-guard'
     for unit in UNITS:
         require('ConditionPathExists=!/opt/tradeastra/maintenance.hold' in run('systemctl','cat',unit))
+    phase='schema-history-prefix'
     before=schema()
     require(before==[manifest(old)]*2)
     require(all((manifest(target)+'\n').startswith(s+'\n') for s in before))
+    phase='maintenance-preflight'
     record(target.name,'preflight')
     require((target/'deploy/gcp/maintenance.mjs').is_file())
     require('tradeastra_worker_ready' in (target/'dist/runtime/worker.js').read_text())
     reconcile(old,target)
     # Keep the pair independent of the potentially already switched symlink.
+    phase='recovery-record'
     pending=BASE/'.recovery.tmp'
     pending.write_text(json.dumps([old.name,target.name,dest.name,
         hashlib.sha256(before[0].encode()).hexdigest(),hashlib.sha256(manifest(target).encode()).hexdigest()]))
     pending.replace(BASE/'.recovery')
-    stage='stop'
+    phase=stage='stop'
     try:
         stop()
-        stage='maintenance'
+        phase=stage='maintenance'
         reconcile(old,target)
-        stage='backup'
+        phase=stage='backup'
         backup(dest)
-        stage='migration'
+        phase=stage='migration'
         migrate(target)
-        stage='doctor'
+        phase=stage='doctor'
         doctor(target)
-        stage='health'
+        phase=stage='health'
         start(target)
     except BaseException:
         stop()
@@ -219,20 +300,30 @@ def deploy(target,held_resume=False):
                 reconcile(old,target)
                 doctor(old)
                 start(old)
+                phase=stage+'-failed-rolled-back'
                 record(target.name,'rolled-back')
                 (BASE/'.recovery').unlink()
             except BaseException:
                 stop()
+                phase='rollback-failed-held'
                 record(target.name,'rollback-failed-held')
         raise
+    phase='activation-record'
     (BASE/'.recovery').unlink()
     record(target.name,'success')
-    (dest/'cd-success').touch()
-    (target/'cd-success').touch()
-    prune(BASE,r'[a-f0-9]{40}',3,{target,old})
-    prune(BACKUPS,r'[0-9]+-[a-f0-9]{40}',5,{dest})
+    mark_success(dest)
+    mark_success(target)
+    phase='post-activation-retention'
+    try:
+        retain(target,old,dest)
+    except Exception:
+        # Health and reconciliation already passed. Do not repeat a migration
+        # or roll back a healthy release because cleanup needs attention.
+        record(target.name,'retention-review-required')
+        print('activated with retention warning. Review managed storage before next release.',file=sys.stderr)
 
 def recover(choice):
+    global phase
     require(choice in ('previous','target') and HOLD.is_file())
     for unit in UNITS:
         require(run('systemctl','show','-p','ActiveState','--value',unit)=='inactive')
@@ -244,14 +335,18 @@ def recover(choice):
     require(hashlib.sha256(manifest(old).encode()).hexdigest()==digest)
     require((manifest(target)+'\n').startswith(manifest(old)+'\n'))
     require(hashlib.sha256(manifest(target).encode()).hexdigest()==expected)
+    phase='recovery-backup-checksum'
     if choice=='target':
         require(re.fullmatch('[0-9]+-'+re.escape(attempt),backup_name))
         run('sha256sum','-c','SHA256SUMS',cwd=BACKUPS/backup_name)
+    phase='recovery-exact-schema'
     release=old if choice=='previous' else target
     require(schema()==[manifest(release)]*2)
     legacy='tradeastra_worker_ready' not in (release/'dist/runtime/worker.js').read_text()
     require(not legacy or choice=='previous')
+    phase='recovery-doctor'
     doctor(release)
+    phase='recovery-reconciliation'
     reconcile(release,target)
     try:
         start(release,target,legacy)
@@ -319,7 +414,7 @@ def owner_action(choice,sha):
     confirm(symbol,client,int(total))
     held()
     BACKUPS.mkdir(mode=0o700,parents=True,exist_ok=True)
-    require(not BACKUPS.stat().st_mode&0o077)
+    require(not BACKUPS.is_symlink() and BACKUPS.stat().st_uid==os.geteuid() and not BACKUPS.stat().st_mode&0o077)
     require(shutil.disk_usage(BACKUPS).free>2*sum(int(query(db,'select pg_database_size(current_database())')) for db in DATABASES)+1024**3)
     record(sha,'owner-backup')
     backup(BACKUPS/('owner-'+str(time.time_ns())+'-'+sha))
@@ -338,22 +433,39 @@ def owner_action(choice,sha):
     print('Owner disposition committed. Services remain held.')
 
 
-if __name__=='__main__':
+def main():
+    global phase
     os.umask(0o077)
-    if sys.argv[1] in ('--owner-resolve','--resume-held'):
-        try:
-            require(os.geteuid()==0 and len(sys.argv)==3)
-            with open('/run/tradeastra-release.lock','a') as lock:
-                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                owner_action(sys.argv[1],sys.argv[2])
-        except Exception:
-            sys.exit('Owner operation blocked. Inspect tradeastra-cd journal, hold, owner binding and history.')
-        sys.exit(0)
-    if sys.argv[1]=='--recover':
-        require(os.geteuid()==0 and len(sys.argv)==3)
+    require(os.geteuid()==0 and len(sys.argv) in (2,3))
+    command=sys.argv[1]
+    if command in ('--recover','--owner-resolve','--resume-held'):
+        require(len(sys.argv)==3)
+        phase='exclusive-lock'
         with open('/run/tradeastra-release.lock','a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            recover(sys.argv[2])
-        sys.exit(0)
-    require(re.fullmatch('[a-f0-9]{40}',sys.argv[1]))
-    deploy(BASE/sys.argv[1])
+            phase='recovery-history-backup-and-authority'
+            if command=='--recover':
+                recover(sys.argv[2])
+            else:
+                owner_action(command,sys.argv[2])
+        return
+    require(len(sys.argv)==2 and re.fullmatch('[a-f0-9]{40}',command))
+    deploy(BASE/command)
+    print("activated "+command)
+
+if __name__=='__main__':
+    try:
+        main()
+    except Exception:
+        outcome='failed'
+        if HOLD.exists():
+            try:
+                held()
+                outcome='maintenance-held'
+            except Exception:
+                outcome='failed hold-present-check-service-state'
+        try:
+            run('logger','-t','tradeastra-cd','--',outcome+' phase='+phase)
+        except Exception:
+            pass
+        sys.exit(outcome+' phase='+phase+' inspect tradeastra-cd journal and current release before retrying')
