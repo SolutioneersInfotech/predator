@@ -14,11 +14,16 @@ await db.query('create table public.existing(id integer)');
 await assert.rejects(bootstrap(path),/not fresh/);
 await db.query('drop table public.existing');
 await db.end();
-await bootstrap(path);
+const previous=process.env.TA_PRE_CD_FIXTURE;
+if(previous){
+ const prior=await import(previous+'/deploy/gcp/bootstrap.mjs');
+ await prior.bootstrap(path);
+}else await bootstrap(path);
 await assert.rejects(bootstrap(path),/not fresh/);
 for(const mode of modes){
- await migrate(mode,await migrations());
+
  const conn=await admin('ta_'+mode.toLowerCase());
+ await conn.query("insert into ta.provider values ('fixture','1') on conflict do nothing");
  await conn.query("insert into ta.onboarding_policy values($1,true,clock_timestamp()+interval '1 hour',2,'synthetic-paper-v1')",['https://auth.solutioneers.in']);
  await conn.end();
 }
@@ -27,6 +32,52 @@ assert(!env.B03_ADMIN_PASSWORD);
 env.TA_TESTNET_ARMED='1';env.TA_TESTNET_SECRET_KEY='disposable-qualification-only-'+crypto.randomUUID();
 // No enrolled venue accounts exist. Armed startup must not contact an exchange.
 globalThis.fetch=async()=>{throw Error('Unexpected exchange transport');};
+const {maintenance}=await import('./maintenance.mjs');
+
+await assert.rejects(maintenance({...env,TA_TESTNET_ARMED:'0'}),/Profile denied/);
+// Exercise the pre-CD cache immediately after enrollment, without sleeps.
+const {identityDirectory}=await import('../../dist/runtime/directory.js');
+const directory=identityDirectory({...env,...parseEnv(readFileSync(path+'.onboarding','utf8'))});
+const {tenantId,memberId}=await directory.enroll(env.TA_OIDC_ISSUER,'maintenance-fixture');
+await directory.close();
+const scope={tenantId,memberId};
+const root=process.cwd();
+const {createTestnetPool,createPostgresTestnetStore}=await import((previous||root)+'/dist/testnet/store.js');
+const store=createPostgresTestnetStore(createTestnetPool(env));
+const {createTestnetService}=await import((previous||root)+'/dist/testnet/service.js');
+const deny=globalThis.fetch;
+const reads=[];
+globalThis.fetch=async(url,options)=>{
+ assert.equal(options.method,'GET');
+ const p=new URL(url).pathname;
+ reads.push(p);
+ const result=p.endsWith('balances')?[{user_id:834110,asset_symbol:'USD',balance:'1'}]:
+  p.endsWith('trading_preferences')?{user_id:834110}:p.endsWith('products')?
+  [{id:27,symbol:'BTCUSD',contract_type:'perpetual_futures',state:'live',tick_size:'0.5',contract_value:'0.001',settling_asset:{symbol:'USD'}}]:[];
+ return Response.json({success:true,result});
+};
+const service=createTestnetService(env,store,globalThis.fetch);
+try{
+ assert.equal((await service.enroll(scope,{apiKey:crypto.randomUUID(),apiSecret:crypto.randomUUID()})).state,'connected');
+ reads.length=0;
+ if(previous){
+  assert.equal(service.maintenanceSnapshot,undefined);
+  if(store.admitRequest){
+   await service.refresh(scope);
+   assert.equal(reads.length,0);
+  }
+  process.chdir(previous);
+ }
+ const probe=await import('./maintenance.mjs?preflight');
+ await probe.maintenance(env);
+ assert.ok(reads.includes('/v2/orders')&&reads.includes('/v2/positions/margined'));
+ process.chdir(root);
+ for(const mode of modes)await migrate(mode,await migrations());
+ reads.length=0;
+ await maintenance(env);
+ assert.ok(reads.includes('/v2/orders')&&reads.includes('/v2/positions/margined'));
+ await service.disconnect(scope);
+}finally{process.chdir(root);globalThis.fetch=deny;service.close?.();await store.close();}
 const api=await startRuntime({...env,...parseEnv(readFileSync(path+'.onboarding','utf8'))},{clientId:'test',authorizationEndpoint:env.TA_OIDC_ISSUER+'/authorize'});
 const controller=new AbortController();
 const worker=runWorker(env,controller.signal);

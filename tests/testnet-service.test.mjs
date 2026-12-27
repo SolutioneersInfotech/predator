@@ -600,3 +600,19 @@ test("idle synchronization bounds reads, expires marks and honors revocation and
  assert.equal(mock.calls.length,32);
  assert.ok(mock.calls.every(c=>c.method==="GET"));
 });
+
+test("maintenance bypasses a warm refresh while retaining quota and persisted backoff",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ const opts={},mock=mockDeltaTransport(opts);
+ const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>1700000000000);
+ await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+ mock.calls.length=0;
+ await svc.refresh(scope);
+ assert.equal(mock.calls.length,0);
+ opts.failPositions=true;
+ assert.equal((await svc.maintenanceSnapshot(scope)).state,"error");
+ assert.equal(mock.calls.length,4);
+ await svc.maintenanceSnapshot(scope);
+ assert.equal(mock.calls.length,4);
+ assert.ok(mock.calls.every(c=>c.method==="GET"));
+});

@@ -20,12 +20,13 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
   const match=active.find(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId);
   return Boolean(match&&['bot.manage','audit.read'].every(p=>match.permissions.includes(p)));
  };
+ let announced=false,scanned=!testnet;
  let syncing:Promise<void>|undefined;
  const stopSync=new AbortController();
  async function synchronize(){
   const shutdown=AbortSignal.any([signal,stopSync.signal]);
   while(testnet&&!shutdown.aborted){
-   try{await testnet.tickAll(authorizeScope);}
+   try{await testnet.tickAll(authorizeScope);scanned=true;}
    catch{testnet.metrics.failures++;}
    await delay(1000,undefined,{signal:shutdown}).catch(()=>{});
   }
@@ -43,6 +44,7 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
    for(const job of jobs.filter(j=>j.started)){if(signal.aborted)break;await runtime.pass(scope,job.id,1);}
   }
 
+  if(scanned&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");announced=true;}
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
  }}finally{stopSync.abort();await syncing;testnet?.close();await runtime.close();await testnetStore?.close();await directory?.close();}
 }

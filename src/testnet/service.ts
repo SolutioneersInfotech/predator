@@ -961,7 +961,7 @@ export function createTestnetService(
     await store.appendActivity(bot.id,scope,"emergency_reconciled",note);
   }
 
-  async function synchronize(scope:TestnetScope,urgent=false){
+  async function synchronize(scope:TestnetScope,urgent=false,maintenance=false){
     const expected=await store.getBroker(scope);
     if(!expected?.venueUserId||expected.state==="disconnected")return emptyStatus();
     return store.withLock(scope,"refresh",async()=>{
@@ -969,7 +969,7 @@ export function createTestnetService(
       if(!acct?.venueUserId||acct.generation!==expected.generation||acct.state==="disconnected")return emptyStatus();
       const prior=acct.snapshot,started=now();
       if(prior && ((prior.sync?.retryAt??0)>started ||
-        (snapshotFresh(prior)&&started-Date.parse(prior.lastVerifiedAt!)<(urgent?2000:10000))))return prior;
+        (!maintenance&&snapshotFresh(prior)&&started-Date.parse(prior.lastVerifiedAt!)<(urgent?2000:10000))))return prior;
       let next:TestnetBrokerStatus;
       try{
         next=await fetchLiveSnapshot(unseal(scope,acct.encryptedCredentials),acct.accountHint,prior);
@@ -1043,6 +1043,10 @@ export function createTestnetService(
         if ((error as {code?: string}).code === "23505") throw new TestnetError(409,"TESTNET venue account already assigned.");
         throw error;
       }
+    },
+
+    async maintenanceSnapshot(scope: TestnetScope): Promise<TestnetBrokerStatus> {
+      return view(await synchronize(scope,true,true));
     },
 
     async refresh(scope: TestnetScope): Promise<TestnetBrokerStatus> {
