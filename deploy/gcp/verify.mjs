@@ -1,3 +1,4 @@
+import {verifyQuarantine} from './verify-quarantine.mjs';
 import {spawnSync} from 'node:child_process';
 // Disposable cluster only. Run via integration/gcp.sh.
 import {bootstrap} from './bootstrap.mjs';
@@ -34,7 +35,7 @@ env.TA_TESTNET_ARMED='1';env.TA_TESTNET_SECRET_KEY='disposable-qualification-onl
 globalThis.fetch=async()=>{throw Error('Unexpected exchange transport');};
 const {maintenance}=await import('./maintenance.mjs');
 
-await assert.rejects(maintenance({...env,TA_TESTNET_ARMED:'0'}),/Profile denied/);
+await assert.rejects(maintenance({...env,TA_TESTNET_ARMED:'0'}),/PROFILE_INVALID/);
 // Exercise the pre-CD cache immediately after enrollment, without sleeps.
 const {identityDirectory}=await import('../../dist/runtime/directory.js');
 const directory=identityDirectory({...env,...parseEnv(readFileSync(path+'.onboarding','utf8'))});
@@ -84,8 +85,10 @@ try{
  await probe.maintenance(env);
  for(const p of ['/v2/orders','/v2/fills'])assert.equal(reads.filter(r=>r===p).length,2);
  assert.ok(reads.includes('/v2/orders')&&reads.includes('/v2/positions/margined'));
- process.chdir(root);
- for(const mode of modes)await migrate(mode,await migrations());
+ await verifyQuarantine(env,scope,probe,async()=>{
+  process.chdir(root);
+  for(const mode of modes)await migrate(mode,await migrations());
+ });
  reads.length=0;
  await maintenance(env);
  for(const p of ['/v2/orders','/v2/fills'])assert.equal(reads.filter(r=>r===p).length,2);

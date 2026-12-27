@@ -78,6 +78,37 @@ class Approval(unittest.TestCase):
         self.assertIn("if: vars.TA_CD_ENABLED == 'true'",deploy)
         self.assertLess(deploy.index('Verify maintenance approval'),deploy.index('google-github-actions/auth@'))
 
+class OwnerMaintenance(unittest.TestCase):
+    def test_confirmation_binds_exact_intent_and_stop_count(self):
+        client='a'*32
+        with patch('sys.stdin.isatty',return_value=True), patch('sys.stdout',new_callable=io.StringIO) as output:
+            for answer in ('','QUARANTINE '+'b'*32+' STOP 1',f'QUARANTINE {client} STOP 2'):
+                with patch('getpass.getpass',return_value=answer),self.assertRaises(RuntimeError):
+                    cd.confirm('DOGEUSD',client,1)
+            with patch('getpass.getpass',return_value=f'QUARANTINE {client} STOP 1'):
+                cd.confirm('DOGEUSD',client,1)
+            self.assertNotIn(client,output.getvalue())
+
+    def test_probe_diagnostics_are_allowlisted(self):
+        for raw,code in [(b'MAINTENANCE_PENDING_STOP\n','MAINTENANCE_PENDING_STOP'),
+                         (b'MAINTENANCE_PENDING_STOP private','MAINTENANCE_CHECK_FAILED')]:
+            failed=cd.subprocess.CalledProcessError(1,'node',output=raw)
+            with patch.object(cd,'run',side_effect=failed),patch.object(cd,'record') as record:
+                with self.assertRaisesRegex(RuntimeError,'^'+code+'$'):
+                    cd.reconcile(cd.BASE,cd.BASE/'release')
+                record.assert_called_once_with('release',code)
+
+    def test_hold_and_inactive_units_mandatory(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(cd,'HOLD',Path(tmp)/'hold'):
+            with self.assertRaises(RuntimeError):
+                cd.held()
+            cd.HOLD.touch()
+            guard='ConditionPathExists=!/opt/tradeastra/maintenance.hold'
+            with patch.object(cd,'run',side_effect=[guard,'inactive',guard,'active']),self.assertRaises(RuntimeError):
+                cd.held()
+            with patch.object(cd,'run',side_effect=[guard,'inactive',guard,'inactive']):
+                cd.held()
+
 class Deployment(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory()
