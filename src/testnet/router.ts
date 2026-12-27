@@ -1,3 +1,4 @@
+import {RetirementError} from "./retirement.js";
 import { timingSafeEqual } from "node:crypto";
 import express from "express";
 import type { Session } from "../session/authority.js";
@@ -6,7 +7,7 @@ import { futuresValid } from "../derivatives/api/validation.js";
 import { TestnetBusyError, TestnetCommandConflict } from "./store.js";
 import { TestnetError, type createTestnetService, type TestnetBotCommand } from "./service.js";
 
-export function testnetRouter(service: ReturnType<typeof createTestnetService>) {
+export function testnetRouter(service: ReturnType<typeof createTestnetService>,auth?:Pick<ReturnType<typeof import("../session/authority.js").createSessionAuthority>,"withSession">) {
   const router = express.Router();
 
   router.use((req, res, next) => {
@@ -64,9 +65,10 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>) 
         issues: [],
       });
     }
-    if (error instanceof TestnetError) {
+    if(error instanceof Error&&error.message==="unauthorized")error=new TestnetError(403,"Session authorization expired.");
+    if (error instanceof TestnetError||error instanceof RetirementError) {
       return res.status(error.status).json({
-        code: "testnet_request_rejected",
+        code: error instanceof RetirementError?error.code:"testnet_request_rejected",
         status: error.status,
         message: error.message,
         retryable: error.status === 503,
@@ -165,6 +167,32 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>) 
       return handleError(res, error);
     }
   });
+
+  router.get("/bots/lifecycle",async(req,res)=>{
+    const session=res.locals.session as Session;
+    const filter=req.query.filter??"active";
+    try{
+      if(filter!=="active"&&filter!=="archived"&&filter!=="all")throw new TestnetError(422,"Invalid lifecycle filter.");
+      return sendChecked(res,"TestnetLifecycle",await service.retirement.list({tenantId:session.tenantId,memberId:session.userId},filter));
+    }catch(error){return handleError(res,error);}
+  });
+  for(const [path,action,schema] of [
+    ["archive","archive","Archive"],["delete","delete","Delete"],
+    ["reconciliation/preview","preview","Preview"],["reconciliation/confirm","confirm","Confirm"]
+  ] as const){
+    router.post("/bots/"+path,async(req,res)=>{
+      const session=res.locals.session as Session;
+      const key=req.get("Idempotency-Key");
+      try{
+        if(!auth)throw new TestnetError(403,"Session authority required.");
+        if(!req.is("application/json")||!validateContract("Id",key)||!futuresValid("Testnet"+schema+"Request",req.body))
+          throw new TestnetError(422,"Invalid retirement request or missing idempotency key.");
+        const result=await service.retirement.apply({tenantId:session.tenantId,memberId:session.userId},action,req.body,key!,
+          work=>auth.withSession(res.locals.token,session,work));
+        return sendChecked(res,action==="preview"?"TestnetReconciliationPreview":"TestnetRetirementReceipt",result);
+      }catch(error){return handleError(res,error);}
+    });
+  }
 
   router.get("/bots", async (_req, res) => {
     const session = res.locals.session as Session;

@@ -1,3 +1,4 @@
+import {retirement} from "./retirement.js";
 import {localQuota,retrySeconds,type Priority} from './quota.js';
 import {syncHints} from './hints.js';
 import { verifyTestnetIdentity } from "./identity.js";
@@ -597,6 +598,9 @@ export function createTestnetService(
 
     const balances = mapBalances(balRes.json.result);
     const positions = mapPositions(posRes.json!.result, symbolById);
+    if((posRes.json!.result as unknown[]).some((item:any)=>!strOrNull(item?.product_id)||
+        !/^-?\d+(?:\.\d+)?$/.test(strOrNull(item?.size)??"")))
+      return {...(priorStatus??emptyStatus()),state:"error",enrolled:true,lastError:"Invalid TESTNET position evidence."};
     const orders = mapOrders(ordRes.json!.result, symbolById);
     const incoming=mapFills(fillRes.json!.result,symbolById);
     const priorById=new Map(previous.map(f=>[f.id,f]));
@@ -1068,6 +1072,28 @@ export function createTestnetService(
   }
 
   return {
+    retirement:retirement(store,now,aesKey,snapshotFresh,async(scope,a,bot,history,orderId)=>{
+      const credential=unseal(scope,a.encryptedCredentials);
+      const identity=await verifyTestnetIdentity(credential,identityRead,now);
+      if(!identity.ok||identity.id!==a.venueUserId)throw new TestnetError(403,"Venue identity could not be verified.");
+      const snapshot=await synchronize(scope,true,true);
+      if(!snapshotFresh(snapshot)||snapshot.orders.length||snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size)))
+        throw new TestnetError(409,"Fresh flat TESTNET account with no open orders required.");
+      if(!history)return {fills:[],order:null};
+      const deadline=AbortSignal.timeout(12000);
+      const result=await accountPages("/v2/fills",{product_ids:bot.instrumentId},credential,"reconcile",deadline);
+      if(result.status!==200||result.json?.success!==true||!Array.isArray(result.json.result))
+        throw new TestnetError(409,"Cannot verify complete TESTNET fill history.");
+      let order=null;
+      if(orderId){
+        if(!/^[1-9][0-9]{0,14}$/.test(orderId))throw new TestnetError(422,"Invalid closing order ID.");
+        const reply=await deltaRequest("GET","/v2/orders/"+orderId,{},credential,undefined,deadline,"reconcile");
+        if(reply.status!==200||reply.json?.success!==true||!reply.json.result)
+          throw new TestnetError(409,"Closing order not verified.");
+        order=reply.json.result as Record<string,unknown>;
+      }
+      return {fills:result.json.result,order};
+    },fillMicros),
     async monitoring(scope:TestnetScope){
       const record=await store.getBroker(scope);
       const snapshot=record?.snapshot;
@@ -1168,6 +1194,7 @@ export function createTestnetService(
         }
         const instrument = acct.snapshot.instruments.find((i) => i.id === cmd.instrumentId || i.symbol === cmd.instrumentId);
         if (!instrument) throw new TestnetError(422, "Selected instrument is not qualified on Delta TESTNET.");
+        if(await store.instrumentBlocked(scope,instrument.id,instrument.symbol))throw new TestnetError(409,"Instrument quarantined.");
         if (!STRATEGIES.some((s) => s.id === cmd.strategyId)) throw new TestnetError(422, "Unsupported strategy.");
         if (!FRAMES.includes(cmd.frame)) throw new TestnetError(422, "Unsupported timeframe.");
 
@@ -1224,7 +1251,7 @@ export function createTestnetService(
 
         if (cmd.action === "start" || cmd.action === "resume") {
           const current = await store.getBroker(scope);
-          if(await store.isQuarantined(bot.id))throw new TestnetError(409,"Historical attribution quarantined. Restart prohibited.");
+          if(await store.isQuarantined(bot.id)||await store.instrumentBlocked(scope,bot.instrumentId,bot.symbol)||await store.hasDisposition(bot.id))throw new TestnetError(409,"Historical attribution quarantined. Restart prohibited.");
           if (bot.stopPending || bot.state === "emergency_stopped")
             throw new TestnetError(409,"Emergency-stopped bots cannot be restarted.");
           if (!current?.venueUserId || current.generation!==expected?.generation || current.venueUserId!==expected?.venueUserId || current.state !== "connected" || !snapshotFresh(current.snapshot) || !current.snapshot?.instruments.some(i=>i.id===bot.instrumentId&&i.symbol===bot.symbol)) {

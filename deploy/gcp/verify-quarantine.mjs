@@ -1,4 +1,5 @@
 // Only called by the disposable GCP rehearsal with mocked GET transport.
+import {createTestnetService} from '../../dist/testnet/service.js';
 import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
 import {admin} from '../../db/scripts/admin.mjs';
@@ -7,7 +8,7 @@ import {createTestnetPool,createPostgresTestnetStore} from '../../dist/testnet/s
 
 export async function verifyQuarantine(env,scope,probe,upgrade){
  const db=await admin('ta_paper'),pool=createTestnetPool(env);
- const store=createPostgresTestnetStore(pool);
+ const store=createPostgresTestnetStore(pool,env);
  const {tenantId,memberId}=scope;
  const bot=randomUUID(),client=randomUUID().replaceAll('-','');
  const hash=createHash('sha256').update([tenantId,memberId,'834110','1'].join(':')).digest('hex');
@@ -54,7 +55,7 @@ export async function verifyQuarantine(env,scope,probe,upgrade){
   const other=randomUUID();
   await db.query(`insert into ta_testnet.bot(id,tenant_id,member_id,revision,state,instrument_id,symbol,strategy_id,
    frame,position_size,max_position_size,max_daily_loss,stop_loss_pct,take_profit_pct,leverage)
-   select $1,tenant_id,member_id,1,'stopped',instrument_id,symbol,strategy_id,frame,position_size,max_position_size,
+   select $1,tenant_id,member_id,1,'stopped','28','ETHUSD',strategy_id,frame,position_size,max_position_size,
    max_daily_loss,stop_loss_pct,take_profit_pct,leverage from ta_testnet.bot where id=$2`,[other,bot]);
   await assert.rejects(pool.query("update ta_testnet.intent set bot_id=$1,state='observed_filled' where client_id=$2",[other,client]),/quarantined/);
   assert.deepEqual(await facts(),before);
@@ -72,5 +73,23 @@ export async function verifyQuarantine(env,scope,probe,upgrade){
    await db.query("insert into ta_testnet.event(client_id,kind) values($1,'unknown')",[client]);
    assert.equal((await db.query('select from ta_testnet.valid_owner_resolution')).rowCount,0);
   }finally{await db.query('rollback');}
+  // Archive the surviving 029 quarantine without changing attribution or
+  // authorizing recreation. Only a separately designated owner may archive.
+  const service=createTestnetService(env,store,globalThis.fetch);
+  try{
+   await new Promise(resolve=>setTimeout(resolve,1100));
+   const b=await store.getBot(scope,bot);
+   const archive=()=>service.retirement.apply(scope,'archive',{id:bot,revision:String(b.revision),generation:'1',
+     confirmation:'archive'},randomUUID(),work=>work());
+   await assert.rejects(archive(),/administrative grant required/);
+   await db.query('insert into ta_testnet.retirement_admin values ($1,$2)',[tenantId,memberId]);
+   await archive();
+   assert.equal(await store.getBot(scope,bot),null);
+   assert.equal((await service.retirement.list(scope,'archived')).items[0].quarantined,true);
+   assert.equal(await store.instrumentBlocked(scope,'27','DOGEUSD'),true);
+   await assert.rejects(store.insertBot({...b,id:randomUUID()}),/quarantined instrument/);
+   assert.equal((await pool.query('select from ta_testnet.valid_owner_resolution')).rowCount,1);
+   assert.deepEqual(await facts(),before);
+  }finally{service.close();}
  }finally{await store.close();await db.end();}
 }

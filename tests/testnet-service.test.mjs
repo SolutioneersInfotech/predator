@@ -101,6 +101,8 @@ function createMemoryStore() {
     async listActivity(botId, limit = 20) {
       return activities.filter((a) => a.botId === botId).slice(-limit).map((a) => ({ at: a.at, event: a.event, detail: a.detail }));
     },
+    async hasDisposition(){return false;},
+    async instrumentBlocked(){return false;},
     async isQuarantined() { return false; },
     async listUnresolvedIntents(botId) {
       return [...intents.values()]
@@ -773,4 +775,35 @@ test("quarantined historical attribution cannot restart or issue another lookup 
  assert.equal(lookups,0);
  assert.equal(mock.calls.length,0);
  assert.equal((await svc.board(scope)).items[0].state,"stopped");
+});
+
+test("TESTNET lifecycle router requires scoped permission, CSRF, strict payload and a final session fence",async t=>{
+ const id=randomUUID(),session={tenantId:randomUUID(),userId:randomUUID(),permissions:["account.read","audit.read","bot.manage"],csrfToken:randomUUID()};
+ let revoked=false,commits=0;
+ const app=express();
+ app.use(express.json());
+ app.use((req,res,next)=>{res.locals.session=session;res.locals.token="fixture";next();});
+ app.use(testnetRouter({retirement:{
+   async list(scope,filter){assert.equal(scope.memberId,session.userId);assert.equal(filter,"archived");return {mode:"TESTNET",items:[]};},
+   async apply(scope,kind,input,key,fence){
+    assert.equal(scope.tenantId,session.tenantId);
+    return fence(async()=>{commits++;return {id:input.id,disposition:kind};});
+   }
+ }},{withSession:async(token,s,work)=>{assert.equal(s,session);if(revoked)throw Error("unauthorized");return work();}}));
+ const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+ t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const root='http://127.0.0.1:'+server.address().port+'/bots/';
+ const base={id,revision:"1",generation:"1",confirmation:"archive"};
+ const post=(b,csrf=session.csrfToken)=>fetch(root+"archive",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf,"Idempotency-Key":randomUUID()},body:JSON.stringify(b)});
+ assert.equal((await fetch(root+"lifecycle?filter=archived")).status,200);
+ assert.equal((await fetch(root+"lifecycle?filter=invalid")).status,422);
+ assert.equal((await post(base,"invalid")).status,403);
+ assert.equal((await post({...base,memberId:randomUUID()})).status,422);
+ assert.equal((await post({...base,confirmation:"delete"})).status,422);
+ assert.equal((await post(base)).status,200);
+ revoked=true;
+ assert.equal((await post(base)).status,403);
+ session.permissions=["account.read"];
+ assert.equal((await fetch(root+"lifecycle")).status,403);
+ assert.equal(commits,1);
 });
