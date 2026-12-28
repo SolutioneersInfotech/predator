@@ -5,15 +5,11 @@ import {symbolPattern} from "../marketData/public/catalogue.js";
 import {intervals,type Resolution} from "../marketData/public/provider.js";
 import {decimal} from "../quantitative/decimal.js";
 
-// Delta ticker update time is epoch microseconds. readJSON preserves numeric tokens as strings.
-function tickerMillis(raw:unknown,now:number){
- if(typeof raw!=="string"||!/^[1-9]\d{15}$/.test(raw))return null;
- const at=Math.floor(Number(raw)/1000);
- return at<=now?at:null;
-}
+import {tickerMillis} from "../marketData/delta/tickers.js";
+import type {PublicTickers} from "../marketData/public/provider.js";
 
 // Fixed public GETs only. Shared cache contains no session or broker state.
-export function marketRouter(request:typeof fetch=fetch,clock=Date.now){
+export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:PublicTickers){
  const router=Router();
  const cache=new Map<string,{until:number;value:Promise<unknown>}>();
  let windowStart=clock(),budget=90;
@@ -48,7 +44,21 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now){
   const {symbol,frame}=req.query;
   try{
    const quotes=await tickers();
-   if(symbol===undefined&&frame===undefined)return res.json({source:"DELTA_INDIA_TESTNET",quotes});
+   if(symbol===undefined&&frame===undefined){
+    if(!stream)return res.json({source:"DELTA_INDIA_TESTNET",quotes});
+    // REST authorizes the universe and supplies 24h change/volume. Pin a stable
+    // subset within sharedFeed capacity; the remaining symbols stay on REST.
+    const symbols=quotes.map(q=>q.symbol).sort();
+    const priority=["BTCUSD","ETHUSD","XRPUSD"].filter(s=>symbols.includes(s));
+    stream.watch([...priority,...symbols]);
+    const merged=quotes.map(q=>{
+     const update=stream.latest(q.symbol);
+     return update&&update.symbol===q.symbol&&update.at>q.at?
+      {...q,price:update.price,at:update.at,transport:"websocket",statisticsAt:q.at}:
+      {...q,transport:"rest",statisticsAt:q.at};
+    });
+    return res.json({source:"DELTA_INDIA_TESTNET",quotes:merged,stream:stream.status()});
+   }
    if(typeof symbol!=="string"||!quotes.some(q=>q.symbol===symbol)||typeof frame!=="string"||!Object.hasOwn(intervals,frame))return res.sendStatus(422);
    const step=intervals[frame as Resolution]/1000;
    const bars=await cached(symbol+":"+frame,async()=>{

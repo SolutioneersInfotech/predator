@@ -9,13 +9,14 @@ export type SocketEvents={open():void;message(data:string):void;disconnect(throt
 export type Connect=(url:string,events:SocketEvents)=>Socket;
 
 type Listener=(data:Record<string,unknown>|null)=>void;
-type Channel="ob_l1"|"mark_price"|"spot_price"|"funding_rate"|`candlestick_${string}`;
+type Channel="ticker"|"ob_l1"|"mark_price"|"spot_price"|"funding_rate"|`candlestick_${string}`;
 type Demand={name:Channel;symbol:string;listeners:Set<Listener>};
 const notify=(listener:Listener,data:Record<string,unknown>|null)=>{try{listener(data);}catch{/* Isolate subscriber failures. */}};
 
 export function sharedFeed(url:string,connect:Connect,clock:Clock) {
     const demands=new Map<string,Demand>();
     let socket:Socket|undefined,epoch=0,open=false,attempt=0,disposed=false,total=0;
+    let throttledUntil=0;
     let reconnect:Scheduled|undefined,watchdog:Scheduled|undefined;
 
     function send(type:"subscribe"|"unsubscribe",channel:Pick<Demand,"name"|"symbol">) {
@@ -28,10 +29,17 @@ export function sharedFeed(url:string,connect:Connect,clock:Clock) {
     }
     function start() {
         if(disposed||demands.size===0||socket||reconnect) return;
+        // An idle unsubscribe must not reset a venue-imposed reconnect cooldown.
+        const remaining=throttledUntil-clock.now();
+        if(remaining>0){
+            reconnect=clock.later(remaining,()=>{reconnect=undefined;start();});
+            return;
+        }
         const current=++epoch;
         let receivedHeartbeat=false;
         function disconnect(throttled=false) {
             if(current!==epoch) return;
+            if(throttled)throttledUntil=clock.now()+300_000;
             stop();
             for(const row of demands.values()) for(const listener of row.listeners) notify(listener,null);
             if(disposed||demands.size===0) return;
@@ -67,10 +75,11 @@ export function sharedFeed(url:string,connect:Connect,clock:Clock) {
         } catch {disconnect();}
     }
     return {
+        state(){return open?"connected" as const:reconnect?"backoff" as const:socket?"connecting" as const:"idle" as const;},
         subscribe(name:Channel,symbol:string,listener:Listener) {
             const symbolOK=name==="mark_price"?symbol.startsWith("MARK:")&&symbolPattern.test(symbol.slice(5)):
                 name==="spot_price"?/^\.[A-Za-z0-9][A-Za-z0-9_-]{1,40}$/.test(symbol):symbolPattern.test(symbol);
-            if(disposed||!symbolOK||!["ob_l1","mark_price","spot_price","funding_rate"].includes(name)&&
+            if(disposed||!symbolOK||!["ticker","ob_l1","mark_price","spot_price","funding_rate"].includes(name)&&
                 !/^candlestick_(1m|5m|15m|30m|1h|1d)$/.test(name))
                 throw Error("Unsupported public Delta subscription");
             const key=name+"|"+symbol;

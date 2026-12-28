@@ -25,3 +25,12 @@ export interface MarketDataProvider {
     closedBars(product:Listed,resolution:Resolution,receive:(event:Observation<Candle>)=>void):()=>void;
     close():void;
 }
+
+// Public last-trade updates for display only. Never a bid/ask or execution quote.
+export type TickerUpdate=Readonly<{symbol:string;price:string;at:number;sourceMicros:string}>;
+export interface PublicTickers {
+    watch(symbols:readonly string[]):void;
+    latest(symbol:string):TickerUpdate|undefined;
+    status():{connection:"idle"|"connecting"|"connected"|"backoff";subscriptions:number;fresh:number};
+    close():void;
+}
