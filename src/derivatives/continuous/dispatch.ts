@@ -112,8 +112,18 @@ export function paperDispatcher(
           (m.version !== "futures-run.1" || event.revision !== m.successors[m.initialRevision]))
       )
         return;
+      // consume pins the fixture digest. Reset and historical batches only rebuild
+      // the feature window and have no execution-eligible signal close.
+      const contextOnly =
+        m.version === "fixture-market.1" &&
+        event.kind === "bar" &&
+        Array.isArray(event.bars) &&
+        (event.reset === true
+          ? event.bars.length === 0
+          : event.bars.length > 0 && event.bars.every((bar) => bar.finalized === true && bar.warmup === true));
       if (
         event.kind === "bar" &&
+        !contextOnly &&
         (!Number.isSafeInteger(event.closesAt) ||
           event.at < event.closesAt ||
           event.at - event.closesAt >= policy.signalTTL ||

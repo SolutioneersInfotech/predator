@@ -224,3 +224,39 @@ test("a pause during authorization invalidates the queued entry before admission
   assert.equal(f.calls[0].trigger, undefined);
   await f.dispatch.close();
 });
+
+test("new fixture wallet consumes reset and warmup before fresh signals and quotes", async (t) => {
+  const manifest = fixtureManifest("TA-001.futures@1", "5m", "up");
+  const tape = fixtureTape("5m", "up");
+  const delivered = [];
+  let emit;
+  const dispatch = paperDispatcher(
+    {
+      async status() { return { state: "running", manifest, cursor: 0 }; },
+      async pass(scope, id, count, trigger) {
+        delivered.push(trigger.event);
+        return 1;
+      },
+    },
+    async () => true,
+    new AbortController().signal,
+    (m, cursor, send) => { emit = send; return () => {}; },
+    () => 10000,
+  );
+  t.after(() => dispatch.close());
+  await dispatch.reconcile([job("new")]);
+  assert.equal(tape[0].reset, true);
+  assert.equal(tape[14].kind, "bar");
+  for (let cursor = 0; cursor < 18; cursor++) {
+    const event = tape[cursor];
+    if (cursor === 14) {
+      emit({ cursor, event: { ...event, at: event.closesAt + 4000 }, received: 10000 });
+      await flush();
+      assert.equal(delivered.length, cursor);
+    }
+    emit({ cursor, event, received: 10000 });
+    await flush();
+    assert.equal(delivered.length, cursor + 1);
+  }
+  assert.deepEqual(delivered, tape.slice(0, 18));
+});
