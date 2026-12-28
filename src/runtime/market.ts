@@ -5,6 +5,13 @@ import {symbolPattern} from "../marketData/public/catalogue.js";
 import {intervals,type Resolution} from "../marketData/public/provider.js";
 import {decimal} from "../quantitative/decimal.js";
 
+// Delta ticker update time is epoch microseconds. readJSON preserves numeric tokens as strings.
+function tickerMillis(raw:unknown,now:number){
+ if(typeof raw!=="string"||!/^[1-9]\d{15}$/.test(raw))return null;
+ const at=Math.floor(Number(raw)/1000);
+ return at<=now?at:null;
+}
+
 // Fixed public GETs only. Shared cache contains no session or broker state.
 export function marketRouter(request:typeof fetch=fetch,clock=Date.now){
  const router=Router();
@@ -28,9 +35,13 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now){
   return value;
  }
  const tickers=()=>cached("ticker",async()=>(await rows("/v2/tickers?contract_types=perpetual_futures"))
-  .filter(r=>r.contract_type==="perpetual_futures"&&typeof r.symbol==="string"&&symbolPattern.test(r.symbol)&&typeof r.time==="string"&&Date.parse(r.time)<=clock()+5000&&r.close!=null&&decimal(numeric(r.close))>0n)
-  .map(r=>({symbol:String(r.symbol),at:Date.parse(String(r.time)),price:numeric(r.close),
-    change:r.ltp_change_24h==null?null:numeric(r.ltp_change_24h),volume:r.volume==null?null:numeric(r.volume)})));
+  .filter(r=>r.contract_type==="perpetual_futures"&&typeof r.symbol==="string"&&symbolPattern.test(r.symbol)&&r.close!=null&&decimal(numeric(r.close))>0n)
+  .flatMap(r=>{
+   const at=tickerMillis(r.timestamp,clock());
+   if(at===null)return [];
+   return [{symbol:String(r.symbol),at,price:numeric(r.close),
+    change:r.ltp_change_24h==null?null:numeric(r.ltp_change_24h),volume:r.volume==null?null:numeric(r.volume)}];
+  }));
  router.get("/",async(req,res)=>{
   res.set("Cache-Control","private, no-store");
   if(!res.locals.session?.permissions.includes("account.read"))return res.sendStatus(403);
