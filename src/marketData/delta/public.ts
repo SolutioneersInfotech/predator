@@ -5,7 +5,7 @@ import {intervals,type Candle,type History,type MarketDataProvider,type Notice,t
 import {sharedFeed,systemClock,type Clock,type Connect,type Scheduled} from "./feed.js";
 import {candle,listing,numeric,object,provider,quote,readJSON} from "./wire.js";
 
-const endpoints=Object.freeze({
+export const endpoints=Object.freeze({
     "india-production":Object.freeze({http:"https://api.india.delta.exchange",ws:"wss://public-socket.india.delta.exchange"}),
     "india-testnet":Object.freeze({http:"https://cdn-ind.testnet.deltaex.org",ws:"wss://socket-ind-pub.testnet.deltaex.org"})
 });

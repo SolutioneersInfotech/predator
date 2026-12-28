@@ -1,4 +1,5 @@
 import {loginStage} from '../session/loginDiagnostics.js';
+import {testnetTickers} from "../marketData/delta/tickers.js";
 import {marketRouter} from "./market.js";
 import {validateRuntimeStorage} from './storage-readiness.js';
 import {identityDirectory} from './directory.js';
@@ -37,7 +38,9 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  let testnetClose:(()=>Promise<void>)|undefined;
  const extension=express.Router();
  extension.use(async(_,res,next)=>{const s=res.locals.session;const b=(await bindings(undefined,undefined,s.tenantId,s.userId)).find(b=>b.tenantId===s.tenantId&&b.memberId===s.userId);if(!b)return res.sendStatus(403);bindSessionAccounts(s,b.accounts);next();});
- extension.use("/market",marketRouter());
+ const tickers=testnetTickers();
+ disposers.push(async()=>tickers.close());
+ extension.use("/market",marketRouter(fetch,Date.now,tickers));
  extension.use('/futures',futures.router);extension.use('/continuous',bots.router);extension.use('/expert-picks',picks.router);
  if(env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32){
   const testnetStore=createPostgresTestnetStore(createTestnetPool(env),env);
@@ -57,7 +60,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  app.use((_:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(503).json({code:'runtime_request_unavailable'}));
  const server=createServer(app);server.requestTimeout=30000;server.headersTimeout=10000;
  let closed:Promise<void>|undefined;
- const close=()=>closed??=(async()=>{streams.close();await new Promise<void>(r=>server.close(()=>r()));await Promise.all([auth.close(),scoped.close(),futures.close(),bots.close(),picks.close(),testnetClose?.(),directory?.close()]);})();
+ const close=()=>closed??=(async()=>{tickers.close();streams.close();await new Promise<void>(r=>server.close(()=>r()));await Promise.all([auth.close(),scoped.close(),futures.close(),bots.close(),picks.close(),testnetClose?.(),directory?.close()]);})();
  try{await new Promise<void>((r,j)=>{server.once('error',j);server.listen(config.port,'127.0.0.1',r);});}catch(e){await close();throw e;}
  return {origin:config.origin,close};
  }catch(error){await Promise.allSettled(disposers.map(f=>f()));throw error;}
