@@ -3,6 +3,7 @@ import {identityDirectory} from './directory.js';
 import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {configuration,mergeBindings} from './config.js';
+import {paperDispatcher} from "../derivatives/continuous/dispatch.js";
 import {continuousRuntime} from '../derivatives/continuous/runtime.js';
 import {createTestnetService,type AuthorizeScopeFn} from '../testnet/service.js';
 import {createPostgresTestnetStore,createTestnetPool} from '../testnet/store.js';
@@ -20,6 +21,11 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
   const match=active.find(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId);
   return Boolean(match&&['bot.manage','audit.read'].every(p=>match.permissions.includes(p)));
  };
+ const permitted=(b:typeof bindings[number])=>["bot.manage","audit.read","account.read"].every(p=>b.permissions.includes(p));
+ const dispatcher=paperDispatcher(runtime,async({scope})=>{
+  const active=mergeBindings(bindings,directory?await directory.list(undefined,undefined,scope.tenantId,scope.memberId):[]);
+  return active.some(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId&&b.accounts.PAPER===scope.accountId&&permitted(b));
+ },signal);
  let announced=false,scanned=!testnet;
  let syncing:Promise<void>|undefined;
  const stopSync=new AbortController();
@@ -37,15 +43,18 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
   syncing=synchronize();
  }
  while(!signal.aborted){
+  const discovered=[];
   for(const b of mergeBindings(bindings,directory?await directory.list():[])){
    if(signal.aborted)break;
+   if(!permitted(b))continue;
    const scope={tenantId:b.tenantId,memberId:b.memberId,accountId:b.accounts.PAPER};
    const jobs=await runtime.list(scope);
-   for(const job of jobs.filter(j=>j.started)){if(signal.aborted)break;await runtime.pass(scope,job.id,1);}
+   for(const job of jobs)if(job.started)discovered.push({scope,id:job.id,state:job.state});
   }
+  await dispatcher.reconcile(discovered);
 
   if(scanned&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");announced=true;}
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
- }}finally{stopSync.abort();await syncing;testnet?.close();await runtime.close();await testnetStore?.close();await directory?.close();}
+ }}finally{stopSync.abort();await dispatcher.close();await syncing;testnet?.close();await runtime.close();await testnetStore?.close();await directory?.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();for(const s of ['SIGINT','SIGTERM'] as const)process.once(s,()=>c.abort());runWorker(process.env,c.signal).catch(error=>{const diagnostic=diagnosticFor(error,"worker");console.error('{"event":"runtime_worker_unavailable"}');process.stderr.write(JSON.stringify({code:diagnostic.code,action:diagnostic.action})+"\n");process.exitCode=1;});}
