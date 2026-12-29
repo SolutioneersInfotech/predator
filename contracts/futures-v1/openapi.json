@@ -2139,6 +2139,197 @@
           }
         }
       }
+    },
+    "/broker-connections": {
+      "get": {
+        "operationId": "listBrokerConnections",
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerDirectory"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/upstox/connect": {
+      "post": {
+        "operationId": "beginUpstoxAuthorization",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrokerConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "authorizationUrl": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "authorizationUrl"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/upstox/disconnect": {
+      "post": {
+        "operationId": "disconnectUpstox",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrokerConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Local session link removed"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/upstox/read": {
+      "get": {
+        "operationId": "readUpstox",
+        "parameters": [
+          {
+            "name": "resource",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "search",
+                "calendar",
+                "history",
+                "quote",
+                "account"
+              ]
+            },
+            "required": true
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_ &.-]{1,50}$"
+            },
+            "required": false
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([1-9]|1[0-9]|20)$"
+            },
+            "required": false
+          },
+          {
+            "name": "instrumentId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^(NSE_(EQ|FO|INDEX|CD)|BSE_(EQ|FO|INDEX|CD)|MCX_FO)\\|[A-Za-z0-9_ &.-]+$"
+            },
+            "required": false
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "required": false
+          },
+          {
+            "name": "minutes",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "5",
+                "15",
+                "30",
+                "60"
+              ]
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerObservation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -8870,6 +9061,876 @@
           }
         },
         "additionalProperties": false
+      },
+      "BrokerDirectory": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "environment": {
+                  "type": "string"
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "READ_ONLY",
+                    "SANDBOX",
+                    "PAPER",
+                    "BACKTEST",
+                    "LIVE"
+                  ]
+                },
+                "access": {
+                  "type": "string",
+                  "enum": [
+                    "synthetic-paper",
+                    "market-paper",
+                    "sandbox",
+                    "uat",
+                    "testnet",
+                    "production-read",
+                    "production-execution"
+                  ]
+                },
+                "authentication": {
+                  "type": "string",
+                  "enum": [
+                    "oauth-code",
+                    "sandbox-token"
+                  ]
+                },
+                "markets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "instruments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "execution": {
+                  "const": false
+                },
+                "synthetic": {
+                  "type": "boolean"
+                },
+                "documented": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "search",
+                      "calendar",
+                      "quotes",
+                      "history",
+                      "balances",
+                      "holdings",
+                      "positions",
+                      "orders",
+                      "fills",
+                      "marketStream",
+                      "portfolioStream",
+                      "place",
+                      "modify",
+                      "cancel"
+                    ]
+                  }
+                },
+                "enabled": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "search",
+                      "calendar",
+                      "quotes",
+                      "history",
+                      "balances",
+                      "holdings",
+                      "positions",
+                      "orders",
+                      "fills",
+                      "marketStream",
+                      "portfolioStream",
+                      "place",
+                      "modify",
+                      "cancel"
+                    ]
+                  }
+                },
+                "restriction": {
+                  "type": "string"
+                },
+                "connection": {
+                  "type": "string",
+                  "enum": [
+                    "connected",
+                    "disconnected",
+                    "unavailable"
+                  ]
+                },
+                "expiresAt": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "label",
+                "environment",
+                "mode",
+                "access",
+                "authentication",
+                "markets",
+                "instruments",
+                "execution",
+                "synthetic",
+                "documented",
+                "enabled",
+                "restriction",
+                "connection",
+                "expiresAt"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "BrokerConnect": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "const": "upstox-read"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "BrokerRead": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "search"
+              },
+              "query": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_ &.-]{1,50}$"
+              },
+              "page": {
+                "type": "string",
+                "pattern": "^([1-9]|1[0-9]|20)$"
+              }
+            },
+            "required": [
+              "resource",
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "calendar"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE_(EQ|FO|INDEX|CD)|BSE_(EQ|FO|INDEX|CD)|MCX_FO)\\|[A-Za-z0-9_ &.-]+$"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "history"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE_(EQ|FO|INDEX|CD)|BSE_(EQ|FO|INDEX|CD)|MCX_FO)\\|[A-Za-z0-9_ &.-]+$"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              },
+              "minutes": {
+                "type": "string",
+                "enum": [
+                  "1",
+                  "5",
+                  "15",
+                  "30",
+                  "60"
+                ]
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "quote"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE_(EQ|FO|INDEX|CD)|BSE_(EQ|FO|INDEX|CD)|MCX_FO)\\|[A-Za-z0-9_ &.-]+$"
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "account"
+              }
+            },
+            "required": [
+              "resource"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "BrokerInventory": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "const": "INR"
+          },
+          "observedAt": {
+            "type": "integer"
+          },
+          "available": {
+            "type": "string"
+          },
+          "holdings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "instrumentId": {
+                  "type": "string"
+                },
+                "product": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "string"
+                },
+                "pnl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "average": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "instrumentId",
+                "product",
+                "quantity",
+                "pnl",
+                "average"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "positions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "instrumentId": {
+                  "type": "string"
+                },
+                "product": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "string"
+                },
+                "pnl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "average": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "instrumentId",
+                "product",
+                "quantity",
+                "pnl",
+                "average"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "orders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "instrumentId": {
+                  "type": "string"
+                },
+                "product": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "string"
+                },
+                "orderId": {
+                  "type": "string"
+                },
+                "side": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "filled": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "instrumentId",
+                "product",
+                "quantity",
+                "orderId",
+                "side",
+                "state",
+                "filled"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "fills": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "instrumentId": {
+                  "type": "string"
+                },
+                "product": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "string"
+                },
+                "orderId": {
+                  "type": "string"
+                },
+                "side": {
+                  "type": "string"
+                },
+                "tradeId": {
+                  "type": "string"
+                },
+                "price": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "instrumentId",
+                "product",
+                "quantity",
+                "orderId",
+                "side",
+                "tradeId",
+                "price"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "currency",
+          "observedAt",
+          "available",
+          "holdings",
+          "positions",
+          "orders",
+          "fills"
+        ],
+        "additionalProperties": false
+      },
+      "BrokerInstruments": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "symbol": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "segment": {
+                  "type": "string"
+                },
+                "classification": {
+                  "$ref": "#/components/schemas/InstrumentClassification"
+                },
+                "expiryDate": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tickMinor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "freezeQuantity": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "executionEligible": {
+                  "const": false
+                }
+              },
+              "required": [
+                "id",
+                "symbol",
+                "name",
+                "segment",
+                "classification",
+                "expiryDate",
+                "tickMinor",
+                "freezeQuantity",
+                "executionEligible"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "page": {
+            "type": "integer"
+          },
+          "totalPages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "page",
+          "totalPages"
+        ],
+        "additionalProperties": false
+      },
+      "BrokerCalendar": {
+        "type": "object",
+        "properties": {
+          "timezone": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "segment": {
+            "type": "string"
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "start": {
+                  "type": "integer"
+                },
+                "end": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "start",
+                "end"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "closed",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "timezone",
+          "date",
+          "segment",
+          "windows",
+          "state"
+        ],
+        "additionalProperties": false
+      },
+      "BrokerQuote": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "integer"
+          },
+          "price": {
+            "type": "string"
+          },
+          "bid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ask": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "volume": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "openInterest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "price",
+          "bid",
+          "ask",
+          "volume",
+          "openInterest"
+        ],
+        "additionalProperties": false
+      },
+      "BrokerHistory": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "integer"
+            },
+            "open": {
+              "type": "string"
+            },
+            "high": {
+              "type": "string"
+            },
+            "low": {
+              "type": "string"
+            },
+            "close": {
+              "type": "string"
+            },
+            "volume": {
+              "type": "string"
+            },
+            "openInterest": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "at",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+            "openInterest"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "BrokerObservation": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "environment": {
+                "type": "string"
+              },
+              "resource": {
+                "const": "account"
+              },
+              "observedAt": {
+                "type": "integer"
+              },
+              "freshness": {
+                "type": "string",
+                "enum": [
+                  "fresh",
+                  "stale",
+                  "historical"
+                ]
+              },
+              "stream": {
+                "type": "boolean"
+              },
+              "data": {
+                "$ref": "#/components/schemas/BrokerInventory"
+              }
+            },
+            "required": [
+              "provider",
+              "environment",
+              "resource",
+              "observedAt",
+              "freshness",
+              "stream",
+              "data"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "environment": {
+                "type": "string"
+              },
+              "resource": {
+                "const": "search"
+              },
+              "observedAt": {
+                "type": "integer"
+              },
+              "freshness": {
+                "type": "string",
+                "enum": [
+                  "fresh",
+                  "stale",
+                  "historical"
+                ]
+              },
+              "stream": {
+                "type": "boolean"
+              },
+              "data": {
+                "$ref": "#/components/schemas/BrokerInstruments"
+              }
+            },
+            "required": [
+              "provider",
+              "environment",
+              "resource",
+              "observedAt",
+              "freshness",
+              "stream",
+              "data"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "environment": {
+                "type": "string"
+              },
+              "resource": {
+                "const": "calendar"
+              },
+              "observedAt": {
+                "type": "integer"
+              },
+              "freshness": {
+                "type": "string",
+                "enum": [
+                  "fresh",
+                  "stale",
+                  "historical"
+                ]
+              },
+              "stream": {
+                "type": "boolean"
+              },
+              "data": {
+                "$ref": "#/components/schemas/BrokerCalendar"
+              }
+            },
+            "required": [
+              "provider",
+              "environment",
+              "resource",
+              "observedAt",
+              "freshness",
+              "stream",
+              "data"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "environment": {
+                "type": "string"
+              },
+              "resource": {
+                "const": "quote"
+              },
+              "observedAt": {
+                "type": "integer"
+              },
+              "freshness": {
+                "type": "string",
+                "enum": [
+                  "fresh",
+                  "stale",
+                  "historical"
+                ]
+              },
+              "stream": {
+                "type": "boolean"
+              },
+              "data": {
+                "$ref": "#/components/schemas/BrokerQuote"
+              }
+            },
+            "required": [
+              "provider",
+              "environment",
+              "resource",
+              "observedAt",
+              "freshness",
+              "stream",
+              "data"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "environment": {
+                "type": "string"
+              },
+              "resource": {
+                "const": "history"
+              },
+              "observedAt": {
+                "type": "integer"
+              },
+              "freshness": {
+                "type": "string",
+                "enum": [
+                  "fresh",
+                  "stale",
+                  "historical"
+                ]
+              },
+              "stream": {
+                "type": "boolean"
+              },
+              "data": {
+                "$ref": "#/components/schemas/BrokerHistory"
+              }
+            },
+            "required": [
+              "provider",
+              "environment",
+              "resource",
+              "observedAt",
+              "freshness",
+              "stream",
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "securitySchemes": {
