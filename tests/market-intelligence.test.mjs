@@ -250,3 +250,21 @@ test("unknown symbols share a bounded discovery budget",async t=>{
  assert.equal((await get("UNKNOWN61")).status,429);
  assert.deepEqual(calls,{history:[],news:[]});
 });
+
+test("invalid publisher feed preserves technical votes and cached NewsAPI primary or fallback",async t=>{
+ for(const provider of ["newsapi","openai"]){
+  const {get,calls}=await catalogueApi(t,[{...policy,aiProcessing:true,aiProviders:["openai"]}],{
+   TA_NEWS_DISCOVERY_PROVIDER:provider,TA_NEWS_FALLBACK:"newsapi",NEWS_API_KEY:"mock",
+   OPENAI_API_KEY:"mock",TA_NEWS_DISCOVERY_MODEL:"gpt-5",TA_INTELLIGENCE_AI_PER_HOUR:"5",
+   TA_NEWS_ANALYSIS_PROVIDER:"none",TA_NEWS_PUBLISHER_FEEDS:"https://publisher.invalid/feed.json,invalid"});
+  for(let i=0;i<2;i++){
+   const response=await get();
+   assert.equal(response.status,200);
+   const body=await response.json();
+   assert.equal(body.technicalState,"fresh");
+   assert.equal(body.news.source,"NewsAPI");
+   assert.equal(body.news.items[0].title,"Ethereum movement");
+  }
+  assert.deepEqual(calls.news,['"Ethereum"']);
+ }
+});

@@ -145,7 +145,7 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
         const disabled=!ai?"permission_denied":!enabled?"budget_exhausted":!analyzer?"missing_configuration":
             !canAnalyze?"permission_denied":undefined;
         const key=["news.3",scope,asset,expiry,disabled,budget,providers.map(p=>[p.id,p.model]),canAnalyze&&[analysis,analyzer?.model],
-            feeds.map(f=>f.href),trusted,weights,approved];
+            feeds.map(f=>f?.href??null),trusted,weights,approved];
         return cache.get(key,Math.min(expiry,now()+900000),()=>load(asset,providers,canAnalyze,expiry,disabled)).catch(()=>unavailable());
     };
 }
