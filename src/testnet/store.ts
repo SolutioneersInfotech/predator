@@ -537,7 +537,8 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         exists(select from ta_testnet.intent i where i.tenant_id=$1 and i.member_id=$2
           and i.state not in ('observed_filled','observed_canceled') and i.client_id not in(select client_id from ta_testnet.valid_owner_resolution)) as pending,
         exists(select from ta_testnet.intent i where i.tenant_id=$1 and i.member_id=$2 and i.instrument_id=b.instrument_id and i.bot_id<>b.id) as shared,
-        (select jsonb_agg(jsonb_build_object('kind',kind,'at',recorded_at,'generation',generation::text,'venue',venue) order by recorded_at)
+        (select jsonb_agg(jsonb_build_object('kind',kind,'at',recorded_at,'generation',generation::text,'venue',venue,
+             'instrument',instrument,'revision',revision) order by recorded_at)
            from ta_testnet.retirement where bot_id=b.id) as decisions,
         (select jsonb_agg(jsonb_build_object('client',i.client_id,'order',i.venue_order_id,'state',i.state,'terms',i.terms,
            'owned',(i.tenant_id,i.member_id,i.instrument_id)=(b.tenant_id,b.member_id,b.instrument_id)) order by i.client_id)

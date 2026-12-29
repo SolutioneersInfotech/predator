@@ -1080,8 +1080,10 @@ export function createTestnetService(
       const identity=await verifyTestnetIdentity(credential,identityRead,now);
       if(!identity.ok||identity.id!==a.venueUserId)throw new TestnetError(403,"Venue identity could not be verified.");
       const snapshot=await synchronize(scope,true,true);
-      if(!snapshotFresh(snapshot)||snapshot.orders.length||snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size)))
-        throw new TestnetError(409,"Fresh flat TESTNET account with no open orders required.");
+      if(!snapshotFresh(snapshot))throw new RetirementError(409,"refresh_required","Verify the TESTNET account again.");
+      if(snapshot.orders.length)throw new RetirementError(409,"outstanding_orders","Resolve outstanding TESTNET account orders before retirement.");
+      if(snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size)))
+        throw new RetirementError(409,"account_not_flat","Fresh flat TESTNET account with no open orders required.");
       if(!history)return {fills:[],order:null};
       const deadline=AbortSignal.timeout(12000);
       const result=await accountPages("/v2/fills",{product_ids:bot.instrumentId},credential,"reconcile",deadline);
