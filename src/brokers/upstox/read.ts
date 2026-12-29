@@ -67,8 +67,10 @@ export function upstoxReads(request:typeof fetch,now:()=>number,budget:Budget){
                 return quote(await get("/v2/market-quote/quotes?instrument_key="+encodeURIComponent(key(id))),id,now());
             },
             async history(id:string,dateIST:string,minutes:number){
-                valid([1,5,15,30,60].includes(minutes)&&date(dateIST)<=day(now()));
-                const path="/v3/historical-candle/"+encodeURIComponent(key(id))+"/minutes/"+minutes+"/"+dateIST+"/"+dateIST;
+                const today=day(now());
+                valid([1,5,15,30,60].includes(minutes)&&date(dateIST)<=today);
+                const series=encodeURIComponent(key(id))+"/minutes/"+minutes;
+                const path="/v3/historical-candle/"+(dateIST===today?"intraday/"+series:series+"/"+dateIST+"/"+dateIST);
                 return candles((await get(path)).candles,dateIST,minutes,now());
             },
             async calendar(id:string,dateIST:string){
