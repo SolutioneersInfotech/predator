@@ -1,3 +1,4 @@
+import {syntheticClassification} from "../../marketData/public/classification.js";
 import express from "express";
 import type { Request,Response,NextFunction } from "express";
 import { validateContract } from "../../contracts/validation.js";
@@ -39,9 +40,10 @@ const mode=(req:Request):FuturesMode=>isMode(req.params.mode)?req.params.mode:fa
 const progress=(s:Status)=>({...s,progressPct:Math.floor(100*Math.min(s.total,s.cursor)/s.total)});
 const familyLabels=["Trend Rider","Channel Breaker","Volatility Shield","Range Master"];
 
-function catalog(m:FuturesMode) {
+export function catalog(m:FuturesMode,classified=false) {
     return {mode:m,origin:"synthetic",autoAdvance:false,advanceLimit,
         references,contracts:catalogue.filter(p=>p.revision.endsWith(".1")).map(p=>({
+            ...(classified?{classification:syntheticClassification(p)}:{}),
             contractId:p.revision,market:p.market,label:labels[p.product],kind:p.kind,settlementCurrency:p.settlementCurrency,
             tick:p.tick,lot:p.lot,multiplier:p.multiplier,priceDomain:p.priceDomain,leverage:[1],
             expiry:p.kind==="future"?p.expiry:null,strategies:variants.flatMap((v,i)=>supported(v,p)?[{
@@ -106,7 +108,7 @@ export function futuresRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof creat
     }
     router.get("/:mode/catalogue",async(req,res)=>{
         const c=await context(res,mode(req),"catalog.read");
-        result(res,"Catalogue",catalog(c.m));
+        result(res,"Catalogue",catalog(c.m,req.query.classification==="v1"));
     });
     router.get("/:mode/scenarios",async(req,res)=>{
         await context(res,mode(req),"catalog.read");

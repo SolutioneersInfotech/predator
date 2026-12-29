@@ -20,6 +20,17 @@
                 "BACKTEST"
               ]
             }
+          },
+          {
+            "name": "classification",
+            "in": "query",
+            "description": "Opt in to underlying classification without changing legacy responses.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "v1"
+              ]
+            }
           }
         ],
         "responses": {
@@ -2076,6 +2087,47 @@
           }
         }
       }
+    },
+    "/market": {
+      "get": {
+        "operationId": "getMarketScreener",
+        "description": "Authenticated account.read screener without symbol or frame. Existing historical bar requests are unchanged.",
+        "parameters": [
+          {
+            "name": "classification",
+            "in": "query",
+            "description": "Opt in to underlying classification without changing legacy responses.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "v1"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Public TESTNET display quotes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketScreener"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2247,6 +2299,9 @@
             "items": {
               "$ref": "#/components/schemas/Strategy"
             }
+          },
+          "classification": {
+            "$ref": "#/components/schemas/InstrumentClassification"
           }
         },
         "required": [
@@ -8538,6 +8593,225 @@
           "errors",
           "denied"
         ]
+      },
+      "InstrumentClassification": {
+        "type": "object",
+        "description": "Display only. assetClass describes the underlying, exposureClass its economic reference. Spot includes cash shares and ETF units. Never grants data or execution rights.",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "exchange": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contractType": {
+            "type": "string",
+            "enum": [
+              "spot",
+              "perpetual",
+              "future",
+              "option",
+              "index",
+              "unknown"
+            ]
+          },
+          "assetClass": {
+            "type": "string",
+            "enum": [
+              "crypto",
+              "equity",
+              "index",
+              "etf",
+              "metal",
+              "energy",
+              "forex",
+              "other",
+              "unknown"
+            ]
+          },
+          "exposureClass": {
+            "type": "string",
+            "enum": [
+              "crypto",
+              "equity",
+              "index",
+              "etf",
+              "metal",
+              "energy",
+              "forex",
+              "other",
+              "unknown"
+            ]
+          },
+          "underlying": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "underlyingAssetId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "referenceAsset": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Z]{2}[A-Z0-9]{9}[0-9]$"
+          },
+          "quoteCurrency": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settlementCurrency": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "calendar": {
+            "type": "string"
+          },
+          "expiry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "lotSize": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "strike": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "optionType": {
+            "enum": [
+              "call",
+              "put",
+              null
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "environment",
+          "exchange",
+          "contractType",
+          "assetClass",
+          "exposureClass",
+          "underlying",
+          "underlyingAssetId",
+          "referenceAsset",
+          "isin",
+          "quoteCurrency",
+          "settlementCurrency",
+          "calendar",
+          "expiry",
+          "lotSize",
+          "strike",
+          "optionType"
+        ],
+        "additionalProperties": false
+      },
+      "MarketScreener": {
+        "type": "object",
+        "required": [
+          "source",
+          "quotes"
+        ],
+        "properties": {
+          "source": {
+            "const": "DELTA_INDIA_TESTNET"
+          },
+          "quotes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "symbol",
+                "at",
+                "price",
+                "change",
+                "volume"
+              ],
+              "properties": {
+                "symbol": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "integer"
+                },
+                "price": {
+                  "type": "string"
+                },
+                "change": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "volume": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "transport": {
+                  "enum": [
+                    "websocket",
+                    "rest"
+                  ]
+                },
+                "statisticsAt": {
+                  "type": "integer"
+                },
+                "classification": {
+                  "$ref": "#/components/schemas/InstrumentClassification"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "stream": {
+            "type": "object",
+            "properties": {
+              "connection": {
+                "type": "string"
+              },
+              "subscriptions": {
+                "type": "integer"
+              },
+              "fresh": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "additionalProperties": false
       }
     },
     "securitySchemes": {

@@ -35,7 +35,7 @@ function terms(value:unknown) {
 const code=(x:unknown)=>typeof x==="string"&&/^[A-Z0-9]{1,20}$/.test(x)?x:null;
 const asset=(x:unknown)=>x?code(object(x).symbol):null;
 const id=(x:unknown)=>typeof x==="string"&&/^[1-9]\d{0,14}$/.test(x)?x:null;
-function market(underlying:string|null):Market {
+export function deltaMarket(underlying:string|null):Market {
     if(!underlying) return "unclassified";
     if(["BTC","ETH","XRP","SOL","DOGE","BNB","ADA","USDT","USDC","LTC","AVAX","BCH","DOT","LINK","TRX"].includes(underlying)) return "crypto";
     if(["GOLD","SILVER","XAU","XAG","XAUT","PAXG"].includes(underlying)) return "metals";
@@ -56,7 +56,7 @@ export function listing(raw:unknown,environment:Environment,segment:"products"|"
     const tick=terms(r.tick_size),contractUnit=code(r.contract_unit_currency);
     const derivative=kind==="perpetual"||kind==="future"||kind==="option";
     const supported=(kind==="spot"||kind==="perpetual"||(kind==="future"&&expiry!==null))&&r.state==="live"&&tick!==null&&quoteCurrency!==null;
-    const category=market(underlying);
+    const category=deltaMarket(underlying);
     return {provider,environment,segment,venueId,symbol,kind,market:category,underlying,quoteCurrency,settlementCurrency,
         label:"Delta India "+symbol+(reference?" reference index":" "+kind),tick,quantityUnit:derivative?"contract":kind==="spot"?"base":null,
         lotStep:derivative?"1":null,multiplier:derivative?terms(r.contract_value):null,

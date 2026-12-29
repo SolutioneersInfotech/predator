@@ -1,6 +1,7 @@
 import {Router} from "express";
 import {deltaTestnetRest,boundedDeltaResponse} from "../brokers/deltaRead.js";
-import {object,numeric} from "../marketData/delta/wire.js";
+import {classify} from "../marketData/public/classification.js";
+import {object,numeric,deltaMarket,provider} from "../marketData/delta/wire.js";
 import {symbolPattern} from "../marketData/public/catalogue.js";
 import {intervals,type Resolution} from "../marketData/public/provider.js";
 import {decimal} from "../quantitative/decimal.js";
@@ -35,7 +36,9 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:P
   .flatMap(r=>{
    const at=tickerMillis(r.timestamp,clock());
    if(at===null)return [];
-   return [{symbol:String(r.symbol),at,price:numeric(r.close),
+   const underlying=typeof r.underlying_asset_symbol==="string"&&/^[A-Z0-9]{1,20}$/.test(r.underlying_asset_symbol)
+    ?r.underlying_asset_symbol:null;
+   return [{underlying,symbol:String(r.symbol),at,price:numeric(r.close),
     change:r.ltp_change_24h==null?null:numeric(r.ltp_change_24h),volume:r.volume==null?null:numeric(r.volume)}];
   }));
  // A REST watch is background demand. Explicit selections take the first
@@ -85,8 +88,15 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:P
   if(!res.locals.session?.permissions.includes("account.read"))return res.sendStatus(403);
   const {symbol,frame}=req.query;
   try{
-   const quotes=await tickers();
+   const tickerRows=await tickers();
    if(symbol===undefined&&frame===undefined){
+    const quotes=tickerRows.map(({underlying,...quote})=>{
+     if(req.query.classification!=="v1")return quote;
+     // Tickers carry the actual underlying but no verified contract specifications.
+     const market=deltaMarket(underlying);
+     return {...quote,classification:classify({provider,environment:"india-testnet",kind:"perpetual",market,underlying,
+      quoteCurrency:null,settlementCurrency:null,calendar:market==="crypto"?"utc-24x7":"unverified",expiry:null,lotStep:null})};
+    });
     if(!stream)return res.json({source:"DELTA_INDIA_TESTNET",quotes});
     // REST authorizes the universe and supplies 24h change/volume. Pin a stable
     // subset within sharedFeed capacity; the remaining symbols stay on REST.
@@ -101,7 +111,7 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:P
     });
     return res.json({source:"DELTA_INDIA_TESTNET",quotes:merged,stream:stream.status()});
    }
-   if(typeof symbol!=="string"||!quotes.some(q=>q.symbol===symbol)||typeof frame!=="string"||!Object.hasOwn(intervals,frame))return res.sendStatus(422);
+   if(typeof symbol!=="string"||!tickerRows.some(q=>q.symbol===symbol)||typeof frame!=="string"||!Object.hasOwn(intervals,frame))return res.sendStatus(422);
    const step=intervals[frame as Resolution]/1000;
    const bars=await cached(symbol+":"+frame,async()=>{
     const end=Math.floor(clock()/1000/step)*step;

@@ -7,7 +7,7 @@ import {futuresValid} from "../src/derivatives/api/validation.ts";
 import {intervals} from "../src/marketData/public/provider.ts";
 
 const cut=1800000000000,now=cut+5000;
-const product={provider:"delta-india",environment:"india-testnet",symbol:"BTCUSD",kind:"perpetual",
+const product={provider:"delta-india",environment:"india-testnet",symbol:"BTCUSD",market:"crypto",kind:"perpetual",
  instrumentKey:"a".repeat(64),revision:"b".repeat(64),underlying:"BTC",historyEligible:true};
 function history(frame,trend=1){
  const step=intervals[frame];
@@ -136,4 +136,32 @@ test("session, exact instrument rights, no synthetic fallback, contract and budg
  assert.equal(calls.length,2);
  clock=grant.expiresAt;
  assert.equal((await get()).status,403);
+});
+
+test("linked equity news requires matching grant, exact token and no technical history permission",async t=>{
+ const linked={...product,symbol:"NVDAXUSD",underlying:"NVDAX",market:"unclassified",historyEligible:false};
+ const grant={...linked,tenantId:"t",memberId:"m",newsName:"Nvidia",newsKind:"equity",newsDisplay:true,
+  analysis:true,display:true,retention:true,expiresAt:now+600000,frames:["5m"]};
+ const session={tenantId:"t",userId:"m",permissions:["account.read"]};
+ const names=[];
+ let actual=linked,historyReads=0;
+ const api=intelligenceRouter({...env,TA_INTELLIGENCE_GRANTS:JSON.stringify([grant])},async()=>session,{
+  discover:async()=>{},resolve:()=>actual,history:async()=>{historyReads++},close(){}
+ },async url=>{names.push(url.searchParams.get("q"));return Response.json({status:"ok",articles:[]})},()=>now);
+ t.after(()=>api.close());
+ const app=express();
+ app.use((req,res,next)=>{res.locals.session=session;next()});
+ app.use(api.router);
+ const server=app.listen(0,"127.0.0.1");t.after(()=>server.close());
+ await new Promise(resolve=>server.once("listening",resolve));
+ const get=()=>fetch("http://127.0.0.1:"+server.address().port+"/intelligence?provider=delta-india&environment=india-testnet&symbol=NVDAXUSD&frame=5m");
+ const result=await (await get()).json();
+ assert.equal(result.technicalState,"unavailable");
+ assert.equal(result.news.state,"empty");
+ for(const change of [{underlying:"NVDA"},{revision:"c".repeat(64)},{environment:"india-production"},{provider:"bybit"}]){
+  actual={...linked,...change};
+  assert.equal((await get()).status,403);
+ }
+ assert.deepEqual(names,['"Nvidia"']);
+ assert.equal(historyReads,0);
 });
