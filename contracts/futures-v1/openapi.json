@@ -1915,6 +1915,67 @@
           }
         }
       }
+    },
+    "/expert-picks/market-data": {
+      "get": {
+        "operationId": "marketPickBoard",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "current",
+                "history"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Qualified hypothetical Delta India TESTNET observations. Supply id and revision together for entitled publication bars.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketPickBoard"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7396,6 +7457,573 @@
             "confirmedLots"
           ]
         }
+      },
+      "MarketPick": {
+        "type": "object",
+        "properties": {
+          "scanId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "instrumentKey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "strategy": {
+            "enum": [
+              "TA-001.futures@1",
+              "TA-002.futures@1",
+              "TA-003.futures@1",
+              "TA-004.futures@1"
+            ]
+          },
+          "timeframe": {
+            "enum": [
+              "1m",
+              "5m",
+              "15m",
+              "30m",
+              "1h",
+              "1d"
+            ]
+          },
+          "pickId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "origin": {
+            "const": "DELTA_INDIA_TESTNET"
+          },
+          "hypothetical": {
+            "const": true
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "productRevision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "featureVersion": {
+            "const": "TA.std.1"
+          },
+          "manifestHash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "cut": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "publishedAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "direction": {
+            "enum": [
+              "BUY",
+              "SELL"
+            ]
+          },
+          "entryRange": {
+            "type": "object",
+            "properties": {
+              "low": {
+                "type": "string"
+              },
+              "high": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "low",
+              "high"
+            ],
+            "additionalProperties": false
+          },
+          "stop": {
+            "type": "string"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          },
+          "score": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "HEURISTIC"
+              },
+              "points": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "eligible": {
+                "type": "boolean"
+              },
+              "normalVolatility": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "points",
+              "eligible",
+              "normalVolatility"
+            ],
+            "additionalProperties": false
+          },
+          "event": {
+            "enum": [
+              "PICK_NEW",
+              "INVALIDATED",
+              "EXPIRED",
+              "ENTRY_ZONE",
+              "TARGET_OBSERVED",
+              "STOP_OBSERVED",
+              "AMBIGUOUS"
+            ]
+          },
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "INVALIDATED",
+              "COMPLETED",
+              "EXPIRED",
+              "AMBIGUOUS"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "entered": {
+            "type": "boolean"
+          },
+          "targetsSeen": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "observationHash": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "scanId",
+          "instrumentKey",
+          "strategy",
+          "timeframe",
+          "pickId",
+          "revision",
+          "origin",
+          "hypothetical",
+          "symbol",
+          "productRevision",
+          "featureVersion",
+          "manifestHash",
+          "cut",
+          "publishedAt",
+          "at",
+          "expiresAt",
+          "direction",
+          "entryRange",
+          "stop",
+          "targets",
+          "score",
+          "event",
+          "status",
+          "reason",
+          "entered",
+          "targetsSeen",
+          "observationHash"
+        ],
+        "additionalProperties": false
+      },
+      "MarketPickChart": {
+        "type": "object",
+        "properties": {
+          "scanId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "instrumentKey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "strategy": {
+            "enum": [
+              "TA-001.futures@1",
+              "TA-002.futures@1",
+              "TA-003.futures@1",
+              "TA-004.futures@1"
+            ]
+          },
+          "timeframe": {
+            "enum": [
+              "1m",
+              "5m",
+              "15m",
+              "30m",
+              "1h",
+              "1d"
+            ]
+          },
+          "pickId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "origin": {
+            "const": "DELTA_INDIA_TESTNET"
+          },
+          "hypothetical": {
+            "const": true
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "productRevision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "featureVersion": {
+            "const": "TA.std.1"
+          },
+          "manifestHash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "cut": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "publishedAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "direction": {
+            "enum": [
+              "BUY",
+              "SELL"
+            ]
+          },
+          "entryRange": {
+            "type": "object",
+            "properties": {
+              "low": {
+                "type": "string"
+              },
+              "high": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "low",
+              "high"
+            ],
+            "additionalProperties": false
+          },
+          "stop": {
+            "type": "string"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          },
+          "score": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "HEURISTIC"
+              },
+              "points": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "eligible": {
+                "type": "boolean"
+              },
+              "normalVolatility": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "points",
+              "eligible",
+              "normalVolatility"
+            ],
+            "additionalProperties": false
+          },
+          "event": {
+            "enum": [
+              "PICK_NEW",
+              "INVALIDATED",
+              "EXPIRED",
+              "ENTRY_ZONE",
+              "TARGET_OBSERVED",
+              "STOP_OBSERVED",
+              "AMBIGUOUS"
+            ]
+          },
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "INVALIDATED",
+              "COMPLETED",
+              "EXPIRED",
+              "AMBIGUOUS"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "entered": {
+            "type": "boolean"
+          },
+          "targetsSeen": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "observationHash": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bars": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "opensAt": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "closesAt": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "availableAt": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "high": {
+                  "type": "string"
+                },
+                "low": {
+                  "type": "string"
+                },
+                "close": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "opensAt",
+                "closesAt",
+                "availableAt",
+                "high",
+                "low",
+                "close"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 192,
+            "minItems": 192
+          }
+        },
+        "required": [
+          "scanId",
+          "instrumentKey",
+          "strategy",
+          "timeframe",
+          "pickId",
+          "revision",
+          "origin",
+          "hypothetical",
+          "symbol",
+          "productRevision",
+          "featureVersion",
+          "manifestHash",
+          "cut",
+          "publishedAt",
+          "at",
+          "expiresAt",
+          "direction",
+          "entryRange",
+          "stop",
+          "targets",
+          "score",
+          "event",
+          "status",
+          "reason",
+          "entered",
+          "targetsSeen",
+          "observationHash",
+          "bars"
+        ],
+        "additionalProperties": false
+      },
+      "MarketPickBoard": {
+        "type": "object",
+        "properties": {
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "asOf": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "scans": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "scanId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "instrumentKey": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "strategy": {
+                  "enum": [
+                    "TA-001.futures@1",
+                    "TA-002.futures@1",
+                    "TA-003.futures@1",
+                    "TA-004.futures@1"
+                  ]
+                },
+                "timeframe": {
+                  "enum": [
+                    "1m",
+                    "5m",
+                    "15m",
+                    "30m",
+                    "1h",
+                    "1d"
+                  ]
+                },
+                "health": {
+                  "enum": [
+                    "ready",
+                    "degraded",
+                    "warming"
+                  ]
+                },
+                "fresh": {
+                  "type": "boolean"
+                },
+                "cut": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "until": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "scanId",
+                "instrumentKey",
+                "strategy",
+                "timeframe",
+                "health",
+                "fresh",
+                "cut",
+                "until"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 16
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MarketPick"
+            },
+            "maxItems": 50
+          },
+          "chart": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarketPickChart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "nextCursor",
+          "available",
+          "asOf",
+          "scans",
+          "items",
+          "chart"
+        ],
+        "additionalProperties": false
       }
     },
     "securitySchemes": {

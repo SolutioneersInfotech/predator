@@ -48,7 +48,7 @@ export function resolveProfile(revision: string): Profile {
     return spec;
 }
 
-export function requireVariant(variant: Variant, profile: Profile) {
+export function requireVariant(variant: Variant, profile: Pick<Profile,"priceDomain">) {
     if (!variants.includes(variant) || (profile.priceDomain === "signed" && variant !== "TA-002.futures@1"))
         throw Error("Strategy requires a qualified price domain");
 }

@@ -47,7 +47,8 @@ export function projectFuturesFeatures(variant:Variant,spec:Pick<Profile,"revisi
     return { ...frame, trend, trendVol };
 }
 
-export function evaluateFutures(variant: Variant, spec: Profile, f: SignalFrame, state: SignalState,
+export type SignalTerms=Pick<Profile,"priceDomain"|"minPrice"|"maxPrice"|"tick"|"lot"|"multiplier"|"usdPolicy"> & {margin:Pick<Profile["margin"],"maxLots"|"feeCeilingPerLot">};
+export function evaluateFutures(variant: Variant, spec: SignalTerms, f: SignalFrame, state: SignalState,
     equityUSD: string | null): { target: Target; rearm: number } {
     requireVariant(variant, spec);
     const { held, age, rearm } = state, side = Math.sign(held);
