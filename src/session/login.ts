@@ -22,7 +22,7 @@ export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
     const pending=new Map<string,{state:string;nonce:string;verifier:string;expires:number}>();
     const redirectUri=origin+"/api/v1/auth/callback";
     return {
-        begin(res:Response) {
+        begin(res:Response,interactive=false) {
             if(!issuer) throw Error("unavailable");
             const endpoint=new URL(issuer.authorizationEndpoint);
             if(endpoint.protocol!=="https:" || endpoint.username || endpoint.password) throw Error("unavailable");
@@ -33,6 +33,7 @@ export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
             endpoint.search=new URLSearchParams({response_type:"code",scope:"openid",client_id:issuer.clientId,
                 redirect_uri:redirectUri,state,nonce,code_challenge_method:"S256",
                 code_challenge:createHash("sha256").update(verifier).digest("base64url")}).toString();
+            if(interactive) endpoint.searchParams.set("prompt","login");
             res.cookie("__Host-ta_login",browser,{...cookieOptions,maxAge:300000}).redirect(303,endpoint.href);
         },
         async finish(req:Request,res:Response) {

@@ -31,7 +31,7 @@ export function sessionRouter(origin:string,auth:ReturnType<typeof createSession
         next();
     });
     router.use(express.json({limit:"16kb"}));
-    router.get("/auth/login",(_req,res)=>login.begin(res));
+    router.get("/auth/login",(req,res)=>login.begin(res,req.query.prompt==="login"));
     router.get("/auth/callback",(req,res)=>traceCallback(res.get("X-Correlation-Id"),async()=>{
         const identity=await login.finish(req,res);
         loginStage("session_creation");

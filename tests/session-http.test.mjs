@@ -39,6 +39,7 @@ test("issuer handoff, session cookies, same-origin scope controls and rotation",
     const begin=await request("/auth/login");
     assert.equal(begin.status,303);
     authorization=new URL(begin.headers.get("Location"));
+    assert.equal(authorization.searchParams.has("prompt"),false);
     const browser=begin.headers.getSetCookie()[0].split(";")[0];
     const callback="/auth/callback?code=fixture&state="+authorization.searchParams.get("state");
     const missing=await request(callback);
@@ -71,7 +72,14 @@ test("issuer handoff, session cookies, same-origin scope controls and rotation",
     const renewed=await post("/session/renew",{"X-CSRF-Token":session.csrfToken});
     assert.equal(renewed.status,200);assert.equal(revoked,previous);
     assert.equal((await request("/session",{headers:{cookie}})).status,401);
-    assert.equal((await post("/session/revoke",{cookie:renewed.headers.getSetCookie()[0].split(";")[0],"X-CSRF-Token":session.csrfToken})).status,204);
+    const renewedCookie=renewed.headers.getSetCookie()[0].split(";")[0];
+    assert.equal((await post("/session/revoke",{cookie:renewedCookie,"X-CSRF-Token":session.csrfToken})).status,204);
+    assert.equal((await request("/session",{headers:{cookie:renewedCookie}})).status,401);
+    const manual=await request("/auth/login?prompt=login");
+    assert.equal(manual.status,303);
+    assert.equal(new URL(manual.headers.get("Location")).searchParams.get("prompt"),"login");
+    const untrusted=await request("/auth/login?prompt=none");
+    assert.equal(new URL(untrusted.headers.get("Location")).searchParams.has("prompt"),false);
 });
 
 test("both compositions block unsupported private routes before downstream handlers",async t=>{
