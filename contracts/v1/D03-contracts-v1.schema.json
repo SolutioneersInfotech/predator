@@ -2941,7 +2941,10 @@
             },
             "topic": {
               "type": "string",
-              "const": "testnet.changed"
+              "enum": [
+                "testnet.changed",
+                "notifications.changed"
+              ]
             }
           },
           "required": [
@@ -3855,7 +3858,10 @@
             },
             "topic": {
               "type": "string",
-              "const": "testnet.changed"
+              "enum": [
+                "testnet.changed",
+                "notifications.changed"
+              ]
             },
             "data": {
               "type": "string",

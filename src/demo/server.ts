@@ -31,7 +31,8 @@ export async function startDemo(env:NodeJS.ProcessEnv) {
     const brokers=Object.hasOwn(env,"B13_BROKER_FIXTURE")&&env.B13_BROKER_FIXTURE==="1"?fixtureBrokerRouter(auth):null;
     const extension=express.Router();
     const bots=Object.hasOwn(env,"B132B_OFFLINE_PAPER")&&env.B132B_OFFLINE_PAPER==="1"?botRouter(env,auth):null;
-    const picks=Object.hasOwn(env,"F01_PICKS")&&env.F01_PICKS==="1"?picksRouter(env,auth):null;
+    const picks=Object.hasOwn(env,"F01_PICKS")&&env.F01_PICKS==="1"?picksRouter({...env,TA_TESTNET_SECRET_KEY:undefined},auth):null;
+    if(picks)extension.use("/notifications",picks.notifications.router);
     if(picks)extension.use("/expert-picks",picks.router);
     if(bots)extension.use("/continuous",bots.router);
     if(brokers) extension.use("/integrations",brokers.router);

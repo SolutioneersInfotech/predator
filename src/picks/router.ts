@@ -1,3 +1,4 @@
+import {notificationRouter} from "./notifications.js";
 import {intervals,type Resolution} from "../marketData/public/provider.js";
 import {catalogue,variants} from "../derivatives/futuresProfiles.js";
 import {pickChartFrame} from "./chart.js";
@@ -122,5 +123,5 @@ export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createS
             return await auth.withSession(token,session,work,scope.accountId);
         }catch(error){return fail((error as {code?:string}).code==="42501"?404:(error as {code?:string}).code==="P0409"?409:503);}
     });
-    return {router,close:store.close};
+    return {router,notifications:notificationRouter(env,auth,store),close:store.close};
 }

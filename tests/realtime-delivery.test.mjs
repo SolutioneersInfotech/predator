@@ -162,3 +162,47 @@ test("TESTNET invalidations use authenticated member scope, deduplicate and snap
  assert.equal((await watch.next()).sequence,2);
  assert.equal((await (await openWatch(w,source,member)).next()).sequence,1);
 });
+
+test("notification watches are scoped invalidations with sequence reset on reconnect",async()=>{
+ const w={...request,topic:"notifications.changed"},member=randomUUID(),rights=["picks.read"];
+ assert.ok(validWatch(w)&&validateContract("ClientFrame",w));
+ assert.equal(validWatch({...w,memberId:member}),false);
+ let marker="1".repeat(64);
+ const source={notifications:async(actor,permissions)=>{
+  assert.deepEqual(actor,{...scope,memberId:member});assert.deepEqual(permissions,rights);return marker;
+ }};
+ const watch=await openWatch(w,source,member);
+ const snap=await watch.next(rights);
+ assert.ok(validateContract("ServerFrame",snap));
+ assert.equal(snap.sequence,1);
+ assert.equal(await watch.next(rights),undefined);
+ marker="2".repeat(64);
+ const update=await watch.next(rights);
+ assert.equal(update.sequence,2);assert.equal(update.type,"update.v1");
+ assert.ok(validateContract("ServerFrame",update));
+ assert.equal(validateContract("ServerFrame",{...update,data:{memberId:member}}),false);
+ const next=await (await openWatch(w,source,member)).next(rights);
+ assert.equal(next.sequence,1);assert.notEqual(next.subscriptionId,snap.subscriptionId);
+});
+
+test("notification stream rechecks rights after reading and denies revoked delivery",{timeout:12000},async t=>{
+ const origin="https://example.invalid",token=randomUUID();
+ let rights=["stream.read","account.read","picks.read"];
+ const user={tenantId:scope.tenantId,userId:randomUUID(),sessionRevision:"1",expiresAt:new Date(Date.now()+60000).toISOString(),csrfToken:"fixture"};
+ let reads=0;
+ const streams=createStreamFoundation({origin,readSession:async()=>({...user,permissions:rights}),authorize:async(_,s)=>s.accountId===scope.accountId,
+  delivery:{notifications:async actor=>{
+   assert.equal(actor.memberId,user.userId);
+   if(++reads===2)rights=rights.slice(0,2);
+   return String(reads).repeat(64);
+  }}});
+ const server=createServer();streams.attach(server);server.listen(0,"127.0.0.1");await once(server,"listening");
+ t.after(()=>{streams.close();server.close();});
+ const {ticket}=await streams.issueTicket(token);
+ const ws=new WebSocket("ws://127.0.0.1:"+server.address().port+"/ws/v1","tradeastra.v1",{origin,headers:{Cookie:"__Host-ta_session="+token}});
+ await once(ws,"open");ws.send(JSON.stringify({type:"authenticate",ticket}));await once(ws,"message");
+ const frames=[];ws.on("message",m=>frames.push(JSON.parse(String(m))));
+ ws.send(JSON.stringify({...request,topic:"notifications.changed"}));
+ await once(ws,"close");
+ assert.equal(reads,2);assert.deepEqual(frames.map(f=>f.type),["snapshot.v1"]);
+});

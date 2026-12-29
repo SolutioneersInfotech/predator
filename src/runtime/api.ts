@@ -52,7 +52,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  const market=marketRouter(fetch,Date.now,tickers);
  extension.use("/market",market);
  const ingress=(req:import("node:http").IncomingMessage)=>!((env.TA_PROFILE==='gcp-loopback'&&(req.socket.remoteAddress!=='127.0.0.1'||req.headers['x-forwarded-proto']!=='https'))||req.headers.host!==new URL(config.origin).host||req.headers.forwarded||req.headers['x-forwarded-for']||req.headers['x-forwarded-host']);
- const delivery:import("../session/delivery.js").DeliverySource={select:market.select,committed:bots.committed};
+ const delivery:import("../session/delivery.js").DeliverySource={select:market.select,committed:bots.committed,notifications:picks.notifications.changes};
  const streams=createStreamFoundation({origin:config.origin,ingress,readSession:auth.readPassive,
   authorize:async(token,scope)=>{
    const session=await auth.readPassive(token);
@@ -63,6 +63,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
   },
   delivery});
 
+ extension.use('/notifications',picks.notifications.router);
  extension.use('/futures',futures.router);extension.use('/continuous',bots.router);extension.use('/expert-picks',picks.router);
  if(env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32){
   const testnetStore=createPostgresTestnetStore(createTestnetPool(env),env);

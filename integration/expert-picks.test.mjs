@@ -57,8 +57,15 @@ test("Expert Picks revisions, inbox receipts, restart and lifecycle facts stay s
  const warnings=(await store.picks(scope,"list")).notifications.filter(n=>n.kind==="RISK_WARNING"&&n.botId===bot.id);
  assert.equal(warnings.length,1);
  assert.equal(warnings[0].basis,"committed_state");
+ await store.projectNotices(scope,["paper"]);
+ const operational=await store.inbox(scope,["paper"],{});
+ assert.deepEqual(operational.items.map(x=>x.type).sort(),["BOT_STARTED","RISK_WARNING"]);
+ assert.ok(operational.items.every(x=>x.resourceId===bot.id));
+ await store.inbox(scope,["paper"],{action:"readAll"});
+ assert.ok((await store.picks(scope,"list")).notifications.filter(n=>n.botId===bot.id).every(n=>n.read));
  await operator.query("delete from ta.account_grant where tenant_id=$1 and account_id=$2 and user_id=$3",[scope.tenantId,bot.id,scope.memberId]);
  assert.ok(!(await store.picks(scope,"list")).notifications.some(n=>n.botId===bot.id));
+ assert.equal((await store.inbox(scope,["paper"],{})).items.length,0);
  await assert.rejects(store.picks({...scope,memberId:other.memberId},"list"),error=>error.code==="42501");
  const financial=await operator.query("select count(*)::int n from ta.posting where tenant_id=$1 and account_id=$2",[scope.tenantId,scope.accountId]);
  assert.equal(financial.rows[0].n,0);

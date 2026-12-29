@@ -51,9 +51,30 @@ test("Expert Picks API preserves scoped history, cursor, preview authority and p
  await call("a",chartPath,"GET",null,403,{"X-CSRF-Token":"old-tab"});
  await call("a","/expert-picks?chart=true","GET",null,422);
  assert.ok(notice);
+ const inbox=await call("a","/notifications");
+ assert.ok(futuresValid("NotificationPage",inbox));
+ assert.ok(inbox.items.every(x=>x.hypothetical&&x.source==="synthetic"));
+ assert.ok(inbox.items.length>0);
+ const id=inbox.items[0].id;
+ await call("b","/notifications","POST",{action:"read",id},404);
+ await call("a","/notifications","POST",{action:"readAll"},403,{"X-CSRF-Token":"expired"});
+ await call("a","/notifications?memberId=forged","GET",null,422);
+ if(inbox.nextCursor){
+   const next=await call("a","/notifications?cursor="+encodeURIComponent(inbox.nextCursor));
+   assert.ok(next.items.length&&next.items.every(x=>!inbox.items.some(y=>x.id===y.id)));
+ }
+ const muted=await call("a","/notifications","POST",{action:"preferences",muted:["picks"]});
+ assert.equal(muted.unreadCount,0);
+ await call("a","/notifications","POST",{action:"preferences",muted:[]});
+ const marked=await call("a","/notifications","POST",{action:"read",id});
+ assert.equal(marked.unreadCount,inbox.unreadCount-1);
  await call("b","","POST",{action:"read",id:notice.id},404);
  await call("a","","POST",{action:"read",id:notice.id});
  assert.ok((await call("a")).notifications.find(n=>n.id===notice.id).read);
+ const cleared=await call("a","/notifications","POST",{action:"readAll"});
+ assert.equal(cleared.unreadCount,0);
+ assert.ok((await call("a")).notifications.every(x=>x.read));
+
  const preview=await call("a","","POST",{action:"preview",id:pick.pickId,revision:pick.revision});
  assert.equal(preview.preview.executionAuthority,"NONE");
  assert.equal(preview.preview.reservations,false);

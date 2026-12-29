@@ -181,6 +181,19 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
                 } finally { live = false; }
             },Boolean(lease));
         },
+        projectNotices(scope:AccountScope,sources:string[]){
+            if(mode!=="PAPER")throw Error("PAPER required");
+            return transact(scope,1,async client=>{
+                await client.query("set local lock_timeout='200ms'");
+                await client.query("set local statement_timeout='2s'");
+                await client.query("select ta.notice_project($1)",[JSON.stringify(sources)]);
+            },true);
+        },
+        inbox(scope:AccountScope,sources:string[],request:object){
+            if(mode!=="PAPER")throw Error("PAPER required");
+            return transact(scope,1,client=>query(client,"select ta.notification_inbox($1,$2) as value",
+                [JSON.stringify(sources),JSON.stringify(request)]),true);
+        },
         marketPicks<T>(scope:AccountScope,op:"claim"|"commit"|"valid"|"read",payload:object={}){
             if(mode!=="PAPER")throw Error("PAPER required");
             return transact<T>(scope,1,client=>query<T>(client,"select ta.market_picks($1,$2) as value",[op,JSON.stringify(payload)]),true);
