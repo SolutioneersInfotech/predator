@@ -2039,6 +2039,17 @@
                 "1d"
               ]
             }
+          },
+          {
+            "name": "availability",
+            "in": "query",
+            "description": "Request independent technical, discovery and analysis reasons.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "v1"
+              ]
+            }
           }
         ],
         "responses": {
@@ -8735,6 +8746,53 @@
                   "type": "string"
                 },
                 "maxItems": 5
+              }
+            }
+          },
+          "availability": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "technical",
+              "news",
+              "ai"
+            ],
+            "properties": {
+              "technical": {
+                "enum": [
+                  null,
+                  "permission_denied",
+                  "missing_configuration",
+                  "unsupported_instrument",
+                  "budget_exhausted",
+                  "insufficient_candles",
+                  "upstream_failure",
+                  "no_evidence"
+                ]
+              },
+              "news": {
+                "enum": [
+                  null,
+                  "permission_denied",
+                  "missing_configuration",
+                  "unsupported_instrument",
+                  "budget_exhausted",
+                  "insufficient_candles",
+                  "upstream_failure",
+                  "no_evidence"
+                ]
+              },
+              "ai": {
+                "enum": [
+                  null,
+                  "permission_denied",
+                  "missing_configuration",
+                  "unsupported_instrument",
+                  "budget_exhausted",
+                  "insufficient_candles",
+                  "upstream_failure",
+                  "no_evidence"
+                ]
               }
             }
           }

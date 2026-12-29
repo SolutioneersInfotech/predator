@@ -165,3 +165,106 @@ test("linked equity news requires matching grant, exact token and no technical h
  assert.deepEqual(names,['"Nvidia"']);
  assert.equal(historyReads,0);
 });
+
+const policy={tenantId:"t",provider:product.provider,environment:product.environment,assetClasses:["crypto"],
+ frames:["1m","5m"],expiresAt:now+120000,display:true,retention:true,analysis:true,
+ newsDisplay:true,aiProcessing:false,aiProviders:[]};
+
+async function catalogueApi(t,policies,settings={},overrides={}){
+ const calls={history:[],news:[]};
+ const listings=["BTC","ETH"].map((underlying,i)=>({...product,segment:"products",quoteEligible:true,
+  symbol:underlying+"USD",underlying,instrumentKey:String(i+1).repeat(64)}));
+ const session=tenantId=>({tenantId,userId:"m",permissions:["account.read"]});
+ const api=intelligenceRouter({TA_INTELLIGENCE_ENTITLEMENTS:JSON.stringify(policies),...settings},
+  async token=>session(token),{discover:async()=>listings,resolve:(key,rev)=>listings.find(p=>p.instrumentKey===key&&p.revision===rev),
+   history:async(p,frame)=>{
+    calls.history.push(p.symbol);
+    if(overrides.history==="failed")throw Error("upstream");
+    if(overrides.history==="short")return {missing:[cut],candles:[]};
+    return {missing:[],candles:history(frame).candles.map(c=>({...c,product:p}))};
+   },close(){}},async url=>{
+    calls.news.push(url.searchParams.get("q"));
+    if(overrides.news)return new Response(null,{status:503});
+    const name=JSON.parse(url.searchParams.get("q"));
+    return Response.json({status:"ok",articles:[{...article,title:name+" movement",description:name+" update"}]});
+   },()=>now);
+ t.after(()=>api.close());
+ const app=express();
+ app.use((req,res,next)=>{res.locals.token=req.headers.tenant;res.locals.session=session(req.headers.tenant);next()});
+ app.use(api.router);
+ const server=app.listen(0,"127.0.0.1");t.after(()=>server.close());
+ await new Promise(resolve=>server.once("listening",resolve));
+ const get=(symbol="ETHUSD",tenant="t",frame="5m")=>fetch("http://127.0.0.1:"+server.address().port+
+  "/intelligence?provider=delta-india&environment=india-testnet&availability=v1&frame="+frame+"&symbol="+symbol,{headers:{tenant}});
+ return {get,calls,listings};
+}
+test("tenant entitlement discovers BTC, ETH and new SOL without per-symbol grants; cache respects tenant and frame",async t=>{
+ const {get,calls,listings}=await catalogueApi(t,[policy,{...policy,tenantId:"b"}],{NEWS_API_KEY:"mock"});
+ for(const symbol of ["ETHUSD","BTCUSD"]){
+  const body=await (await get(symbol)).json();
+  assert.equal(body.technicalState,"fresh");assert.equal(body.news.state,"available");
+  assert.equal(body.availability.ai,"permission_denied");assert.equal(body.news.overallSentiment,null);
+ }
+ listings.push({...listings[0],instrumentKey:"3".repeat(64),underlying:"SOL",symbol:"SOLUSD"});
+ assert.equal((await get("SOLUSD")).status,200);
+ await get();await get("ETHUSD","t","1m");await get("ETHUSD","b");
+ assert.deepEqual(calls.news,['"Ethereum"','"Bitcoin"','"Solana"','"Ethereum"']);
+ assert.equal(calls.history.length,5);
+ assert.equal((await get("ETHUSD","other")).status,403);
+ assert.equal((await get("ETHUSD","t","1d")).status,403);
+ listings[1].quoteEligible=false;
+ assert.equal((await get()).status,403);
+});
+test("pinned member restrictions shadow provider rights even after expiry",async t=>{
+ const {get,calls}=await catalogueApi(t,[policy],{TA_INTELLIGENCE_GRANTS:JSON.stringify([
+  {...policy,...product,memberId:"m",expiresAt:now-1}])});
+ assert.equal((await get("BTCUSD")).status,403);
+ assert.equal(calls.history.length,0);
+});
+test("technical and news failure or denial never discards the independently authorized panel",async t=>{
+ for(const [grant,settings,overrides,technical,news] of [
+  [policy,{}, {},null,"missing_configuration"],
+  [policy,env,{news:true},null,"upstream_failure"],
+  [policy,env,{history:"short"},"insufficient_candles",null],
+  [policy,env,{history:"failed"},"upstream_failure",null],
+  [{...policy,analysis:false},env,{},"permission_denied",null],
+  [{...policy,newsDisplay:false},env,{},null,"permission_denied"]
+ ]){
+  const {get,calls}=await catalogueApi(t,[grant],settings,overrides);
+  const data=await (await get()).json();
+  assert.equal(data.availability.technical,technical);assert.equal(data.availability.news,news);
+  assert.equal(!!data.technical,!technical);assert.equal(data.news.items.length,news?0:1);
+  if(!grant.analysis)assert.deepEqual(calls.history,[]);
+  if(!grant.newsDisplay)assert.deepEqual(calls.news,[]);
+ }
+});
+
+test("invalid member restrictions cannot silently inherit broader tenant policy",()=>{
+ assert.throws(()=>intelligenceRouter({TA_INTELLIGENCE_ENTITLEMENTS:JSON.stringify([policy]),
+  TA_INTELLIGENCE_GRANTS:JSON.stringify([{...product,symbol:undefined,...policy,memberId:"m"}])},async()=>null,{}),/Invalid intelligence grants/);
+ assert.throws(()=>intelligenceRouter({TA_INTELLIGENCE_ENTITLEMENTS:JSON.stringify([{...policy,memberId:"m"}])},async()=>null,{}),/Invalid intelligence entitlements/);
+});
+test("unknown symbols share a bounded discovery budget",async t=>{
+ const {get,calls}=await catalogueApi(t,[policy]);
+ for(let i=0;i<60;i++)assert.equal((await get("UNKNOWN"+i)).status,403);
+ assert.equal((await get("UNKNOWN61")).status,429);
+ assert.deepEqual(calls,{history:[],news:[]});
+});
+
+test("invalid publisher feed preserves technical votes and cached NewsAPI primary or fallback",async t=>{
+ for(const provider of ["newsapi","openai"]){
+  const {get,calls}=await catalogueApi(t,[{...policy,aiProcessing:true,aiProviders:["openai"]}],{
+   TA_NEWS_DISCOVERY_PROVIDER:provider,TA_NEWS_FALLBACK:"newsapi",NEWS_API_KEY:"mock",
+   OPENAI_API_KEY:"mock",TA_NEWS_DISCOVERY_MODEL:"gpt-5",TA_INTELLIGENCE_AI_PER_HOUR:"5",
+   TA_NEWS_ANALYSIS_PROVIDER:"none",TA_NEWS_PUBLISHER_FEEDS:"https://publisher.invalid/feed.json,invalid"});
+  for(let i=0;i<2;i++){
+   const response=await get();
+   assert.equal(response.status,200);
+   const body=await response.json();
+   assert.equal(body.technicalState,"fresh");
+   assert.equal(body.news.source,"NewsAPI");
+   assert.equal(body.news.items[0].title,"Ethereum movement");
+  }
+  assert.deepEqual(calls.news,['"Ethereum"']);
+ }
+});
