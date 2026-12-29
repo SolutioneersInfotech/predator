@@ -71,7 +71,7 @@ test("session, exact instrument rights, no synthetic fallback, contract and budg
  let listings=0,reads=0,missing=false,clock=now,revoked=false;
  const calls=[];
  const api=intelligenceRouter({...env,TA_INTELLIGENCE_GRANTS:JSON.stringify([grant])},async()=>revoked?null:{tenantId:"t",userId:"m",permissions:["account.read"]},{
-  discover:async()=>{listings++;},resolve:(key,revision)=>{
+  discover:async()=>{listings++;return [product];},resolve:(key,revision)=>{
    assert.equal(key,product.instrumentKey);assert.equal(revision,product.revision);return product;
   },history:async(_,frame,from,end)=>{
    reads++;
@@ -146,7 +146,7 @@ test("linked equity news requires matching grant, exact token and no technical h
  const names=[];
  let actual=linked,historyReads=0;
  const api=intelligenceRouter({...env,TA_INTELLIGENCE_GRANTS:JSON.stringify([grant])},async()=>session,{
-  discover:async()=>{},resolve:()=>actual,history:async()=>{historyReads++},close(){}
+  discover:async()=>[actual],resolve:()=>actual,history:async()=>{historyReads++},close(){}
  },async url=>{names.push(url.searchParams.get("q"));return Response.json({status:"ok",articles:[]})},()=>now);
  t.after(()=>api.close());
  const app=express();
@@ -176,7 +176,7 @@ async function catalogueApi(t,policies,settings={},overrides={}){
   symbol:underlying+"USD",underlying,instrumentKey:String(i+1).repeat(64)}));
  const session=tenantId=>({tenantId,userId:"m",permissions:["account.read"]});
  const api=intelligenceRouter({TA_INTELLIGENCE_ENTITLEMENTS:JSON.stringify(policies),...settings},
-  async token=>session(token),{discover:async()=>listings,resolve:(key,rev)=>listings.find(p=>p.instrumentKey===key&&p.revision===rev),
+  async token=>overrides.revoked?null:session(token),{discover:async()=>listings,resolve:(key,rev)=>listings.find(p=>p.instrumentKey===key&&p.revision===rev),
    history:async(p,frame)=>{
     calls.history.push(p.symbol);
     if(overrides.history==="failed")throw Error("upstream");
@@ -266,5 +266,45 @@ test("invalid publisher feed preserves technical votes and cached NewsAPI primar
    assert.equal(body.news.items[0].title,"Ethereum movement");
   }
   assert.deepEqual(calls.news,['"Ethereum"']);
+ }
+});
+
+test("generic 403 responses identify policy, catalogue and revalidation failures only in bounded diagnostics",async t=>{
+ const logs=[];
+ t.mock.method(console,"warn",(...args)=>logs.push(args));
+ const pin={...product,...policy,memberId:"m"};
+ for(const [policies,settings,reason] of [
+  [[],{},"missing_policy"],[[{...policy,tenantId:"sensitive"}],{},"tenant_mismatch"],
+  [[{...policy,expiresAt:now}],{},"expired_policy"],[[policy,policy],{},"duplicate_policy"],
+  [[{...policy,frames:["1m"]}],{},"frame_not_covered"],[[{...policy,display:false}],{},"rights_missing"],
+  [[{...policy,assetClasses:["equity"]}],{},"asset_not_covered"],
+  [[policy],{TA_INTELLIGENCE_GRANTS:JSON.stringify([pin,pin])},"explicit_grant_conflict"],
+  [[policy],{TA_INTELLIGENCE_GRANTS:JSON.stringify([pin])},"explicit_grant_conflict"],
+  [[policy],{TA_INTELLIGENCE_GRANTS:JSON.stringify([{...pin,expiresAt:now}])},"explicit_grant_expired"],
+  [[policy],{},"catalogue_mismatch"],[[policy],{},"session_revalidation_failed"]
+ ]){
+  const {get,listings}=await catalogueApi(t,policies,settings,{revoked:reason==="session_revalidation_failed"});
+  if(reason==="catalogue_mismatch")listings[0].quoteEligible=false;
+  for(let i=0;i<2;i++){
+   const result=await get("BTCUSD");assert.equal(result.status,403);assert.equal(await result.text(),"Forbidden");
+  }
+  assert.deepEqual(logs.splice(0),[["intelligence_denied "+reason]]);
+ }
+});
+
+test("5m crypto policy needs no AI keys and preserves authorized NewsAPI fallback at zero AI budget",async t=>{
+ for(const configured of [false,true]){
+  const {get,calls}=await catalogueApi(t,[{...policy,aiProcessing:true,aiProviders:["gemini"]}],configured?
+    {TA_NEWS_DISCOVERY_PROVIDER:"gemini",TA_NEWS_ANALYSIS_PROVIDER:"gemini",TA_INTELLIGENCE_AI_PER_HOUR:"0",
+     TA_NEWS_FALLBACK:"newsapi",NEWS_API_KEY:"mock"}:{});
+  for(const symbol of ["ETHUSD","BTCUSD"]){
+   const response=await get(symbol);assert.equal(response.status,200);
+   const body=await response.json();assert.equal(body.technicalState,"fresh");
+   if(configured){
+    assert.equal(body.news.source,"NewsAPI");assert.equal(body.news.items.length,1);
+    assert.equal(body.availability.ai,"budget_exhausted");assert.equal(body.news.overallSentiment,null);
+   }else assert.equal(body.availability.news,"missing_configuration");
+  }
+  assert.equal((await get("ETHUSD","other")).status,403);assert.equal(calls.news.length,configured?2:0);
  }
 });

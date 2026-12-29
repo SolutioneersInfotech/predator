@@ -1,5 +1,5 @@
 import {brokerConnections} from "../brokers/upstox/router.js";
-import {intelligenceRouter} from "./intelligence.js";
+import {intelligenceDiagnostics,intelligenceRouter} from "./intelligence.js";
 import {loginStage} from '../session/loginDiagnostics.js';
 import {testnetTickers} from "../marketData/delta/tickers.js";
 import {marketRouter} from "./market.js";
@@ -38,7 +38,10 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  const picks=picksRouter(env,auth);disposers.push(()=>picks.close());
  let testnetClose:(()=>Promise<void>)|undefined;
  const extension=express.Router();
- extension.use(async(_,res,next)=>{const s=res.locals.session;const b=(await bindings(undefined,undefined,s.tenantId,s.userId)).find(b=>b.tenantId===s.tenantId&&b.memberId===s.userId);if(!b)return res.sendStatus(403);bindSessionAccounts(s,b.accounts);next();});
+ extension.use(async(req,res,next)=>{const s=res.locals.session;const b=(await bindings(undefined,undefined,s.tenantId,s.userId)).find(b=>b.tenantId===s.tenantId&&b.memberId===s.userId);if(!b){
+  if(req.path==="/market/intelligence")diagnose("binding_missing");
+  return res.sendStatus(403);
+ }bindSessionAccounts(s,b.accounts);next();});
  const connections=brokerConnections(env,config.origin,auth);disposers.push(async()=>connections.close());
  extension.use("/broker-connections",connections.router);
  const tickers=testnetTickers();
@@ -74,7 +77,19 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  // Credential-backed fixture integrations are deliberately not mounted here.
  extension.use(scoped.router);
  const app=express();app.disable('x-powered-by');
- app.use((req,res,next)=>{res.set('Cache-Control','no-store');if(!ingress(req))return res.sendStatus(403);next();});
+ const diagnose=intelligenceDiagnostics();
+ app.use((req,res,next)=>{
+  res.set('Cache-Control','no-store');
+  const selected=req.method==="GET"&&req.path==="/api/v1/market/intelligence";
+  if(!ingress(req)){
+   if(selected)diagnose("ingress_denied");
+   return res.sendStatus(403);
+  }
+  if(selected)res.once("finish",()=>{
+   if(res.statusCode===403&&!res.locals.session)diagnose("origin_denied");
+  });
+  next();
+ });
  app.get('/health',(_,res)=>res.json({status:'ready',execution:env.TA_TESTNET_ARMED==='1'?'PAPER and Delta India TESTNET':'synthetic PAPER only',live:false,capabilities:{paper:true,backtest:true,testnet:{configured:!!env.TA_TESTNET_SECRET_KEY,armed:env.TA_TESTNET_ARMED==='1',environment:'india-testnet'}}}));
  app.get(connections.callback,connections.finish);
  app.get("/api/v1/broker-connections/kite/callback",connections.kiteFinish);
