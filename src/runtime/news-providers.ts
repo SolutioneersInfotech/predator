@@ -1,7 +1,7 @@
 import {boundedText} from "../marketData/public/http.js";
 
 export type AI="openai"|"gemini"|"anthropic"|"perplexity";
-export type Identity={name:string;kind:"crypto"|"equity"|"index"|"commodity";code:string};
+export type Identity={name:string;kind:"crypto"|"equity"|"index"|"commodity"|"etf"|"forex";code:string};
 export type RecordItem={title:string;url:string;publishedAt:string;source:string;summary:string|null};
 export type Assessment={index?:number;url?:string;summary:string;theme:string;sentiment:string;impact:string;category?:string};
 type Discovery={items:RecordItem[];assessments:Assessment[]};

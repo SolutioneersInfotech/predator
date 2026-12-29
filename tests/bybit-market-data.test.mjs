@@ -1,3 +1,4 @@
+import {classify} from "../src/marketData/public/classification.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {bybitTestnet,snapshotFresh} from "../src/marketData/bybit/public.ts";
@@ -46,6 +47,7 @@ test("fixed TESTNET GETs, shared paged discovery, stable deduplication and envir
     assert.equal(p.tick,"0.1");assert.equal(p.lotStep,"0.001");
     assert.equal(p.executionEligible,false);assert.equal(p.multiplier,null);
     assert.equal(p.environment,"bybit-testnet");assert.equal(p.provider,"bybit");
+    assert.deepEqual([classify(p).exchange,classify(p).assetClass,classify(p).underlying],["Bybit","crypto","BTC"]);
     assert.throws(()=>deltaPublic("bybit-testnet"));
     await assert.rejects(f.api.ticker({...p,environment:"india-testnet"}),/Unbound/);
     await assert.rejects(f.api.ticker({...p,provider:"delta-india"}),/Unbound/);
