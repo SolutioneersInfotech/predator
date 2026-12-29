@@ -1,6 +1,7 @@
+import {boundedText} from "../public/http.js";
 import type {Agent} from "node:https";
 import WebSocket from "ws";
-import {catalogue,type Environment,type Listed,type Product} from "../public/catalogue.js";
+import {catalogue,type Listed,type Product} from "../public/catalogue.js";
 import {intervals,type Candle,type History,type MarketDataProvider,type Notice,type Observation,type Quote,type Resolution} from "../public/provider.js";
 import {sharedFeed,systemClock,type Clock,type Connect,type Scheduled} from "./feed.js";
 import {candle,listing,numeric,object,provider,quote,readJSON} from "./wire.js";
@@ -9,7 +10,7 @@ export const endpoints=Object.freeze({
     "india-production":Object.freeze({http:"https://api.india.delta.exchange",ws:"wss://public-socket.india.delta.exchange"}),
     "india-testnet":Object.freeze({http:"https://cdn-ind.testnet.deltaex.org",ws:"wss://socket-ind-pub.testnet.deltaex.org"})
 });
-type DeltaEnvironment=Exclude<Environment,"simulation">;
+type DeltaEnvironment=keyof typeof endpoints;
 type Transport={fetch:typeof fetch;connect:Connect;clock:Clock};
 export function deltaPublicTransport(agent?:Agent):Transport {
     const connect:Connect=(url,events)=>{
@@ -24,22 +25,6 @@ export function deltaPublicTransport(agent?:Agent):Transport {
     return {fetch,connect,clock:systemClock};
 }
 const notice=(clock:Clock,kind:Notice["kind"],reason:string):Notice=>Object.freeze({kind,reason,at:clock.now()});
-
-async function boundedText(response:Response,limit:number) {
-    const reader=response.body?.getReader();
-    if(!reader) throw Error("Missing Delta response");
-    const decoder=new TextDecoder("utf-8",{fatal:true});
-    let bytes=0,contents="";
-    try {
-        for(;;){
-            const item=await reader.read();
-            if(item.done) return contents+decoder.decode();
-            bytes+=item.value.byteLength;
-            if(bytes>limit) throw Error("Delta response exceeds byte limit");
-            contents+=decoder.decode(item.value,{stream:true});
-        }
-    } finally {void reader.cancel().catch(()=>{});}
-}
 
 export type PerpetualObservation=Readonly<{product:Listed;sourceMicros:string;receivedAt:number}> &
     ({kind:"mark"|"index";price:string}|{kind:"funding_indication";venueRate:string;intervalSeconds:number;nextMicros:string});
@@ -76,7 +61,7 @@ export function deltaPublic(environment:DeltaEnvironment,transport:Transport=del
                 retryAt=Math.max(retryAt,clock.now()+(Number.isFinite(delay)&&delay>0?Math.min(2_147_483_647,Math.ceil(delay)):60_000));
             }
             if(!result.ok){void result.body?.cancel().catch(()=>{});throw Error("Delta public data unavailable");}
-            const body=object(readJSON(await boundedText(result,4*1024*1024)));
+            const body=object(readJSON(await boundedText(result,4*1024*1024,"Delta")));
             if(body.success!==true) throw Error("Invalid Delta response envelope");
             return {result:body.result,meta:body.meta};
         } finally {timer();requests.delete(controller);}
