@@ -2662,6 +2662,214 @@
           }
         }
       }
+    },
+    "/broker-connections/angel/connect": {
+      "post": {
+        "operationId": "connectAngel",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AngelConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Verified server-side token linked to this session"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/angel/read": {
+      "get": {
+        "operationId": "readAngel",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Brokerresource"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerquery"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerpage"
+          },
+          {
+            "$ref": "#/components/parameters/AngelinstrumentId"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerdate"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerminutes"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerObservation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/angel/disconnect": {
+      "post": {
+        "operationId": "disconnectAngel",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AngelConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Local session link removed"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/fyers/connect": {
+      "post": {
+        "operationId": "connectFyers",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FyersConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "authorizationUrl": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "authorizationUrl"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/fyers/read": {
+      "get": {
+        "operationId": "readFyers",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Brokerresource"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerquery"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerpage"
+          },
+          {
+            "$ref": "#/components/parameters/FyersinstrumentId"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerdate"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerminutes"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerObservation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/fyers/disconnect": {
+      "post": {
+        "operationId": "disconnectFyers",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FyersConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Local session link removed"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -10610,6 +10818,248 @@
             "additionalProperties": false
           }
         ]
+      },
+      "AngelConnect": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "const": "angel-read"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "AngelRead": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "search"
+              },
+              "query": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_ &.-]{1,50}$"
+              },
+              "page": {
+                "type": "string",
+                "pattern": "^([1-9]|1[0-9]|20)$"
+              }
+            },
+            "required": [
+              "resource",
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "calendar"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE|BSE|MCX|NFO|BFO)\\|[1-9][0-9]{0,11}$"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "history"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE|BSE|MCX|NFO|BFO)\\|[1-9][0-9]{0,11}$"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              },
+              "minutes": {
+                "type": "string",
+                "enum": [
+                  "1",
+                  "5",
+                  "15",
+                  "30",
+                  "60"
+                ]
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "quote"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE|BSE|MCX|NFO|BFO)\\|[1-9][0-9]{0,11}$"
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "account"
+              }
+            },
+            "required": [
+              "resource"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "FyersConnect": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "const": "fyers-read"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "FyersRead": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "search"
+              },
+              "query": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_ &.-]{1,50}$"
+              },
+              "page": {
+                "type": "string",
+                "pattern": "^([1-9]|1[0-9]|20)$"
+              }
+            },
+            "required": [
+              "resource",
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "calendar"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE|BSE|MCX)\\|[0-9]{11,22}$"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "history"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE|BSE|MCX)\\|[0-9]{11,22}$"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              },
+              "minutes": {
+                "type": "string",
+                "enum": [
+                  "1",
+                  "5",
+                  "15",
+                  "30",
+                  "60"
+                ]
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "quote"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE|BSE|MCX)\\|[0-9]{11,22}$"
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "account"
+              }
+            },
+            "required": [
+              "resource"
+            ],
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "securitySchemes": {
@@ -10718,6 +11168,26 @@
           ]
         },
         "required": true
+      },
+      "AngelinstrumentId": {
+        "name": "instrumentId",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^(NSE|BSE|MCX|NFO|BFO)\\|[1-9][0-9]{0,11}$"
+        },
+        "required": false
+      },
+      "FyersinstrumentId": {
+        "name": "instrumentId",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^(NSE|BSE|MCX)\\|[0-9]{11,22}$"
+        },
+        "required": false
       }
     }
   },

@@ -78,6 +78,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  app.get('/health',(_,res)=>res.json({status:'ready',execution:env.TA_TESTNET_ARMED==='1'?'PAPER and Delta India TESTNET':'synthetic PAPER only',live:false,capabilities:{paper:true,backtest:true,testnet:{configured:!!env.TA_TESTNET_SECRET_KEY,armed:env.TA_TESTNET_ARMED==='1',environment:'india-testnet'}}}));
  app.get(connections.callback,connections.finish);
  app.get("/api/v1/broker-connections/kite/callback",connections.kiteFinish);
+ app.get("/api/v1/broker-connections/fyers/callback",connections.fyersFinish);
  app.use('/api/v1',sessionRouter(config.origin,auth,streams,issuer,extension));
  app.use((_:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(503).json({code:'runtime_request_unavailable'}));
  const server=createServer(app);streams.attach(server);server.requestTimeout=30000;server.headersTimeout=10000;

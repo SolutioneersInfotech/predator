@@ -1,14 +1,27 @@
-"""Build one bounded, reviewed daily catalogue from an official CSV. No network access."""
+"""Build one bounded, reviewed daily catalogue from an official CSV or SmartAPI JSON file. No network access."""
 import csv
 import json
 import sys
 from pathlib import Path
 
+def records(stream, environment):
+    if environment == "angel-read":
+        yield from json.load(stream)
+    elif environment == "fyers-read":
+        # FYERS headerless symbol master, preserve decimal and token text.
+        fields = "token name type lotsize tick_size isin hours updated expiry symbol exchange segment exchangeToken underlying UNDERLYING_SECURITY_ID strike side".split()
+        for values in csv.reader(stream, strict=True):
+            if len(values) < len(fields):
+                raise ValueError("incomplete row")
+            yield dict(zip(fields, values))
+    else:
+        yield from csv.DictReader(stream, strict=True)
+
 def prepare(source, approved):
     if source.stat().st_size > 128 * 1024 * 1024 or approved.stat().st_size > 1024 * 1024:
         raise ValueError("input too large")
     policy = json.loads(approved.read_text(encoding="utf-8"))
-    if policy["environment"] not in ("kite-read", "dhan-read", "dhan-sandbox"):
+    if policy["environment"] not in ("kite-read", "dhan-read", "dhan-sandbox", "angel-read", "fyers-read"):
         raise ValueError("unsupported environment")
     kite = policy["environment"] == "kite-read"
     # A reviewed token + venue + trading symbol prevents accidental reuse on expiry.
@@ -18,8 +31,12 @@ def prepare(source, approved):
     rows = []
     seen = set()
     with source.open(encoding="utf-8-sig", newline="") as stream:
-        for row in csv.DictReader(stream, strict=True):
-            if kite:
+        for row in records(stream, policy["environment"]):
+            if policy["environment"] == "angel-read":
+                key = "|".join(row[k] for k in ("exch_seg", "token", "symbol"))
+            elif policy["environment"] == "fyers-read":
+                key = "|".join(row[k] for k in ("token", "symbol"))
+            elif kite:
                 key = "|".join(row[k] for k in ("exchange", "instrument_token", "tradingsymbol"))
             else:
                 key = "|".join(row[k] for k in ("EXCH_ID", "SEGMENT", "SECURITY_ID", "SYMBOL_NAME"))
@@ -46,4 +63,4 @@ if __name__ == "__main__":
         with output.open("x", encoding="utf-8") as stream:
             stream.write(payload)
     except (OSError, ValueError, TypeError, KeyError, csv.Error):
-        sys.exit("Check the official CSV, approved listing identities and unused output path")
+        sys.exit("Check the official master, approved listing identities and unused output path")
