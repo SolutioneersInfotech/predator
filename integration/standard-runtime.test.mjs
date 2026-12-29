@@ -1,8 +1,31 @@
 import WebSocket from "ws";
+import {createServer} from "node:net";
 import {once} from "node:events";
 import {test} from 'node:test';import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';
 import {admin} from '../db/scripts/admin.mjs';import {startRuntime} from '../src/runtime/api.ts';
 import {createSessionAuthority} from '../src/session/authority.ts';import {runWorker} from '../src/runtime/worker.ts';
+async function loopbackPort(){
+ const probe=createServer(socket=>socket.destroy());
+ try{
+  probe.listen(0,'127.0.0.1');
+  await once(probe,'listening');
+  return String(probe.address().port);
+ }finally{
+  if(probe.listening)await new Promise((resolve,reject)=>probe.close(error=>error?reject(error):resolve()));
+ }
+}
+
+// A competing process can claim the port between probe close and runtime bind.
+async function listen(env,issuer){
+ for(let attempt=1;;attempt++){
+  try{return await startRuntime(env,issuer);}
+  catch(error){
+   if(error.code!=='EADDRINUSE'||attempt>=5)throw error;
+   env.PORT=await loopbackPort();
+   env.TA_ORIGIN='http://127.0.0.1:'+env.PORT;
+  }
+ }
+}
 const first={tenantId:randomUUID(),memberId:randomUUID()};
 test('standard runtime serves nonfixture scoped APIs, worker lifecycle and restart; rejects demo sign-in',{timeout:90000},async t=>{
  const binding={issuer:'normal-test',subject:'normal-subject',...first,accounts:{PAPER:randomUUID(),BACKTEST:randomUUID()},permissions:['bot.manage','research.read','research.run','strategy.read','operation.read','audit.read','picks.read','notifications.manageOwn']};
@@ -16,11 +39,14 @@ test('standard runtime serves nonfixture scoped APIs, worker lifecycle and resta
  await db.query('insert into ta.b11_anchor values($1,$2,$3)',[binding.tenantId,account,binding.memberId]);
  await db.query("insert into ta.capability_grant select $1,$2,cap_id from ta.capability_grant where tenant_id='00000000-0000-4000-8000-000000000001' and account_id=$3",[binding.tenantId,account,mode==='paper'?'b1100000-0000-4000-8000-000000000001':'b1110000-0000-4000-8000-000000000001']);
  }finally{await db.end();}}
- const env={...process.env,B11_OFFLINE_DEMO:'0',PORT:'35648',TA_ORIGIN:'http://127.0.0.1:35648',TA_BINDINGS:JSON.stringify([binding])};
- const authority=createSessionAuthority(env);const session=await authority.issue(binding.issuer,binding.subject,binding.tenantId);
+ const port=await loopbackPort();
+ const env={...process.env,B11_OFFLINE_DEMO:'0',PORT:port,TA_ORIGIN:'http://127.0.0.1:'+port,TA_BINDINGS:JSON.stringify([binding])};
+ const authority=createSessionAuthority(env);
+ t.after(()=>authority.close());
+ const session=await authority.issue(binding.issuer,binding.subject,binding.tenantId);
  const fixture=await authority.issue('fixture','second','00000000-0000-4000-8000-000000000005');
  const issuer={authorizationEndpoint:'https://issuer.invalid/authorize',clientId:'test',exchange:async()=>{throw Error('No external issuer used');}};
- let runtime=await startRuntime(env,issuer),controller;let worker;
+ let runtime=await listen(env,issuer),controller,worker,socket;
  const call=async(path,{body,token=session.token,csrf=session.session.csrfToken}={})=>{
  const r=await fetch(runtime.origin+'/api/v1'+path,{method:body?'POST':'GET',headers:{Cookie:'__Host-ta_session='+token,Origin:runtime.origin,'X-CSRF-Token':csrf,'Content-Type':'application/json','Idempotency-Key':randomUUID()},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,value:await r.json().catch(()=>null)};};
  try{
@@ -42,7 +68,7 @@ test('standard runtime serves nonfixture scoped APIs, worker lifecycle and resta
   const id=created.value.id;
   const ticket=await call('/ws-tickets',{body:{}});
   assert.equal(ticket.status,200);
-  const socket=new WebSocket(runtime.origin.replace('http:', 'ws:')+'/ws/v1','tradeastra.v1',{
+  socket=new WebSocket(runtime.origin.replace('http:', 'ws:')+'/ws/v1','tradeastra.v1',{
    origin:runtime.origin,headers:{Cookie:'__Host-ta_session='+session.token}
   });
   const receive=async()=>JSON.parse(String((await once(socket,'message',{signal:AbortSignal.timeout(10000)}))[0]));
@@ -66,10 +92,10 @@ test('standard runtime serves nonfixture scoped APIs, worker lifecycle and resta
   let found;for(let i=0;i<100;i++){const board=await call('/continuous');found=board.value?.items?.find(x=>x.id===id);if(found?.cursor>=18)break;await new Promise(r=>setTimeout(r,150));}assert.ok(found?.cursor>=18);
   controller.abort();await worker;found=(await call('/continuous')).value.items.find(x=>x.id===id);
   assert.equal((await call('/continuous',{body:{action:'pause',id,revision:'2'}})).status,200);
-  await runtime.close();runtime=await startRuntime(env,issuer);
+  await runtime.close();runtime=await listen(env,issuer);
   const restored=(await call('/continuous')).value.items.find(x=>x.id===id);assert.equal(restored.state,'paused');assert.equal(restored.cursor,found.cursor);
   controller=new AbortController();worker=runWorker(env,controller.signal);
   let flat;for(let i=0;i<100;i++){flat=(await call('/continuous')).value.items.find(x=>x.id===id);if(flat.cursor>=24)break;await new Promise(r=>setTimeout(r,150));}assert.equal(flat.lots,0);assert.equal(flat.fills.length,4);controller.abort();await worker;
   await assert.rejects(startRuntime({...env,B04_PAPER_PASSWORD:'invalid'},issuer));
- }finally{controller?.abort();await worker?.catch(()=>{});await runtime.close();await authority.close();}
+ }finally{controller?.abort();socket?.terminate();await worker?.catch(()=>{});await runtime.close();}
 });
