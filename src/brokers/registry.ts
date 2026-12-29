@@ -52,7 +52,7 @@ export function brokerRegistry(entries:readonly BrokerFactory[],additionalProfil
 
 // Execution capabilities are separate from the existing credential-backed read factories.
 export type BrokerProfile=Readonly<{
-    provider:string;label:string;environment:string;mode:"BACKTEST"|"PAPER"|"SANDBOX"|"LIVE";
+    provider:string;label:string;environment:string;mode:"BACKTEST"|"PAPER"|"SANDBOX"|"LIVE"|"READ_ONLY";
     synthetic:boolean;execution:boolean;markets:readonly string[];instruments:readonly string[];
 }>;
 export function capabilityRegistry(entries:readonly BrokerProfile[]) {
@@ -73,3 +73,12 @@ export function capabilityRegistry(entries:readonly BrokerProfile[]) {
         }
     });
 }
+
+// Advertised venue features never constitute an account grant or execution admission.
+export type BrokerAccess="synthetic-paper"|"market-paper"|"sandbox"|"uat"|"testnet"|"production-read"|"production-execution";
+export type BrokerOperation="search"|"calendar"|"quotes"|"history"|"balances"|"holdings"|"positions"|"orders"|"fills"|
+    "marketStream"|"portfolioStream"|"place"|"modify"|"cancel";
+export type BrokerOffering=BrokerProfile & Readonly<{
+    access:BrokerAccess;authentication:"oauth-code"|"sandbox-token";documented:readonly BrokerOperation[];
+    enabled:readonly BrokerOperation[];restriction:string;
+}>;

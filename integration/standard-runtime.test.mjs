@@ -53,6 +53,10 @@ test('standard runtime serves nonfixture scoped APIs, worker lifecycle and resta
   assert.equal((await call('/continuous?profile=broker-selection-v1',{token:''})).status,401);
   assert.equal((await call('/continuous',{token:fixture.token,csrf:fixture.session.csrfToken})).status,401);
   assert.equal((await call('/demo/session',{body:{}})).status,404);
+  assert.equal((await call('/broker-connections',{token:''})).status,401);
+  const directory=await call('/broker-connections');assert.equal(directory.status,200);
+  assert.ok(directory.value.items.every(item=>!item.execution&&item.connection==='unavailable'));
+  assert.equal((await call('/broker-connections/upstox/connect',{body:{environment:'upstox-read'}})).status,403);
   if(env.TA_TESTNET_SECRET_KEY){
    const broker=await call('/testnet/broker');
    assert.equal(broker.status,200);
