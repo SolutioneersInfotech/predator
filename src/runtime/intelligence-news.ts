@@ -5,9 +5,10 @@ const day=86400000;
 type Tone="positive"|"negative"|"neutral";
 type Article=RecordItem & {sentiment:Tone|null;impact:"high"|"medium"|"low"|null;theme:string|null;
     category:string|null;analyzedBy:string|null;score:number};
-export type News={state:"available"|"empty"|"unavailable";source:string;observedAt:number|null;
+type Reason="permission_denied"|"missing_configuration"|"unsupported_instrument"|"budget_exhausted"|"upstream_failure"|"no_evidence";
+export type News={reason?:Reason;aiReason?:Reason;state:"available"|"empty"|"unavailable";source:string;observedAt:number|null;
     analysis:string|null;items:Article[];overallSentiment:Tone|null;keyThemes:string[]};
-export const unavailable=():News=>({state:"unavailable",source:"unavailable",observedAt:null,
+export const unavailable=(reason:Reason="upstream_failure"):News=>({reason,state:"unavailable",source:"unavailable",observedAt:null,
     analysis:null,items:[],overallSentiment:null,keyThemes:[]});
 
 function text(value:unknown,max:number):value is string{
@@ -62,18 +63,24 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
             if(url.protocol==="https:"&&!url.username&&!url.password&&!url.port&&!url.search&&!url.hash&&
                 /^[a-z0-9.-]+\.[a-z]{2,}$/.test(url.hostname))return url;
         }catch{/* Never echo configuration. */}
-        throw Error("Invalid news publisher feed");
+        return null;
     });
-    if(feeds.length>3)throw Error("Too many publisher feeds");
-    const grounded=search&&feeds.length?groundedSearch(search,feeds,request):undefined;
+    const grounded=search&&feeds.length&&feeds.length<=3&&feeds.every(f=>f!==null)
+        ?groundedSearch(search,feeds,request):undefined;
     const trusted=(env.TA_NEWS_TRUSTED_HOSTS??"").split(",").map(s=>s.trim().toLowerCase());
     const weights=(env.TA_NEWS_WEIGHTS??"10,3,2,1").split(",").map(Number);
     const [impact,relevance,recency,credibility]=weights as [number,number,number,number];
     if(weights.length!==4||weights.some(v=>!Number.isInteger(v)||v<0||v>100)||impact<=relevance+recency+credibility)
         throw Error("Invalid impact-first news weights");
 
-    async function load(asset:Identity,providers:NewsDiscoveryProvider[],canAnalyze:boolean,expiry:number):Promise<News>{
-        const pay=async()=>now()<expiry&&await cache.allow(["ai"],budget,3600000)&&now()<expiry;
+    async function load(asset:Identity,providers:NewsDiscoveryProvider[],canAnalyze:boolean,expiry:number,disabled?:Reason):Promise<News>{
+        let aiReason:Reason|undefined=disabled;
+        const pay=async()=>{
+            if(now()>=expiry)return false;
+            if(!await cache.allow(["ai"],budget,3600000)){aiReason="budget_exhausted";return false;}
+            aiReason="upstream_failure";
+            return now()<expiry;
+        };
         for(const provider of providers){
             if(now()>=expiry)break;
             try{
@@ -91,7 +98,7 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
                     if(items.length===20)break;
                 }
                 if(!items.length){
-                    if(provider.id==="newsapi"&&!batch.items.length)return {...unavailable(),state:"empty",source:"NewsAPI",observedAt};
+                    if(provider.id==="newsapi"&&!batch.items.length)return {...unavailable("no_evidence"),state:"empty",source:"NewsAPI",observedAt};
                     continue;
                 }
                 const pending=items.filter(item=>!item.analyzedBy&&item.summary).slice(0,10);
@@ -115,12 +122,13 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
                 items.sort((a,b)=>b.score-a.score||Date.parse(b.publishedAt)-Date.parse(a.publishedAt)||a.url.localeCompare(b.url));
                 const top=items.slice(0,5),classified=top.filter(i=>i.sentiment);
                 const net=classified.reduce((n,i)=>n+Number(i.sentiment==="positive")-Number(i.sentiment==="negative"),0);
-                return {state:"available",source:provider.id==="newsapi"?"NewsAPI":provider.id,observedAt,items:top,
+                return {state:"available",...(classified.length?{}:{aiReason:aiReason??"no_evidence" as const}),source:provider.id==="newsapi"?"NewsAPI":provider.id,observedAt,items:top,
                     analysis:[...new Set(classified.map(i=>i.analyzedBy))].join(", ")||null,
                     keyThemes:[...new Set(classified.map(i=>i.theme!))],
                     overallSentiment:!classified.length?null:net>0?"positive":net<0?"negative":"neutral"};
             }catch{/* At most one configured fallback. */}
         }
+        if(aiReason==="budget_exhausted"&&!providers.some(p=>p.id==="newsapi"))return unavailable("budget_exhausted");
         throw Error("No verified news");
     }
 
@@ -131,15 +139,19 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
         const providers:NewsDiscoveryProvider[]=[];
         if(grounded&&enabled&&approved?.includes(discovery))providers.push(grounded);
         if(traditional&&(discovery==="newsapi"||env.TA_NEWS_FALLBACK==="newsapi"))providers.push(traditional);
-        if(!providers.length)return unavailable();
+        if(!providers.length)return unavailable(discovery==="newsapi"?"missing_configuration":
+            !ai||!approved?.includes(discovery)?"permission_denied":!enabled?"budget_exhausted":"missing_configuration");
         const canAnalyze=enabled&&(approved??["gemini"]).includes(analysis)&&!!analyzer;
-        const key=["news.2",scope,asset,expiry,providers.map(p=>[p.id,p.model]),canAnalyze&&[analysis,analyzer?.model],
+        const disabled=!ai?"permission_denied":!enabled?"budget_exhausted":!analyzer?"missing_configuration":
+            !canAnalyze?"permission_denied":undefined;
+        const key=["news.3",scope,asset,expiry,disabled,budget,providers.map(p=>[p.id,p.model]),canAnalyze&&[analysis,analyzer?.model],
             feeds.map(f=>f.href),trusted,weights,approved];
-        return cache.get(key,Math.min(expiry,now()+900000),()=>load(asset,providers,canAnalyze,expiry)).catch(unavailable);
+        return cache.get(key,Math.min(expiry,now()+900000),()=>load(asset,providers,canAnalyze,expiry,disabled)).catch(()=>unavailable());
     };
 }
 
 export function currentNews(news:News,now:number){
+    if(news?.state==="unavailable")return news;
     if(!news||news.observedAt===null||news.observedAt>now||now-news.observedAt>=900000||
         !news.items.every(i=>validTime(i.publishedAt,now)))return unavailable();
     return news;

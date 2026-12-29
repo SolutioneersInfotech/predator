@@ -70,3 +70,25 @@ test("one NewsAPI fallback, independent analysis, syndicated duplicates and impa
  assert.deepEqual(n.items.map(i=>i.impact),["high","low"]);
  assert.ok(n.items[0].score>n.items[1].score);
 });
+
+test("licensed fallback survives disabled, failed, unverified and exhausted discovery without fabricated AI labels",async()=>{
+ for(const mode of ["disabled","failed","unverified","zero","exhausted"]){
+  const calls=[];
+  const reader=newsReader({...config("openai"),TA_NEWS_FALLBACK:"newsapi",NEWS_API_KEY:"mock",
+   TA_INTELLIGENCE_AI_PER_HOUR:mode==="zero"?"0":mode==="exhausted"?"1":"5",
+   OPENAI_API_KEY:mode==="disabled"?undefined:"mock"},async url=>{
+   calls.push(url.hostname);
+   if(url.hostname==="newsapi.org")return Response.json({status:"ok",articles:[{...story,
+    publishedAt:story.date_published,source:{name:"Publisher"},description:story.summary}]});
+   if(mode==="unverified"&&url.hostname==="api.openai.com")return reply("openai",[],[row]);
+   return new Response(null,{status:503});
+  },()=>now);
+  const result=await read(reader);
+  assert.equal(result.source,"NewsAPI");
+  assert.equal(result.items[0].title,story.title);assert.equal(result.items[0].sentiment,null);
+  assert.equal(result.items[0].source,"Publisher");assert.equal(result.items[0].publishedAt,story.date_published);
+  assert.equal(result.aiReason,["zero","exhausted"].includes(mode)?"budget_exhausted":"upstream_failure");
+  if(mode==="zero")assert.deepEqual(calls,["newsapi.org"]);
+  if(mode==="exhausted")assert.deepEqual(calls,["api.openai.com","newsapi.org"]);
+ }
+});

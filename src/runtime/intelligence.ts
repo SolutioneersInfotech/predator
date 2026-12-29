@@ -1,3 +1,4 @@
+import {catalogueRights,entitlements} from "./intelligence-rights.js";
 import {newsIdentity} from "../marketData/public/classification.js";
 import {scopedCache} from "../infrastructure/scopedCache.js";
 import type {Session} from "../session/authority.js";
@@ -21,7 +22,8 @@ function grants(env:NodeJS.ProcessEnv):Grant[]{
     try{raw=JSON.parse(env.TA_INTELLIGENCE_GRANTS??"[]");}
     catch{throw Error("Invalid intelligence grants");}
     if(!Array.isArray(raw)||raw.length>128||raw.some(g=>!g||!Number.isSafeInteger(g.expiresAt)||
-        typeof g.tenantId!=="string"||typeof g.memberId!=="string"||
+        typeof g.tenantId!=="string"||!g.tenantId||typeof g.memberId!=="string"||!g.memberId||
+        typeof g.symbol!=="string"||!symbolPattern.test(g.symbol)||
         !/^[a-f0-9]{64}$/.test(g.instrumentKey)||!/^[a-f0-9]{64}$/.test(g.revision)||
         (g.newsKind!==undefined&&!["crypto","equity","index","commodity","etf","forex"].includes(g.newsKind))||
         (g.aiProviders!==undefined&&(!Array.isArray(g.aiProviders)||g.aiProviders.length>4||
@@ -62,8 +64,9 @@ export function technical(history:History,product:Listed,frame:Resolution,cut:nu
 export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Promise<Session|null>,
     source:MarketDataProvider=deltaPublic(environment),
     request:typeof fetch=fetch,now=Date.now){
-    const router=Router(),rights=grants(env),cache=scopedCache(env,"intelligence",now);
-    const news=newsReader(env,request,now,cache);
+    const router=Router(),rights=grants(env),policies=entitlements(env),cache=scopedCache(env,"intelligence",now);
+    let news:ReturnType<typeof newsReader>|undefined;
+    try{news=newsReader(env,request,now,cache);}catch{/* Invalid news configuration cannot disable technical reads. */}
     router.get("/intelligence/cache-health",(_req,res)=>{
         res.set("Cache-Control","private, no-store");
         const permissions=res.locals.session?.permissions;
@@ -75,31 +78,42 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
         res.set("Cache-Control","private, no-store");
         const session=res.locals.session;
         if(!session?.permissions.includes("account.read"))return res.sendStatus(403);
-        const {symbol,frame}=req.query;
-        if(req.query.provider!==provider||req.query.environment!==environment||Object.keys(req.query).length!==4||
+        const {symbol,frame}=req.query,details=req.query.availability==="v1";
+        if(req.query.provider!==provider||req.query.environment!==environment||Object.keys(req.query).length!==(details?5:4)||
             typeof symbol!=="string"||!symbolPattern.test(symbol)||typeof frame!=="string"||!Object.hasOwn(intervals,frame))
             return res.sendStatus(422);
         const resolution=frame as Resolution,step=intervals[resolution];
-        const matching=rights.filter(g=>g.tenantId===session.tenantId&&g.memberId===session.userId&&
-            g.symbol===symbol&&g.frames.includes(resolution)&&g.expiresAt>now()&&
-            g.analysis===true&&g.display===true&&g.retention===true);
-        const grant=matching[0];
-        if(!grant||matching.length!==1)return res.sendStatus(403);
-        const scope=[grant.tenantId,grant.memberId,provider,environment];
+        // An explicit member policy shadows tenant defaults even when expired or pinned to an old revision.
+        const pinned=rights.filter(g=>g.tenantId===session.tenantId&&g.memberId===session.userId&&g.symbol===symbol);
+        const active=(g:Pick<Grant,"frames"|"expiresAt"|"display"|"retention">)=>g.frames.includes(resolution)&&
+            g.expiresAt>now()&&g.display===true&&g.retention===true;
+        const matching=pinned.filter(active);
+        const exact=matching[0];
+        const broad=policies.filter(g=>g.tenantId===session.tenantId&&active(g)&&(g.analysis||g.newsDisplay));
+        if(pinned.length?matching.length!==1:!broad.length)return res.sendStatus(403);
+        const scope=[session.tenantId,session.userId,provider,environment];
         if(running>=6)return res.sendStatus(429);
         running++;
         try{
-            if(!await cache.allow(["requests",...scope,grant.instrumentKey],20,60000))return res.sendStatus(429);
-            await source.discover();
-            const product=source.resolve(grant.instrumentKey,grant.revision);
+            if(!await cache.allow(["discovery",...scope],60,60000))return res.sendStatus(429);
+            const entries=await source.discover();
+            const candidates=exact?[exact]:entries.filter(p=>p.provider===provider&&p.environment===environment&&
+                p.segment==="products"&&p.kind==="perpetual"&&p.symbol===symbol);
+            const pin=candidates[0];
+            if(!pin||candidates.length!==1)return res.sendStatus(403);
+            const product=source.resolve(pin.instrumentKey,pin.revision);
             if(product.provider!==provider||product.environment!==environment||product.symbol!==symbol||
-               !product.underlying||product.instrumentKey!==grant.instrumentKey||product.revision!==grant.revision||
-               product.underlying!==grant.underlying||grant.expiresAt<=now())return res.sendStatus(403);
+               !product.underlying||product.instrumentKey!==pin.instrumentKey||product.revision!==pin.revision||
+               product.underlying!==pin.underlying)return res.sendStatus(403);
+            const grant=exact??catalogueRights(broad,product);
+            if(!grant||grant.expiresAt<=now()||(grant.analysis!==true&&grant.newsDisplay!==true))return res.sendStatus(403);
+            if(!await cache.allow(["requests",...scope,product.instrumentKey],20,60000))return res.sendStatus(429);
             const identity=newsIdentity(product);
             const kind=grant.newsKind??identity.kind;
-            const technicalEligible=product.kind==="perpetual"&&product.historyEligible&&kind==="crypto";
-            if(!kind||!identity.code||(identity.kind&&identity.kind!==kind)||(!technicalEligible&&(!grant.newsKind||!grant.newsName||
-                grant.newsDisplay!==true||!["future","perpetual","index"].includes(product.kind))))return res.sendStatus(403);
+            const technicalEligible=grant.analysis===true&&product.kind==="perpetual"&&product.historyEligible&&identity.kind==="crypto";
+            const newsEligible=grant.newsDisplay===true&&(!identity.kind||identity.kind===kind)&&
+                ["future","perpetual","index"].includes(product.kind);
+            let technicalReason=grant.analysis!==true?"permission_denied":!technicalEligible?"unsupported_instrument":"upstream_failure";
             const cut=Math.floor((now()-2000)/step)*step;
             const until=Math.min(grant.expiresAt,cut+step+2000,now()+900000);
             const technicalKey=["technical",...scope,product.instrumentKey,product.revision,product.symbol,
@@ -107,19 +121,24 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
             const [cached,articles]=await Promise.all([
                 !technicalEligible?null:cache.get(technicalKey,until,async()=>{
                     const h=await source.history(product,resolution,cut-windowSize*step,cut);
-                    return {until,analysis:technical(h,product,resolution,cut,now())};
+                    try{return {until,analysis:technical(h,product,resolution,cut,now())};}
+                    catch{technicalReason="insufficient_candles";throw Error("Unqualified technical window");}
                 }).catch(()=>null),
-                grant.newsDisplay===true&&grant.newsName?news(JSON.stringify([...scope,identity.scope]),
-                    grant.newsName,grant.aiProcessing===true,grant.expiresAt,{kind,code:identity.code},grant.aiProviders):unavailable()
+                !newsEligible?unavailable(grant.newsDisplay?"unsupported_instrument":"permission_denied"):
+                news&&kind&&identity.code&&grant.newsName?news(JSON.stringify([...scope,identity.scope]),
+                    grant.newsName,grant.aiProcessing===true,grant.expiresAt,{kind,code:identity.code},grant.aiProviders)
+                    :unavailable("missing_configuration")
             ]);
             const current=await read(res.locals.token);
             const asOf=now();
             if(!current||current.userId!==session.userId||current.tenantId!==session.tenantId||
                 current.sessionRevision!==session.sessionRevision||!current.permissions.includes("account.read")||asOf>=grant.expiresAt)return res.sendStatus(403);
             const analysis=cached?.analysis?.observedAt===cut&&cached.until>asOf?cached.analysis:null;
+            const {reason,aiReason,...published}=currentNews(articles,asOf);
+            const availability={technical:analysis?null:technicalReason,news:reason??null,ai:aiReason??null};
             const body={provider,environment,symbol,frame,underlying:product.underlying,revision:product.revision,asOf,
                 algorithm,technical:analysis,technicalState:!analysis?"unavailable":asOf>=cut+step+2000?"stale":"fresh",
-                news:currentNews(articles,asOf)};
+                news:published,...(details?{availability}:{})};
             if(!futuresValid("MarketIntelligence",body))return res.sendStatus(503);
             return res.json(body);
         }catch{return res.sendStatus(503);}
