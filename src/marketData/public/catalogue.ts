@@ -4,7 +4,7 @@ import {syntheticSpot} from "../syntheticSpot.js";
 
 export type Market="crypto"|"metals"|"oil"|"sp500"|"sensex"|"unclassified";
 export type ProductKind="spot"|"perpetual"|"future"|"index"|"option"|"unknown";
-export type Environment="simulation"|"india-production"|"india-testnet";
+export type Environment="simulation"|"bybit-testnet"|"india-production"|"india-testnet";
 export type Product=Readonly<{
     provider:string;environment:Environment;segment:"products"|"indices"|"synthetic";venueId:string;symbol:string;
     label:string;market:Market;kind:ProductKind;underlying:string|null;quoteCurrency:string|null;
