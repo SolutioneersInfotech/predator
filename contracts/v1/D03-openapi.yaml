@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: TradeAstra proposed API
-  version: 1.0.0
+  version: 1.1.0
   description: D03 design. Only enabled phases and verified capabilities may be exposed. Selection of an account
     path never grants authority.
 jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema

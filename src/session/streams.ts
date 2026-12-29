@@ -127,8 +127,9 @@ export function createStreamFoundation(options:Options) {
             }
             const send=(frame:unknown)=>{
                 if(ws.readyState!==1) return;
-                if(ws.bufferedAmount>256*1024 || !validateContract("ServerFrame",frame)) return stop();
-                ws.send(JSON.stringify(frame));
+                const data=JSON.stringify(frame);
+                if(!withinBudget(ws.bufferedAmount,Buffer.byteLength(data)) || !validateContract("ServerFrame",frame)) return stop();
+                ws.send(data);
             };
             const deadline=setTimeout(()=>{if(!token) stop();},5000);
             const poll=setInterval(async()=>{
@@ -145,9 +146,7 @@ export function createStreamFoundation(options:Options) {
                         if(!frame||watches.get(id)!==w)continue;
                         await permit(w.request);
                         if(watches.get(id)!==w||ws.readyState!==1)continue;
-                        const data=JSON.stringify(frame);
-                        if(!withinBudget(ws.bufferedAmount,Buffer.byteLength(data)))return stop();
-                        ws.send(data);
+                        send(frame);
                     }
                     for(const [subscriptionId,s] of subs) {
                         await allowed(token,s.scope,revision);
@@ -181,7 +180,9 @@ export function createStreamFoundation(options:Options) {
                 chain=chain.then(async()=>{
                     if(ws.readyState!==1) return;
                     const frame=JSON.parse(String(data));
-                    if(token&&options.delivery&&validWatch(frame)){
+                    if(!validateContract("ClientFrame",frame)) return stop();
+                    if(frame.type==="watch.v1"){
+                        if(!token||!options.delivery||!validWatch(frame))return stop();
                         if([...watches.values()].some(w=>w.request.topic===frame.topic))return stop();
                         const member=await permit(frame);
                         if(ws.readyState!==1)return;
@@ -190,7 +191,6 @@ export function createStreamFoundation(options:Options) {
                         watches.set(watch.subscriptionId,watch);
                         return;
                     }
-                    if(!validateContract("ClientFrame",frame)) return stop();
                     if(!token) {
                         if(frame.type!=="authenticate") return stop();
                         const ticket=tickets.get(frame.ticket);tickets.delete(frame.ticket);

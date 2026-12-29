@@ -1,3 +1,5 @@
+import {validateContract} from "../src/contracts/validation.ts";
+import {readFileSync} from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
@@ -85,4 +87,63 @@ test("gateway denies foreign scopes and missing permissions, revokes in-flight s
   ws.send(JSON.stringify(frame));await once(ws,"close");assert.deepEqual(messages,[]);
  }
  assert.equal(reads,0);assert.equal(releases,1);
+});
+
+test("D03 PAPER payload stays identical to the validated futures projection",()=>{
+ const schema=JSON.parse(readFileSync("contracts/v1/D03-contracts-v1.schema.json","utf8")).$defs;
+ const futures=JSON.parse(readFileSync("contracts/futures-v1/openapi.json","utf8")).components.schemas;
+ for(const name of ["BrokerBotReport","PaperBrokerSelection"]){
+  assert.deepEqual(schema[name],JSON.parse(JSON.stringify(futures[name]).replaceAll("#/components/schemas/","#/$defs/")));
+ }
+});
+
+test("published client and server variants enforce topic, sequence, scope and typed data",async()=>{
+ for(const w of [request,tickers])assert.ok(validateContract("ClientFrame",w));
+ for(const w of [{...request,symbols:[]},{...tickers,symbols:["BTCUSD","BTCUSD"]},
+  {...request,scope:{...scope,mode:"BACKTEST"}},{...tickers,symbols:["BTC USD"]}])
+  assert.equal(validateContract("ClientFrame",w),false);
+ const paper=await openWatch(request,{committed:async()=>[]},randomUUID());
+ const initial=await paper.next();
+ assert.ok(validateContract("ServerFrame",initial));
+ for(const patch of [{type:"update.v1"},{sequence:2},{observedAt:"invalid"},{data:[{state:"running"}]},
+  {topic:"market.tickers"},{extra:true}])assert.equal(validateContract("ServerFrame",{...initial,...patch}),false);
+});
+
+test("wire validates replacements, unsubscribes, resnapshots and closes on malformed data",{timeout:15000},async t=>{
+ const origin="https://example.invalid",token=randomUUID();
+ const user={tenantId:scope.tenantId,userId:randomUUID(),sessionRevision:"1",expiresAt:new Date(Date.now()+60000).toISOString(),csrfToken:"fixture",permissions:["stream.read","account.read"]};
+ let price="123.45",released=0;
+ const streams=createStreamFoundation({origin,readSession:async()=>user,authorize:async()=>true,
+  delivery:{select:async()=>({release(){released++;},read:async()=>({
+   source:"DELTA_INDIA_TESTNET",displayOnly:true,connection:"connected",
+   quotes:[{symbol:"BTCUSD",price,at:Date.now(),transport:"websocket",fresh:true}]
+  })})}});
+ const server=createServer();streams.attach(server);server.listen(0,"127.0.0.1");await once(server,"listening");
+ t.after(()=>{streams.close();server.close();});
+ async function read(ws){
+  const frame=JSON.parse(String((await once(ws,"message"))[0]));
+  assert.ok(validateContract("ServerFrame",frame));
+  return frame;
+ }
+ async function connect(){
+  const {ticket}=await streams.issueTicket(token);
+  const ws=new WebSocket("ws://127.0.0.1:"+server.address().port+"/ws/v1","tradeastra.v1",{origin,headers:{Cookie:"__Host-ta_session="+token}});
+  await once(ws,"open");ws.send(JSON.stringify({type:"authenticate",ticket}));
+  assert.equal((await read(ws)).type,"authenticated");
+  ws.send(JSON.stringify(tickers));return ws;
+ }
+ const ws=await connect(),first=await read(ws);
+ assert.equal(first.type,"snapshot.v1");
+ price="124.01";
+ const next=await read(ws);
+ assert.equal(next.type,"update.v1");assert.equal(next.sequence,2);
+ assert.equal(next.data.quotes[0].price,price);
+ ws.send(JSON.stringify({type:"unsubscribe",subscriptionId:first.subscriptionId}));
+ assert.equal((await read(ws)).type,"unsubscribed");assert.equal(released,1);
+ ws.close();await once(ws,"close");
+ const resumed=await connect(),snapshot=await read(resumed);
+ assert.notEqual(snapshot.subscriptionId,first.subscriptionId);assert.equal(snapshot.sequence,1);
+ price=123;
+ const leaked=[];resumed.on("message",data=>leaked.push(data));
+ await once(resumed,"close");assert.deepEqual(leaked,[]);assert.equal(released,2);
 });
