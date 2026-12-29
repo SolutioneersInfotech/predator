@@ -384,3 +384,34 @@ test("emergency retirement requires durable reconciliation and never restores ex
   await new Promise(resolve=>setTimeout(resolve,1100));
  }
 });
+
+test("recovery skips two older quarantined bots before limiting after credential rotation",async t=>{
+  const db=await admin("ta_paper"),store=createPostgresTestnetStore(createTestnetPool(process.env));
+  t.after(()=>Promise.all([db.end(),store.close()]));
+  const scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const broker={...scope,encryptedCredentials:Buffer.from("synthetic"),accountHint:"fixture",
+    venueUserId:String(parseInt(randomUUID().slice(0,10),16)+1),state:"connected",lastVerifiedAt:null,lastError:null,snapshot:null};
+  assert.ok(await store.upsertBroker(broker,"0"));
+  const ids=[randomUUID(),randomUUID(),randomUUID()];
+  for(const [index,id] of ids.entries()){
+    const instrumentId=String(17+index),clientId=randomUUID().replaceAll("-","");
+    await store.insertBot({...scope,id,revision:1,state:"stopped",instrumentId,symbol:["BTCUSD","ETHUSD","XRPUSD"][index],
+      strategyId:"trend",frame:"5m",positionSize:"1",maxPositionSize:"1",maxDailyLoss:"1",
+      stopLossPct:"1",takeProfitPct:"2",leverage:"1",cumulativeLoss:"0",lastSignal:null,lastError:null});
+    await store.beginIntent({...scope,botId:id,clientId,instrumentId,reservation:"1",
+      terms:{action:"open",product:instrumentId,side:"buy",size:1,limit:null}});
+    await store.recordEvent(clientId,"unknown","unknown");
+    if(index===2)continue;
+    await db.query(`insert into ta_testnet.owner_resolution
+      (client_id,bot_id,tenant_id,member_id,instrument_id,venue,generation,intent_digest,last_event,verified_at,operator_uid,release_sha)
+      select i.client_id,i.bot_id,i.tenant_id,i.member_id,i.instrument_id,$2,1,
+        sha256(convert_to((to_jsonb(i)-'created_at'-'updated_at')::text,'UTF8')),
+        (select max(sequence) from ta_testnet.event where client_id=i.client_id),clock_timestamp(),1,repeat('a',40)
+      from ta_testnet.intent i where client_id=$1`,[clientId,broker.venueUserId]);
+  }
+  assert.deepEqual(await store.recoveryBots(scope),[ids[2]]);
+  assert.ok(await store.upsertBroker({...broker,encryptedCredentials:Buffer.from("rotated")},"1"));
+  for(const id of ids.slice(0,2))assert.ok(await store.isQuarantined(id));
+  assert.deepEqual(await store.recoveryBots(scope),[ids[2]]);
+  assert.deepEqual(await store.recoveryBots({...scope,memberId:randomUUID()}),[]);
+});

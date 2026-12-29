@@ -580,7 +580,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         on (b.id,b.tenant_id,b.member_id)=(i.bot_id,i.tenant_id,i.member_id)
         where i.tenant_id=$1 and i.member_id=$2 and not b.stop_pending
         and i.state not in ('observed_filled','observed_canceled')
-        and not exists(select from ta_testnet.valid_owner_resolution r where r.client_id=i.client_id)
+        and not exists(select from ta_testnet.owner_resolution r where r.bot_id=b.id)
         and not exists(select from ta_testnet.retirement r where r.bot_id=b.id)
         group by i.bot_id order by min(i.updated_at),i.bot_id limit 2`,[scope.tenantId,scope.memberId]);
       return result.rows.map(r=>r.bot_id);
