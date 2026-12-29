@@ -1976,6 +1976,106 @@
           }
         }
       }
+    },
+    "/market/intelligence": {
+      "get": {
+        "operationId": "getMarketIntelligence",
+        "description": "Authorized display only. Times are epoch milliseconds except ISO publishedAt. News classifications are model estimates, null when unassessed. News and technical evidence cached up to 900 seconds, bounded by rights expiry and the technical candle cut. asOf is response time. observedAt preserves source timing. Search requires publisher corroboration. source identifies discovery and analyzedBy identifies assessment provider/model. score is an impact-first ranking heuristic, not a probability.",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "delta-india"
+              ]
+            }
+          },
+          {
+            "name": "environment",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "india-testnet"
+              ]
+            }
+          },
+          {
+            "name": "symbol",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[.A-Z0-9][.A-Z0-9_-]{0,63}$"
+            }
+          },
+          {
+            "name": "frame",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1m",
+                "5m",
+                "15m",
+                "30m",
+                "1h",
+                "1d"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped selected-instrument evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketIntelligence"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing permission or data rights"
+          },
+          "422": {
+            "description": "Unsupported selection"
+          },
+          "429": {
+            "description": "Request budget exhausted"
+          },
+          "503": {
+            "description": "Discovery or evidence unavailable"
+          }
+        }
+      }
+    },
+    "/market/intelligence/cache-health": {
+      "get": {
+        "operationId": "getIntelligenceCacheHealth",
+        "description": "Process-local aggregate cache diagnostics. Requires operation.read and audit.read.",
+        "responses": {
+          "200": {
+            "description": "Cache status and counters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntelligenceCacheHealth"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing operations or audit permission"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -8024,6 +8124,420 @@
           "chart"
         ],
         "additionalProperties": false
+      },
+      "MarketIntelligence": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "provider",
+          "environment",
+          "symbol",
+          "frame",
+          "underlying",
+          "revision",
+          "asOf",
+          "algorithm",
+          "technical",
+          "technicalState",
+          "news"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "delta-india"
+            ]
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "india-testnet"
+            ]
+          },
+          "symbol": {
+            "type": "string",
+            "pattern": "^[.A-Z0-9][.A-Z0-9_-]{0,63}$"
+          },
+          "frame": {
+            "type": "string",
+            "enum": [
+              "1m",
+              "5m",
+              "15m",
+              "30m",
+              "1h",
+              "1d"
+            ]
+          },
+          "underlying": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "asOf": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "algorithm": {
+            "type": "string",
+            "enum": [
+              "TA.std.1"
+            ]
+          },
+          "technical": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "observedAt",
+                  "votes",
+                  "bullish",
+                  "bearish",
+                  "neutral",
+                  "classification"
+                ],
+                "properties": {
+                  "observedAt": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "votes": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "ema10vs40",
+                      "closeVsEma40",
+                      "momentum20",
+                      "change1",
+                      "channel20"
+                    ],
+                    "properties": {
+                      "ema10vs40": {
+                        "type": "integer",
+                        "enum": [
+                          -1,
+                          0,
+                          1
+                        ]
+                      },
+                      "closeVsEma40": {
+                        "type": "integer",
+                        "enum": [
+                          -1,
+                          0,
+                          1
+                        ]
+                      },
+                      "momentum20": {
+                        "type": "integer",
+                        "enum": [
+                          -1,
+                          0,
+                          1
+                        ]
+                      },
+                      "change1": {
+                        "type": "integer",
+                        "enum": [
+                          -1,
+                          0,
+                          1
+                        ]
+                      },
+                      "channel20": {
+                        "type": "integer",
+                        "enum": [
+                          -1,
+                          0,
+                          1
+                        ]
+                      }
+                    }
+                  },
+                  "bullish": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "bearish": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "neutral": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "classification": {
+                    "type": "string",
+                    "enum": [
+                      "Strong Bearish",
+                      "Bearish",
+                      "Neutral",
+                      "Bullish",
+                      "Strong Bullish"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "technicalState": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "stale",
+              "unavailable"
+            ]
+          },
+          "news": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "state",
+              "source",
+              "observedAt",
+              "analysis",
+              "items",
+              "overallSentiment",
+              "keyThemes"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "available",
+                  "empty",
+                  "unavailable"
+                ]
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "NewsAPI",
+                  "openai",
+                  "gemini",
+                  "anthropic",
+                  "perplexity",
+                  "unavailable"
+                ]
+              },
+              "observedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "analysis": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "title",
+                    "source",
+                    "publishedAt",
+                    "url",
+                    "summary",
+                    "sentiment",
+                    "impact",
+                    "theme",
+                    "category",
+                    "analyzedBy",
+                    "score"
+                  ],
+                  "properties": {
+                    "title": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "publishedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "url": {
+                      "type": "string",
+                      "format": "uri",
+                      "pattern": "^https://"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sentiment": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "positive",
+                            "negative",
+                            "neutral"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "impact": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "high",
+                            "medium",
+                            "low"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "theme": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "category": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "earnings",
+                            "regulation",
+                            "macro",
+                            "supply",
+                            "security",
+                            "product",
+                            "market",
+                            "other"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "analyzedBy": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "score": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                "maxItems": 5
+              },
+              "overallSentiment": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "positive",
+                      "negative",
+                      "neutral"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "keyThemes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 5
+              }
+            }
+          }
+        }
+      },
+      "IntelligenceCacheHealth": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "memory",
+              "redis"
+            ]
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "hits": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "misses": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "coalesced": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "errors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "denied": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "provider",
+          "healthy",
+          "hits",
+          "misses",
+          "coalesced",
+          "errors",
+          "denied"
+        ]
       }
     },
     "securitySchemes": {

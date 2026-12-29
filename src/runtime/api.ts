@@ -1,3 +1,4 @@
+import {intelligenceRouter} from "./intelligence.js";
 import {loginStage} from '../session/loginDiagnostics.js';
 import {testnetTickers} from "../marketData/delta/tickers.js";
 import {marketRouter} from "./market.js";
@@ -39,6 +40,9 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  extension.use(async(_,res,next)=>{const s=res.locals.session;const b=(await bindings(undefined,undefined,s.tenantId,s.userId)).find(b=>b.tenantId===s.tenantId&&b.memberId===s.userId);if(!b)return res.sendStatus(403);bindSessionAccounts(s,b.accounts);next();});
  const tickers=testnetTickers();
  disposers.push(async()=>tickers.close());
+ const intelligence=intelligenceRouter(env,token=>auth.readPassive(token));
+ disposers.push(async()=>intelligence.close());
+ extension.use("/market",intelligence.router);
  const market=marketRouter(fetch,Date.now,tickers);
  extension.use("/market",market);
  const ingress=(req:import("node:http").IncomingMessage)=>!((env.TA_PROFILE==='gcp-loopback'&&(req.socket.remoteAddress!=='127.0.0.1'||req.headers['x-forwarded-proto']!=='https'))||req.headers.host!==new URL(config.origin).host||req.headers.forwarded||req.headers['x-forwarded-for']||req.headers['x-forwarded-host']);
