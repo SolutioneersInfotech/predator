@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Version 1.0.0. Select a named schema by JSON Pointer, for example #/$defs/ClientFrame.",
+  "$comment": "Version 1.1.0. Select a named schema by JSON Pointer, for example #/$defs/ClientFrame.",
   "$defs": {
     "Id": {
       "type": "string",
@@ -2862,6 +2862,69 @@
             "nonce"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "watch.v1"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            },
+            "scope": {
+              "$ref": "#/$defs/WatchScope"
+            },
+            "topic": {
+              "type": "string",
+              "const": "paper.account"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "scope",
+            "topic"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "watch.v1"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            },
+            "scope": {
+              "$ref": "#/$defs/WatchScope"
+            },
+            "topic": {
+              "type": "string",
+              "const": "market.tickers"
+            },
+            "symbols": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "items": {
+                "type": "string",
+                "pattern": "^[.A-Z0-9][.A-Z0-9_-]{0,63}$"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "scope",
+            "topic",
+            "symbols"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -3577,6 +3640,160 @@
             "problem"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "snapshot.v1",
+                "update.v1"
+              ]
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            },
+            "scope": {
+              "$ref": "#/$defs/WatchScope"
+            },
+            "subscriptionId": {
+              "$ref": "#/$defs/Id"
+            },
+            "eventId": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}:[1-9][0-9]{0,15}$"
+            },
+            "sequence": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "observedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "topic": {
+              "type": "string",
+              "const": "paper.account"
+            },
+            "data": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/BrokerBotReport"
+              },
+              "maxItems": 8
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "scope",
+            "subscriptionId",
+            "eventId",
+            "sequence",
+            "observedAt",
+            "topic",
+            "data"
+          ],
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "snapshot.v1"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "sequence": {
+                "const": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "sequence": {
+                "minimum": 2
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "snapshot.v1",
+                "update.v1"
+              ]
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            },
+            "scope": {
+              "$ref": "#/$defs/WatchScope"
+            },
+            "subscriptionId": {
+              "$ref": "#/$defs/Id"
+            },
+            "eventId": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}:[1-9][0-9]{0,15}$"
+            },
+            "sequence": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "observedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "topic": {
+              "type": "string",
+              "const": "market.tickers"
+            },
+            "data": {
+              "$ref": "#/$defs/DisplayTickers"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "scope",
+            "subscriptionId",
+            "eventId",
+            "sequence",
+            "observedAt",
+            "topic",
+            "data"
+          ],
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "snapshot.v1"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "sequence": {
+                "const": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "sequence": {
+                "minimum": 2
+              }
+            }
+          }
         }
       ]
     },
@@ -4484,6 +4701,515 @@
           "uniqueItems": true
         }
       }
+    },
+    "WatchScope": {
+      "type": "object",
+      "properties": {
+        "tenantId": {
+          "$ref": "#/$defs/Id"
+        },
+        "accountId": {
+          "$ref": "#/$defs/Id"
+        },
+        "mode": {
+          "type": "string",
+          "const": "PAPER"
+        }
+      },
+      "required": [
+        "tenantId",
+        "accountId",
+        "mode"
+      ],
+      "additionalProperties": false
+    },
+    "PaperBrokerSelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "environment",
+        "accountId"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "environment": {
+          "const": "PAPER",
+          "type": "string"
+        },
+        "accountId": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "BrokerBotReport": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "running",
+            "paused",
+            "stopped"
+          ]
+        },
+        "capital": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+        },
+        "variant": {
+          "type": "string"
+        },
+        "frame": {
+          "type": "string"
+        },
+        "scenario": {
+          "type": "string"
+        },
+        "instrument": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "integer"
+        },
+        "health": {
+          "type": "string"
+        },
+        "feed": {
+          "type": "string"
+        },
+        "stop": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+        },
+        "curve": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+          }
+        },
+        "signals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "cut": {
+                "type": "integer"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "lots": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "cut",
+              "reason",
+              "lots"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "orders": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "side": {
+                "type": "integer"
+              },
+              "lots": {
+                "type": "integer"
+              },
+              "filled": {
+                "type": "integer"
+              },
+              "state": {
+                "type": "string"
+              },
+              "reduce": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "side",
+              "lots",
+              "filled",
+              "state",
+              "reduce",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "fills": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "cut": {
+                "type": "integer"
+              },
+              "orderId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "lots": {
+                "type": "integer"
+              },
+              "price": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              },
+              "fee": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+              }
+            },
+            "required": [
+              "cut",
+              "orderId",
+              "lots",
+              "price",
+              "fee"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "metrics": {
+          "type": "object",
+          "properties": {
+            "netPnlUSD": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+            },
+            "feesUSD": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+            },
+            "fundingUSD": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+            },
+            "drawdown": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+            },
+            "closedOrderCount": {
+              "type": "integer"
+            },
+            "winRate": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+            },
+            "profitFactor": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+            },
+            "averageAdverseSlippage": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+            }
+          },
+          "required": [
+            "netPnlUSD",
+            "feesUSD",
+            "fundingUSD",
+            "drawdown",
+            "closedOrderCount",
+            "winRate",
+            "profitFactor",
+            "averageAdverseSlippage"
+          ],
+          "additionalProperties": false
+        },
+        "equity": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+        },
+        "realized": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+        },
+        "unrealized": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+        },
+        "exposure": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+        },
+        "lots": {
+          "type": "integer"
+        },
+        "margin": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+        },
+        "maintenance": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+        },
+        "headroom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]{1,18})?$"
+        },
+        "liquidation": {
+          "type": "string"
+        },
+        "fundingState": {
+          "type": "string"
+        },
+        "valuation": {
+          "type": "string"
+        },
+        "fillCount": {
+          "type": "integer"
+        },
+        "contract": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "revision": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "settlement": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "successor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rollover": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expiryState": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expiry": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "revision",
+            "kind",
+            "settlement",
+            "successor",
+            "rollover",
+            "expiryState",
+            "expiry"
+          ]
+        },
+        "brokerSelection": {
+          "$ref": "#/$defs/PaperBrokerSelection"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "state",
+        "capital",
+        "variant",
+        "frame",
+        "scenario",
+        "instrument",
+        "cursor",
+        "health",
+        "feed",
+        "stop",
+        "curve",
+        "signals",
+        "orders",
+        "fills",
+        "metrics",
+        "equity",
+        "realized",
+        "unrealized",
+        "exposure",
+        "lots",
+        "margin",
+        "maintenance",
+        "headroom",
+        "liquidation",
+        "fundingState",
+        "valuation",
+        "fillCount",
+        "contract",
+        "brokerSelection"
+      ],
+      "additionalProperties": false
+    },
+    "DisplayTickers": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "const": "DELTA_INDIA_TESTNET"
+        },
+        "displayOnly": {
+          "type": "boolean",
+          "const": true
+        },
+        "connection": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "connecting",
+            "connected",
+            "backoff"
+          ]
+        },
+        "quotes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "properties": {
+              "symbol": {
+                "type": "string",
+                "pattern": "^[.A-Z0-9][.A-Z0-9_-]{0,63}$"
+              },
+              "price": {
+                "$ref": "#/$defs/Decimal"
+              },
+              "at": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "transport": {
+                "type": "string",
+                "enum": [
+                  "websocket",
+                  "rest"
+                ]
+              },
+              "fresh": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "symbol",
+              "price",
+              "at",
+              "transport",
+              "fresh"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "source",
+        "displayOnly",
+        "connection",
+        "quotes"
+      ],
+      "additionalProperties": false
     }
   }
 }

@@ -1,6 +1,7 @@
 // One bounded, same-origin gateway per HTTP server. No producers register by default.
 import {createHash,randomUUID} from "node:crypto";
-import type {Server} from "node:http";
+import {openWatch,validWatch,withinBudget,type Watch,type DeliverySource} from "./delivery.js";
+import type {IncomingMessage,Server} from "node:http";
 import {WebSocketServer} from "ws";
 import {validateContract} from "../contracts/validation.js";
 
@@ -20,6 +21,7 @@ export class StreamError extends Error {
     constructor(public status:number, public code:string) {super(code);}
 }
 type Options={
+    delivery?:DeliverySource; ingress?:(req:IncomingMessage)=>boolean;
     origin:string; readSession:(token:string)=>Promise<unknown>;
     authorize:(token:string,scope:Scope)=>Promise<boolean>; source?:RiskStreamSource;
 };
@@ -64,7 +66,7 @@ export function createStreamFoundation(options:Options) {
     }
     async function issueTicket(token:string) {
         const p=await session(token);
-        if(!options.source || !p.permissions.includes("stream.read") || !p.permissions.includes("account.read")) fail(403,"permission_denied");
+        if((!options.source && !options.delivery) || !p.permissions.includes("stream.read") || !p.permissions.includes("account.read")) fail(403,"permission_denied");
         const ticket=randomUUID(), until=Math.min(Date.now()+30_000,Date.parse(p.expiresAt));
         store(tickets,ticket,{token,revision:p.sessionRevision,until},256);
         return {ticket,path:"/ws/v1",expiresAt:new Date(until).toISOString()};
@@ -99,7 +101,7 @@ export function createStreamFoundation(options:Options) {
         if(detach) throw Error("Stream gateway already attached");
         const wss=new WebSocketServer({noServer:true,maxPayload:8192,perMessageDeflate:false});
         const upgrade=(req,socket,head)=>{
-            if(req.url!=="/ws/v1" || req.headers.origin!==options.origin ||
+            if((options.ingress&&!options.ingress(req)) || req.url!=="/ws/v1" || req.headers.origin!==options.origin ||
                 req.headers["sec-websocket-protocol"]!=="tradeastra.v1" || wss.clients.size>=128) return socket.destroy();
             const browserToken=readCookie(req.headers.cookie,"__Host-ta_session");
             if(!browserToken) return socket.destroy();
@@ -110,11 +112,24 @@ export function createStreamFoundation(options:Options) {
             let token="",revision="",busy=false,nonce="",pingAt=Date.now(),pending=0;
             const subs=new Map<string,{scope:Scope;sequence:string;cursor:string;seen:Map<string,string>}>();
             let chain=Promise.resolve();
-            const stop=()=>{subs.clear();ws.terminate();};
+            const watches=new Map<string,Awaited<ReturnType<typeof openWatch>>>();
+            function clear(){
+                subs.clear();
+                for(const w of watches.values())w.release();
+                watches.clear();
+            }
+            const stop=()=>{clear();ws.terminate();};
+            async function permit(w:Watch){
+                const p=await allowed(token,w.scope,revision);
+                if(w.topic==="paper.account"&&(!p.permissions.includes("bot.manage")||!p.permissions.includes("audit.read")))
+                    fail(403,"permission_denied");
+                return p.userId;
+            }
             const send=(frame:unknown)=>{
                 if(ws.readyState!==1) return;
-                if(ws.bufferedAmount>256*1024 || !validateContract("ServerFrame",frame)) return stop();
-                ws.send(JSON.stringify(frame));
+                const data=JSON.stringify(frame);
+                if(!withinBudget(ws.bufferedAmount,Buffer.byteLength(data)) || !validateContract("ServerFrame",frame)) return stop();
+                ws.send(data);
             };
             const deadline=setTimeout(()=>{if(!token) stop();},5000);
             const poll=setInterval(async()=>{
@@ -124,6 +139,15 @@ export function createStreamFoundation(options:Options) {
                     if((await session(token)).sessionRevision!==revision) return stop();
                     if(nonce && Date.now()-pingAt>40_000) return stop();
                     if(!nonce && Date.now()-pingAt>20_000) {nonce=randomUUID();pingAt=Date.now();send({type:"ping",nonce});}
+                    for(const [id,w] of watches){
+                        await permit(w.request);
+                        if(watches.get(id)!==w)continue;
+                        const frame=await w.next();
+                        if(!frame||watches.get(id)!==w)continue;
+                        await permit(w.request);
+                        if(watches.get(id)!==w||ws.readyState!==1)continue;
+                        send(frame);
+                    }
                     for(const [subscriptionId,s] of subs) {
                         await allowed(token,s.scope,revision);
                         const rows=await options.source!.after(s.scope,s.sequence);
@@ -157,6 +181,16 @@ export function createStreamFoundation(options:Options) {
                     if(ws.readyState!==1) return;
                     const frame=JSON.parse(String(data));
                     if(!validateContract("ClientFrame",frame)) return stop();
+                    if(frame.type==="watch.v1"){
+                        if(!token||!options.delivery||!validWatch(frame))return stop();
+                        if([...watches.values()].some(w=>w.request.topic===frame.topic))return stop();
+                        const member=await permit(frame);
+                        if(ws.readyState!==1)return;
+                        const watch=await openWatch(frame,options.delivery,member);
+                        if(ws.readyState!==1){watch.release();return;}
+                        watches.set(watch.subscriptionId,watch);
+                        return;
+                    }
                     if(!token) {
                         if(frame.type!=="authenticate") return stop();
                         const ticket=tickets.get(frame.ticket);tickets.delete(frame.ticket);
@@ -167,6 +201,11 @@ export function createStreamFoundation(options:Options) {
                         send({type:"authenticated",expiresAt:p.expiresAt});return;
                     }
                     if(frame.type==="pong" && nonce && nonce===frame.nonce){nonce="";pingAt=Date.now();return;}
+                    if(frame.type==="unsubscribe"&&watches.has(frame.subscriptionId)){
+                        watches.get(frame.subscriptionId)!.release();
+                        watches.delete(frame.subscriptionId);
+                        send({type:"unsubscribed",subscriptionId:frame.subscriptionId});return;
+                    }
                     if(frame.type==="unsubscribe" && subs.delete(frame.subscriptionId)){send({type:"unsubscribed",subscriptionId:frame.subscriptionId});return;}
                     if(frame.type!=="subscribe" || subs.size>=16) return stop();
                     try {
@@ -185,7 +224,7 @@ export function createStreamFoundation(options:Options) {
                 }).catch(stop).finally(()=>{pending--;});
             });
             ws.on("error",stop);
-            ws.on("close",()=>{clearTimeout(deadline);clearInterval(poll);subs.clear();sockets.delete(ws);});
+            ws.on("close",()=>{clearTimeout(deadline);clearInterval(poll);clear();sockets.delete(ws);});
         });
         detach=()=>{server.off("upgrade",upgrade); for(const ws of wss.clients) ws.terminate(); wss.close();};
     }

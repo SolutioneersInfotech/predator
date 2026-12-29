@@ -27,10 +27,9 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  const directory=env.TA_IDENTITY_STORE==='database'?identityDirectory(env):undefined;
  try{await validateRuntimeStorage(env,config,directory,true);}catch(error){await directory?.close();throw error;}
  const bindings=async(iss?:string,sub?:string,t?:string,u?:string)=>mergeBindings(config.bindings.filter(b=>(!iss||b.issuer===iss)&&(!sub||b.subject===sub)&&(!t||b.tenantId===t)&&(!u||b.memberId===u)),directory?await directory.list(iss,sub,t,u):[]);
- const auth=createSessionAuthority(env,false,[],{allowFixture:false,permissions:async r=>permissionsForIdentity(await bindings(r.issuer,r.subject),r)});
+ const auth=createSessionAuthority(env,true,[],{allowFixture:false,permissions:async r=>permissionsForIdentity(await bindings(r.issuer,r.subject),r)});
  const disposers:Array<()=>Promise<unknown>>=[()=>auth.close(),async()=>{await directory?.close();}];
  try{
- const streams=createStreamFoundation({origin:config.origin,readSession:auth.readPassive,authorize:auth.authorize});
  const scoped=await demoRouter(env,auth);disposers.push(()=>scoped.close());
  const futures=futuresRouter(env,auth);disposers.push(()=>futures.close());
  const bots=botRouter(env,auth);disposers.push(()=>bots.close());
@@ -40,7 +39,19 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  extension.use(async(_,res,next)=>{const s=res.locals.session;const b=(await bindings(undefined,undefined,s.tenantId,s.userId)).find(b=>b.tenantId===s.tenantId&&b.memberId===s.userId);if(!b)return res.sendStatus(403);bindSessionAccounts(s,b.accounts);next();});
  const tickers=testnetTickers();
  disposers.push(async()=>tickers.close());
- extension.use("/market",marketRouter(fetch,Date.now,tickers));
+ const market=marketRouter(fetch,Date.now,tickers);
+ extension.use("/market",market);
+ const ingress=(req:import("node:http").IncomingMessage)=>!((env.TA_PROFILE==='gcp-loopback'&&(req.socket.remoteAddress!=='127.0.0.1'||req.headers['x-forwarded-proto']!=='https'))||req.headers.host!==new URL(config.origin).host||req.headers.forwarded||req.headers['x-forwarded-for']||req.headers['x-forwarded-host']);
+ const streams=createStreamFoundation({origin:config.origin,ingress,readSession:auth.readPassive,
+  authorize:async(token,scope)=>{
+   const session=await auth.readPassive(token);
+   if(!session||scope.mode!=="PAPER"||scope.tenantId!==session.tenantId)return false;
+   const active=await bindings(undefined,undefined,session.tenantId,session.userId);
+   return active.some(b=>b.tenantId===session.tenantId&&b.memberId===session.userId&&b.accounts.PAPER===scope.accountId)
+    &&await auth.authorize(token,scope);
+  },
+  delivery:{select:market.select,committed:bots.committed}});
+
  extension.use('/futures',futures.router);extension.use('/continuous',bots.router);extension.use('/expert-picks',picks.router);
  if(env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32){
   const testnetStore=createPostgresTestnetStore(createTestnetPool(env),env);
@@ -54,11 +65,11 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  // Credential-backed fixture integrations are deliberately not mounted here.
  extension.use(scoped.router);
  const app=express();app.disable('x-powered-by');
- app.use((req,res,next)=>{res.set('Cache-Control','no-store');if((env.TA_PROFILE==='gcp-loopback'&&(req.socket.remoteAddress!=='127.0.0.1'||req.headers['x-forwarded-proto']!=='https'))||req.headers.host!==new URL(config.origin).host||req.headers.forwarded||req.headers['x-forwarded-for']||req.headers['x-forwarded-host'])return res.sendStatus(403);next();});
+ app.use((req,res,next)=>{res.set('Cache-Control','no-store');if(!ingress(req))return res.sendStatus(403);next();});
  app.get('/health',(_,res)=>res.json({status:'ready',execution:env.TA_TESTNET_ARMED==='1'?'PAPER and Delta India TESTNET':'synthetic PAPER only',live:false,capabilities:{paper:true,backtest:true,testnet:{configured:!!env.TA_TESTNET_SECRET_KEY,armed:env.TA_TESTNET_ARMED==='1',environment:'india-testnet'}}}));
  app.use('/api/v1',sessionRouter(config.origin,auth,streams,issuer,extension));
  app.use((_:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(503).json({code:'runtime_request_unavailable'}));
- const server=createServer(app);server.requestTimeout=30000;server.headersTimeout=10000;
+ const server=createServer(app);streams.attach(server);server.requestTimeout=30000;server.headersTimeout=10000;
  let closed:Promise<void>|undefined;
  const close=()=>closed??=(async()=>{tickers.close();streams.close();await new Promise<void>(r=>server.close(()=>r()));await Promise.all([auth.close(),scoped.close(),futures.close(),bots.close(),picks.close(),testnetClose?.(),directory?.close()]);})();
  try{await new Promise<void>((r,j)=>{server.once('error',j);server.listen(config.port,'127.0.0.1',r);});}catch(e){await close();throw e;}

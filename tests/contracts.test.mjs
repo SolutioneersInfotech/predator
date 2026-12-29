@@ -9,7 +9,7 @@ for (const fixture of fixtures) test(fixture.case, () => {
     assert.equal(validateContract(fixture.schema, fixture.instance), fixture.valid);
 });
 test("frozen release, scope, precision and capability constraints", () => {
-    assert.equal(contractDigest,"71ad8d3d4c432572a159efab3b9788b00387bb7726992db0c17de9425fecca99");
+    assert.equal(contractDigest,"4ebbfc4d1a3bc6ba03bb5e6351d54b0658e232502364e85ce77d3ae8ac9f01b1");
     const scope=fixtures[0].instance;
     assert.equal(validateContract("Mode","experimental"),false);
     assert.equal(validateContract("Scope",{...scope,tenantId:undefined}),false);

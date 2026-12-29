@@ -17,7 +17,7 @@ const bundled = JSON.parse(JSON.stringify(document), (key,value) => key === "$re
 const types = astToString(await openapiTS(bundled));
 const client = `// Generated from Predator. Edit the canonical specification and regenerate.
 import createClient, {type ClientOptions} from "openapi-fetch";
-export const contractVersion = "1.0.0" as const;
+export const contractVersion = "1.1.0" as const;
 export const contractDigest = "${digest}" as const;
 
 // Transport is supplied by the integration owner. Importing this module performs no I/O.

@@ -38,6 +38,48 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:P
    return [{symbol:String(r.symbol),at,price:numeric(r.close),
     change:r.ltp_change_24h==null?null:numeric(r.ltp_change_24h),volume:r.volume==null?null:numeric(r.volume)}];
   }));
+ // A REST watch is background demand. Explicit selections take the first
+ // slots in the same bounded feed, including after a REST cache refresh.
+ const demand=new Map<string,number>();
+ let background:string[]=[],until=0;
+ function watch(){
+  const selected=new Set([...demand.keys(),...(clock()<until?background:[])]);
+  stream?.watch([...selected].slice(0,32));
+ }
+ async function select(symbols:readonly string[]){
+  if(!stream||!symbols.length||!symbols.every(s=>symbolPattern.test(s)))throw Error("invalid_selection");
+  const universe=await tickers();
+  if(!symbols.every(s=>universe.some(q=>q.symbol===s)))throw Error("unknown_symbol");
+  for(const s of symbols)demand.set(s,(demand.get(s)??0)+1);
+  let released=false;
+  function release(){
+   if(released)return;
+   released=true;
+   for(const s of symbols){
+    const count=demand.get(s)!;
+    if(count===1)demand.delete(s);else demand.set(s,count-1);
+   }
+   watch();
+  }
+  try{watch();}catch(error){release();throw error;}
+  return {release,async read(){
+   const rows=await tickers();
+   if(released)throw Error("subscription_closed");
+   watch();
+   const {connection}=stream!.status();
+   const quotes=symbols.map(symbol=>{
+    const rest=rows.find(q=>q.symbol===symbol);
+    if(!rest)throw Error("unknown_symbol");
+    const update=stream!.latest(symbol);
+    const useStream=update&&update.symbol===symbol&&update.at>rest.at;
+    const {at,price}=useStream?update:rest;
+    const age=clock()-at;
+    return {symbol,price,at,transport:useStream?"websocket" as const:"rest" as const,
+      fresh:age>=0&&age<15000&&(!useStream||connection==="connected")};
+   });
+   return {source:"DELTA_INDIA_TESTNET",displayOnly:true as const,connection,quotes};
+  }};
+ }
  router.get("/",async(req,res)=>{
   res.set("Cache-Control","private, no-store");
   if(!res.locals.session?.permissions.includes("account.read"))return res.sendStatus(403);
@@ -50,7 +92,7 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:P
     // subset within sharedFeed capacity; the remaining symbols stay on REST.
     const symbols=quotes.map(q=>q.symbol).sort();
     const priority=["BTCUSD","ETHUSD","XRPUSD"].filter(s=>symbols.includes(s));
-    stream.watch([...priority,...symbols]);
+    background=[...new Set([...priority,...symbols])].slice(0,32);until=clock()+60000;watch();
     const merged=quotes.map(q=>{
      const update=stream.latest(q.symbol);
      return update&&update.symbol===q.symbol&&update.at>q.at?
@@ -78,5 +120,5 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:P
    return res.json({source:"DELTA_INDIA_TESTNET",symbol,frame,bars});
   }catch{return res.status(503).json({code:"market_unavailable"});}
  });
- return router;
+ return Object.assign(router,{select});
 }
