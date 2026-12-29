@@ -29,6 +29,7 @@ type SignalScores = {
 
 export type TimeframeSignal = {
   tf: string;
+  reason?: "unsupported_timeframe";
   signal: "BUY" | "SELL" | "WAIT";
   confidence: number;
   trend: "Bullish" | "Bearish" | "Range" | "Neutral";
@@ -51,7 +52,6 @@ const MIN_CANDLES = 60;
 const timeframeMsMap: Record<string, number> = {
   "15m": 15 * 60 * 1000,
   "1h": 60 * 60 * 1000,
-  "4h": 4 * 60 * 60 * 1000,
   "1d": 24 * 60 * 60 * 1000,
   "1w": 7 * 24 * 60 * 60 * 1000,
 };
@@ -59,12 +59,11 @@ const timeframeMsMap: Record<string, number> = {
 const yahooIntervalMap = {
   "15m": "15m",
   "1h": "1h",
-  "4h": "1h",
   "1d": "1d",
   "1w": "1wk",
 } as const;
 
-type YahooInterval = (typeof yahooIntervalMap)[keyof typeof yahooIntervalMap];
+type YahooTimeframe = keyof typeof yahooIntervalMap;
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
@@ -80,9 +79,9 @@ function getLastValue(series: (number | null)[]): number | null {
   return null;
 }
 
-async function fetchYahooCandles(symbol: string, tf: string, limit: number): Promise<Candle[]> {
-  const interval = (yahooIntervalMap as Record<string, YahooInterval>)[tf] ?? "1d";
-  const windowMs = timeframeMsMap[tf] ?? timeframeMsMap["1d"];
+async function fetchYahooCandles(symbol: string, tf: YahooTimeframe, limit: number): Promise<Candle[]> {
+  const interval = yahooIntervalMap[tf];
+  const windowMs = timeframeMsMap[tf];
   const period2 = new Date();
   const period1 = new Date(period2.getTime() - windowMs * limit);
 
@@ -92,22 +91,18 @@ async function fetchYahooCandles(symbol: string, tf: string, limit: number): Pro
     period2,
   });
 
-  const quotes = result?.quotes ?? [];
-
-  if (quotes.length === 0) {
-    return [];
+  const candles: Candle[] = [];
+  for (const quote of result?.quotes ?? []) {
+    const {date,open,high,low,close,volume} = quote;
+    const time = date?.getTime();
+    if (!Number.isFinite(time) || time + windowMs > period2.getTime()) continue;
+    if (open == null || high == null || low == null || close == null ||
+        ![open,high,low,close].every(Number.isFinite) ||
+        low > Math.min(open,close) || high < Math.max(open,close)) continue;
+    if (candles.length && time <= candles[candles.length-1].time) return [];
+    candles.push({time,open,high,low,close,volume:volume ?? undefined});
   }
-
-  return quotes
-    .map((quote) => ({
-      time: new Date(quote.date).getTime(),
-      open: quote.open ?? 0,
-      high: quote.high ?? 0,
-      low: quote.low ?? 0,
-      close: quote.close ?? 0,
-      volume: quote.volume ?? undefined,
-    }))
-    .filter((c) => Number.isFinite(c.close));
+  return candles;
 }
 
 function buildEmptySignal(tf: string): TimeframeSignal {
@@ -128,20 +123,24 @@ export async function computeSignal(
   limit = 500,
   market?: string
 ): Promise<TimeframeSignal> {
-  const cacheKey = `signal:${symbol}:${tf}:${limit}:${market ?? "auto"}`;
+  const type = market ?? detectMarketType(symbol);
+  // Yahoo has no native 4h interval and this path has no exchange session calendar.
+  if (type !== "crypto" && !Object.hasOwn(yahooIntervalMap, tf)) {
+    return {...buildEmptySignal(tf),confidence:0,reason:"unsupported_timeframe"};
+  }
+  const cacheKey = JSON.stringify(["signal.v2",type,symbol,tf,limit]);
   const cached = getCacheValue<TimeframeSignal>(cacheKey);
   if (cached) {
     return cached;
   }
 
-  const type = market ?? detectMarketType(symbol);
   let candles: Candle[] = [];
 
   try {
     if (type === "crypto") {
       candles = await fetchCandlesFromBinance(symbol, tf, limit);
     } else {
-      candles = await fetchYahooCandles(symbol, tf, limit);
+      candles = await fetchYahooCandles(symbol, tf as YahooTimeframe, limit);
     }
   } catch (error) {
     console.error("Signal candle fetch error");
@@ -256,11 +255,12 @@ export async function computeSignal(
 }
 
 export function summarizeOverall(timeframes: TimeframeSignal[]): SignalResult["overall"] {
-  if (timeframes.length === 0) {
+  const supported = timeframes.filter(tf => tf.reason !== "unsupported_timeframe");
+  if (supported.length === 0) {
     return { bias: "Neutral", confidence: 0, bestTimeframe: "" };
   }
 
-  const scored = timeframes.map((tf) => {
+  const scored = supported.map((tf) => {
     const direction = tf.signal === "BUY" ? 1 : tf.signal === "SELL" ? -1 : 0;
     return {
       tf: tf.tf,
