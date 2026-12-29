@@ -5,7 +5,7 @@ import type {TestnetScope,TestnetBrokerStatus} from "./service.js";
 
 type Row=Record<string,unknown>;
 type Facts={
-  admin:boolean;legacy:boolean;valid:boolean;used:boolean;busy:boolean;pending:boolean;shared:boolean;
+  emergency_complete:boolean;admin:boolean;legacy:boolean;valid:boolean;used:boolean;busy:boolean;pending:boolean;shared:boolean;
   decisions:{kind:string;at:string;generation:string;venue:string}[]|null;
   intents:{client:string;order:string;state:string;terms:Row;owned:boolean}[]|null;
   fills:{id:string;client:string;facts:Row}[]|null;
@@ -42,20 +42,23 @@ function inventory(f:Facts,b:StoredBotRecord){
   }
   return fills.every(x=>intents.some(i=>i.client===x.client))?net:null;
 }
+function stopped(b:StoredBotRecord,f:Facts){
+  return !b.stopPending&&(b.state==="stopped"||(b.state==="emergency_stopped"&&f.emergency_complete===true));
+}
 function describe(b:StoredBotRecord,a:StoredBrokerRecord|null,f:Facts,fresh:boolean){
   const history=f.decisions??[],archived=history.find(d=>d.kind==="archive");
   const resolved=history.find(d=>d.kind==="manual_close"||d.kind==="quarantine");
   const quarantined=f.legacy||resolved?.kind==="quarantine";
   const net=inventory(f,b);
   const flat=fresh&&a?.snapshot&&!a.snapshot.orders.length&&a.snapshot.positions.every(p=>/^0(?:\.0+)?$/.test(p.size));
-  const reason=archived?"archived":b.state!=="stopped"?"not_stopped":b.stopPending||f.busy?"account_busy":
+  const reason=archived?"archived":!stopped(b,f)?(b.state==="emergency_stopped"?"emergency_pending":"not_stopped"):f.busy?"account_busy":
     !fresh?"refresh_required":!flat?"account_not_flat":f.pending?"pending_execution":
     f.legacy&&!f.valid||resolved&&(resolved.generation!==a?.generation||resolved.venue!==a?.venueUserId)?"invalid_disposition":
     quarantined&&!f.admin?"administrative_grant_required":quarantined?"quarantined":
     resolved?"manual_close":net===null?"incomplete_inventory":net!==0n?"inventory_mismatch":"flat";
   const actions:string[]=[];
   if(["flat","manual_close","quarantined"].includes(reason))actions.push("archive");
-  if(reason==="flat"&&b.revision===1&&!b.lastSignal&&!f.used&&!f.intents&&!f.fills)actions.push("delete");
+  if(b.state==="stopped"&&reason==="flat"&&b.revision===1&&!b.lastSignal&&!f.used&&!f.intents&&!f.fills)actions.push("delete");
   if(reason==="inventory_mismatch"&&(!f.shared||f.admin))actions.push("preview");
   return {id:b.id,symbol:b.symbol,instrumentId:b.instrumentId,revision:String(b.revision),generation:a?.generation??null,
     lifecycle:archived?"archived":quarantined?"quarantined":resolved?"reconciled":b.state,
@@ -114,9 +117,10 @@ export function retirement(store:TestnetStore,now:()=>number,key:Buffer,
         if(!found)throw new RetirementError(404,"not_found","TESTNET bot unavailable.");
         const a=await store.getBroker(scope);
         check(a?.venueUserId&&a.generation===input.generation&&a.state!=="disconnected","account_changed");
-        check(String(found.revision)===input.revision&&found.state==="stopped"&&!found.stopPending,"revision_or_state");
+        const facts=await store.retirementFacts(scope,found.id);
+        check(String(found.revision)===input.revision&&facts&&stopped(found,facts),"revision_or_state");
         account=a;bot=found;
-        prior=hash(await store.retirementFacts(scope,bot.id));
+        prior=hash(facts);
         evidence=await inspect(scope,a,bot,action==="preview"||action==="confirm",input.orderId);
       };
       return store.withCommand(scope,request,fingerprint,()=>store.withLock(scope,bot.instrumentId,async()=>{

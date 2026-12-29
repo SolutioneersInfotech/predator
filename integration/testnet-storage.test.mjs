@@ -299,3 +299,67 @@ test("TESTNET retirement isolates history, confirms manual closure and rejects a
  assert.equal(await store.instrumentBlocked(scope,'91','BTCUSD'),true);
  await assert.rejects(make(),/quarantined/);
 });
+
+test("emergency retirement requires durable reconciliation and never restores execution",async t=>{
+ const {createTestnetService}=await import('../src/testnet/service.ts');
+ const db=await admin("ta_paper"),pool=createTestnetPool(process.env),store=createPostgresTestnetStore(pool,process.env);
+ const scope={tenantId:randomUUID(),memberId:randomUUID()};
+ const venue=parseInt(randomUUID().slice(0,8),16);
+ const entry={id:randomUUID(),order_id:874411,product_id:91,side:'sell',size:20,price:'101',created_at:1700000000000000};
+ const exit={...entry,id:randomUUID(),order_id:874412,side:'buy',created_at:1700000000000003};
+ let offset=0;
+ const transport=async(url,init)=>{
+  assert.equal(init.method,'GET');
+  const p=url.pathname;
+  const result=p.endsWith('balances')?[{user_id:venue,asset_symbol:'USD',balance:'1'}]:
+   p.endsWith('trading_preferences')?{user_id:venue}:p.endsWith('products')?
+   ['BTCUSD','NVDAXUSD'].map((symbol,i)=>({id:i?91:84,symbol,contract_type:'perpetual_futures',state:'live',tick_size:'0.5',contract_value:'0.001',settling_asset:{symbol:'USD'}})):
+   p.endsWith('/orders/874412')?{id:874412,product_id:91,reduce_only:true,state:'closed',side:'buy',size:20,unfilled_size:0}:
+   p.endsWith('fills')?[entry,exit]:[];
+  return Response.json({success:true,result,meta:{after:null}});
+ };
+ const service=createTestnetService({TA_TESTNET_SECRET_KEY:randomUUID()},store,transport,()=>Date.now()+offset);
+ t.after(async()=>{service.close();await store.close();await db.end();});
+ await db.query("update ta_testnet.request_budget set admissions='{}',blocked_until='-infinity'");
+ assert.equal((await service.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()})).state,'connected');
+ const call=(action,payload)=>service.retirement.apply(scope,action,payload,randomUUID(),work=>work());
+ const row=async id=>(await service.retirement.list(scope,'all')).items.find(r=>r.id===id);
+ const note="Bot orders reconciled. No residual account position observed for this instrument.";
+ for(const instrumentId of ['84','91']){
+  const {bot:{id}}=await service.command(scope,{action:'create',instrumentId,strategyId:'TA-001.futures@1',frame:'5m',
+    positionSize:'1',maxPositionSize:'20',maxDailyLoss:'10',stopLossPct:'1',takeProfitPct:'2'});
+  if(instrumentId==='91'){
+   const client=randomUUID().replaceAll('-','');
+   await db.query(`insert into ta_testnet.intent(client_id,bot_id,tenant_id,member_id,instrument_id,terms,reservation,state,venue_order_id)
+    values($1,$2,$3,$4,'91','{"product":"91","size":20,"side":"sell","action":"open"}','20','observed_filled','874411')`,[client,id,scope.tenantId,scope.memberId]);
+   await store.recordFill(entry.id,client,id,entry);
+  }
+  await store.requestStop(scope,id);
+  const bot=await store.getBot(scope,id),base={id,revision:String(bot.revision),generation:'1'};
+  const archive=()=>call('archive',{...base,confirmation:'archive'});
+  assert.deepEqual((await row(id)).actions,[]);
+  await store.finishStop(bot,note,false);
+  assert.equal((await row(id)).reason,'emergency_pending');
+  await assert.rejects(archive(),/revision or state/);
+  await store.appendActivity(id,scope,'emergency_reconciled',note);
+  offset=16000;
+  assert.deepEqual((await row(id)).actions,[]);
+  offset=0;
+  for(const action of ['start','resume','pause','stop'])
+   await assert.rejects(service.command(scope,{action,id,revision:base.revision}),/cannot be restarted/);
+  await assert.rejects(pool.query("update ta_testnet.bot set state='running' where id=$1",[id]),/emergency stop is terminal/);
+  if(instrumentId==='91'){
+   assert.equal((await row(id)).confirmedLots,'-20');
+   assert.deepEqual((await row(id)).actions,['preview']);
+   await assert.rejects(archive(),/inventory mismatch/);
+   const input={...base,orderId:'874412'};
+   const preview=await call('preview',input);
+   await call('confirm',{...input,confirmation:'manual_close',disposition:'manual_close',token:preview.token,expiresAt:preview.expiresAt});
+  }
+  assert.deepEqual((await row(id)).actions,['archive']);
+  await archive();
+  assert.equal((await row(id)).lifecycle,'archived');
+  assert.equal((await db.query('select state from ta_testnet.bot where id=$1',[id])).rows[0].state,'emergency_stopped');
+  await new Promise(resolve=>setTimeout(resolve,1100));
+ }
+});

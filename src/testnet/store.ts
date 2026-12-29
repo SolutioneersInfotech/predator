@@ -528,6 +528,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         await db().query("select id from ta_testnet.bot where tenant_id=$1 and member_id=$2 and id=$3 for update",args);
       }
       const {rows:[row]}=await db().query(`select
+        ta_testnet.emergency_complete(b) as emergency_complete,
         exists(select from ta_testnet.retirement_admin where tenant_id=$1 and member_id=$2) as admin,
         exists(select from ta_testnet.owner_resolution where bot_id=b.id) as legacy,
         exists(select from ta_testnet.valid_owner_resolution v join ta_testnet.intent i using(client_id) where i.bot_id=b.id) as valid,
