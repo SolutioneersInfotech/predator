@@ -75,11 +75,15 @@ try{
   return proof;
  }
  check(!await unsafe(),'UNSAFE_ACCOUNT');
- await service.reconcileOnStartup(allowed);
+ // Before 034 only, the staged GET-only reconciler can prove a historical
+ // placement rejection but cannot persist its new state on the old schema.
+ const deferred=await service.reconcileOnStartup(allowed);
  check(!await unsafe(),'STATE_CHANGED');
  const resolved=(await pool.query("select to_regclass('ta_testnet.valid_owner_resolution') as installed")).rows[0].installed;
- const outstanding=await pool.query("select from ta_testnet.intent where state not in ('observed_filled','observed_canceled')"+
-   (resolved?' and client_id not in (select client_id from ta_testnet.valid_owner_resolution)':'')+' limit 1');
+ const outstanding=await pool.query("select from ta_testnet.intent where state not in ('observed_filled','observed_canceled','observed_rejected')"+
+   (resolved?' and client_id not in (select client_id from ta_testnet.valid_owner_resolution)':'')+
+   " and not (client_id=any($1::text[]) and state='unknown' and venue_order_id is null"+
+   " and not exists(select from ta_testnet.fill f where f.client_id=ta_testnet.intent.client_id)) limit 1",[deferred]);
  check(!outstanding.rowCount,'UNRESOLVED_INTENT');
 }finally{
  service.close?.();
