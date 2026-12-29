@@ -5,7 +5,7 @@ import {newsReader} from "../src/runtime/intelligence-news.ts";
 const now=Date.UTC(2026,1,20),origin="https://publisher.invalid";
 const asset={code:"NVDA",kind:"equity"};
 const models={openai:"gpt-5",anthropic:"claude-sonnet-4-5",gemini:"gemini-2.5-flash",perplexity:"openai/gpt-5"};
-const config=id=>({TA_NEWS_DISCOVERY_PROVIDER:id,TA_NEWS_DISCOVERY_MODEL:models[id],
+const config=id=>({TA_NEWS_GEMINI_LICENSE:"ranked-feed-v1",TA_NEWS_DISCOVERY_PROVIDER:id,TA_NEWS_DISCOVERY_MODEL:models[id],
  [id.toUpperCase()+"_API_KEY"]:"mock",TA_NEWS_PUBLISHER_FEEDS:origin+"/feed.json",
  TA_INTELLIGENCE_AI_PER_HOUR:"10",GEMINI_API_KEY:"mock"});
 const story={title:"Nvidia reports earnings",url:origin+"/a",summary:"Revenue rose.",date_published:new Date(now-3600000).toISOString()};
@@ -91,4 +91,22 @@ test("licensed fallback survives disabled, failed, unverified and exhausted disc
   if(mode==="zero")assert.deepEqual(calls,["newsapi.org"]);
   if(mode==="exhausted")assert.deepEqual(calls,["api.openai.com","newsapi.org"]);
  }
+});
+
+test("unusable standalone grounding falls back only to licensed, cached news",async()=>{
+ const calls=[];
+ const reader=newsReader({...config("gemini"),TA_NEWS_PUBLISHER_FEEDS:undefined,
+  TA_NEWS_GEMINI_DISPLAY:"google-search-v1",TA_NEWS_FALLBACK:"newsapi",NEWS_API_KEY:"mock",
+  TA_NEWS_ANALYSIS_PROVIDER:"none"},async(url,opts)=>{
+   calls.push(url.hostname);
+   if(url.hostname==="newsapi.org")return Response.json({status:"ok",articles:[{...story,
+    publishedAt:story.date_published,source:{name:"Publisher"},description:story.summary}]});
+   assert.deepEqual(JSON.parse(opts.body).tools,[{google_search:{}}]);
+   return reply("gemini",[story.url],[row]);
+  },()=>now);
+ const result=await reader("tenant","Nvidia",true,now+900000,asset,Object.keys(models),true);
+ assert.equal(result.source,"NewsAPI");
+ assert.equal(result.grounding,undefined);
+ assert.deepEqual(await read(reader),result);
+ assert.deepEqual(calls,["generativelanguage.googleapis.com","newsapi.org"]);
 });
