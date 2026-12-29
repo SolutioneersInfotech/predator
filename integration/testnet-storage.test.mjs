@@ -307,13 +307,14 @@ test("emergency retirement requires durable reconciliation and never restores ex
  const venue=parseInt(randomUUID().slice(0,8),16);
  const entry={id:randomUUID(),order_id:874411,product_id:91,side:'sell',size:20,price:'101',created_at:1700000000000000};
  const exit={...entry,id:randomUUID(),order_id:874412,side:'buy',created_at:1700000000000003};
- let offset=0;
+ let offset=0,externalClient;
  const transport=async(url,init)=>{
   assert.equal(init.method,'GET');
   const p=url.pathname;
   const result=p.endsWith('balances')?[{user_id:venue,asset_symbol:'USD',balance:'1'}]:
    p.endsWith('trading_preferences')?{user_id:venue}:p.endsWith('products')?
    ['BTCUSD','NVDAXUSD'].map((symbol,i)=>({id:i?91:84,symbol,contract_type:'perpetual_futures',state:'live',tick_size:'0.5',contract_value:'0.001',settling_asset:{symbol:'USD'}})):
+   p.endsWith('/client_order_id/'+externalClient)?{id:874411,client_order_id:externalClient,product_id:91,side:'sell',state:'closed',reduce_only:false,size:20,unfilled_size:0}:
    p.endsWith('/orders/874412')?{id:874412,product_id:91,reduce_only:true,state:'closed',side:'buy',size:20,unfilled_size:0}:
    p.endsWith('fills')?[entry,exit]:[];
   return Response.json({success:true,result,meta:{after:null}});
@@ -331,8 +332,23 @@ test("emergency retirement requires durable reconciliation and never restores ex
   if(instrumentId==='91'){
    const client=randomUUID().replaceAll('-','');
    await db.query(`insert into ta_testnet.intent(client_id,bot_id,tenant_id,member_id,instrument_id,terms,reservation,state,venue_order_id)
-    values($1,$2,$3,$4,'91','{"product":"91","size":20,"side":"sell","action":"open"}','20','observed_filled','874411')`,[client,id,scope.tenantId,scope.memberId]);
-   await store.recordFill(entry.id,client,id,entry);
+    values($1,$2,$3,$4,'91','{"product":"91","size":20,"side":"sell","action":"open"}','20','unknown','874411')`,[client,id,scope.tenantId,scope.memberId]);
+   externalClient=client;
+   const other={...scope,memberId:randomUUID()};
+   assert.deepEqual(await store.recoveryBots(other),[]);
+   assert.deepEqual(await store.recoveryBots(scope),[id]);
+   const prior=await store.watermark(scope);
+   const isolated=await store.watermark(other);
+   offset=11000;
+   await service.tickAll(async s=>s.tenantId===scope.tenantId&&s.memberId===scope.memberId);
+   assert.deepEqual(await store.listUnresolvedIntents(id),[]);
+   assert.notEqual(await store.watermark(scope),prior);
+   assert.equal(await store.watermark(other),isolated);
+   assert.equal(await store.netConfirmedLots(id),-20);
+   offset=0;
+   await new Promise(resolve=>setTimeout(resolve,1100));
+   await service.refresh(scope);
+   await new Promise(resolve=>setTimeout(resolve,1100));
   }
   await store.requestStop(scope,id);
   const bot=await store.getBot(scope,id),base={id,revision:String(bot.revision),generation:'1'};
@@ -353,7 +369,12 @@ test("emergency retirement requires durable reconciliation and never restores ex
    assert.deepEqual((await row(id)).actions,['preview']);
    await assert.rejects(archive(),/inventory mismatch/);
    const input={...base,orderId:'874412'};
-   const preview=await call('preview',input);
+   const discovered=await call('discover',base);
+   assert.deepEqual(discovered.candidates,['874412']);
+   assert.deepEqual(await store.recoveryBots(scope),[]);
+   assert.match(await store.watermark(scope),/^[a-f0-9]{64}$/);
+   const preview=discovered;
+   assert.equal(preview.disposition,'manual_close');
    await call('confirm',{...input,confirmation:'manual_close',disposition:'manual_close',token:preview.token,expiresAt:preview.expiresAt});
   }
   assert.deepEqual((await row(id)).actions,['archive']);
@@ -362,4 +383,35 @@ test("emergency retirement requires durable reconciliation and never restores ex
   assert.equal((await db.query('select state from ta_testnet.bot where id=$1',[id])).rows[0].state,'emergency_stopped');
   await new Promise(resolve=>setTimeout(resolve,1100));
  }
+});
+
+test("recovery skips two older quarantined bots before limiting after credential rotation",async t=>{
+  const db=await admin("ta_paper"),store=createPostgresTestnetStore(createTestnetPool(process.env));
+  t.after(()=>Promise.all([db.end(),store.close()]));
+  const scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const broker={...scope,encryptedCredentials:Buffer.from("synthetic"),accountHint:"fixture",
+    venueUserId:String(parseInt(randomUUID().slice(0,10),16)+1),state:"connected",lastVerifiedAt:null,lastError:null,snapshot:null};
+  assert.ok(await store.upsertBroker(broker,"0"));
+  const ids=[randomUUID(),randomUUID(),randomUUID()];
+  for(const [index,id] of ids.entries()){
+    const instrumentId=String(17+index),clientId=randomUUID().replaceAll("-","");
+    await store.insertBot({...scope,id,revision:1,state:"stopped",instrumentId,symbol:["BTCUSD","ETHUSD","XRPUSD"][index],
+      strategyId:"trend",frame:"5m",positionSize:"1",maxPositionSize:"1",maxDailyLoss:"1",
+      stopLossPct:"1",takeProfitPct:"2",leverage:"1",cumulativeLoss:"0",lastSignal:null,lastError:null});
+    await store.beginIntent({...scope,botId:id,clientId,instrumentId,reservation:"1",
+      terms:{action:"open",product:instrumentId,side:"buy",size:1,limit:null}});
+    await store.recordEvent(clientId,"unknown","unknown");
+    if(index===2)continue;
+    await db.query(`insert into ta_testnet.owner_resolution
+      (client_id,bot_id,tenant_id,member_id,instrument_id,venue,generation,intent_digest,last_event,verified_at,operator_uid,release_sha)
+      select i.client_id,i.bot_id,i.tenant_id,i.member_id,i.instrument_id,$2,1,
+        sha256(convert_to((to_jsonb(i)-'created_at'-'updated_at')::text,'UTF8')),
+        (select max(sequence) from ta_testnet.event where client_id=i.client_id),clock_timestamp(),1,repeat('a',40)
+      from ta_testnet.intent i where client_id=$1`,[clientId,broker.venueUserId]);
+  }
+  assert.deepEqual(await store.recoveryBots(scope),[ids[2]]);
+  assert.ok(await store.upsertBroker({...broker,encryptedCredentials:Buffer.from("rotated")},"1"));
+  for(const id of ids.slice(0,2))assert.ok(await store.isQuarantined(id));
+  assert.deepEqual(await store.recoveryBots(scope),[ids[2]]);
+  assert.deepEqual(await store.recoveryBots({...scope,memberId:randomUUID()}),[]);
 });

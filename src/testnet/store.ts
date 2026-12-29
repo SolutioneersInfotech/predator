@@ -263,11 +263,11 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
           (tenant_id,member_id,provider,environment,encrypted_credentials,account_hint,state)
         values ($1,$2,'delta-india','india-testnet',''::bytea,'','disconnected')
         on conflict (tenant_id,member_id) do update
-          set state='disconnected',generation=ta_testnet.broker_account.generation+1,
+          set state='disconnected',updated_at=clock_timestamp(),generation=ta_testnet.broker_account.generation+1,
             encrypted_credentials=''::bytea,snapshot=null,last_verified_at=null,last_error=null
         returning tenant_id,member_id
       )
-      update ta_testnet.bot b set state='stopped',revision=revision+1
+      update ta_testnet.bot b set state='stopped',updated_at=clock_timestamp(),revision=revision+1
       from disconnected a where (b.tenant_id,b.member_id)=(a.tenant_id,a.member_id)
         and b.state in ('running','paused')`, [scope.tenantId,scope.memberId]);
     },
@@ -280,14 +280,14 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
     },
 
     async requestStop(scope: TestnetScope, id?: string): Promise<number> {
-      const result = await db().query(`update ta_testnet.bot set state='emergency_stopped',stop_pending=true,
+      const result = await db().query(`update ta_testnet.bot set state='emergency_stopped',stop_pending=true,updated_at=clock_timestamp(),
         revision=revision+1,last_error='Emergency stop pending exchange reconciliation.'
         where tenant_id=$1 and member_id=$2 and ($3::uuid is null or id=$3)`, [scope.tenantId,scope.memberId,id??null]);
       return result.rowCount ?? 0;
     },
 
     async finishStop(bot: StoredBotRecord, note: string, pending = false): Promise<void> {
-      await db().query(`update ta_testnet.bot set stop_pending=$6,last_error=$5
+      await db().query(`update ta_testnet.bot set stop_pending=$6,last_error=$5,updated_at=clock_timestamp()
         where tenant_id=$1 and member_id=$2 and id=$3 and revision=$4`,
         [bot.tenantId,bot.memberId,bot.id,bot.revision,note,pending]);
     },
@@ -559,6 +559,31 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       // The staged GET-only reader also runs before the additive migration.
       if(!(await db().query("select to_regclass('ta_testnet.owner_resolution') as installed")).rows[0].installed)return false;
       return (await db().query("select bot_id from ta_testnet.owner_resolution where bot_id=$1",[id])).rowCount===1;
+    },
+
+    // One statement sees only committed changes. No financial data or account
+    // identifiers travel over the invalidation topic.
+    async watermark(scope:TestnetScope){
+      const {rows:[row]}=await db().query(`select
+        (select updated_at::text from ta_testnet.broker_account where tenant_id=$1 and member_id=$2) broker,
+        (select max(updated_at)::text from ta_testnet.bot where tenant_id=$1 and member_id=$2) bot,
+        (select max(updated_at)::text from ta_testnet.intent where tenant_id=$1 and member_id=$2) intent,
+        (select max(sequence)::text from ta_testnet.activity where tenant_id=$1 and member_id=$2) activity,
+        (select max(recorded_at)::text from ta_testnet.fill f join ta_testnet.bot b on b.id=f.bot_id
+          where b.tenant_id=$1 and b.member_id=$2) fill`,[scope.tenantId,scope.memberId]);
+      return createHash("sha256").update(JSON.stringify(row)).digest("hex");
+    },
+
+    async recoveryBots(scope:TestnetScope):Promise<string[]>{
+      // recordEvent advances updated_at even on inconclusive lookups.
+      const result=await db().query(`select i.bot_id from ta_testnet.intent i join ta_testnet.bot b
+        on (b.id,b.tenant_id,b.member_id)=(i.bot_id,i.tenant_id,i.member_id)
+        where i.tenant_id=$1 and i.member_id=$2 and not b.stop_pending
+        and i.state not in ('observed_filled','observed_canceled')
+        and not exists(select from ta_testnet.owner_resolution r where r.bot_id=b.id)
+        and not exists(select from ta_testnet.retirement r where r.bot_id=b.id)
+        group by i.bot_id order by min(i.updated_at),i.bot_id limit 2`,[scope.tenantId,scope.memberId]);
+      return result.rows.map(r=>r.bot_id);
     },
 
     async listUnresolvedIntents(botId: string): Promise<StoredIntentRecord[]> {

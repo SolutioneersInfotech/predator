@@ -1,4 +1,5 @@
-import {retirement} from "./retirement.js";
+import {privateHints,type Listen} from "./privateHints.js";
+import {retirement,RetirementError} from "./retirement.js";
 import {localQuota,retrySeconds,type Priority} from './quota.js';
 import {syncHints} from './hints.js';
 import { verifyTestnetIdentity } from "./identity.js";
@@ -232,6 +233,7 @@ export function createTestnetService(
   store: TestnetStore,
   transport: typeof fetch = fetch,
   now: () => number = Date.now,
+  listen?: Listen,
 ) {
   const keyMaterial = env.TA_TESTNET_SECRET_KEY;
   if (!keyMaterial || keyMaterial.length < 32) {
@@ -247,6 +249,7 @@ export function createTestnetService(
     throw Error("Shared TESTNET quota required");
   const admit=store.admitRequest?.bind(store)??localQuota(now);
   const hints=syncHints(env);
+  const streams=privateHints(listen,now);
   const metrics={requests:0,syncs:0,lastLatencyMs:0,failures:0,redis:hints.metrics};
   function snapshotFresh(status?:TestnetBrokerStatus|null){
     const age=now()-Date.parse(status?.lastVerifiedAt??"");
@@ -712,7 +715,7 @@ export function createTestnetService(
       const productId = strOrNull(row.product_id);
       const side = row.side === "buy" || row.side === "sell" ? row.side : null;
       const size = Number(row.size);
-      const remaining = Number(row.unfilled_size ?? row.size);
+      const remaining = row.unfilled_size==null ? NaN : Number(row.unfilled_size);
       const reduceOnly = Boolean(row.reduce_only);
       const rawState = strOrNull(row.state);
 
@@ -728,7 +731,7 @@ export function createTestnetService(
         reduceOnly !== (intent.terms.action === "close")
       ) {
         await store.recordEvent(intent.clientId, "unknown", "discrepancy", { reason: "order_mismatch" }, venueId);
-        if (bot.state !== "emergency_stopped") { bot.state = "paused"; bot.revision += 1; }
+        if (bot.state === "running") { bot.state = "paused"; bot.revision += 1; }
         bot.lastError = `Order reconciliation mismatch for ${intent.clientId}.`;
         await store.updateBot(bot);
         await store.appendActivity(bot.id, scope, "reconcile_discrepancy", bot.lastError);
@@ -751,7 +754,7 @@ export function createTestnetService(
       const filledQty = matchedFills.reduce((sum, f) => sum + Number(f.size ?? 0), 0);
       if (!complete || filledQty !== size - remaining) {
         await store.recordEvent(intent.clientId, "unknown", "discrepancy", { reason: "fill_qty_mismatch", filledQty, expected: size - remaining }, venueId);
-        if (bot.state !== "emergency_stopped") { bot.state = "paused"; bot.revision += 1; }
+        if (bot.state === "running") { bot.state = "paused"; bot.revision += 1; }
         bot.lastError = `Fill quantity discrepancy on order ${venueId}.`;
         await store.updateBot(bot);
         await store.appendActivity(bot.id, scope, "fill_discrepancy", bot.lastError);
@@ -1083,13 +1086,14 @@ export function createTestnetService(
       const deadline=AbortSignal.timeout(12000);
       const result=await accountPages("/v2/fills",{product_ids:bot.instrumentId},credential,"reconcile",deadline);
       if(result.status!==200||result.json?.success!==true||!Array.isArray(result.json.result))
-        throw new TestnetError(409,"Cannot verify complete TESTNET fill history.");
+        throw new RetirementError(409,"incomplete_close_history","Cannot verify complete TESTNET fill history.");
       let order=null;
+      if(typeof orderId==="function")orderId=orderId(result.json.result);
       if(orderId){
         if(!/^[1-9][0-9]{0,14}$/.test(orderId))throw new TestnetError(422,"Invalid closing order ID.");
         const reply=await deltaRequest("GET","/v2/orders/"+orderId,{},credential,undefined,deadline,"reconcile");
         if(reply.status!==200||reply.json?.success!==true||!reply.json.result)
-          throw new TestnetError(409,"Closing order not verified.");
+          throw new RetirementError(409,"manual_order_unverified","Closing order not verified.");
         order=reply.json.result as Record<string,unknown>;
       }
       return {fills:result.json.result,order};
@@ -1101,7 +1105,7 @@ export function createTestnetService(
         lastVerifiedAt:record?.lastVerifiedAt??null,failures:snapshot?.sync?.failures??0,
         retryAt:snapshot?.sync?.retryAt??null};
     },
-    metrics,close:()=>hints.close(),
+    metrics,close:()=>{streams.close();return hints.close();},
     executionArmed: () => env.TA_TESTNET_ARMED === "1",
     async getStatus(scope: TestnetScope): Promise<TestnetBrokerStatus> {
       const acct = await store.getBroker(scope);
@@ -1335,7 +1339,8 @@ export function createTestnetService(
     },
 
     async tickAll(authorizeScope?: AuthorizeScopeFn): Promise<void> {
-      const scopes = await store.listAllConnectedScopes();
+      const scopes = await store.listAllConnectedScopes().catch(error=>{streams.close();throw error;});
+      streams.prune(scopes);
       let index=0;
       const processAccount=async(s:StoredBrokerRecord)=>{
         const scope: TestnetScope = { tenantId: s.tenantId, memberId: s.memberId };
@@ -1356,6 +1361,7 @@ export function createTestnetService(
         const bots = allBots.filter(b => b.state === "running");
 
         if (!authorizeScope || !(await authorizeScope(scope))) {
+          streams.release(s);
           for (const b of bots) {
             await store.withLock(scope,b.instrumentId,async () => {
               const fresh = await store.getBot(scope,b.id);
@@ -1368,15 +1374,31 @@ export function createTestnetService(
           }
           return;
         }
-        if(!bots.length && s.snapshot && ((s.snapshot.sync?.retryAt??0)>now() ||
+        const dirty=streams.demand(s,()=>unseal(scope,s.encryptedCredentials));
+        if(!dirty && !bots.length && s.snapshot && ((s.snapshot.sync?.retryAt??0)>now() ||
           (snapshotFresh(s.snapshot)&&now()-Date.parse(s.snapshot.lastVerifiedAt!)<10000)))return;
         const due=bots.some(b=>now()-(lastTickByBot.get(b.id)??0)>=Math.max(5000,(RESOLUTION_SECONDS[b.frame]??60)*250));
-        const nextStatus=await synchronize(scope,due);
+        const nextStatus=await synchronize(scope,due||dirty);
+        const recovering=new Set<string>();
+        if(!pending.length&&snapshotFresh(nextStatus)&&nextStatus.lastVerifiedAt!==s.lastVerifiedAt){
+          // No dispatch from recovery. Re-read authority and intent under the canonical venue lock.
+          for(const id of await store.recoveryBots(scope)){
+            recovering.add(id);
+            await store.withLock(scope,"recovery",async()=>{
+              const account=await store.getBroker(scope),bot=await store.getBot(scope,id);
+              if(!account||account.generation!==s.generation||account.venueUserId!==s.venueUserId||
+                account.state!=="connected"||!snapshotFresh(account.snapshot)||!bot||bot.stopPending||
+                await store.isQuarantined(id)||await store.hasDisposition(id)||!await authorizeScope(scope))return;
+              const intent=(await store.listUnresolvedIntents(id))[0];
+              if(intent)await reconcileIntent(scope,bot,intent,unseal(scope,account.encryptedCredentials));
+            },s.venueUserId!).catch(()=>{metrics.failures++;});
+          }
+        }
         if(!bots.length||pending.length||!snapshotFresh(nextStatus))return;
         const cred=unseal(scope,s.encryptedCredentials);
         for (const b of bots) {
           const flightKey = `${scope.tenantId}:${scope.memberId}:${b.instrumentId}`;
-          if (inFlight.has(flightKey)) continue;
+          if (recovering.has(b.id)||inFlight.has(flightKey)) continue;
           const intervalMs = Math.max(5000, (RESOLUTION_SECONDS[b.frame] ?? 60) * 250);
           if (now() - (lastTickByBot.get(b.id) ?? 0) < intervalMs) continue;
 
@@ -1402,7 +1424,7 @@ export function createTestnetService(
       async function lane(){
         while(index<scopes.length){
           const s=scopes[index++]!;
-          await processAccount(s).catch(()=>{metrics.failures++;});
+          await processAccount(s).catch(()=>{streams.release(s);metrics.failures++;});
         }
       }
       await Promise.all([lane(),lane()]);

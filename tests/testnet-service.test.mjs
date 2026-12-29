@@ -104,6 +104,7 @@ function createMemoryStore() {
     async hasDisposition(){return false;},
     async instrumentBlocked(){return false;},
     async isQuarantined() { return false; },
+    async recoveryBots(){return [];},
     async listUnresolvedIntents(botId) {
       return [...intents.values()]
         .filter((i) => i.botId === botId && !["observed_filled", "observed_canceled"].includes(i.state))
@@ -806,4 +807,55 @@ test("TESTNET lifecycle router requires scoped permission, CSRF, strict payload 
  session.permissions=["account.read"];
  assert.equal((await fetch(root+"lifecycle")).status,403);
  assert.equal(commits,1);
+});
+
+test("private hints coalesce, recover stopped partial fills and external cancellation without writes",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ let now=1700000000000,notify,closed=0,state="open";
+ const mock=mockDeltaTransport({
+  lookupOrder:cid=>({id:501,client_order_id:cid,product_id:27,side:"buy",size:2,unfilled_size:1,state,reduce_only:false}),
+  fills:()=>[{id:"hint1",order_id:501,product_id:27,size:1,side:"buy",price:"101",created_at:1699999999000000}]
+ });
+ const make=()=>createTestnetService({TA_TESTNET_SECRET_KEY:SECRET_ENV.TA_TESTNET_SECRET_KEY},store,mock.fn,()=>now,
+   (_,signal)=>{notify=signal;return ()=>closed++;});
+ const svc=make();
+ await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+ const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+  positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+ const id=randomUUID().replaceAll("-","");
+ await store.beginIntent({...scope,clientId:id,botId:bot.id,instrumentId:"27",terms:{product:"27",side:"buy",size:2,action:"open"}});
+ store.recoveryBots=async()=>[bot.id];
+ await svc.tickAll(async()=>true);
+ mock.calls.length=0;
+ notify();notify();now+=1000;await svc.tickAll(async()=>true);
+ assert.equal(mock.calls.length,0);
+ now+=1000;await svc.tickAll(async()=>true);
+ assert.equal(store._debug.intents.get(id).state,"observed_working");
+ assert.equal(store._debug.fills.size,1);
+ svc.close();
+ assert.equal(closed,1);
+ const restarted=make();
+ await restarted.reconcileOnStartup(async()=>true);
+ await restarted.tickAll(async()=>true);
+ state="unrecognized";notify();now+=2500;await restarted.tickAll(async()=>true);
+ assert.equal((await store.getBot(scope,bot.id)).state,"stopped");
+ assert.equal(store._debug.intents.get(id).state,"discrepancy");
+ state="cancelled";notify();now+=2500;await restarted.tickAll(async()=>true);
+ assert.equal(store._debug.intents.get(id).state,"observed_canceled");
+ assert.equal(store._debug.fills.size,1);
+ await restarted.tickAll(async()=>false);
+ assert.equal(closed,2);
+ assert.ok(mock.calls.every(c=>c.method==="GET"));
+ restarted.close();
+});
+
+test("closing candidates require complete local history and preserve ambiguity",async()=>{
+ const {closureCandidates}=await import("../src/testnet/retirement.ts");
+ const entry={id:"1",product_id:91,side:"sell",size:20,created_at:1};
+ const exit={...entry,id:"2",order_id:123,side:"buy",created_at:2};
+ const read=rows=>closureCandidates(rows,"91",-20n,[entry],Number);
+ assert.throws(()=>read([exit]),/incomplete close history/);
+ assert.deepEqual(read([entry,{...exit,size:19}]).candidates,[]);
+ assert.deepEqual(read([entry,exit]).candidates,["123"]);
+ assert.deepEqual(read([entry,exit,{...exit,id:"3",order_id:234}]).candidates,["123","234"]);
 });

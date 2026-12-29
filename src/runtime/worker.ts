@@ -5,6 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {configuration,mergeBindings} from './config.js';
 import {paperDispatcher} from "../derivatives/continuous/dispatch.js";
 import {continuousRuntime} from '../derivatives/continuous/runtime.js';
+import {listenDelta} from "../testnet/privateHints.js";
 import {createTestnetService,type AuthorizeScopeFn} from '../testnet/service.js';
 import {createPostgresTestnetStore,createTestnetPool} from '../testnet/store.js';
 import {diagnosticFor} from './diagnostics.js';
@@ -15,7 +16,7 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  try{await validateRuntimeStorage(env,config,directory,false);}catch(error){await directory?.close();throw error;}
  const runtime=continuousRuntime(env);
  const testnetStore=env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32?createPostgresTestnetStore(createTestnetPool(env)):undefined;
- const testnet=testnetStore?createTestnetService(env,testnetStore):undefined;
+ const testnet=testnetStore?createTestnetService(env,testnetStore,fetch,Date.now,listenDelta):undefined;
  const authorizeScope:AuthorizeScopeFn=async scope=>{
   const active=mergeBindings(bindings,directory?await directory.list(undefined,undefined,scope.tenantId,scope.memberId):[]);
   const match=active.find(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId);

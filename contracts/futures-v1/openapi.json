@@ -1859,6 +1859,62 @@
           }
         }
       }
+    },
+    "/testnet/bots/reconciliation/discover": {
+      "post": {
+        "operationId": "discoverTestnetClosures",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestnetDiscoveryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Scoped TESTNET lifecycle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetDiscovery"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized rejection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7269,6 +7325,77 @@
           "id",
           "disposition"
         ]
+      },
+      "TestnetDiscoveryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "generation": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "generation"
+        ]
+      },
+      "TestnetDiscovery": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "candidates",
+          "truncated"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "candidates": {
+            "type": "array",
+            "uniqueItems": true,
+            "maxItems": 10,
+            "items": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,14}$"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "disposition": {
+            "const": "manual_close",
+            "type": "string"
+          },
+          "token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "expiresAt": {
+            "type": "integer"
+          },
+          "confirmedLots": {
+            "type": "string"
+          }
+        },
+        "dependentRequired": {
+          "token": [
+            "expiresAt",
+            "disposition",
+            "confirmedLots"
+          ]
+        }
       }
     },
     "securitySchemes": {
