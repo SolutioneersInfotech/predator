@@ -293,6 +293,7 @@ test("TESTNET retirement isolates history, confirms manual closure and rejects a
  const q=await call('preview',quarantine);
  assert.equal(q.disposition,'quarantine');
  await call('confirm',{...quarantine,token:q.token,expiresAt:q.expiresAt,disposition:q.disposition,confirmation:q.disposition});
+ await db.query('delete from ta_testnet.retirement_admin where tenant_id=$1 and member_id=$2',[scope.tenantId,scope.memberId]);
  await wait();
  await call('archive',{...quarantine,confirmation:'archive'});
  assert.equal((await service.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()})).state,'connected');
@@ -389,8 +390,10 @@ test("recovery skips two older quarantined bots before limiting after credential
   const db=await admin("ta_paper"),store=createPostgresTestnetStore(createTestnetPool(process.env));
   t.after(()=>Promise.all([db.end(),store.close()]));
   const scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const stamp=new Date().toISOString();
   const broker={...scope,encryptedCredentials:Buffer.from("synthetic"),accountHint:"fixture",
-    venueUserId:String(parseInt(randomUUID().slice(0,10),16)+1),state:"connected",lastVerifiedAt:null,lastError:null,snapshot:null};
+    venueUserId:String(parseInt(randomUUID().slice(0,10),16)+1),state:"connected",lastVerifiedAt:stamp,lastError:null,
+    snapshot:{state:"connected",lastVerifiedAt:stamp,instruments:[{id:"17"}],orders:[],positions:[]}};
   assert.ok(await store.upsertBroker(broker,"0"));
   const ids=[randomUUID(),randomUUID(),randomUUID()];
   for(const [index,id] of ids.entries()){
@@ -410,8 +413,93 @@ test("recovery skips two older quarantined bots before limiting after credential
       from ta_testnet.intent i where client_id=$1`,[clientId,broker.venueUserId]);
   }
   assert.deepEqual(await store.recoveryBots(scope),[ids[2]]);
+  const {retirement}=await import("../src/testnet/retirement.ts");
+  const lifecycle=retirement(store,Date.now,Buffer.from(randomUUID()),s=>s?.lastVerifiedAt===stamp,
+    async()=>({fills:[],order:null}),()=>null);
+  const blocked=async(reason,generation)=>{
+    const row=(await lifecycle.list(scope,"active")).items.find(item=>item.id===ids[0]);
+    assert.equal(row.reason,reason);
+    assert.deepEqual(row.actions,[]);
+    await assert.rejects(lifecycle.apply(scope,"archive",{id:ids[0],revision:"1",generation,confirmation:"archive"},
+      randomUUID(),work=>work()),{code:reason});
+  };
+  await blocked("pending_execution","1");
   assert.ok(await store.upsertBroker({...broker,encryptedCredentials:Buffer.from("rotated")},"1"));
+  await blocked("invalid_disposition","2");
   for(const id of ids.slice(0,2))assert.ok(await store.isQuarantined(id));
   assert.deepEqual(await store.recoveryBots(scope),[ids[2]]);
   assert.deepEqual(await store.recoveryBots({...scope,memberId:randomUUID()}),[]);
+});
+
+test("DOGEUSD owner archives a valid 029 quarantine with 15 historical fills, without lifting its fences",async t=>{
+ const {createTestnetService}=await import('../src/testnet/service.ts');
+ const db=await admin("ta_paper"),pool=createTestnetPool(process.env),store=createPostgresTestnetStore(pool,process.env);
+ const scope={tenantId:randomUUID(),memberId:randomUUID()},venue=parseInt(randomUUID().slice(0,8),16)+1;
+ let orders=[],offset=0,requests=0;
+ const service=createTestnetService({TA_TESTNET_SECRET_KEY:randomUUID()},store,async(url,init)=>{
+  assert.equal(init.method,"GET");requests++;
+  const p=url.pathname;
+  const result=p.endsWith("balances")?[{user_id:venue,asset_symbol:"USD",balance:"1"}]:
+   p.endsWith("trading_preferences")?{user_id:venue}:p.endsWith("products")?
+   [{id:92,symbol:"DOGEUSD",contract_type:"perpetual_futures",state:"live",tick_size:"0.001",contract_value:"1",settling_asset:{symbol:"USD"}}]:
+   p.endsWith("orders")?orders:[];
+  return Response.json({success:true,result,meta:{after:null}});
+ },()=>Date.now()+offset);
+ t.after(async()=>{service.close();await store.close();await db.end();});
+ await db.query("update ta_testnet.request_budget set admissions='{}',blocked_until='-infinity'");
+ assert.equal((await service.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()})).state,"connected");
+ const bot=(await service.command(scope,{action:"create",instrumentId:"92",strategyId:"TA-001.futures@1",frame:"5m",
+  positionSize:"1",maxPositionSize:"15",maxDailyLoss:"10",stopLossPct:"1",takeProfitPct:"2"})).bot;
+ const id=bot.id,client=randomUUID().replaceAll("-",""),unknown=randomUUID().replaceAll("-","");
+ const intent=async(c,state,order)=>db.query(`insert into ta_testnet.intent(client_id,bot_id,tenant_id,member_id,instrument_id,terms,reservation,state,venue_order_id)
+   values($1,$2,$3,$4,'92','{"product":"92","size":15,"side":"buy","action":"open"}','15',$5,$6)`,
+   [c,id,scope.tenantId,scope.memberId,state,order]);
+ await intent(client,"observed_filled","9081");
+ for(let n=0;n<15;n++){
+  const fill=randomUUID();
+  await store.recordFill(fill,client,id,{id:fill,product_id:92,order_id:9081,side:"buy",size:1,price:"0.1"});
+ }
+ await intent(unknown,"unknown","9082");
+ await db.query(`insert into ta_testnet.event(client_id,kind,facts) values
+   ($1,'observed','{"rawState":"closed","venueId":"9082"}'),($1,'unknown','{"status":400}')`,[unknown]);
+ // Seed an approved maintenance record directly to isolate the account from other suites' unresolved intents.
+ await db.query(`insert into ta_testnet.owner_resolution
+   (client_id,bot_id,tenant_id,member_id,instrument_id,venue,generation,intent_digest,last_event,verified_at,operator_uid,release_sha)
+   select i.client_id,i.bot_id,i.tenant_id,i.member_id,i.instrument_id,$2,1,
+    sha256(convert_to((to_jsonb(i)-'created_at'-'updated_at')::text,'UTF8')),
+    (select max(sequence) from ta_testnet.event where client_id=i.client_id),clock_timestamp(),1,repeat('a',40)
+   from ta_testnet.intent i where client_id=$1`,[unknown,String(venue)]);
+ const row=async()=> (await service.retirement.list(scope,"all")).items.find(b=>b.id===id);
+ const payload={id,revision:"1",generation:"1",confirmation:"archive"};
+ const archive=(key=randomUUID(),actor=scope)=>service.retirement.apply(actor,"archive",payload,key,fn=>fn());
+ const stored=await store.getBot(scope,id);
+ const before=await store.botEvidence(stored);
+ assert.equal(before.fills.length,15);
+ const initial=await row();
+ assert.equal(initial.lifecycle,"quarantined");
+ assert.equal(initial.confirmedLots,null);
+ assert.deepEqual(initial.actions,["archive"],initial.reason);
+ assert.equal((await store.retirementFacts(scope,id)).admin,false);
+ await assert.rejects(archive(randomUUID(),{...scope,tenantId:randomUUID()}),/unavailable/);
+ await assert.rejects(archive(randomUUID(),{...scope,memberId:randomUUID()}),/unavailable/);
+ offset=16000;
+ assert.equal((await row()).reason,"refresh_required");
+ assert.deepEqual((await row()).actions,[]);
+ offset=0;
+ orders=[{id:9000,product_id:84,side:"sell",size:1,state:"open"}];
+ await assert.rejects(archive(),{code:"outstanding_orders"});
+ assert.equal((await row()).reason,"outstanding_orders");
+ orders=[];
+ await new Promise(resolve=>setTimeout(resolve,1100));
+ const key=randomUUID(),receipt=await archive(key),count=requests;
+ assert.deepEqual(await archive(key),receipt);
+ assert.equal(requests,count);
+ assert.equal((await row()).lifecycle,"archived");
+ assert.equal((await row()).quarantined,true);
+ assert.equal((await service.retirement.list(scope,"active")).items.length,0);
+ assert.deepEqual(await store.botEvidence(stored),before);
+ assert.equal((await db.query("select from ta_testnet.valid_owner_resolution where client_id=$1",[unknown])).rowCount,1);
+ assert.equal((await db.query("select from ta_testnet.activity where bot_id=$1 and event='owner_archive'",[id])).rowCount,1);
+ assert.equal(await store.instrumentBlocked(scope,"92","DOGEUSD"),true);
+ await assert.rejects(pool.query("update ta_testnet.bot set state='running' where id=$1",[id]),/quarantined|retired/);
 });
