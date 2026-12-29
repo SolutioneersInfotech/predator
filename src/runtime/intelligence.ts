@@ -13,6 +13,7 @@ import {newsReader,unavailable,currentNews} from "./intelligence-news.js";
 const environment="india-testnet",windowSize=80;
 type Grant={tenantId:string;memberId:string;symbol:string;instrumentKey:string;revision:string;underlying:string;
     frames:Resolution[];expiresAt:number;analysis:boolean;display:boolean;retention:boolean;
+    newsKind?:"crypto"|"equity"|"index"|"commodity";aiProviders?:string[];
     newsName?:string;newsDisplay?:boolean;aiProcessing?:boolean};
 function grants(env:NodeJS.ProcessEnv):Grant[]{
     let raw:unknown;
@@ -21,6 +22,9 @@ function grants(env:NodeJS.ProcessEnv):Grant[]{
     if(!Array.isArray(raw)||raw.length>128||raw.some(g=>!g||!Number.isSafeInteger(g.expiresAt)||
         typeof g.tenantId!=="string"||typeof g.memberId!=="string"||
         !/^[a-f0-9]{64}$/.test(g.instrumentKey)||!/^[a-f0-9]{64}$/.test(g.revision)||
+        (g.newsKind!==undefined&&!["crypto","equity","index","commodity"].includes(g.newsKind))||
+        (g.aiProviders!==undefined&&(!Array.isArray(g.aiProviders)||g.aiProviders.length>4||
+            !g.aiProviders.every((id:string)=>["gemini","openai","anthropic","perplexity"].includes(id))))||
         (g.newsName!==undefined&&typeof g.newsName!=="string")||
         !Array.isArray(g.frames)||!g.frames.every((f:string)=>Object.hasOwn(intervals,f))))
         throw Error("Invalid intelligence grants");
@@ -88,19 +92,26 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
             await source.discover();
             const product=source.resolve(grant.instrumentKey,grant.revision);
             if(product.provider!==provider||product.environment!==environment||product.symbol!==symbol||
-               product.kind!=="perpetual"||!product.historyEligible||!product.underlying||
+               !product.underlying||product.instrumentKey!==grant.instrumentKey||product.revision!==grant.revision||
                product.underlying!==grant.underlying||grant.expiresAt<=now())return res.sendStatus(403);
+            const knownKind=product.market==="metals"||product.market==="oil"?"commodity":
+                product.market==="sp500"||product.market==="sensex"||product.kind==="index"?"index":
+                product.market==="crypto"?"crypto":undefined;
+            const kind=grant.newsKind??knownKind??"crypto";
+            const technicalEligible=product.kind==="perpetual"&&product.historyEligible&&kind==="crypto";
+            if((knownKind&&knownKind!==kind)||(!technicalEligible&&(!grant.newsKind||!grant.newsName||
+                grant.newsDisplay!==true||!["future","perpetual","index"].includes(product.kind))))return res.sendStatus(403);
             const cut=Math.floor((now()-2000)/step)*step;
             const until=Math.min(grant.expiresAt,cut+step+2000,now()+900000);
             const technicalKey=["technical",...scope,product.instrumentKey,product.revision,product.symbol,
                 algorithm,resolution,cut,grant.expiresAt];
             const [cached,articles]=await Promise.all([
-                cache.get(technicalKey,until,async()=>{
+                !technicalEligible?null:cache.get(technicalKey,until,async()=>{
                     const h=await source.history(product,resolution,cut-windowSize*step,cut);
                     return {until,analysis:technical(h,product,resolution,cut,now())};
                 }).catch(()=>null),
                 grant.newsDisplay===true&&grant.newsName?news(JSON.stringify([...scope,product.underlying,product.underlyingAssetId]),
-                    grant.newsName,grant.aiProcessing===true,grant.expiresAt):unavailable()
+                    grant.newsName,grant.aiProcessing===true,grant.expiresAt,{kind,code:product.underlying},grant.aiProviders):unavailable()
             ]);
             const current=await read(res.locals.token);
             const asOf=now();

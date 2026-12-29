@@ -1980,7 +1980,7 @@
     "/market/intelligence": {
       "get": {
         "operationId": "getMarketIntelligence",
-        "description": "Authorized display only. Times are epoch milliseconds except ISO publishedAt. News classifications are model estimates, null when unassessed. News and technical evidence cached up to 900 seconds, bounded by rights expiry and the technical candle cut. asOf is response time. observedAt preserves source timing.",
+        "description": "Authorized display only. Times are epoch milliseconds except ISO publishedAt. News classifications are model estimates, null when unassessed. News and technical evidence cached up to 900 seconds, bounded by rights expiry and the technical candle cut. asOf is response time. observedAt preserves source timing. Search requires publisher corroboration. source identifies discovery and analyzedBy identifies assessment provider/model. score is an impact-first ranking heuristic, not a probability.",
         "parameters": [
           {
             "name": "provider",
@@ -8317,7 +8317,12 @@
               "source": {
                 "type": "string",
                 "enum": [
-                  "NewsAPI"
+                  "NewsAPI",
+                  "openai",
+                  "gemini",
+                  "anthropic",
+                  "perplexity",
+                  "unavailable"
                 ]
               },
               "observedAt": {
@@ -8354,7 +8359,10 @@
                     "summary",
                     "sentiment",
                     "impact",
-                    "theme"
+                    "theme",
+                    "category",
+                    "analyzedBy",
+                    "score"
                   ],
                   "properties": {
                     "title": {
@@ -8421,6 +8429,40 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "category": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "earnings",
+                            "regulation",
+                            "macro",
+                            "supply",
+                            "security",
+                            "product",
+                            "market",
+                            "other"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "analyzedBy": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "score": {
+                      "type": "integer",
+                      "minimum": 0
                     }
                   }
                 },
