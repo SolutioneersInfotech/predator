@@ -65,21 +65,31 @@ export function advance(job:Job,data:readonly Candle[],now:number){
  const evaluate=(held:number,age:number)=>evaluateFutures(t.strategy,spec,frame,{held,age,rearm:0},t.equityUSD).target;
  const active=s.active;
  if(active){
+  const straddles=last.opensAt<active.publishedAt;
+  const open=data.at(-1)!.open;
+  // Preserve the historical HLC cursor hash. Bind outcome evidence to the samples actually used.
+  const observationHash=digest([last.opensAt,...(straddles?[]:[bars.at(-2)!.close,open,last.low,last.high]),last.close]);
   const revise=(event:string,status="ACTIVE",reason=event)=>{
-   Object.assign(active,{event,status,reason,at:now,revision:active.revision+1,observationHash:lastHash});
+   Object.assign(active,{event,status,reason,at:now,revision:active.revision+1,observationHash});
    events.push({...active});
    if(status!=="ACTIVE")delete s.active;
   };
   if(!contiguous)revise("INVALIDATED","INVALIDATED","gap_or_correction");
   else{
    // Only the final close is guaranteed post-publication in a straddling candle.
-   const low=decimal(last.opensAt<active.publishedAt?last.close:last.low);
-   const high=decimal(last.opensAt<active.publishedAt?last.close:last.high);
+   const low=decimal(straddles?last.close:last.low);
+   const high=decimal(straddles?last.close:last.high);
    const buy=active.direction==="BUY";
    const stop=buy?low<=decimal(active.stop):high>=decimal(active.stop);
    const reached=active.targets.filter(x=>buy?high>=decimal(x):low<=decimal(x)).length;
-   const entry=!active.entered&&low<=decimal(active.entryRange.high)&&high>=decimal(active.entryRange.low);
-   if((entry&&(stop||reached))||(active.entered&&stop&&reached>active.targetsSeen))revise("AMBIGUOUS","AMBIGUOUS");
+   const bottom=decimal(active.entryRange.low),top=decimal(active.entryRange.high);
+   const samples=straddles?[decimal(last.close)]:[decimal(open),low,high,decimal(last.close)];
+   const entry=!active.entered&&samples.some(price=>bottom<=price&&price<=top);
+   const previous=decimal(bars.at(-2)!.close);
+   const crossed=!active.entered&&!entry&&!straddles&&
+    ((low<bottom&&high>top)||(previous<bottom&&low>top)||(previous>top&&high<bottom));
+   if(crossed)revise("AMBIGUOUS","AMBIGUOUS","crossed_unconfirmed");
+   else if((entry&&(stop||reached))||(active.entered&&stop&&reached>active.targetsSeen))revise("AMBIGUOUS","AMBIGUOUS");
    else if(entry){active.entered=true;revise("ENTRY_ZONE");}
    else if(active.entered&&stop)revise("STOP_OBSERVED","COMPLETED");
    else if(active.entered&&reached>active.targetsSeen){

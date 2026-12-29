@@ -56,3 +56,41 @@ test("resume uses a confirmed shared bar, unsubscribes and falls back to history
  assert.equal(cold.events[0].pickId,resumed.events[0].pickId);
  assert.deepEqual(cold.events[0].targets,resumed.events[0].targets);
 });
+
+test("post-publication samples distinguish gap-over, confirmed entry and unordered extremes",()=>{
+ const published=run(run({},0).checkpoint,1).checkpoint;
+ const straddling={open:"1197",low:"1100",high:"1300",close:"1199"};
+ const observe=(checkpoint,n,sample)=>{
+  const window=bars(n);
+  Object.assign(window.at(-1),sample);
+  if(n===3)Object.assign(window.at(-2),straddling);
+  return advance({...job,checkpoint},window,now(n));
+ };
+ // Neither the open inside the zone nor either extreme is known to follow publication.
+ const waiting=observe(published,2,straddling);
+ assert.deepEqual(waiting.events,[]);
+ assert.equal(waiting.checkpoint.active.entered,false);
+ const next=sample=>observe(waiting.checkpoint,3,sample).events;
+ for(const sample of [
+  {open:"1199",high:"1200",low:"1194",close:"1195"},
+  {open:"1195",high:"1195",low:"1194",close:"1195"}
+ ]){
+  const [gap]=next(sample);
+  assert.equal(gap.event,"AMBIGUOUS");
+  assert.equal(gap.reason,"crossed_unconfirmed");
+  assert.equal(gap.entered,false);
+  assert.equal(gap.targetsSeen,0);
+ }
+ for(const sample of [
+  {open:"1197",low:"1195",high:"1199",close:"1199"},
+  {open:"1199",low:"1197.5",high:"1200",close:"1199"}
+ ]){
+  const [confirmed]=next(sample);
+  assert.equal(confirmed.event,"ENTRY_ZONE");
+  assert.equal(confirmed.entered,true);
+ }
+ const disputed=next({open:"1199",low:"1100",high:"1300",close:"1197"});
+ assert.deepEqual(disputed.map(x=>x.event),["AMBIGUOUS"]);
+ assert.equal(disputed[0].entered,false);
+ assert.equal(disputed[0].targetsSeen,0);
+});
