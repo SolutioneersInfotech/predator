@@ -147,3 +147,18 @@ test("wire validates replacements, unsubscribes, resnapshots and closes on malfo
  const leaked=[];resumed.on("message",data=>leaked.push(data));
  await once(resumed,"close");assert.deepEqual(leaked,[]);assert.equal(released,2);
 });
+
+test("TESTNET invalidations use authenticated member scope, deduplicate and snapshot on reconnect",async()=>{
+ const w={...request,topic:"testnet.changed"},member=randomUUID();
+ assert.ok(validWatch(w)&&validateContract("ClientFrame",w));
+ assert.equal(validWatch({...w,memberId:randomUUID()}),false);
+ let digest="a".repeat(64);
+ const source={watermark:async key=>{assert.deepEqual(key,{tenantId:scope.tenantId,memberId:member});return digest;}};
+ const watch=await openWatch(w,source,member);
+ const first=await watch.next();
+ assert.ok(validateContract("ServerFrame",first));
+ assert.equal(await watch.next(),undefined);
+ digest="b".repeat(64);
+ assert.equal((await watch.next()).sequence,2);
+ assert.equal((await (await openWatch(w,source,member)).next()).sequence,1);
+});

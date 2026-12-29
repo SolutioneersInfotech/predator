@@ -10,7 +10,7 @@ type Facts={
   intents:{client:string;order:string;state:string;terms:Row;owned:boolean}[]|null;
   fills:{id:string;client:string;facts:Row}[]|null;
 };
-type Action="archive"|"delete"|"preview"|"confirm";
+type Action="discover"|"archive"|"delete"|"preview"|"confirm";
 export type RetirementInput={id:string;revision:string;generation:string;orderId?:string;confirmation?:string;
   disposition?:"manual_close"|"quarantine";expiresAt?:number;token?:string};
 export type Fence=<T>(work:()=>Promise<T>)=>Promise<T>;
@@ -67,6 +67,29 @@ function describe(b:StoredBotRecord,a:StoredBrokerRecord|null,f:Facts,fresh:bool
 }
 
 type Evidence={fills:Row[];order:Row|null};
+// A history match is a suggestion only. Preview and confirmation independently
+// re-read the venue order and apply proveClose, including intervening fills.
+export function closureCandidates(fills:Row[],instrument:string,net:bigint,local:Row[],micros:(v:unknown)=>number|null){
+  const tracked=new Set(local.map(f=>String(f.id)));
+  const history=new Map<string,Row>();
+  const totals=new Map<string,bigint>();
+  let last=0;
+  for(const r of fills){
+    const id=String(r.id),t=micros(r.created_at);
+    check(t&&r.id!=null&&!history.has(id)&&String(r.product_id)===instrument,"invalid_history");
+    history.set(id,r);
+    if(tracked.delete(id))last=Math.max(last,t);
+  }
+  check(last>0&&!tracked.size,"incomplete_close_history");
+  for(const r of history.values()){
+    if(micros(r.created_at)!<=last||r.side!==(net>0n?"sell":"buy"))continue;
+    const order=String(r.order_id),qty=lots(r.size);
+    check(/^[1-9]\d{0,14}$/.test(order)&&qty,"invalid_history");
+    totals.set(order,(totals.get(order)??0n)+qty);
+  }
+  const ids=[...totals].filter(([,qty])=>qty===(net>0n?net:-net)).map(([id])=>id);
+  return {candidates:ids.slice(0,10),truncated:ids.length>10};
+}
 function proveClose(b:StoredBotRecord,f:Facts,net:bigint,e:Evidence,orderId:string,asOf:number,micros:(v:unknown)=>number|null){
   const o=e.order;
   check(!f.shared&&o&&String(o.id)===orderId&&String(o.product_id)===b.instrumentId&&o.state==="closed"&&
@@ -97,7 +120,7 @@ function proveClose(b:StoredBotRecord,f:Facts,net:bigint,e:Evidence,orderId:stri
 
 export function retirement(store:TestnetStore,now:()=>number,key:Buffer,
   fresh:(s?:TestnetBrokerStatus|null)=>boolean,
-  inspect:(scope:TestnetScope,a:StoredBrokerRecord,b:StoredBotRecord,history:boolean,order?:string)=>Promise<Evidence>,
+  inspect:(scope:TestnetScope,a:StoredBrokerRecord,b:StoredBotRecord,history:boolean,order?:string|((fills:Row[])=>string|undefined))=>Promise<Evidence>,
   micros:(v:unknown)=>number|null){
   const visible=(a:StoredBrokerRecord|null)=>a?.state==="connected"&&fresh(a.snapshot);
   return {
@@ -112,6 +135,8 @@ export function retirement(store:TestnetStore,now:()=>number,key:Buffer,
     async apply(scope:TestnetScope,action:Action,input:RetirementInput,request:string,fence:Fence){
       const fingerprint=hash({action,input,scope,version:"retire.1"});
       let account:StoredBrokerRecord,bot:StoredBotRecord,evidence:Evidence,prior:string;
+      let discovery:ReturnType<typeof closureCandidates>|undefined;
+      let orderId=input.orderId;
       const prepare=async()=>{
         const found=await store.getBot(scope,input.id);
         if(!found)throw new RetirementError(404,"not_found","TESTNET bot unavailable.");
@@ -121,7 +146,17 @@ export function retirement(store:TestnetStore,now:()=>number,key:Buffer,
         check(String(found.revision)===input.revision&&facts&&stopped(found,facts),"revision_or_state");
         account=a;bot=found;
         prior=hash(facts);
-        evidence=await inspect(scope,a,bot,action==="preview"||action==="confirm",input.orderId);
+        if(action==="discover"){
+          const net=inventory(facts,bot);
+          check(!facts.shared,"ambiguous_close");
+          check(net!==null&&net!==0n,"incomplete_inventory");
+          evidence=await inspect(scope,a,bot,true,fills=>{
+            discovery=closureCandidates(fills,bot.instrumentId,net,
+              (facts.fills??[]).map((f:{facts:Row})=>f.facts),micros);
+            orderId=discovery.candidates.length===1?discovery.candidates[0]:undefined;
+            return orderId;
+          });
+        }else evidence=await inspect(scope,a,bot,action==="preview"||action==="confirm",input.orderId);
       };
       return store.withCommand(scope,request,fingerprint,()=>store.withLock(scope,bot.instrumentId,async()=>{
         const facts:Facts=await store.retirementFacts(scope,bot.id,true);
@@ -129,18 +164,22 @@ export function retirement(store:TestnetStore,now:()=>number,key:Buffer,
         check(current&&String(current.revision)===input.revision&&facts&&hash(facts)===prior,"evidence_changed");
         check(a?.venueUserId===account.venueUserId&&a?.generation===account.generation&&visible(a),"account_changed");
         const info=describe(current,a,facts,true);
-        check(info.actions.includes(action==="confirm"?"preview":action),info.reason);
+        check(info.actions.includes(action==="discover"||action==="confirm"?"preview":action),info.reason);
+        if(action==="discover"&&!orderId)return {id:bot.id,...discovery};
         let kind:string=action;
         let proof:Row={scope,id:bot.id,revision:input.revision,generation:input.generation,confirmation:input.confirmation,previewToken:input.token,verifiedAt:a.lastVerifiedAt,localDigest:prior,request};
-        if(action==="preview"||action==="confirm"){
-          kind=input.orderId?"manual_close":"quarantine";
+        if(action==="discover"||action==="preview"||action==="confirm"){
+          kind=orderId?"manual_close":"quarantine";
           if(kind==="quarantine")check(facts.admin,"administrative_grant_required");
-          const attribution=input.orderId?proveClose(bot,facts,BigInt(info.confirmedLots!),evidence,input.orderId,now(),micros):null;
-          const expiresAt=action==="preview"?now()+60000:input.expiresAt!;
+          const attribution=orderId?proveClose(bot,facts,BigInt(info.confirmedLots!),evidence,orderId,now(),micros):null;
+          const expiresAt=action!=="confirm"?now()+60000:input.expiresAt!;
           const decision={scope,id:bot.id,revision:input.revision,generation:input.generation,localDigest:prior,
             historyDigest:hash(evidence),disposition:kind,attribution,expiresAt};
           const token=createHmac("sha256",key).update("retirement-v1:"+canonical(decision)).digest("hex");
-          if(action==="preview")return {id:bot.id,disposition:kind,token,expiresAt,confirmedLots:info.confirmedLots};
+          if(action!=="confirm"){
+            const preview={id:bot.id,disposition:kind,token,expiresAt,confirmedLots:info.confirmedLots};
+            return action==="discover"?{...discovery,...preview}:preview;
+          }
           check(input.token===token&&input.disposition===kind&&expiresAt>now(),"preview_expired_or_changed");
           proof={...proof,...decision,...attribution};
         }

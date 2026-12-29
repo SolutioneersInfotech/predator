@@ -121,7 +121,7 @@ export function createStreamFoundation(options:Options) {
             const stop=()=>{clear();ws.terminate();};
             async function permit(w:Watch){
                 const p=await allowed(token,w.scope,revision);
-                if(w.topic==="paper.account"&&(!p.permissions.includes("bot.manage")||!p.permissions.includes("audit.read")))
+                if(w.topic!=="market.tickers"&&(!p.permissions.includes("bot.manage")||!p.permissions.includes("audit.read")))
                     fail(403,"permission_denied");
                 return p.userId;
             }

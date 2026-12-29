@@ -178,6 +178,7 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>,a
   });
   for(const [path,action,schema] of [
     ["archive","archive","Archive"],["delete","delete","Delete"],
+    ["reconciliation/discover","discover","Discovery"],
     ["reconciliation/preview","preview","Preview"],["reconciliation/confirm","confirm","Confirm"]
   ] as const){
     router.post("/bots/"+path,async(req,res)=>{
@@ -189,7 +190,7 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>,a
           throw new TestnetError(422,"Invalid retirement request or missing idempotency key.");
         const result=await service.retirement.apply({tenantId:session.tenantId,memberId:session.userId},action,req.body,key!,
           work=>auth.withSession(res.locals.token,session,work));
-        return sendChecked(res,action==="preview"?"TestnetReconciliationPreview":"TestnetRetirementReceipt",result);
+        return sendChecked(res,action==="discover"?"TestnetDiscovery":action==="preview"?"TestnetReconciliationPreview":"TestnetRetirementReceipt",result);
       }catch(error){return handleError(res,error);}
     });
   }
