@@ -503,3 +503,75 @@ test("DOGEUSD owner archives a valid 029 quarantine with 15 historical fills, wi
  assert.equal(await store.instrumentBlocked(scope,"92","DOGEUSD"),true);
  await assert.rejects(pool.query("update ta_testnet.bot set state='running' where id=$1",[id]),/quarantined|retired/);
 });
+
+test("BTCUSD legacy margin rejection recovery retains the first short, rejects ambiguous evidence and never resubmits",async t=>{
+ const {createTestnetService}=await import('../src/testnet/service.ts');
+ const db=await admin("ta_paper"),store=createPostgresTestnetStore(createTestnetPool(process.env),process.env);
+ const scope={tenantId:randomUUID(),memberId:randomUUID()},venue=parseInt(randomUUID().slice(0,8),16)+1;
+ let lookupCode="invalid_api_key",writes=0;
+ const service=createTestnetService({TA_TESTNET_SECRET_KEY:randomUUID()},store,async(url,init)=>{
+  if(init.method!=="GET"){writes++;throw Error("unexpected write");}
+  const p=url.pathname;
+  if(p.includes("/client_order_id/"))return Response.json({success:false,error:{code:lookupCode}},{status:400});
+  const result=p.endsWith("balances")?[{user_id:venue,asset_symbol:"USD",balance:"87"}]:
+   p.endsWith("trading_preferences")?{user_id:venue}:p.endsWith("products")?
+   [{id:84,symbol:"BTCUSD",contract_type:"perpetual_futures",state:"live",tick_size:"0.5",contract_value:"0.001",settling_asset:{symbol:"USD"}}]:
+   p.endsWith("margined")?[{product_id:84,size:-10}]:[];
+  return Response.json({success:true,result,meta:{after:null}});
+ });
+ t.after(async()=>{service.close();await store.close();await db.end();});
+ await db.query("update ta_testnet.request_budget set admissions='{}',blocked_until='-infinity'");
+ assert.equal((await service.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()})).state,"connected");
+ const bot=(await service.command(scope,{action:"create",instrumentId:"84",strategyId:"TA-002.futures@1",frame:"5m",
+  positionSize:"10",maxPositionSize:"100",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"})).bot;
+ const id=bot.id;
+ const stored=await store.getBot(scope,id);
+ const intent=async(extra={})=>{
+   const clientId=randomUUID().replaceAll("-","");
+   await store.beginIntent({...scope,clientId,botId:id,instrumentId:"84",reservation:"10",
+    terms:{product:"84",side:"sell",size:10,action:"open",limit:null,...extra}});
+   return clientId;
+ };
+ const first=await intent(),fid=randomUUID();
+ await store.recordFill(fid,first,id,{id:fid,order_id:501,product_id:84,side:"sell",size:10,price:"48052.5"});
+ await store.recordEvent(first,"observed","observed_filled",{},'501');
+ const second=await intent(),denial={status:400,code:"insufficient_margin"};
+ await store.recordEvent(second,"unknown","unknown",denial);
+ await store.recordEvent(second,"unknown","unknown",{status:400});
+ await store.updateBot({...stored,state:"running",lastError:"Order submission uncertain/rejected (insufficient_margin); reconciliation required."});
+ const life=async()=> (await service.retirement.list(scope,"all")).items.find(b=>b.id===id);
+ assert.equal((await life()).confirmedLots,null);
+ assert.equal(await store.legacyMarginRejection({...stored,tenantId:randomUUID()},second),null);
+ const allowed=s=>s.tenantId===scope.tenantId&&s.memberId===scope.memberId;
+ // Limit simulated restarts to the enrolled fixture account.
+ const list=store.listAllConnectedScopes;
+ store.listAllConnectedScopes=async()=> (await list.call(store)).filter(allowed);
+ await service.reconcileOnStartup(allowed);
+ assert.equal((await store.listUnresolvedIntents(id)).length,1);
+ lookupCode="order_not_found";
+ await service.reconcileOnStartup(allowed);
+ await service.reconcileOnStartup(allowed);
+ assert.equal((await store.listUnresolvedIntents(id)).length,0);
+ assert.equal((await life()).confirmedLots,"-10");
+ assert.equal((await store.botEvidence(stored)).fills.length,1);
+ assert.equal((await store.listActivity(id)).filter(a=>a.event==="margin_rejection_verified").length,1);
+ assert.equal((await store.getBot(scope,id)).state,"paused");
+ assert.match((await store.getBot(scope,id)).lastError,/Entry rejected/);
+ assert.equal(writes,0);
+ const close=Math.ceil(Date.now()/1000)+300;
+ const third=await intent({candleClose:close});
+ await store.recordMarginRejection(stored,third,false);
+ assert.equal(await store.entryRecorded(stored,close),true);
+ assert.equal(await store.entryRecorded(stored,close+300),false);
+ assert.equal((await life()).confirmedLots,"-10");
+ assert.deepEqual(await store.recoveryBots(scope),[]);
+ const uncertain=await intent();
+ await store.recordEvent(uncertain,"unknown","unknown",{reason:"transport_error"});
+ await store.recordEvent(uncertain,"unknown","unknown",{status:400});
+ assert.equal(await store.legacyMarginRejection(stored,uncertain),null);
+ const contrary=await intent();
+ await store.recordEvent(contrary,"unknown","unknown",denial);
+ await store.recordEvent(contrary,"observed","observed_working",{},"503");
+ await store.recordEvent(contrary,"unknown","unknown",{status:400});
+ assert.equal(await store.legacyMarginRejection(stored,contrary),null);
+});
