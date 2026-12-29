@@ -10,7 +10,7 @@ import {prepareMarketPaper} from "../marketPaper/preflight.js";
 import {intervals,type Resolution} from "../../marketData/public/provider.js";
 
 import {fixtureManifest,fixtureBatch,type Scenario} from "../marketPaper/fixture.js";
-type Lease={cursor:number;manifest:Manifest|ReturnType<typeof fixtureManifest>;epoch:string};
+export type Lease={cursor:number;manifest:Manifest|ReturnType<typeof fixtureManifest>;epoch:string};
 type Job={id:string;state:"stopped"|"running"|"paused";started:boolean};
 export type Metrics=Readonly<{netPnlUSD:string|null;feesUSD:string;fundingUSD:string;drawdown:string|null;
     winRate:string|null;profitFactor:string|null;closedOrderCount:number;averageAdverseSlippage:string|null}>;
@@ -42,7 +42,10 @@ export function continuousRuntime(env:NodeJS.ProcessEnv){
         list:(anchor:AccountScope)=>store.continuous<Job[]>(anchor,"list",null,null),
         status:(anchor:AccountScope,id:string)=>store.continuous<{cursor:number;manifest:Lease["manifest"];state:Job["state"];projection:Projection}>(child(anchor,id),"status",id,null),
         metrics:(anchor:AccountScope,id:string)=>store.continuous<Metrics>(child(anchor,id),"metrics",id,null),
-        async pass(anchor:AccountScope,id:string,batch=8){
+        async pass(anchor:AccountScope,id:string,batch=8,trigger?:{
+            cursor:number;event:FuturesEvent;current:()=>boolean;
+        }){
+            if(trigger&&(batch!==1||!trigger.current()))return 0;
             if(!Number.isInteger(batch)||batch<1||batch>12)throw Error("Invalid worker batch");
             const scope=child(anchor,id);
             const lease=await store.continuous<Lease|null>(scope,"claim",id,worker);
@@ -51,15 +54,21 @@ export function continuousRuntime(env:NodeJS.ProcessEnv){
             let source:ReturnType<typeof fixtureBatch>|undefined;
             let processed=0,failed=true;
             try{
+                if(trigger&&(trigger.cursor!==lease.cursor||!trigger.current())){
+                    failed=false;
+                    return 0;
+                }
                 const binding=await store.paperBroker<{provider:string;environment:string}>(scope);
                 const profile=paperRegistry.profile(binding.provider,binding.environment);
                 if(!profile.synthetic||!profile.execution||!profile.instruments.includes(m.initialRevision))
                     throw Error("broker_profile_denied");
-                if(m.version==="fixture-market.1")source=fixtureBatch(m.cadence.resolution,m.scenario,lease.cursor,batch);
+                if(!trigger&&m.version==="fixture-market.1")source=fixtureBatch(m.cadence.resolution,m.scenario,lease.cursor,batch);
                 for(let i=0;i<batch;i++){
                     if(i>0&&i%4===0)await store.continuous(scope,"heartbeat",id,worker,{epoch:lease.epoch});
                     const cursor=lease.cursor+i;
-                    const event=m.version==="fixture-market.1"?await source.next():syntheticEvent(m,cursor);
+                    // consume verifies the entire observation against the leased manifest and cursor.
+                    if(trigger&&!trigger.current()){failed=false;return 0;}
+                    const event=trigger?trigger.event:m.version==="fixture-market.1"?await source!.next():syntheticEvent(m,cursor);
                     if(!event)break;
                     await paper.advance(scope,event,cursor,{worker,epoch:lease.epoch});
                     processed++;
