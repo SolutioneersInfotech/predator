@@ -1,3 +1,4 @@
+import {scopedCache} from "../infrastructure/scopedCache.js";
 import type {Session} from "../session/authority.js";
 import {Router} from "express";
 import {futuresValid} from "../derivatives/api/validation.js";
@@ -7,7 +8,7 @@ import {deltaPublic} from "../marketData/delta/public.js";
 import {provider} from "../marketData/delta/wire.js";
 import {algorithm,createTrendFeatures,dailyCrypto} from "../quantitative/trendFeatures.js";
 import {decimal} from "../quantitative/decimal.js";
-import {newsReader,unavailable} from "./intelligence-news.js";
+import {newsReader,unavailable,currentNews} from "./intelligence-news.js";
 
 const environment="india-testnet",windowSize=80;
 type Grant={tenantId:string;memberId:string;symbol:string;instrumentKey:string;revision:string;underlying:string;
@@ -56,8 +57,14 @@ export function technical(history:History,product:Listed,frame:Resolution,cut:nu
 export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Promise<Session|null>,
     source:MarketDataProvider=deltaPublic(environment),
     request:typeof fetch=fetch,now=Date.now){
-    const router=Router(),rights=grants(env),news=newsReader(env,request,now);
-    const budgets=new Map<Grant,{start:number;count:number}>();
+    const router=Router(),rights=grants(env),cache=scopedCache(env,"intelligence",now);
+    const news=newsReader(env,request,now,cache);
+    router.get("/intelligence/cache-health",(_req,res)=>{
+        res.set("Cache-Control","private, no-store");
+        const permissions=res.locals.session?.permissions;
+        if(!permissions?.includes("operation.read")||!permissions.includes("audit.read"))return res.sendStatus(403);
+        return res.json(cache.health());
+    });
     let running=0;
     router.get("/intelligence",async(req,res)=>{
         res.set("Cache-Control","private, no-store");
@@ -73,35 +80,40 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
             g.analysis===true&&g.display===true&&g.retention===true);
         const grant=matching[0];
         if(!grant||matching.length!==1)return res.sendStatus(403);
-        const budget=budgets.get(grant);
-        if(!budget||now()-budget.start>=60000)budgets.set(grant,{start:now(),count:1});
-        else if(++budget.count>20)return res.sendStatus(429);
+        const scope=[grant.tenantId,grant.memberId,provider,environment];
         if(running>=6)return res.sendStatus(429);
         running++;
         try{
+            if(!await cache.allow(["requests",...scope,grant.instrumentKey],20,60000))return res.sendStatus(429);
             await source.discover();
             const product=source.resolve(grant.instrumentKey,grant.revision);
             if(product.provider!==provider||product.environment!==environment||product.symbol!==symbol||
                product.kind!=="perpetual"||!product.historyEligible||!product.underlying||
                product.underlying!==grant.underlying||grant.expiresAt<=now())return res.sendStatus(403);
             const cut=Math.floor((now()-2000)/step)*step;
-            const [analysis,articles]=await Promise.all([
-                source.history(product,resolution,cut-windowSize*step,cut)
-                    .then(h=>technical(h,product,resolution,cut,now())).catch(()=>null),
-                grant.newsDisplay===true&&grant.newsName?news(JSON.stringify([grant.tenantId,grant.memberId,product.underlying]),
+            const until=Math.min(grant.expiresAt,cut+step+2000,now()+900000);
+            const technicalKey=["technical",...scope,product.instrumentKey,product.revision,product.symbol,
+                algorithm,resolution,cut,grant.expiresAt];
+            const [cached,articles]=await Promise.all([
+                cache.get(technicalKey,until,async()=>{
+                    const h=await source.history(product,resolution,cut-windowSize*step,cut);
+                    return {until,analysis:technical(h,product,resolution,cut,now())};
+                }).catch(()=>null),
+                grant.newsDisplay===true&&grant.newsName?news(JSON.stringify([...scope,product.underlying,product.underlyingAssetId]),
                     grant.newsName,grant.aiProcessing===true,grant.expiresAt):unavailable()
             ]);
             const current=await read(res.locals.token);
             const asOf=now();
             if(!current||current.userId!==session.userId||current.tenantId!==session.tenantId||
                 current.sessionRevision!==session.sessionRevision||!current.permissions.includes("account.read")||asOf>=grant.expiresAt)return res.sendStatus(403);
+            const analysis=cached?.analysis?.observedAt===cut&&cached.until>asOf?cached.analysis:null;
             const body={provider,environment,symbol,frame,underlying:product.underlying,revision:product.revision,asOf,
                 algorithm,technical:analysis,technicalState:!analysis?"unavailable":asOf>=cut+step+2000?"stale":"fresh",
-                news:articles};
+                news:currentNews(articles,asOf)};
             if(!futuresValid("MarketIntelligence",body))return res.sendStatus(503);
             return res.json(body);
         }catch{return res.sendStatus(503);}
         finally{running--;}
     });
-    return {router,close:()=>source.close()};
+    return {router,close(){cache.close();source.close();}};
 }
