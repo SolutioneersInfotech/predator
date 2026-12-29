@@ -1,3 +1,4 @@
+import type {GroundedDisplay} from "./grounded-news.js";
 import {scopedCache} from "../infrastructure/scopedCache.js";
 import {aiAdapter,categories,groundedSearch,newsAPI,type Assessment,type Identity,type NewsDiscoveryProvider,type RecordItem} from "./news-providers.js";
 
@@ -5,8 +6,8 @@ const day=86400000;
 type Tone="positive"|"negative"|"neutral";
 type Article=RecordItem & {sentiment:Tone|null;impact:"high"|"medium"|"low"|null;theme:string|null;
     category:string|null;analyzedBy:string|null;score:number};
-type Reason="permission_denied"|"missing_configuration"|"unsupported_instrument"|"budget_exhausted"|"upstream_failure"|"no_evidence";
-export type News={reason?:Reason;aiReason?:Reason;state:"available"|"empty"|"unavailable";source:string;observedAt:number|null;
+type Reason="grounding_display_required"|"grounding_evidence_missing"|"permission_denied"|"missing_configuration"|"unsupported_instrument"|"budget_exhausted"|"upstream_failure"|"no_evidence";
+export type News={grounding?:GroundedDisplay;reason?:Reason;aiReason?:Reason;state:"available"|"empty"|"unavailable";source:string;observedAt:number|null;
     analysis:string|null;items:Article[];overallSentiment:Tone|null;keyThemes:string[]};
 export const unavailable=(reason:Reason="upstream_failure"):News=>({reason,state:"unavailable",source:"unavailable",observedAt:null,
     analysis:null,items:[],overallSentiment:null,keyThemes:[]});
@@ -65,8 +66,11 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
         }catch{/* Never echo configuration. */}
         return null;
     });
-    const grounded=search&&feeds.length&&feeds.length<=3&&feeds.every(f=>f!==null)
-        ?groundedSearch(search,feeds,request):undefined;
+    const validFeeds=feeds.length<=3&&feeds.every(f=>f!==null)?feeds:[];
+    const interactive=search?.interactive?.(validFeeds);
+    // Ranked extraction from Google Search needs separate contractual rights.
+    const grounded=search&&validFeeds.length&&(discovery!=="gemini"||env.TA_NEWS_GEMINI_LICENSE==="ranked-feed-v1")
+        ?groundedSearch(search,validFeeds,request):undefined;
     const trusted=(env.TA_NEWS_TRUSTED_HOSTS??"").split(",").map(s=>s.trim().toLowerCase());
     const weights=(env.TA_NEWS_WEIGHTS??"10,3,2,1").split(",").map(Number);
     const [impact,relevance,recency,credibility]=weights as [number,number,number,number];
@@ -132,19 +136,40 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
         throw Error("No verified news");
     }
 
-    return async(scope:string,name:string,ai:boolean,expiry:number,identity?:Omit<Identity,"name">,approved?:string[])=>{
+    return async(scope:string,name:string,ai:boolean,expiry:number,identity?:Omit<Identity,"name">,approved?:string[],display=false)=>{
         if(!text(name,80)||!normalized(name)||expiry<=now()||!/^[\p{L}\p{N}][\p{L}\p{N} .&'-]+$/u.test(name))return unavailable();
         const asset:Identity={name,kind:identity?.kind??"crypto",code:identity?.code??name};
         const enabled=ai&&Number.isInteger(budget)&&budget>=1&&budget<=60;
         const providers:NewsDiscoveryProvider[]=[];
+        let displayReason:Reason|undefined;
+        if(interactive&&enabled&&approved?.includes(discovery)&&!grounded){
+            displayReason="grounding_display_required";
+            if(display&&env.TA_NEWS_GEMINI_DISPLAY==="google-search-v1"){
+                try{
+                    if(!await cache.allow(["ai"],budget,3600000))displayReason="budget_exhausted";
+                    else if(now()<expiry){
+                        const {display:grounding}=await interactive.discover(asset);
+                        const observedAt=now();
+                        if(observedAt>=expiry)return unavailable("permission_denied");
+                        if(grounding&&grounding.citations.every(c=>validTime(c.publishedAt,observedAt))){
+                            const answer:News={source:"gemini",state:"available",observedAt,grounding,
+                                items:[],overallSentiment:null,keyThemes:[],analysis:null};
+                            return answer;
+                        }
+                        displayReason="grounding_evidence_missing";
+                    }
+                }catch{displayReason="upstream_failure";}
+            }
+        }
         if(grounded&&enabled&&approved?.includes(discovery))providers.push(grounded);
         if(traditional&&(discovery==="newsapi"||env.TA_NEWS_FALLBACK==="newsapi"))providers.push(traditional);
+        if(!providers.length&&displayReason)return unavailable(displayReason);
         if(!providers.length)return unavailable(discovery==="newsapi"?"missing_configuration":
             !ai||!approved?.includes(discovery)?"permission_denied":!enabled?"budget_exhausted":"missing_configuration");
         const canAnalyze=enabled&&(approved??["gemini"]).includes(analysis)&&!!analyzer;
         const disabled=!ai?"permission_denied":!enabled?"budget_exhausted":!analyzer?"missing_configuration":
             !canAnalyze?"permission_denied":undefined;
-        const key=["news.3",scope,asset,expiry,disabled,budget,providers.map(p=>[p.id,p.model]),canAnalyze&&[analysis,analyzer?.model],
+        const key=["news.4",scope,asset,expiry,disabled,budget,providers.map(p=>[p.id,p.model]),canAnalyze&&[analysis,analyzer?.model],
             feeds.map(f=>f?.href??null),trusted,weights,approved];
         return cache.get(key,Math.min(expiry,now()+900000),()=>load(asset,providers,canAnalyze,expiry,disabled)).catch(()=>unavailable());
     };
@@ -153,6 +178,7 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
 export function currentNews(news:News,now:number){
     if(news?.state==="unavailable")return news;
     if(!news||news.observedAt===null||news.observedAt>now||now-news.observedAt>=900000||
+        (news.grounding&&!news.grounding.citations.every(c=>validTime(c.publishedAt,now)))||
         !news.items.every(i=>validTime(i.publishedAt,now)))return unavailable();
     return news;
 }

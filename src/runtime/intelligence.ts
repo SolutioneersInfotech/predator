@@ -112,7 +112,8 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
         };
         const session=res.locals.session;
         if(!session?.permissions.includes("account.read"))return reject("account_read_required");
-        const {symbol,frame}=req.query,details=req.query.availability==="v1";
+        const {symbol,frame}=req.query,v2=req.query.availability==="v2",details=v2||req.query.availability==="v1";
+        const display=v2&&req.get("X-News-Display")==="google-search-v1";
         if(req.query.provider!==provider||req.query.environment!==environment||Object.keys(req.query).length!==(details?5:4)||
             typeof symbol!=="string"||!symbolPattern.test(symbol)||typeof frame!=="string"||!Object.hasOwn(intervals,frame))
             return res.sendStatus(422);
@@ -175,7 +176,7 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
                 }).catch(()=>null),
                 !newsEligible?unavailable(grant.newsDisplay?"unsupported_instrument":"permission_denied"):
                 news&&kind&&identity.code&&grant.newsName?news(JSON.stringify([...scope,identity.scope]),
-                    grant.newsName,grant.aiProcessing===true,grant.expiresAt,{kind,code:identity.code},grant.aiProviders)
+                    grant.newsName,grant.aiProcessing===true,grant.expiresAt,{kind,code:identity.code},grant.aiProviders,display)
                     :unavailable("missing_configuration")
             ]);
             const current=await read(res.locals.token).catch(error=>{diagnostic("session_revalidation_failed");throw error;});
@@ -185,7 +186,7 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
             if(asOf>=grant.expiresAt)return reject("expired_policy");
             const analysis=cached?.analysis?.observedAt===cut&&cached.until>asOf?cached.analysis:null;
             const {reason,aiReason,...published}=currentNews(articles,asOf);
-            const availability={technical:analysis?null:technicalReason,news:reason??null,ai:aiReason??null};
+            const availability={technical:analysis?null:technicalReason,news:!v2&&reason?.startsWith("grounding_")?"no_evidence":reason??null,ai:aiReason??null};
             const body={provider,environment,symbol,frame,underlying:product.underlying,revision:product.revision,asOf,
                 algorithm,technical:analysis,technicalState:!analysis?"unavailable":asOf>=cut+step+2000?"stale":"fresh",
                 news:published,...(details?{availability}:{})};
