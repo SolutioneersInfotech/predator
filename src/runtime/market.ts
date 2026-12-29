@@ -86,7 +86,8 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:P
  router.get("/",async(req,res)=>{
   res.set("Cache-Control","private, no-store");
   if(!res.locals.session?.permissions.includes("account.read"))return res.sendStatus(403);
-  const {symbol,frame}=req.query;
+  const {symbol,frame,before}=req.query;
+  if(before!==undefined&&(typeof before!=="string"||!/^[1-9]\d{0,9}$/.test(before)||symbol===undefined||frame===undefined))return res.sendStatus(422);
   try{
    const tickerRows=await tickers();
    if(symbol===undefined&&frame===undefined){
@@ -113,9 +114,12 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:P
    }
    if(typeof symbol!=="string"||!tickerRows.some(q=>q.symbol===symbol)||typeof frame!=="string"||!Object.hasOwn(intervals,frame))return res.sendStatus(422);
    const step=intervals[frame as Resolution]/1000;
-   const bars=await cached(symbol+":"+frame,async()=>{
-    const end=Math.floor(clock()/1000/step)*step;
-    const start=end-160*step;
+   // Exclusive UTC seconds. Keep historical pages separate from the rolling head.
+   const cut=Math.floor(clock()/1000/step)*step;
+   const end=before===undefined?cut:Number(before);
+   if(end>cut||end%step!==0)return res.sendStatus(422);
+   const bars=await cached(symbol+":"+frame+":"+end,async()=>{
+    const start=Math.max(0,end-160*step);
     const data=await rows("/v2/history/candles?"+new URLSearchParams({symbol,resolution:frame,start:String(start),end:String(end-1)}));
     const seen=new Set<number>();
     return data.map(row=>{
