@@ -1249,11 +1249,11 @@ export function createTestnetService(
         if (!bot) throw new TestnetError(404, "Bot not found.");
         if (String(bot.revision) !== cmd.revision) throw new TestnetError(409, "Bot revision conflict.");
 
+        if (bot.stopPending || bot.state === "emergency_stopped")
+          throw new TestnetError(409,"Emergency-stopped bots cannot be restarted.");
         if (cmd.action === "start" || cmd.action === "resume") {
           const current = await store.getBroker(scope);
           if(await store.isQuarantined(bot.id)||await store.instrumentBlocked(scope,bot.instrumentId,bot.symbol)||await store.hasDisposition(bot.id))throw new TestnetError(409,"Historical attribution quarantined. Restart prohibited.");
-          if (bot.stopPending || bot.state === "emergency_stopped")
-            throw new TestnetError(409,"Emergency-stopped bots cannot be restarted.");
           if (!current?.venueUserId || current.generation!==expected?.generation || current.venueUserId!==expected?.venueUserId || current.state !== "connected" || !snapshotFresh(current.snapshot) || !current.snapshot?.instruments.some(i=>i.id===bot.instrumentId&&i.symbol===bot.symbol)) {
             throw new TestnetError(422, "Connected Delta Exchange India TESTNET broker required.");
           }
