@@ -1,3 +1,4 @@
+import {intervals,type Resolution} from "../marketData/public/provider.js";
 import {catalogue,variants} from "../derivatives/futuresProfiles.js";
 import {pickChartFrame} from "./chart.js";
 import {digest} from "../derivatives/futuresRunner.js";
@@ -14,7 +15,7 @@ type Board={items:Plan[];notifications:Array<{id:string;read:boolean}>;subscribe
 export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>){
     const store=createFuturesStore("PAPER",env),router=express.Router();
     let plans:Plan[]|undefined;
-    router.all("/",async(req,res)=>{
+    router.all(["/","/market-data"],async(req,res)=>{
         const session=res.locals.session as Session,token=res.locals.token as string;
         const scope={mode:"PAPER",tenantId:session.tenantId,accountId:anchor(session,"PAPER")};
         const actor={...scope,memberId:session.userId};
@@ -24,6 +25,29 @@ export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createS
             !await auth.authorize(token,scope))return fail(403);
         try{
             const work=async()=>{
+                if(req.path!=="/"){
+                    const {view="current",id,revision,cursor}=req.query;
+                    if(req.method!=="GET"||!["current","history"].includes(String(view))||typeof view!=="string"||
+                        Object.keys(req.query).some(key=>!["view","id","revision","cursor"].includes(key))||
+                        (cursor!==undefined&&(view!=="history"||typeof cursor!=="string"||!/^\d{1,15}:[a-f0-9]{64}$/.test(cursor)))||
+                        ((id!==undefined||revision!==undefined)&&(typeof id!=="string"||!/^[a-f0-9]{64}$/.test(id)||
+                        typeof revision!=="string"||!/^[1-9]\d{0,9}$/.test(revision)||Number(revision)>2147483647)))return fail(422);
+                    const [before,key]=typeof cursor==="string"?cursor.split(":"):[];
+                    type Projection={scans:{scanId:string;health:string;cut:number|null;timeframe:Resolution;until:string}[];
+                        items:{scanId:string;expiresAt:number;at:number;pickId:string}[];chart:unknown};
+                    const board:Projection=env.TA_MARKET_PICKS==="1"
+                        ?await store.marketPicks(actor,"read",{view,id,revision,before,key}):{scans:[],items:[],chart:null};
+                    const asOf=Date.now();
+                    if(board.scans.some(x=>!(Date.parse(x.until)>asOf)))return fail(503);
+                    const scans=board.scans.map(x=>({...x,fresh:x.health==="ready"&&x.cut!==null&&
+                        x.cut<=asOf&&asOf<x.cut+intervals[x.timeframe]+2000}));
+                    const items=view==="history"?board.items:board.items.filter(p=>p.expiresAt>asOf&&
+                        scans.some(s=>s.scanId===p.scanId&&s.fresh));
+                    const tail=items[49];
+                    const nextCursor=items.length>50&&tail?tail.at+":"+tail.pickId:null;
+                    const result={available:scans.length>0,asOf,scans,items:items.slice(0,50),nextCursor,chart:board.chart};
+                    return futuresValid("MarketPickBoard",result)?res.json(result):fail(503);
+                }
                 let preview:unknown;
                 const commandId=req.get("Idempotency-Key")??"";
                 const command=(op:string,payload:unknown)=>store.pickCommand(actor,commandId,op,payload);

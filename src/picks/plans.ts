@@ -19,12 +19,12 @@ export type PickPlan={pickId:string;revision:string;status:"ACTIVE"|"COMPLETED"|
     probability:null;expectedRoePct:null;leverageSuggestion:null;reason:string;manifestHash:string;featureVersion:"TA.std.1";previewAuthority:"NONE";
     historicalOutcomes:PickObservation[];revisions:Array<{revision:string;at:string;event:EventKind;reason:string;score:number;status:PickPlan["status"]}>};
 
-function score(corroborators:readonly boolean[],age:number){
+export function score(corroborators:readonly boolean[],age:number){
     const a=BigInt(corroborators.filter(Boolean).length)*SCALE/BigInt(corroborators.length);
     const fresh=BigInt(Math.max(0,5-age))*SCALE/5n;
     return Number(round(100n*(50n*a+30n*SCALE+20n*fresh),100n*SCALE));
 }
-function known(frame:SignalFrame,variant:Variant){
+export function known(frame:SignalFrame,variant:Variant){
     if(!["eligible","transition"].includes(frame.regime.quality)||frame.regime.volatility==="uncertain"||frame.atr===null)return false;
     if(variant==="TA-001.futures@1")return frame.trendVol!==null;
     if(variant==="TA-002.futures@1")return frame.entry!==null&&frame.previousEntry!==null&&frame.previousClose!==null;
