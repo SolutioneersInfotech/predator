@@ -1,3 +1,4 @@
+import {brokerConnections} from "../brokers/upstox/router.js";
 import {intelligenceRouter} from "./intelligence.js";
 import {loginStage} from '../session/loginDiagnostics.js';
 import {testnetTickers} from "../marketData/delta/tickers.js";
@@ -38,6 +39,8 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  let testnetClose:(()=>Promise<void>)|undefined;
  const extension=express.Router();
  extension.use(async(_,res,next)=>{const s=res.locals.session;const b=(await bindings(undefined,undefined,s.tenantId,s.userId)).find(b=>b.tenantId===s.tenantId&&b.memberId===s.userId);if(!b)return res.sendStatus(403);bindSessionAccounts(s,b.accounts);next();});
+ const connections=brokerConnections(env,config.origin,auth);disposers.push(async()=>connections.close());
+ extension.use("/broker-connections",connections.router);
  const tickers=testnetTickers();
  disposers.push(async()=>tickers.close());
  const intelligence=intelligenceRouter(env,token=>auth.readPassive(token));
@@ -73,11 +76,12 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  const app=express();app.disable('x-powered-by');
  app.use((req,res,next)=>{res.set('Cache-Control','no-store');if(!ingress(req))return res.sendStatus(403);next();});
  app.get('/health',(_,res)=>res.json({status:'ready',execution:env.TA_TESTNET_ARMED==='1'?'PAPER and Delta India TESTNET':'synthetic PAPER only',live:false,capabilities:{paper:true,backtest:true,testnet:{configured:!!env.TA_TESTNET_SECRET_KEY,armed:env.TA_TESTNET_ARMED==='1',environment:'india-testnet'}}}));
+ app.get(connections.callback,connections.finish);
  app.use('/api/v1',sessionRouter(config.origin,auth,streams,issuer,extension));
  app.use((_:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(503).json({code:'runtime_request_unavailable'}));
  const server=createServer(app);streams.attach(server);server.requestTimeout=30000;server.headersTimeout=10000;
  let closed:Promise<void>|undefined;
- const close=()=>closed??=(async()=>{tickers.close();streams.close();await new Promise<void>(r=>server.close(()=>r()));await Promise.all([auth.close(),scoped.close(),futures.close(),bots.close(),picks.close(),testnetClose?.(),directory?.close()]);})();
+ const close=()=>closed??=(async()=>{connections.close();tickers.close();streams.close();await new Promise<void>(r=>server.close(()=>r()));await Promise.all([auth.close(),scoped.close(),futures.close(),bots.close(),picks.close(),testnetClose?.(),directory?.close()]);})();
  try{await new Promise<void>((r,j)=>{server.once('error',j);server.listen(config.port,'127.0.0.1',r);});}catch(e){await close();throw e;}
  return {origin:config.origin,close};
  }catch(error){await Promise.allSettled(disposers.map(f=>f()));throw error;}
