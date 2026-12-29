@@ -2870,6 +2870,279 @@
           }
         }
       }
+    },
+    "/broker-connections/bybit-testnet/connect": {
+      "post": {
+        "operationId": "connectBybitTestnet",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BybitTestnetConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Verified server-side token linked to this session"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/bybit-testnet/disconnect": {
+      "post": {
+        "operationId": "disconnectBybitTestnet",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BybitTestnetConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Local session link removed"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/bybit-testnet/read": {
+      "get": {
+        "operationId": "readBybitTestnet",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Cryptoresource"
+          },
+          {
+            "$ref": "#/components/parameters/Cryptoquery"
+          },
+          {
+            "$ref": "#/components/parameters/CryptoinstrumentId"
+          },
+          {
+            "$ref": "#/components/parameters/Cryptominutes"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CryptoObservation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        },
+        "description": "Exact symbol query for search, instrumentId (venue symbol) for account, quote and history. History covers the last 100 completed intervals. Private stream hints invalidate REST evidence only."
+      }
+    },
+    "/broker-connections/binance-spot-testnet/connect": {
+      "post": {
+        "operationId": "connectBinanceSpotTestnet",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BinanceSpotTestnetConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Verified server-side token linked to this session"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/binance-spot-testnet/disconnect": {
+      "post": {
+        "operationId": "disconnectBinanceSpotTestnet",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BinanceSpotTestnetConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Local session link removed"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/binance-spot-testnet/read": {
+      "get": {
+        "operationId": "readBinanceSpotTestnet",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Cryptoresource"
+          },
+          {
+            "$ref": "#/components/parameters/Cryptoquery"
+          },
+          {
+            "$ref": "#/components/parameters/CryptoinstrumentId"
+          },
+          {
+            "$ref": "#/components/parameters/Cryptominutes"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CryptoObservation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        },
+        "description": "Exact symbol query for search, instrumentId (venue symbol) for account, quote and history. History covers the last 100 completed intervals. Private stream hints invalidate REST evidence only."
+      }
+    },
+    "/broker-connections/binance-usdm-demo/connect": {
+      "post": {
+        "operationId": "connectBinanceUsdmDemo",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BinanceUsdmDemoConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Verified server-side token linked to this session"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/binance-usdm-demo/disconnect": {
+      "post": {
+        "operationId": "disconnectBinanceUsdmDemo",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BinanceUsdmDemoConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Local session link removed"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/binance-usdm-demo/read": {
+      "get": {
+        "operationId": "readBinanceUsdmDemo",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Cryptoresource"
+          },
+          {
+            "$ref": "#/components/parameters/Cryptoquery"
+          },
+          {
+            "$ref": "#/components/parameters/CryptoinstrumentId"
+          },
+          {
+            "$ref": "#/components/parameters/Cryptominutes"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CryptoObservation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        },
+        "description": "Exact symbol query for search, instrumentId (venue symbol) for account, quote and history. History covers the last 100 completed intervals. Private stream hints invalidate REST evidence only."
+      }
     }
   },
   "components": {
@@ -11060,6 +11333,618 @@
             "additionalProperties": false
           }
         ]
+      },
+      "CryptoListing": {
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{2,32}$"
+          },
+          "key": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "classification": {
+            "$ref": "#/components/schemas/InstrumentClassification"
+          },
+          "tick": {
+            "type": "string"
+          },
+          "executionEligible": {
+            "const": false
+          }
+        },
+        "required": [
+          "symbol",
+          "key",
+          "revision",
+          "classification",
+          "tick",
+          "executionEligible"
+        ],
+        "additionalProperties": false
+      },
+      "CryptoHistory": {
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{2,32}$"
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "candles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "opensAt": {
+                  "type": "integer"
+                },
+                "open": {
+                  "type": "string"
+                },
+                "high": {
+                  "type": "string"
+                },
+                "low": {
+                  "type": "string"
+                },
+                "close": {
+                  "type": "string"
+                },
+                "volume": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "opensAt",
+                "open",
+                "high",
+                "low",
+                "close",
+                "volume"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "symbol",
+          "resolution",
+          "missing",
+          "candles"
+        ],
+        "additionalProperties": false
+      },
+      "CryptoEvidence": {
+        "description": "Account balances and selected symbol positions, up to 50 recent orders and 50 recent executions. No inference of closure or absence from this bounded, non-atomic history.",
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{2,32}$"
+          },
+          "balances": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "asset": {
+                  "type": "string"
+                },
+                "balance": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "available": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "locked": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "asset",
+                "balance",
+                "available",
+                "locked"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "positions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "side": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "quantity": {
+                  "type": "string"
+                },
+                "entry": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "side",
+                "quantity",
+                "entry"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "orders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "side": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "string"
+                },
+                "filled": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "side",
+                "status",
+                "quantity",
+                "filled"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "fills": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "orderId": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "string"
+                },
+                "price": {
+                  "type": "string"
+                },
+                "side": {
+                  "type": "string"
+                },
+                "fee": {
+                  "type": "string"
+                },
+                "feeAsset": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "time": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "orderId",
+                "quantity",
+                "price",
+                "side",
+                "fee",
+                "feeAsset",
+                "time"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "history": {
+            "const": "recent-only"
+          },
+          "executionEligible": {
+            "const": false
+          }
+        },
+        "required": [
+          "symbol",
+          "balances",
+          "positions",
+          "orders",
+          "fills",
+          "truncated",
+          "history",
+          "executionEligible"
+        ],
+        "additionalProperties": false
+      },
+      "CryptoObservation": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "account"
+              },
+              "environment": {
+                "type": "string",
+                "enum": [
+                  "bybit-testnet",
+                  "binance-spot-testnet",
+                  "binance-usdm-demo"
+                ]
+              },
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "bybit",
+                  "binance"
+                ]
+              },
+              "observedAt": {
+                "type": "integer"
+              },
+              "stream": {
+                "type": "boolean"
+              },
+              "freshness": {
+                "type": "string",
+                "enum": [
+                  "fresh",
+                  "stale",
+                  "historical"
+                ]
+              },
+              "data": {
+                "$ref": "#/components/schemas/CryptoEvidence"
+              }
+            },
+            "required": [
+              "resource",
+              "environment",
+              "provider",
+              "observedAt",
+              "stream",
+              "freshness",
+              "data"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "quote"
+              },
+              "environment": {
+                "type": "string",
+                "enum": [
+                  "bybit-testnet",
+                  "binance-spot-testnet",
+                  "binance-usdm-demo"
+                ]
+              },
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "bybit",
+                  "binance"
+                ]
+              },
+              "observedAt": {
+                "type": "integer"
+              },
+              "stream": {
+                "type": "boolean"
+              },
+              "freshness": {
+                "type": "string",
+                "enum": [
+                  "fresh",
+                  "stale",
+                  "historical"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "symbol": {
+                    "type": "string",
+                    "pattern": "^[A-Z0-9]{2,32}$"
+                  },
+                  "price": {
+                    "type": "string"
+                  },
+                  "basis": {
+                    "type": "string",
+                    "enum": [
+                      "snapshot",
+                      "window-close"
+                    ]
+                  }
+                },
+                "required": [
+                  "symbol",
+                  "price",
+                  "basis"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "resource",
+              "environment",
+              "provider",
+              "observedAt",
+              "stream",
+              "freshness",
+              "data"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "history"
+              },
+              "environment": {
+                "type": "string",
+                "enum": [
+                  "bybit-testnet",
+                  "binance-spot-testnet",
+                  "binance-usdm-demo"
+                ]
+              },
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "bybit",
+                  "binance"
+                ]
+              },
+              "observedAt": {
+                "type": "integer"
+              },
+              "stream": {
+                "type": "boolean"
+              },
+              "freshness": {
+                "type": "string",
+                "enum": [
+                  "fresh",
+                  "stale",
+                  "historical"
+                ]
+              },
+              "data": {
+                "$ref": "#/components/schemas/CryptoHistory"
+              }
+            },
+            "required": [
+              "resource",
+              "environment",
+              "provider",
+              "observedAt",
+              "stream",
+              "freshness",
+              "data"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "search"
+              },
+              "environment": {
+                "type": "string",
+                "enum": [
+                  "bybit-testnet",
+                  "binance-spot-testnet",
+                  "binance-usdm-demo"
+                ]
+              },
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "bybit",
+                  "binance"
+                ]
+              },
+              "observedAt": {
+                "type": "integer"
+              },
+              "stream": {
+                "type": "boolean"
+              },
+              "freshness": {
+                "type": "string",
+                "enum": [
+                  "fresh",
+                  "stale",
+                  "historical"
+                ]
+              },
+              "data": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CryptoListing"
+                }
+              }
+            },
+            "required": [
+              "resource",
+              "environment",
+              "provider",
+              "observedAt",
+              "stream",
+              "freshness",
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "CryptoRead": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "account"
+              },
+              "instrumentId": {
+                "type": "string",
+                "pattern": "^[A-Z0-9]{2,32}$"
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "quote"
+              },
+              "instrumentId": {
+                "type": "string",
+                "pattern": "^[A-Z0-9]{2,32}$"
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "history"
+              },
+              "instrumentId": {
+                "type": "string",
+                "pattern": "^[A-Z0-9]{2,32}$"
+              },
+              "minutes": {
+                "type": "string",
+                "enum": [
+                  "1",
+                  "5",
+                  "15",
+                  "30",
+                  "60"
+                ]
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "search"
+              },
+              "query": {
+                "type": "string",
+                "pattern": "^[A-Z0-9]{2,32}$"
+              }
+            },
+            "required": [
+              "resource",
+              "query"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "BybitTestnetConnect": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "const": "bybit-testnet"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "BinanceSpotTestnetConnect": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "const": "binance-spot-testnet"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "BinanceUsdmDemoConnect": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "const": "binance-usdm-demo"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
       }
     },
     "securitySchemes": {
@@ -11186,6 +12071,53 @@
           "type": "string",
           "maxLength": 128,
           "pattern": "^(NSE|BSE|MCX)\\|[0-9]{11,22}$"
+        },
+        "required": false
+      },
+      "Cryptoresource": {
+        "name": "resource",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "account",
+            "quote",
+            "history",
+            "search"
+          ]
+        },
+        "required": true
+      },
+      "CryptoinstrumentId": {
+        "name": "instrumentId",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{2,32}$"
+        },
+        "required": false
+      },
+      "Cryptoquery": {
+        "name": "query",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{2,32}$"
+        },
+        "required": false
+      },
+      "Cryptominutes": {
+        "name": "minutes",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "1",
+            "5",
+            "15",
+            "30",
+            "60"
+          ]
         },
         "required": false
       }
