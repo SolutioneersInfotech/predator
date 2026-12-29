@@ -4,7 +4,7 @@ import formats from "ajv-formats";
 
 const root = new URL("../../contracts/v1/", import.meta.url);
 export const contractDigest = readFileSync(new URL("sha256", root), "utf8").trim();
-export const contractVersion = "1.1.0";
+export const contractVersion = "1.2.0";
 const schema = JSON.parse(readFileSync(new URL("D03-contracts-v1.schema.json",root),"utf8"));
 const validator = new Ajv2020({strictRequired:false,strictTypes:false,addUsedSchema:false});
 formats.default(validator);
