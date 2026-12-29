@@ -163,3 +163,49 @@ test("stream authorization refuses non-Upstox hosts and unexpected paths",async(
   await assert.rejects(reader.feed("portfolio"));
  }
 });
+
+test("V3 selects intraday by IST day, filters unfinished bars and preserves dated history",async()=>{
+ const paths=[];
+ // Still March 1 in UTC.
+ const now=Date.parse(ist+"T00:10:00+05:30");
+ const reader=upstoxReads(async input=>{
+  const path=new URL(input).pathname;
+  paths.push(path);
+  const stamps=path.includes("/intraday/")?[ist+"T00:05",ist+"T00:10"]:["2026-02-27T15:00"];
+  return Response.json({status:"success",data:{candles:stamps.map(t=>[t+":00+05:30",10,12,9,11,5,0])}});
+ },()=>now,{take:async()=>{},block:assert.fail}).reader("mock");
+ const current=await reader.history(id,ist,5);
+ assert.deepEqual(current.map(c=>c.at),[now-300000]);
+ assert.equal((await reader.history(id,"2026-02-27",5)).length,1);
+ await assert.rejects(reader.history(id,"2026-03-03",5));
+ assert.deepEqual(paths,[
+  "/v3/historical-candle/intraday/NSE_EQ%7CINE002A01018/minutes/5",
+  "/v3/historical-candle/NSE_EQ%7CINE002A01018/minutes/5/2026-02-27/2026-02-27"]);
+});
+
+test("mixed search accepts currency segments, resolves venue calendars and rejects wrong exchanges and keys",async()=>{
+ const future={instrument_key:"NCD_FO|11",segment:"NCD_FO",exchange:"NSE",instrument_type:"FUT",
+  underlying_symbol:"USDINR",trading_symbol:"USDINR FUT",expiry:"2026-03-27"};
+ const option={...future,instrument_key:"BCD_FO|22",segment:"BCD_FO",exchange:"BSE",instrument_type:"CE",
+  trading_symbol:"USDINR CE",strike_price:"87.25"};
+ const reader=upstoxReads(async()=>Response.json({status:"success",data:[equity,future,option],
+  meta_data:{page:{page_number:1,total_pages:1}}}),()=>at,{take:async()=>{},block:assert.fail}).reader("mock");
+ const {items}=await reader.search("IN",1);
+ assert.deepEqual(items.map(i=>i.classification.assetClass),["equity","forex","forex"]);
+ for(const [item,venue,calendar] of [[items[1],"NSE","CDS"],[items[2],"BSE","BCD"]]){
+  assert.equal(item.classification.exchange,venue);
+  assert.equal(item.executionEligible,false);
+  for(const resource of ["quote","history","calendar"])
+   assert.ok(futuresValid("BrokerRead",{resource,instrumentId:item.id}));
+  const windows=[{exchange:calendar,start_time:at-1000,end_time:at+1000}];
+  assert.equal(timing(item.segment,ist,windows,[],at).state,"open");
+  assert.equal(timing(item.segment,ist,windows,[{date:ist,holiday_type:"TRADING_HOLIDAY",closed_exchanges:[calendar]}],at).state,"closed");
+ }
+ assert.throws(()=>instrument({...future,exchange:"BSE"}));
+ assert.throws(()=>instrument({...option,exchange:"NSE"}));
+ for(const segment of ["NSE_CD","BSE_CD"]){
+  const instrumentId=segment+"|11";
+  assert.equal(futuresValid("BrokerRead",{resource:"quote",instrumentId}),false);
+  await assert.rejects(reader.quote(instrumentId),/invalid_broker_data/);
+ }
+});
