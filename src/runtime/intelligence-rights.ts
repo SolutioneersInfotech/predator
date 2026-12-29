@@ -38,6 +38,6 @@ export function catalogueRights(rows:Entitlement[],product:Listed){
     const c=classify(product),identity=newsIdentity(product);
     if(product.segment!=="products"||product.kind!=="perpetual"||!product.quoteEligible||!identity.kind||!identity.code)return;
     const matches=rows.filter(g=>g.assetClasses.includes(c.assetClass)&&g.assetClasses.includes(c.exposureClass));
-    if(matches.length!==1)return;
+    if(matches.length!==1)return matches.length?"duplicate_policy":"asset_not_covered";
     return {...matches[0]!,newsName:names.get(identity.code),newsKind:identity.kind};
 }

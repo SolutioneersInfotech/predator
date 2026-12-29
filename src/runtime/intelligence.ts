@@ -12,6 +12,35 @@ import {algorithm,createTrendFeatures,dailyCrypto} from "../quantitative/trendFe
 import {decimal} from "../quantitative/decimal.js";
 import {newsReader,unavailable,currentNews} from "./intelligence-news.js";
 
+// Process-local suppression by fixed reason only. No request fields or identity in the journal.
+export function intelligenceDiagnostics(now=Date.now){
+    const messages={
+        ingress_denied:()=>console.warn("intelligence_denied ingress_denied"),
+        origin_denied:()=>console.warn("intelligence_denied origin_denied"),
+        binding_missing:()=>console.warn("intelligence_denied binding_missing"),
+        account_read_required:()=>console.warn("intelligence_denied account_read_required"),
+        missing_policy:()=>console.warn("intelligence_denied missing_policy"),
+        tenant_mismatch:()=>console.warn("intelligence_denied tenant_mismatch"),
+        expired_policy:()=>console.warn("intelligence_denied expired_policy"),
+        frame_not_covered:()=>console.warn("intelligence_denied frame_not_covered"),
+        rights_missing:()=>console.warn("intelligence_denied rights_missing"),
+        explicit_grant_conflict:()=>console.warn("intelligence_denied explicit_grant_conflict"),
+        explicit_grant_expired:()=>console.warn("intelligence_denied explicit_grant_expired"),
+        explicit_grant_restricted:()=>console.warn("intelligence_denied explicit_grant_restricted"),
+        catalogue_mismatch:()=>console.warn("intelligence_denied catalogue_mismatch"),
+        duplicate_policy:()=>console.warn("intelligence_denied duplicate_policy"),
+        asset_not_covered:()=>console.warn("intelligence_denied asset_not_covered"),
+        session_revalidation_failed:()=>console.warn("intelligence_denied session_revalidation_failed"),
+    };
+    const next=new Map<keyof typeof messages,number>();
+    return (reason:keyof typeof messages)=>{
+        const at=now();
+        if(!Object.hasOwn(messages,reason)||at<(next.get(reason)??0))return;
+        next.set(reason,at+60000);
+        messages[reason]();
+    };
+}
+
 const environment="india-testnet",windowSize=80;
 type Grant={tenantId:string;memberId:string;symbol:string;instrumentKey:string;revision:string;underlying:string;
     frames:Resolution[];expiresAt:number;analysis:boolean;display:boolean;retention:boolean;
@@ -73,11 +102,16 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
         if(!permissions?.includes("operation.read")||!permissions.includes("audit.read"))return res.sendStatus(403);
         return res.json(cache.health());
     });
+    const diagnostic=intelligenceDiagnostics(now);
     let running=0;
     router.get("/intelligence",async(req,res)=>{
         res.set("Cache-Control","private, no-store");
+        const reject=(reason:Parameters<typeof diagnostic>[0])=>{
+            diagnostic(reason);
+            return res.sendStatus(403);
+        };
         const session=res.locals.session;
-        if(!session?.permissions.includes("account.read"))return res.sendStatus(403);
+        if(!session?.permissions.includes("account.read"))return reject("account_read_required");
         const {symbol,frame}=req.query,details=req.query.availability==="v1";
         if(req.query.provider!==provider||req.query.environment!==environment||Object.keys(req.query).length!==(details?5:4)||
             typeof symbol!=="string"||!symbolPattern.test(symbol)||typeof frame!=="string"||!Object.hasOwn(intervals,frame))
@@ -89,8 +123,18 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
             g.expiresAt>now()&&g.display===true&&g.retention===true;
         const matching=pinned.filter(active);
         const exact=matching[0];
-        const broad=policies.filter(g=>g.tenantId===session.tenantId&&active(g)&&(g.analysis||g.newsDisplay));
-        if(pinned.length?matching.length!==1:!broad.length)return res.sendStatus(403);
+        const tenant=policies.filter(g=>g.tenantId===session.tenantId);
+        const broad=tenant.filter(g=>active(g)&&(g.analysis||g.newsDisplay));
+        if(pinned.length&&matching.length!==1){
+            if(matching.length>1)return reject("explicit_grant_conflict");
+            return reject(pinned.every(g=>g.expiresAt<=now())?"explicit_grant_expired":"explicit_grant_restricted");
+        }
+        if(!pinned.length&&!broad.length){
+            if(!tenant.length)return reject(policies.length?"tenant_mismatch":"missing_policy");
+            const framed=tenant.filter(g=>g.frames.includes(resolution));
+            if(!framed.length)return reject("frame_not_covered");
+            return reject(framed.every(g=>g.expiresAt<=now())?"expired_policy":"rights_missing");
+        }
         const scope=[session.tenantId,session.userId,provider,environment];
         if(running>=6)return res.sendStatus(429);
         running++;
@@ -100,13 +144,18 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
             const candidates=exact?[exact]:entries.filter(p=>p.provider===provider&&p.environment===environment&&
                 p.segment==="products"&&p.kind==="perpetual"&&p.symbol===symbol);
             const pin=candidates[0];
-            if(!pin||candidates.length!==1)return res.sendStatus(403);
+            if(!pin||candidates.length!==1)return reject("catalogue_mismatch");
+            if(exact&&!entries.some(p=>p.instrumentKey===pin.instrumentKey&&p.revision===pin.revision))
+                return reject("explicit_grant_conflict");
             const product=source.resolve(pin.instrumentKey,pin.revision);
             if(product.provider!==provider||product.environment!==environment||product.symbol!==symbol||
                !product.underlying||product.instrumentKey!==pin.instrumentKey||product.revision!==pin.revision||
-               product.underlying!==pin.underlying)return res.sendStatus(403);
+               product.underlying!==pin.underlying)return reject(exact?"explicit_grant_conflict":"catalogue_mismatch");
             const grant=exact??catalogueRights(broad,product);
-            if(!grant||grant.expiresAt<=now()||(grant.analysis!==true&&grant.newsDisplay!==true))return res.sendStatus(403);
+            if(typeof grant==="string")return reject(grant);
+            if(!grant)return reject("catalogue_mismatch");
+            if(grant.expiresAt<=now())return reject("expired_policy");
+            if(grant.analysis!==true&&grant.newsDisplay!==true)return reject("rights_missing");
             if(!await cache.allow(["requests",...scope,product.instrumentKey],20,60000))return res.sendStatus(429);
             const identity=newsIdentity(product);
             const kind=grant.newsKind??identity.kind;
@@ -129,10 +178,11 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
                     grant.newsName,grant.aiProcessing===true,grant.expiresAt,{kind,code:identity.code},grant.aiProviders)
                     :unavailable("missing_configuration")
             ]);
-            const current=await read(res.locals.token);
+            const current=await read(res.locals.token).catch(error=>{diagnostic("session_revalidation_failed");throw error;});
             const asOf=now();
             if(!current||current.userId!==session.userId||current.tenantId!==session.tenantId||
-                current.sessionRevision!==session.sessionRevision||!current.permissions.includes("account.read")||asOf>=grant.expiresAt)return res.sendStatus(403);
+                current.sessionRevision!==session.sessionRevision||!current.permissions.includes("account.read"))return reject("session_revalidation_failed");
+            if(asOf>=grant.expiresAt)return reject("expired_policy");
             const analysis=cached?.analysis?.observedAt===cut&&cached.until>asOf?cached.analysis:null;
             const {reason,aiReason,...published}=currentNews(articles,asOf);
             const availability={technical:analysis?null:technicalReason,news:reason??null,ai:aiReason??null};
