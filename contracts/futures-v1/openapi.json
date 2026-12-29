@@ -2285,7 +2285,7 @@
             "schema": {
               "type": "string",
               "maxLength": 128,
-              "pattern": "^(NSE_(EQ|FO|INDEX|CD)|BSE_(EQ|FO|INDEX|CD)|MCX_FO)\\|[A-Za-z0-9_ &.-]+$"
+              "pattern": "^(NSE_(EQ|FO|INDEX)|BSE_(EQ|FO|INDEX)|NCD_FO|BCD_FO|MCX_FO)\\|[A-Za-z0-9_ &.-]+$"
             },
             "required": false
           },
@@ -9258,7 +9258,7 @@
               "instrumentId": {
                 "type": "string",
                 "maxLength": 128,
-                "pattern": "^(NSE_(EQ|FO|INDEX|CD)|BSE_(EQ|FO|INDEX|CD)|MCX_FO)\\|[A-Za-z0-9_ &.-]+$"
+                "pattern": "^(NSE_(EQ|FO|INDEX)|BSE_(EQ|FO|INDEX)|NCD_FO|BCD_FO|MCX_FO)\\|[A-Za-z0-9_ &.-]+$"
               },
               "date": {
                 "type": "string",
@@ -9280,7 +9280,7 @@
               "instrumentId": {
                 "type": "string",
                 "maxLength": 128,
-                "pattern": "^(NSE_(EQ|FO|INDEX|CD)|BSE_(EQ|FO|INDEX|CD)|MCX_FO)\\|[A-Za-z0-9_ &.-]+$"
+                "pattern": "^(NSE_(EQ|FO|INDEX)|BSE_(EQ|FO|INDEX)|NCD_FO|BCD_FO|MCX_FO)\\|[A-Za-z0-9_ &.-]+$"
               },
               "date": {
                 "type": "string",
@@ -9312,7 +9312,7 @@
               "instrumentId": {
                 "type": "string",
                 "maxLength": 128,
-                "pattern": "^(NSE_(EQ|FO|INDEX|CD)|BSE_(EQ|FO|INDEX|CD)|MCX_FO)\\|[A-Za-z0-9_ &.-]+$"
+                "pattern": "^(NSE_(EQ|FO|INDEX)|BSE_(EQ|FO|INDEX)|NCD_FO|BCD_FO|MCX_FO)\\|[A-Za-z0-9_ &.-]+$"
               }
             },
             "required": [

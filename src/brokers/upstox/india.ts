@@ -20,10 +20,10 @@ export function date(value:unknown){
 }
 export function key(value:unknown){
     const k=text(value);
-    valid(/^(?:NSE_(?:EQ|FO|INDEX|CD)|BSE_(?:EQ|FO|INDEX|CD)|MCX_FO)\|[\w &.-]+$/.test(k));
+    valid(/^(?:NSE_(?:EQ|FO|INDEX)|BSE_(?:EQ|FO|INDEX)|NCD_FO|BCD_FO|MCX_FO)\|[\w &.-]+$/.test(k));
     return k;
 }
-const sessions:Record<string,string>={NSE_FO:"NFO",BSE_FO:"BFO",NSE_CD:"CDS",BSE_CD:"BCD"};
+const sessions:Record<string,string>={NSE_FO:"NFO",BSE_FO:"BFO",NCD_FO:"CDS",BCD_FO:"BCD"};
 export function timing(segment:string,dateIST:string,rows:any[],holidays:any[],now:number){
     const exchange=sessions[segment]??segment.split("_")[0];
     const holiday=holidays.find(r=>r.date===dateIST&&r.holiday_type==="TRADING_HOLIDAY");
@@ -42,21 +42,22 @@ export function timing(segment:string,dateIST:string,rows:any[],holidays:any[],n
 // Only explicit security-master types or maintained underlying references identify a class.
 export function instrument(r:any){
     const id=key(r.instrument_key),segment=text(r.segment),exchange=text(r.exchange);
-    valid(id.startsWith(segment+"|")&&segment.split("_")[0]===exchange);
+    const currencyExchange=segment==="NCD_FO"?"NSE":segment==="BCD_FO"?"BSE":null;
+    valid(id.startsWith(segment+"|")&&(currencyExchange??segment.split("_")[0])===exchange);
     const type=text(r.instrument_type),option=type==="CE"||type==="PE";
     const kind=option?"option":type==="FUT"?"future":type==="INDEX"?"index":
         type==="EQ"||type==="ETF"?"spot":"unknown";
     const derivative=kind==="future"||option;
-    valid(kind==="unknown"||(derivative?/_(FO|CD)$/:kind==="index"?/_INDEX$/:/_EQ$/).test(segment));
+    valid(kind==="unknown"||(derivative?/_FO$/:kind==="index"?/_INDEX$/:/_EQ$/).test(segment));
     const isin=r.isin?text(r.isin):null;
     if(isin)valid(/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(isin));
     const symbol=text(r.trading_symbol);
     const underlying=derivative?r.underlying_symbol?text(r.underlying_symbol):null:symbol;
     let assetClass:AssetClass="unknown";
-    if(kind==="index"||r.underlying_type==="INDEX")assetClass="index";
+    if(currencyExchange)assetClass="forex";
+    else if(kind==="index"||r.underlying_type==="INDEX")assetClass="index";
     else if(type==="ETF"||r.security_type==="ETF")assetClass="etf";
     else if(type==="EQ"&&isin?.startsWith("INE")||r.underlying_type==="EQUITY")assetClass="equity";
-    else if(segment.endsWith("_CD"))assetClass="forex";
     else if(exchange==="MCX"&&underlying){
         if(["GOLD","SILVER","COPPER","ZINC","ALUMINIUM"].includes(underlying))assetClass="metal";
         if(["CRUDEOIL","NATURALGAS"].includes(underlying))assetClass="energy";
