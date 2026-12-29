@@ -1,5 +1,5 @@
 import {paperAccounts,qualifiedPaperSelection,type PaperSelection} from "../../brokers/paper.js";
-import {continuousEnrollment} from "../continuous/runtime.js";
+import {continuousEnrollment,type Metrics} from "../continuous/runtime.js";
 import {timingSafeEqual} from "node:crypto";
 import express from "express";
 import type {Session,createSessionAuthority} from "../../session/authority.js";
@@ -57,8 +57,40 @@ export function enrollment(input:Create,multi=false){
     try{return {action:"enroll",...continuousEnrollment(variant,frame,capital,instrument)};}catch{return null;}
 }
 
+// The stored projection is checked against BrokerBotBoard before delivery.
+type DashboardRow={
+    projection:Projection;brokerSelection:PaperSelection;instrument:string;cursor:number;frame:Resolution;scenario:Scenario;feed:string;
+    id:string;revision:string;state:"running"|"paused"|"stopped";capital:string|null;variant:string;
+    health:string;stop:string|null;curve:(string|null)[];fillCount:number;
+    metrics:Omit<Metrics,"feesUSD"|"fundingUSD">&{feesUSD:string|null;fundingUSD:string|null};
+    signals:{cut:number;reason:string;lots:number|null}[];
+    orders:{id:string;side:number;lots:number;filled:number;state:string;reduce:boolean;reason:string}[];
+    fills:{cut:number;orderId:string;lots:number;price:string|null;fee:string|null}[];
+};
+
 export function botRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>){
     const router=express.Router(),store=createFuturesStore("PAPER",env,4);
+    async function snapshot(actor:{mode:"PAPER";tenantId:string;memberId:string;accountId:string},multi:boolean,brokerProfile:boolean){
+        const rows=await store.dashboard<DashboardRow[]>(actor,"snapshot",null);
+        const items=rows.filter(row=>multi||options.instruments.some(i=>i.id===row.instrument)).map(({projection:v,brokerSelection:binding,...row})=>{
+            const spec=row.instrument===btc.revision?null:resolveProfile(v.revision);
+            const expiredFlat=spec?.kind==="future"&&v.cut>=spec.expiry&&v.signedLots===0&&!v.activeOrder;
+            const ended=row.instrument===btc.revision&&row.cursor>=fixtureTape(row.frame,row.scenario).length;
+            return {...row,...(brokerProfile?{brokerSelection:binding}:{}),feed:ended?"fixture complete":row.feed,equity:v.equityUSD,realized:v.realizedUSD,unrealized:v.unrealizedUSD,lots:v.signedLots,
+                ...botRiskFields(v),valuation:v.valuation,
+                ...(multi?{...(expiredFlat?{health:spec?.successor?"awaiting rollover":"terminal expiry"}:{}),contract:{revision:v.revision,kind:spec?.kind??"perpetual",expiry:spec?.kind==="future"?v.expiry:null,
+                    settlement:spec?.settlement??null,successor:spec?.successor??null,
+                    rollover:v.revision!==row.instrument?"rolled":spec?.successor?(expiredFlat?"pending":"available"):"not_applicable",
+                    expiryState:spec?.kind==="future"&&v.cut>=spec.expiry?(v.signedLots===0&&!v.activeOrder?(spec.successor?"awaiting_successor":"terminal_flat"):"reconciliation_required"):"not_expired"}}:{})};
+        });
+        const board={...(multi?multiOptions:options),items,...(brokerProfile?{profile:"broker-selection-v1",brokers:paperAccounts(actor)}:{})};
+        return board;
+    }
+    async function committed(actor:Parameters<typeof snapshot>[0]){
+        const board=await snapshot(actor,true,true);
+        if(!futuresValid("BrokerBotBoard",board))throw Error("invalid_projection");
+        return board.items;
+    }
     router.all("/",async(req,res)=>{
         const session=res.locals.session as Session,token=res.locals.token as string;
         const scope={mode:"PAPER",tenantId:session.tenantId,accountId:anchor(session,"PAPER")} as const;
@@ -77,19 +109,7 @@ export function botRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSes
         const locked=<T>(work:()=>Promise<T>)=>auth.withSession(token,session,work,scope.accountId);
         try{
             if(req.method==="GET"){
-                const rows=await locked(()=>store.dashboard<Array<{projection:Projection;brokerSelection:PaperSelection;instrument:string;cursor:number;frame:Resolution;scenario:Scenario;feed:string}>>(actor,"snapshot",null));
-                const items=rows.filter(row=>multi||options.instruments.some(i=>i.id===row.instrument)).map(({projection:v,brokerSelection:binding,...row})=>{
-                    const spec=row.instrument===btc.revision?null:resolveProfile(v.revision);
-                    const expiredFlat=spec?.kind==="future"&&v.cut>=spec.expiry&&v.signedLots===0&&!v.activeOrder;
-                    const ended=row.instrument===btc.revision&&row.cursor>=fixtureTape(row.frame,row.scenario).length;
-                    return {...row,...(brokerProfile?{brokerSelection:binding}:{}),feed:ended?"fixture complete":row.feed,equity:v.equityUSD,realized:v.realizedUSD,unrealized:v.unrealizedUSD,lots:v.signedLots,
-                        ...botRiskFields(v),valuation:v.valuation,
-                        ...(multi?{...(expiredFlat?{health:spec?.successor?"awaiting rollover":"terminal expiry"}:{}),contract:{revision:v.revision,kind:spec?.kind??"perpetual",expiry:spec?.kind==="future"?v.expiry:null,
-                            settlement:spec?.settlement??null,successor:spec?.successor??null,
-                            rollover:v.revision!==row.instrument?"rolled":spec?.successor?(expiredFlat?"pending":"available"):"not_applicable",
-                            expiryState:spec?.kind==="future"&&v.cut>=spec.expiry?(v.signedLots===0&&!v.activeOrder?(spec.successor?"awaiting_successor":"terminal_flat"):"reconciliation_required"):"not_expired"}}:{})};
-                });
-                const board={...(multi?multiOptions:options),items,...(brokerProfile?{profile:"broker-selection-v1",brokers:paperAccounts(actor)}:{})};
+                const board=await locked(()=>snapshot(actor,multi,brokerProfile));
                 return futuresValid(brokerProfile?"BrokerBotBoard":multi?"MultiMarketBotBoard":"BotBoard",board)?res.json(board):reject(503);
             }
             const id=req.get("Idempotency-Key");
@@ -111,5 +131,5 @@ export function botRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSes
             return reject(({P0404:404,P0412:412,P0409:409,P0429:429,P0422:422,"42501":404,"23505":409} as Record<string,number>)[code??""]??503);
         }
     });
-    return {router,close:store.close};
+    return {router,committed,close:store.close};
 }

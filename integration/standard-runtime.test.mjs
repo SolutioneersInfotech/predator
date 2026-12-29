@@ -1,3 +1,5 @@
+import WebSocket from "ws";
+import {once} from "node:events";
 import {test} from 'node:test';import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';
 import {admin} from '../db/scripts/admin.mjs';import {startRuntime} from '../src/runtime/api.ts';
 import {createSessionAuthority} from '../src/session/authority.ts';import {runWorker} from '../src/runtime/worker.ts';
@@ -38,9 +40,28 @@ test('standard runtime serves nonfixture scoped APIs, worker lifecycle and resta
   assert.equal((await call('/expert-picks')).status,200);
   const created=await call('/continuous?profile=broker-selection-v1',{body:{action:'create',instrument:'fixture.btc.paper.1',variant:'TA-001.futures@1',frame:'5m',scenario:'up',capital:'3200.01'}});assert.equal(created.status,200);
   const id=created.value.id;
+  const ticket=await call('/ws-tickets',{body:{}});
+  assert.equal(ticket.status,200);
+  const socket=new WebSocket(runtime.origin.replace('http:', 'ws:')+'/ws/v1','tradeastra.v1',{
+   origin:runtime.origin,headers:{Cookie:'__Host-ta_session='+session.token}
+  });
+  const receive=async()=>JSON.parse(String((await once(socket,'message',{signal:AbortSignal.timeout(10000)}))[0]));
+  await once(socket,'open');
+  socket.send(JSON.stringify({type:'authenticate',ticket:ticket.value.ticket}));
+  assert.equal((await receive()).type,'authenticated');
+  socket.send(JSON.stringify({type:'watch.v1',requestId:randomUUID(),topic:'paper.account',
+   scope:{tenantId:binding.tenantId,mode:'PAPER',accountId:binding.accounts.PAPER}}));
+  const initial=await receive();
+  assert.equal(initial.type,'snapshot.v1');
+  assert.deepEqual(initial.data,(await call('/continuous?profile=broker-selection-v1')).value.items);
   assert.equal((await call('/continuous?profile=broker-selection-v1',{body:{action:'create',instrument:'fixture.btc.paper.1',variant:'TA-001.futures@1',frame:'5m',scenario:'up',capital:'3200.01',brokerSelection:{provider:'synthetic-primary',environment:'PAPER',accountId:binding.accounts.BACKTEST}}})).status,404);
   assert.equal((await call('/continuous',{body:{action:'start',id,revision:'1'},csrf:'wrong'})).status,403);
   assert.equal((await call('/continuous',{body:{action:'start',id,revision:'1'}})).status,200);
+  const started=await receive();
+  assert.equal(started.type,'update.v1');
+  assert.equal(started.sequence,2);
+  assert.equal(started.data.find(bot=>bot.id===id).state,'running');
+  socket.close();
   controller=new AbortController();worker=runWorker(env,controller.signal);
   let found;for(let i=0;i<100;i++){const board=await call('/continuous');found=board.value?.items?.find(x=>x.id===id);if(found?.cursor>=18)break;await new Promise(r=>setTimeout(r,150));}assert.ok(found?.cursor>=18);
   controller.abort();await worker;found=(await call('/continuous')).value.items.find(x=>x.id===id);
