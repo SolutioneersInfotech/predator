@@ -2330,6 +2330,338 @@
           }
         }
       }
+    },
+    "/broker-connections/kite/connect": {
+      "post": {
+        "operationId": "connectKite",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KiteConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "authorizationUrl": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "authorizationUrl"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/kite/disconnect": {
+      "post": {
+        "operationId": "disconnectKite",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KiteConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Local session link removed"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/kite/read": {
+      "get": {
+        "operationId": "readKite",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Brokerresource"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerquery"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerpage"
+          },
+          {
+            "$ref": "#/components/parameters/KiteinstrumentId"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerdate"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerminutes"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerObservation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/dhan/connect": {
+      "post": {
+        "operationId": "connectDhan",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DhanConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Verified server-side token linked to this session"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/dhan/disconnect": {
+      "post": {
+        "operationId": "disconnectDhan",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DhanConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Local session link removed"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/dhan/read": {
+      "get": {
+        "operationId": "readDhan",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Brokerresource"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerquery"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerpage"
+          },
+          {
+            "$ref": "#/components/parameters/DhaninstrumentId"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerdate"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerminutes"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerObservation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/dhan/renew": {
+      "post": {
+        "operationId": "renewDhan",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DhanConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Verified server-side token linked to this session"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/dhan-sandbox/connect": {
+      "post": {
+        "operationId": "connectDhanSandbox",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DhanSandboxConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Verified server-side token linked to this session"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/dhan-sandbox/disconnect": {
+      "post": {
+        "operationId": "disconnectDhanSandbox",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DhanSandboxConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Local session link removed"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/dhan-sandbox/read": {
+      "get": {
+        "operationId": "readDhanSandbox",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Sandboxresource"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerquery"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerpage"
+          },
+          {
+            "$ref": "#/components/parameters/DhaninstrumentId"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerdate"
+          },
+          {
+            "$ref": "#/components/parameters/Brokerminutes"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrokerObservation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -9105,7 +9437,9 @@
                   "type": "string",
                   "enum": [
                     "oauth-code",
-                    "sandbox-token"
+                    "sandbox-token",
+                    "request-token",
+                    "access-token"
                   ]
                 },
                 "markets": {
@@ -9931,6 +10265,351 @@
             "additionalProperties": false
           }
         ]
+      },
+      "KiteConnect": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "const": "kite-read"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "KiteRead": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "search"
+              },
+              "query": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_ &.-]{1,50}$"
+              },
+              "page": {
+                "type": "string",
+                "pattern": "^([1-9]|1[0-9]|20)$"
+              }
+            },
+            "required": [
+              "resource",
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "calendar"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE|BSE|NFO|BFO|CDS|BCD|MCX)\\|[1-9][0-9]{0,9}$"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "history"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE|BSE|NFO|BFO|CDS|BCD|MCX)\\|[1-9][0-9]{0,9}$"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              },
+              "minutes": {
+                "type": "string",
+                "enum": [
+                  "1",
+                  "5",
+                  "15",
+                  "30",
+                  "60"
+                ]
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "quote"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE|BSE|NFO|BFO|CDS|BCD|MCX)\\|[1-9][0-9]{0,9}$"
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "account"
+              }
+            },
+            "required": [
+              "resource"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "DhanConnect": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "const": "dhan-read"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "DhanRead": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "search"
+              },
+              "query": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_ &.-]{1,50}$"
+              },
+              "page": {
+                "type": "string",
+                "pattern": "^([1-9]|1[0-9]|20)$"
+              }
+            },
+            "required": [
+              "resource",
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "calendar"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE_EQ|BSE_EQ|NSE_FNO|BSE_FNO|MCX_COMM|IDX_I|NSE_CURRENCY|BSE_CURRENCY)\\|[1-9][0-9]{0,9}$"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "history"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE_EQ|BSE_EQ|NSE_FNO|BSE_FNO|MCX_COMM|IDX_I|NSE_CURRENCY|BSE_CURRENCY)\\|[1-9][0-9]{0,9}$"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              },
+              "minutes": {
+                "type": "string",
+                "enum": [
+                  "1",
+                  "5",
+                  "15",
+                  "30",
+                  "60"
+                ]
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "quote"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE_EQ|BSE_EQ|NSE_FNO|BSE_FNO|MCX_COMM|IDX_I|NSE_CURRENCY|BSE_CURRENCY)\\|[1-9][0-9]{0,9}$"
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "account"
+              }
+            },
+            "required": [
+              "resource"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "DhanSandboxConnect": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "const": "dhan-sandbox"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "DhanSandboxRead": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "search"
+              },
+              "query": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_ &.-]{1,50}$"
+              },
+              "page": {
+                "type": "string",
+                "pattern": "^([1-9]|1[0-9]|20)$"
+              }
+            },
+            "required": [
+              "resource",
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "calendar"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE_EQ|BSE_EQ|NSE_FNO|BSE_FNO|MCX_COMM|IDX_I|NSE_CURRENCY|BSE_CURRENCY)\\|[1-9][0-9]{0,9}$"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "history"
+              },
+              "instrumentId": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(NSE_EQ|BSE_EQ|NSE_FNO|BSE_FNO|MCX_COMM|IDX_I|NSE_CURRENCY|BSE_CURRENCY)\\|[1-9][0-9]{0,9}$"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              },
+              "minutes": {
+                "type": "string",
+                "enum": [
+                  "1",
+                  "5",
+                  "15",
+                  "30",
+                  "60"
+                ]
+              }
+            },
+            "required": [
+              "resource",
+              "instrumentId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resource": {
+                "const": "account"
+              }
+            },
+            "required": [
+              "resource"
+            ],
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "securitySchemes": {
@@ -9938,6 +10617,107 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "__Host-ta_session"
+      }
+    },
+    "parameters": {
+      "BrokerXCSRFToken": {
+        "in": "header",
+        "name": "X-CSRF-Token",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Brokerresource": {
+        "name": "resource",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "search",
+            "calendar",
+            "history",
+            "quote",
+            "account"
+          ]
+        },
+        "required": true
+      },
+      "Brokerquery": {
+        "name": "query",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_ &.-]{1,50}$"
+        },
+        "required": false
+      },
+      "Brokerpage": {
+        "name": "page",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "pattern": "^([1-9]|1[0-9]|20)$"
+        },
+        "required": false
+      },
+      "KiteinstrumentId": {
+        "name": "instrumentId",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^(NSE|BSE|NFO|BFO|CDS|BCD|MCX)\\|[1-9][0-9]{0,9}$"
+        },
+        "required": false
+      },
+      "Brokerdate": {
+        "name": "date",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "format": "date"
+        },
+        "required": false
+      },
+      "Brokerminutes": {
+        "name": "minutes",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "1",
+            "5",
+            "15",
+            "30",
+            "60"
+          ]
+        },
+        "required": false
+      },
+      "DhaninstrumentId": {
+        "name": "instrumentId",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^(NSE_EQ|BSE_EQ|NSE_FNO|BSE_FNO|MCX_COMM|IDX_I|NSE_CURRENCY|BSE_CURRENCY)\\|[1-9][0-9]{0,9}$"
+        },
+        "required": false
+      },
+      "Sandboxresource": {
+        "name": "resource",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "search",
+            "calendar",
+            "history",
+            "account"
+          ]
+        },
+        "required": true
       }
     }
   },

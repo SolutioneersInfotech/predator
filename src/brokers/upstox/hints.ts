@@ -13,7 +13,7 @@ export function hints(connect=(url:string)=>new WebSocket(url,{followRedirects:f
     }
     const timer=setInterval(()=>{if(until<=now())reset();},5000);
     timer.unref();
-    function demand(authorize:()=>Promise<string>,id=""){
+    function demand(authorize:()=>Promise<string>,id="",subscribe?:()=>unknown[]){
         if(closed)return;
         until=now()+30000;
         if(opened&&socket&&watch!==id){
@@ -27,10 +27,13 @@ export function hints(connect=(url:string)=>new WebSocket(url,{followRedirects:f
                 const ws=connect(url);socket=ws;
                 ws.on("error",()=>ws.terminate());
                 ws.on("close",()=>{if(socket===ws){socket=undefined;opened=false;dirty++;}});
-                ws.on("open",()=>{
+                ws.once("open",()=>{
                     if(socket!==ws)return;
                     watch=id;opened=true;dirty++;
-                    if(id)ws.send(Buffer.from(JSON.stringify({guid:randomUUID(),method:"sub",data:{mode:"ltpc",instrumentKeys:[id]}})));
+                    try{
+                        if(subscribe){for(const frame of subscribe())ws.send(JSON.stringify(frame));}
+                        else if(id)ws.send(Buffer.from(JSON.stringify({guid:randomUUID(),method:"sub",data:{mode:"ltpc",instrumentKeys:[id]}})));
+                    }catch{reset();}
                 });
                 ws.on("message",()=>{if(socket===ws){attempt=0;dirty++;}});
             }).catch(()=>{}).finally(()=>{busy=false;});
