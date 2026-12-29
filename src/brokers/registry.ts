@@ -79,6 +79,6 @@ export type BrokerAccess="synthetic-paper"|"market-paper"|"sandbox"|"uat"|"testn
 export type BrokerOperation="search"|"calendar"|"quotes"|"history"|"balances"|"holdings"|"positions"|"orders"|"fills"|
     "marketStream"|"portfolioStream"|"place"|"modify"|"cancel";
 export type BrokerOffering=BrokerProfile & Readonly<{
-    access:BrokerAccess;authentication:"oauth-code"|"sandbox-token";documented:readonly BrokerOperation[];
+    access:BrokerAccess;authentication:"oauth-code"|"sandbox-token"|"request-token"|"access-token";documented:readonly BrokerOperation[];
     enabled:readonly BrokerOperation[];restriction:string;
 }>;
