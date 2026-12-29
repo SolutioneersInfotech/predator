@@ -1,3 +1,5 @@
+import {isIP} from "node:net";
+import {fyLogin} from "../india/smart-fyers.js";
 import {additional,frames} from "../india/profiles.js";
 import {indiaReads,login,type Access} from "../india/read.js";
 import {master,type Venue} from "../india/master.js";
@@ -44,25 +46,35 @@ export function brokerConnections(env:NodeJS.ProcessEnv,origin:string,auth:Retur
         const items=adapters.flatMap(a=>a.directory(res.locals.session,res.locals.token));
         valid(futuresValid("BrokerDirectory",{items}));res.json({items});
     });
-    return {router,callback,finish:adapters[0]!.finish,kiteFinish:adapters[1]!.finish,close(){for(const a of adapters)a.close();cache?.close();}};
+    const finishFor=(provider:string)=>adapters.find(a=>a.provider===provider)!.finish;
+    return {router,callback,finish:finishFor("upstox"),kiteFinish:finishFor("kite"),fyersFinish:finishFor("fyers"),
+        close(){for(const a of adapters)a.close();cache?.close();}};
 }
 
 function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:ReturnType<typeof createSessionAuthority>,
     request:typeof fetch,now:()=>number,connect:Parameters<typeof hints>[0],router:express.Router,seenTokens:Set<string>,
     sharedCache:()=>ReturnType<typeof scopedCache>){
     const {provider,environment}=profile,upstox=provider==="upstox",dhan=provider==="dhan",sandbox=environment==="dhan-sandbox";
+    const angel=provider==="angel",fyers=provider==="fyers";
+    const provisioned=dhan||angel;
     const route=sandbox?"dhan-sandbox":provider;
     const prefix="TA_"+route.toUpperCase().replace("-","_")+"_";
     const setting=(key:string)=>env[prefix+key];
     const enabled=setting("READ")==="1";
-    const schema=upstox?"Broker":sandbox?"DhanSandbox":dhan?"Dhan":"Kite";
+    const schema=angel?"Angel":fyers?"Fyers":upstox?"Broker":sandbox?"DhanSandbox":dhan?"Dhan":"Kite";
     const catalogue=enabled&&!upstox?master(environment as Venue,setting("MASTER")!,now):undefined;
     let grants:Grant[]=[];
     try{if(enabled)grants=JSON.parse(setting("GRANTS")??"[]");}
     catch{throw Error("Invalid broker grants");}
     const app={origin,clientId:setting("CLIENT_ID")??"",secret:setting("CLIENT_SECRET")??""};
+    let angelHeaders:Record<string,string>|undefined;
+    if(angel&&enabled){
+        const local=setting("LOCAL_IP")??"",external=setting("PUBLIC_IP")??"",mac=setting("MAC")??"";
+        valid(app.clientId&&isIP(local)&&isIP(external)&&/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(mac));
+        angelHeaders={"X-ClientLocalIP":local,"X-ClientPublicIP":external,"X-MACAddress":mac};
+    }
     if(enabled){
-        valid(origin.startsWith("https://")&&(dhan||app.clientId&&app.secret)&&Array.isArray(grants)&&grants.length>0&&grants.length<=32);
+        valid(origin.startsWith("https://")&&(provisioned||app.clientId&&app.secret)&&Array.isArray(grants)&&grants.length>0&&grants.length<=32);
         for(const g of grants)valid(typeof g.accountId==="string"&&/^[A-Z0-9_-]{1,32}$/.test(g.accountId)&&
             typeof g.memberId==="string"&&typeof g.tenantId==="string"&&Number.isSafeInteger(g.expiresAt)&&
             g.display===true&&g.retention===true&&grants.filter(x=>x.accountId===g.accountId||
@@ -70,16 +82,20 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
     }
     const vault=enabled?createCredentialCipher(setting("VAULT_KEY")):undefined;
     const tokens=new Map<string,string>();
-    if(dhan&&enabled){
+    if(provisioned&&enabled){
         try{
             const supplied=JSON.parse(setting("TOKENS")??"{}");
             for(const g of grants){
-                const {token,expires}=supplied[g.accountId];
+                const {token,expires,feedToken}=supplied[g.accountId];
+                if(angel){
+                    valid(typeof feedToken==="string"&&feedToken.length>=16&&!seenTokens.has(digest(feedToken)));
+                    seenTokens.add(digest(feedToken));
+                }
                 valid(typeof token==="string"&&token.length>=16&&Number.isSafeInteger(expires)&&!seenTokens.has(digest(token)));
                 seenTokens.add(digest(token));
-                tokens.set(g.accountId,vault!.encryptText(JSON.stringify({token,expires})));
+                tokens.set(g.accountId,vault!.encryptText(JSON.stringify({token,expires,...(angel?{feedToken}:{})})));
             }
-        }catch{throw Error("Invalid or reused Dhan account token configuration");}
+        }catch{throw Error(angel?"Invalid or reused Angel account token configuration":"Invalid or reused Dhan account token configuration");}
     }
     const cache=enabled?sharedCache():undefined;
     const slots=new Map<string,Slot>(),blocked=new Map<string,number>();
@@ -102,8 +118,13 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
             async take(category="account"){
                 if(!current())deny();
                 const quotas=[ [1000,10,"all"],[60000,240,"all"],[1800000,950,"all"] ] as [number,number,string][];
+                if(angel||fyers){
+                    quotas.push([86400000,angel?5000:20000,"daily"]);
+                    if(category==="account")quotas.push([1000,6,"portfolio"]);
+                }
                 if(category==="quote")quotas.unshift([1000,1,category]);
-                if(category==="history")quotas.unshift([1000,dhan?5:3,category]);
+                if(category==="history")quotas.unshift([1000,dhan?5:fyers?2:3,category]);
+                if(angel&&category==="history")quotas.push([60000,120,category],[3600000,450,category]);
                 if(dhan&&category==="history")quotas.push([86400000,100000,category]);
                 for(const [ms,limit,group] of quotas){
                     if((blocked.get(grant.accountId)??0)>now()||!await cache!.allow(upstox?["upstox",grant.accountId,ms]:[provider,environment,app.clientId,group,ms],limit,ms))
@@ -112,7 +133,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
                 if(!current())deny();
             },block:(seconds:number)=>blocked.set(grant.accountId,now()+seconds*1000)
         };
-        const api=upstox?upstoxReads(request,now,budget):indiaReads(environment as Venue,app,grant.accountId,catalogue!,request,now,budget);
+        const api=upstox?upstoxReads(request,now,budget):indiaReads(environment as Venue,app,grant.accountId,catalogue!,request,now,budget,angelHeaders);
         return {grant,id,slot,current,api};
     }
     const handler=(fn:(req:express.Request,res:express.Response)=>Promise<void>):express.RequestHandler=>async(req,res)=>{
@@ -148,17 +169,17 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
             slots.set(ctx.id,{account:ctx.grant.accountId,state,generation:randomUUID(),until:Math.min(now()+300000,ctx.grant.expiresAt,Date.parse(res.locals.session.expiresAt)),
                 market:hints(connect,now),portfolio:hints(connect,now)});
         });
-        if(dhan){
+        if(provisioned){
             const pending=context(res.locals.session,res.locals.token)??deny();
             if(pending.slot?.state!==state||!("verify" in pending.api))return deny();
             try{
                 const input=JSON.parse(vault!.decryptText(tokens.get(pending.grant.accountId)!)) as Access;
-                const access=await pending.api.verify({token:input.token,expires:input.expires});
+                const access=await pending.api.verify(input);
                 await seal(pending,access,res);
             }catch(error){if(pending.current())drop(pending.id);throw error;}
             res.sendStatus(204);return;
         }
-        res.json({authorizationUrl:upstox?authorize(app,state):login(app,state)});
+        res.json({authorizationUrl:fyers?fyLogin(app,state):upstox?authorize(app,state):login(app,state)});
     }));
     async function seal(ctx:NonNullable<ReturnType<typeof context>>,access:Access,res:express.Response){
         await auth.withSession(res.locals.token,res.locals.session,async()=>{
@@ -199,7 +220,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         const token=cookie(req,"__Host-ta_session"),session=token&&await auth.readPassive(token);
         if(!session)return deny();
         const ctx=context(session,token)??deny(),slot=ctx.slot;
-        const {state}=req.query,code=upstox?req.query.code:req.query.request_token;
+        const {state}=req.query,code=fyers?req.query.auth_code:upstox?req.query.code:req.query.request_token;
         if(req.method!=="GET"||!slot?.state||slot.state!==state||typeof code!=="string"||!code||code.length>2048)return deny();
         slot.state=undefined;
         try{
@@ -220,11 +241,11 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         if(resource!=="account")catalogue?.current();
         const credential=JSON.parse(vault!.decryptText(slot.sealed));
         if(credential.id!==ctx.id||credential.expires<=now())deny();
-        const subscribe=(id:string)=>upstox?undefined:()=>ctx.current()?
+        const subscribe=(id:string)=>upstox||angel||fyers?undefined:()=>ctx.current()?
             frames(environment as Venue,id,ctx.grant.accountId,credential.token):[];
-        const api=ctx.api.reader(credential.token);
+        const api=ctx.api.reader(credential.token,credential.feedToken);
         const feed=async(channel:"market"|"portfolio")=>{
-            try{return await api.feed(channel);}
+            try{return await api.feed(channel,instrumentId);}
             catch(e){
                 if(e instanceof Unavailable&&e.reason==="reauthorization_required"&&ctx.current())drop(ctx.id);
                 throw e;
@@ -281,5 +302,5 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
             throw e;
         }
     }));
-    return {directory,finish,close(){clearInterval(prune);for(const id of slots.keys())drop(id);tokens.clear();}};
+    return {provider,directory,finish,close(){clearInterval(prune);for(const id of slots.keys())drop(id);tokens.clear();}};
 }

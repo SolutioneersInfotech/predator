@@ -1,3 +1,5 @@
+import {fyBase,fyExchange,marketQuote,historyRead,inventory} from "./smart-fyers.js";
+import {smartFeed,fyFeed} from "./feeds.js";
 import {createHash} from "node:crypto";
 import {boundedText} from "../../marketData/public/http.js";
 import {readJSON} from "../../marketData/delta/wire.js";
@@ -7,8 +9,8 @@ import {Unavailable,type App} from "../upstox/read.js";
 import type {master,Venue} from "./master.js";
 
 type Budget={take:(category?:string)=>Promise<void>;block:(seconds:number)=>void};
-export type Access={token:string;expires:number};
-const origins={"kite-read":"https://api.kite.trade","dhan-read":"https://api.dhan.co/v2","dhan-sandbox":"https://sandbox.dhan.co/v2"};
+export type Access={token:string;expires:number;feedToken?:string};
+const origins={"angel-read":"https://apiconnect.angelone.in/rest/secure/angelbroking","fyers-read":fyBase,"kite-read":"https://api.kite.trade","dhan-read":"https://api.dhan.co/v2","dhan-sandbox":"https://sandbox.dhan.co/v2"};
 const denied=()=>new Unavailable(403,"reauthorization_required");
 export function login(app:App,state:string){
     return "https://kite.zerodha.com/connect/login?"+new URLSearchParams({v:"3",api_key:app.clientId,
@@ -29,13 +31,21 @@ function istStamp(value:unknown){
     return s+"+05:30";
 }
 export function indiaReads(venue:Venue,app:App,account:string,catalogue:ReturnType<typeof master>,
-    request:typeof fetch,now:()=>number,budget:Budget){
+    request:typeof fetch,now:()=>number,budget:Budget,angelHeaders?:Record<string,string>){
+    const angel=venue==="angel-read",fyers=venue==="fyers-read";
     const kite=venue==="kite-read",sandbox=venue==="dhan-sandbox";
     function owned(id:unknown){if(id!==account)throw denied();}
     async function call(path:string,token?:string,body?:URLSearchParams|object,category="account"){
         await budget.take(category);
         const headers:Record<string,string>={Accept:"application/json"};
-        if(kite){
+        if(angel){
+            Object.assign(headers,angelHeaders,{"X-PrivateKey":app.clientId,"X-SourceID":"WEB","X-UserType":"USER",
+                Authorization:"Bearer "+checkToken(token),"Content-Type":"application/json"});
+        }else if(fyers){
+            if(token)headers.Authorization=app.clientId+":"+checkToken(token);
+            headers.version="3";
+            headers["Content-Type"]="application/json";
+        }else if(kite){
             headers["X-Kite-Version"]="3";
             if(token)headers.Authorization="token "+app.clientId+":"+checkToken(token);
         }else{
@@ -55,6 +65,16 @@ export function indiaReads(venue:Venue,app:App,account:string,catalogue:ReturnTy
             throw new Unavailable(503,"broker_unavailable");
         }
         const json=readJSON(await boundedText(response,1048576,venue)) as any;
+        if(angel){
+            if(["AG8001","AG8002","AG8003"].includes(json.errorcode))throw denied();
+            valid(json.status===true);
+            return json.data;
+        }
+        if(fyers){
+            if(["-8","-16","-99"].includes(json.code))throw denied();
+            valid(json.s==="ok");
+            return json;
+        }
         if(kite){valid(json.status==="success"&&json.data!=null);return json.data;}
         valid(json&&json.status!=="failure"&&!json.errorCode);
         return json;
@@ -68,12 +88,23 @@ export function indiaReads(venue:Venue,app:App,account:string,catalogue:ReturnTy
             if(!Number.isSafeInteger(exp)||exp*1000<=now())throw denied();
             access.expires=Math.min(access.expires,exp*1000);
         }
-        if(kite)owned((await call("/user/profile",access.token)).user_id);
+        if(angel){
+            checkToken(access.feedToken);
+            owned((await call("/user/v1/getProfile",access.token)).clientcode);
+        }else if(fyers)owned((await call("/api/v3/profile",access.token)).data.fy_id);
+        else if(kite)owned((await call("/user/profile",access.token)).user_id);
         else owned((await call("/fundlimit",access.token)).dhanClientId);
         if(access.expires<=now())throw denied();
         return access;
     }
     async function exchange(_app:App,code:string,_account:string){
+        if(fyers){
+            const start=now();
+            const result=await call("/api/v3/validate-authcode",undefined,fyExchange(app,code));
+            const token=checkToken(result.access_token);
+            valid(token.split(".").length===3);
+            return verify({token,expires:start+86400000});
+        }
         valid(kite);
         const checksum=createHash("sha256").update(app.clientId+code+app.secret).digest("hex");
         const start=now();
@@ -89,12 +120,14 @@ export function indiaReads(venue:Venue,app:App,account:string,catalogue:ReturnTy
         const expires=Date.parse(istStamp(result.expiryTime));
         return verify({token:checkToken(result.accessToken),expires:Math.min(expires,start+86400000)});
     }
-    function reader(token:string){
+    function reader(token:string,feedToken?:string){
+        const read=(path:string,body?:object,category?:string)=>call(path,token,body,category);
         const get=(path:string)=>call(path,token);
         return {
             search:catalogue.search,calendar:catalogue.calendar,
             async quote(id:string){
                 if(sandbox)throw new Unavailable(422,"unsupported_profile");
+                if(angel||fyers)return marketQuote(angel,read,catalogue.resolve(id),now);
                 const {item,exchange,token:securityId}=catalogue.resolve(id);
                 if(kite){
                     const name=exchange+":"+item.symbol;
@@ -109,6 +142,7 @@ export function indiaReads(venue:Venue,app:App,account:string,catalogue:ReturnTy
             },
             async history(id:string,d:string,minutes:number){
                 valid(date(d)<=day(now())&&[1,5,15,30,60].includes(minutes));
+                if(angel||fyers)return historyRead(angel,read,catalogue.history(id,d),d,minutes,now);
                 const {item,type,token:securityId}=catalogue.history(id,d);
                 if(kite){
                     const range=new URLSearchParams({from:d+" 00:00:00",to:d+" 23:59:59",oi:"1"});
@@ -132,6 +166,7 @@ export function indiaReads(venue:Venue,app:App,account:string,catalogue:ReturnTy
             },
             async account(){
                 const observedAt=now();
+                if(angel||fyers)return inventory(angel,read,observedAt);
                 const funds=await get(kite?"/user/margins/equity":"/fundlimit");
                 if(!kite)owned(funds.dhanClientId);
                 const [hold,pos,orders,fills]=await Promise.all((kite?
@@ -157,9 +192,14 @@ export function indiaReads(venue:Venue,app:App,account:string,catalogue:ReturnTy
                     fills:fills.map((r:any)=>({...order(r,kite?r.quantity:r.tradedQuantity),
                         tradeId:text(kite?r.trade_id:r.exchangeTradeId),price:amount(kite?r.average_price:r.tradedPrice)}))};
             },
-            async feed(channel:"market"|"portfolio"){
+            async feed(channel:"market"|"portfolio",id?:string){
                 valid(!sandbox);
                 await budget.take("stream");
+                if(angel||fyers){
+                    const entry=channel==="market"?catalogue.resolve(id!):undefined;
+                    return angel?smartFeed(account,app.clientId,checkToken(token),checkToken(feedToken),entry):
+                        fyFeed(app.clientId+":"+checkToken(token),entry);
+                }
                 if(kite)return "wss://ws.kite.trade/?"+new URLSearchParams({api_key:app.clientId,access_token:token});
                 return channel==="portfolio"?"wss://api-order-update.dhan.co":
                     "wss://api-feed.dhan.co/?"+new URLSearchParams({version:"2",token,clientId:account,authType:"2"});
