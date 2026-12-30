@@ -1,4 +1,4 @@
-export type NotificationEnvelope=Readonly<{id:string;origin:"SIMULATED";message:"Workspace update"}>;
+export type NotificationEnvelope=Readonly<{id:string;origin:"SIMULATED"|"TESTNET"|"HYPOTHETICAL";message:"Workspace update"}>;
 export interface NotificationPort {
     deliver(notice:NotificationEnvelope):Promise<"accepted"|"uncertain"|"rejected">;
 }
@@ -11,5 +11,5 @@ export function recordingNotificationPort(){
     return {port,deliveries};
 }
 export const externalNotificationCapabilities=Object.freeze({
-    WEB_PUSH:false,EMAIL:false,TELEGRAM:false,DISCORD:false,MOBILE:false
+    WHATSAPP:false,WEB_PUSH:false,EMAIL:false,TELEGRAM:false,DISCORD:false,MOBILE:false
 });

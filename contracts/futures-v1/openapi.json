@@ -3155,6 +3155,104 @@
         },
         "description": "Exact symbol query for search, instrumentId (venue symbol) for account, quote and history. History covers the last 100 completed intervals. Private stream hints invalidate REST evidence only."
       }
+    },
+    "/notifications": {
+      "get": {
+        "operationId": "getNotifications",
+        "description": "Newest first. Re-fetch on notifications.changed snapshot, update or sequence gap.",
+        "parameters": [
+          {
+            "name": "category",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "broker",
+                "automation",
+                "risk",
+                "execution",
+                "reconciliation",
+                "feed",
+                "picks"
+              ]
+            }
+          },
+          {
+            "name": "severity",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "info",
+                "warning",
+                "critical"
+              ]
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]{1,18}:[a-f0-9]{64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current authorized page and unfiltered unread count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable or denied"
+          }
+        }
+      },
+      "post": {
+        "operationId": "updateNotifications",
+        "description": "Manage own read state or muted categories. Existing pick subscriptions remain independent.",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Current authorized page and unfiltered unread count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable or denied"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -12054,6 +12152,284 @@
           "environment"
         ],
         "additionalProperties": false
+      },
+      "NotificationFilter": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "broker",
+              "automation",
+              "risk",
+              "execution",
+              "reconciliation",
+              "feed",
+              "picks"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "critical"
+            ]
+          },
+          "cursor": {
+            "type": "string",
+            "pattern": "^[0-9]{1,18}:[a-f0-9]{64}$"
+          }
+        },
+        "required": []
+      },
+      "NotificationCommand": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "read"
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "action",
+              "id"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "readAll"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "preferences"
+              },
+              "muted": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "broker",
+                    "automation",
+                    "risk",
+                    "execution",
+                    "reconciliation",
+                    "feed",
+                    "picks"
+                  ]
+                },
+                "maxItems": 7,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "action",
+              "muted"
+            ]
+          }
+        ]
+      },
+      "WorkspaceNotice": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "synthetic",
+              "legacy",
+              "paper",
+              "market",
+              "testnet"
+            ]
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "broker",
+              "automation",
+              "risk",
+              "execution",
+              "reconciliation",
+              "feed",
+              "picks"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "critical"
+            ]
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "PICK_NEW",
+              "PICK_UPDATED",
+              "CONFIDENCE_CHANGED",
+              "ENTRY_ZONE",
+              "TARGET_OBSERVED",
+              "STOP_OBSERVED",
+              "INVALIDATED",
+              "EXPIRED",
+              "AMBIGUOUS",
+              "RISK_WARNING",
+              "BOT_STARTED",
+              "BOT_STOPPED",
+              "BOT_RESUMED",
+              "BOT_PAUSED",
+              "WORKER_FAILED",
+              "WORKER_RECOVERED",
+              "EMERGENCY_STOP",
+              "REAUTHORIZATION_REQUIRED",
+              "BROKER_DEGRADED",
+              "BROKER_RECOVERED",
+              "LIQUIDATION",
+              "LIQUIDATION_RESOLVED",
+              "RECONCILIATION_REQUIRED",
+              "RECONCILIATION_FAILED",
+              "RECONCILED",
+              "QUARANTINED",
+              "MANUAL_CLOSE_VERIFIED",
+              "EMERGENCY_RECONCILED",
+              "STALE_FEED",
+              "FEED_FAILURE",
+              "FEED_RECOVERED",
+              "EXECUTION_RESTRICTED",
+              "RISK_HALT",
+              "RISK_CAP",
+              "ORDER_REJECTED",
+              "PROTECTION_REJECTED",
+              "ORDER_EXPIRED",
+              "ORDER_UNCERTAIN",
+              "ORDER_CANCELED",
+              "PARTIAL_FILL"
+            ]
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "resourceId": {
+            "type": "string",
+            "pattern": "^[a-f0-9-]{32,64}$"
+          },
+          "revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "hypothetical": {
+            "type": "boolean"
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "PAPER",
+              "india-testnet"
+            ]
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "delta-india",
+              "simulation"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "category",
+          "severity",
+          "type",
+          "occurredAt",
+          "read",
+          "resourceId",
+          "revision",
+          "hypothetical",
+          "environment",
+          "provider"
+        ]
+      },
+      "NotificationPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceNotice"
+            },
+            "maxItems": 20
+          },
+          "nextCursor": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,18}:[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unreadCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "muted": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "broker",
+                "automation",
+                "risk",
+                "execution",
+                "reconciliation",
+                "feed",
+                "picks"
+              ]
+            },
+            "maxItems": 7,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "items",
+          "nextCursor",
+          "unreadCount",
+          "muted"
+        ]
       }
     },
     "securitySchemes": {

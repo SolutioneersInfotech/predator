@@ -121,9 +121,9 @@ export function createStreamFoundation(options:Options) {
             const stop=()=>{clear();ws.terminate();};
             async function permit(w:Watch){
                 const p=await allowed(token,w.scope,revision);
-                if(w.topic!=="market.tickers"&&(!p.permissions.includes("bot.manage")||!p.permissions.includes("audit.read")))
+                if(w.topic!=="market.tickers"&&!(w.topic==="notifications.changed"&&p.permissions.includes("picks.read"))&&(!p.permissions.includes("bot.manage")||!p.permissions.includes("audit.read")))
                     fail(403,"permission_denied");
-                return p.userId;
+                return p;
             }
             const send=(frame:unknown)=>{
                 if(ws.readyState!==1) return;
@@ -140,11 +140,12 @@ export function createStreamFoundation(options:Options) {
                     if(nonce && Date.now()-pingAt>40_000) return stop();
                     if(!nonce && Date.now()-pingAt>20_000) {nonce=randomUUID();pingAt=Date.now();send({type:"ping",nonce});}
                     for(const [id,w] of watches){
-                        await permit(w.request);
+                        const principal=await permit(w.request);
                         if(watches.get(id)!==w)continue;
-                        const frame=await w.next();
+                        const frame=await w.next(principal.permissions);
                         if(!frame||watches.get(id)!==w)continue;
-                        await permit(w.request);
+                        const current=await permit(w.request);
+                        if(current.userId!==principal.userId||principal.permissions.some(right=>!current.permissions.includes(right)))return stop();
                         if(watches.get(id)!==w||ws.readyState!==1)continue;
                         send(frame);
                     }
@@ -184,7 +185,7 @@ export function createStreamFoundation(options:Options) {
                     if(frame.type==="watch.v1"){
                         if(!token||!options.delivery||!validWatch(frame))return stop();
                         if([...watches.values()].some(w=>w.request.topic===frame.topic))return stop();
-                        const member=await permit(frame);
+                        const member=(await permit(frame)).userId;
                         if(ws.readyState!==1)return;
                         const watch=await openWatch(frame,options.delivery,member);
                         if(ws.readyState!==1){watch.release();return;}

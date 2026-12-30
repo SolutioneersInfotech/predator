@@ -1,3 +1,4 @@
+import {noticeProjector} from "../picks/notifications.js";
 import {marketScanner} from "../picks/scanner.js";
 import {validateRuntimeStorage} from './storage-readiness.js';
 import {identityDirectory} from './directory.js';
@@ -16,6 +17,7 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  const directory=env.TA_IDENTITY_STORE==='database'?identityDirectory(env):undefined;
  try{await validateRuntimeStorage(env,config,directory,false);}catch(error){await directory?.close();throw error;}
  const runtime=continuousRuntime(env);
+ const notices=noticeProjector(env);
  const testnetStore=env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32?createPostgresTestnetStore(createTestnetPool(env)):undefined;
  const testnet=testnetStore?createTestnetService(env,testnetStore,fetch,Date.now,listenDelta):undefined;
  const authorizeScope:AuthorizeScopeFn=async scope=>{
@@ -54,7 +56,8 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  while(!signal.aborted){
   const discovered=[];
   const scopes=[];
-  for(const b of mergeBindings(bindings,directory?await directory.list():[])){
+  const members=mergeBindings(bindings,directory?await directory.list():[]);
+  for(const b of members){
    if(scanner&&b.permissions.includes("picks.read"))scopes.push({tenantId:b.tenantId,memberId:b.memberId,accountId:b.accounts.PAPER});
    if(signal.aborted)break;
    if(!permitted(b))continue;
@@ -64,9 +67,10 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
   }
   await dispatcher.reconcile(discovered);
   if(scanned)scanner?.poll(scopes);
+  if(!signal.aborted)notices.poll(members);
 
   if(scanned&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");announced=true;}
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
- }}finally{stopSync.abort();await dispatcher.close();await syncing;await scanner?.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
+ }}finally{stopSync.abort();await dispatcher.close();await syncing;await scanner?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();for(const s of ['SIGINT','SIGTERM'] as const)process.once(s,()=>c.abort());runWorker(process.env,c.signal).catch(error=>{const diagnostic=diagnosticFor(error,"worker");console.error('{"event":"runtime_worker_unavailable"}');process.stderr.write(JSON.stringify({code:diagnostic.code,action:diagnostic.action})+"\n");process.exitCode=1;});}
