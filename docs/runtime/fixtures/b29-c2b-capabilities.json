@@ -1,6 +1,6 @@
 {
   "revision": "b29-c2b-offline.1",
-  "basesThroughMigration": 46,
+  "basesThroughMigration": 47,
   "database": "ta_paper",
   "legacyTestnet": {
     "tables": {
