@@ -1,3 +1,6 @@
+import {createHash} from "node:crypto";
+import {canonical} from "../backtest/manifest.js";
+import type {TestnetBrokerStatus,TestnetPosition,TestnetBalance,TestnetInstrument} from "./service.js";
 import { abs, decimal, format, round, SCALE } from "../quantitative/decimal.js";
 import { qualifiedProduct, provenLocalAbort, type Journal, type ProductTerms } from "./dailyLoss.js";
 
@@ -8,7 +11,8 @@ export type AccountPerformance={currency:string;realizedOpen:Value;unrealized:Va
 export const positionPnlRevision="verified-position-pnl.1" as const;
 export type PositionPnlFact={productId:string;size:string;amount:string;currency:string;method:"venue_reported"|"linear_mark";symbol:string;multiplier:string};
 export type PositionPnlEvidence=Omit<PositionPnlFact,"symbol"|"multiplier">&{revision:typeof positionPnlRevision;observedAt:string};
-export type BotPerformance={id:string;revision:string;currency:string|null;realized:Value;unrealized:Value;fees:Value};
+export const botPnlRevision="verified-bot-pnl.1" as const;
+export type BotPerformance={id:string;revision:string;currency:string|null;realized:Value;unrealized:Value;fees:Value;pnlEvidence?:{revision:typeof botPnlRevision;observedAt:string}};
 const absent=(reason:Reason):Value=>({value:null,reason});
 const present=(value:string):Value=>({value,reason:"available"});
 const row=(x:unknown):Row=>x&&typeof x==="object"&&!Array.isArray(x)?x as Row:{};
@@ -44,8 +48,10 @@ export function settlementAliasesAgree(value:unknown,unit:string){
     return (!Object.hasOwn(r,"settling_asset")||currency(row(r.settling_asset).symbol)===unit)&&
       settlementAliases.every(name=>!Object.hasOwn(r,name)||currency(r[name])===unit);
 }
+const scopedOwner=(r:Row,owner:string|undefined)=>!Object.hasOwn(r,"user_id")||
+    !!owner&&/^[1-9]\d{0,19}$/.test(text(r.user_id)??"")&&text(r.user_id)===owner;
 function consistentPositionFacts(p:Row,id:string,symbol:string,unit:string,t:ProductTerms,venueUserId?:string){
-    if(Object.hasOwn(p,"user_id")&&(!venueUserId||!/^[1-9]\d{0,19}$/.test(text(p.user_id)??"")||text(p.user_id)!==venueUserId))return false;
+    if(!scopedOwner(p,venueUserId))return false;
     if(p.product_symbol!=null&&p.product_symbol!==symbol)return false;
     if(!settlementAliasesAgree(p,unit))return false;
     if(p.product==null)return true;
@@ -128,22 +134,169 @@ export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlem
     return {account:{unknownCurrency,byCurrency},positionPnl,positionPnlFacts};
 }
 
-type BotInput={id:string;revision:string;product:string;terms:ProductTerms|undefined;venueUserId:string;now:number;
+// Display-only strict account projection. The legacy snapshot function and
+// execution evidence are unchanged. All aggregate amounts are withheld on
+// contradictory/incomplete scope, never inferred from a position total.
+type Instrument=Pick<TestnetInstrument,"id"|"symbol"|"lot"|"settlementCurrency">;
+type AccountDisplay={state:"flat"|"open_positions"|"unverified_currency";byCurrency:AccountPerformance[]};
+export const accountPnlRevision="verified-account-pnl.1" as const;
+export type AccountPnlProof={revision:typeof accountPnlRevision;observedAt:string;venueUserId:string;digest:string;
+    account:AccountDisplay;qualifiedPositions:string[];fillHistoryComplete:boolean};
+type PerformanceProjection={
+    positions:TestnetPosition[];balances:TestnetBalance[];fills:TestnetBrokerStatus["fills"];
+    instruments:Instrument[];riskProducts?:Record<string,ProductTerms>;positionPnlProducts?:Record<string,ProductTerms>;metadataAt:number;
+};
+const zeroSize=(v:unknown)=>/^-?0+(?:\.0+)?$/.test(text(v)??"");
+const canonicalId=(v:unknown)=>/^[1-9]\d{0,19}$/.test(text(v)??"");
+const positionCurrency=(p:Row,catalog:Instrument|undefined)=>{
+    const nested=row(p.product),units:unknown[]=[];
+    if(catalog?.settlementCurrency!=null)units.push(catalog.settlementCurrency);
+    for(const r of [p,nested]){
+        if(Object.hasOwn(r,"settling_asset"))units.push(row(r.settling_asset).symbol);
+        for(const alias of settlementAliases)if(Object.hasOwn(r,alias))units.push(r[alias]);
+    }
+    return units.every(v=>currency(v)!==null&&v===units[0]);
+};
+function qualifiedRow(p:Row,id:string,instruments:Instrument[],terms:Record<string,ProductTerms>,
+    proofTerms:Record<string,ProductTerms>,owner:string):boolean{
+    const rows=instruments.filter(i=>i.id===id),i=rows[0],t=terms[id],proof=proofTerms[id],unit=currency(i?.settlementCurrency);
+    return rows.length===1&&!!unit&&typeof i?.symbol==="string"&&i.symbol.length>0&&i.symbol.length<=64&&
+        t?.currency===unit&&proof?.currency===unit&&samePositionMultiplier(t.multiplier,proof.multiplier)&&
+        samePositionMultiplier(i.lot,t.multiplier)&&consistentPositionFacts(p,id,i.symbol,unit,t,owner);
+}
+export function accountDisplayProjection(raw:unknown[],wallet:unknown[],instruments:Instrument[],terms:Record<string,ProductTerms>,
+    proofTerms:Record<string,ProductTerms>,owner:string|undefined,legacy:ReturnType<typeof snapshotPerformance>["account"]){
+    const bad:AccountDisplay={state:"unverified_currency",byCurrency:[]};
+    if(!owner||!canonicalId(owner)||!wallet.length||wallet.some(w=>text(row(w).user_id)!==owner))
+        return {account:bad,qualifiedPositions:[] as string[]};
+    const seen=new Set<string>(),qualified=new Set<string>();
+    let invalid=false,open=false;
+    for(const item of raw){
+        const p=row(item),id=text(p.product_id);
+        if(!id||!canonicalId(id)||!scopedOwner(p,owner)){invalid=true;continue;}
+        if(seen.has(id)){qualified.delete(id);invalid=true;continue;}
+        seen.add(id);
+        if(zeroSize(p.size)){
+            // Flat inventory needs exact position identity and zero/absent
+            // open amounts, but not linear terms for a delisted zero row.
+            const rows=instruments.filter(i=>i.id===id),catalog=rows[0],nested=row(p.product),symbol=p.product_symbol??nested.symbol;
+            const aliases=[p.product_symbol,nested.symbol].filter(x=>x!=null);
+            if(rows.length>1||p.product!=null&&(typeof p.product!=="object"||Array.isArray(p.product))||
+               (Object.hasOwn(nested,"id")||hasSettlementAlias(nested)||Object.hasOwn(nested,"symbol"))&&text(nested.id)!==id||
+               catalog&&Object.hasOwn(nested,"contract_value")&&positive(nested.contract_value)!==positive(catalog.lot)||
+               catalog&&terms[id]&&!consistentPositionFacts(p,id,catalog.symbol,terms[id]!.currency,terms[id]!,owner)||
+               aliases.some(x=>typeof x!=="string"||!x||catalog&&x!==catalog.symbol)||aliases.length===2&&aliases[0]!==aliases[1]||
+               typeof symbol==="string"&&instruments.some(i=>i.symbol===symbol&&i.id!==id)||
+               !positionCurrency(p,catalog)||["realized_pnl","unrealized_pnl"].some(k=>p[k]!=null&&amount(p[k])!==0n))invalid=true;
+            continue;
+        }
+        open=true;
+        const size=lots(p.size);
+        if(size===null||size===0n||!qualifiedRow(p,id,instruments,terms,proofTerms,owner)){invalid=true;continue;}
+        qualified.add(id);
+    }
+    const qualifiedPositions=[...qualified].sort();
+    if(invalid||legacy.unknownCurrency)return {account:bad,qualifiedPositions};
+    if(open)return {account:{state:"open_positions",byCurrency:legacy.byCurrency} as AccountDisplay,qualifiedPositions};
+    // A valid scoped flat inventory is zero open P&L. Only one *fully*
+    // identified settlement wallet permits a scalar denomination.
+    const assets=wallet.map(x=>currency(row(x).asset_symbol));
+    const unique=[...new Set(assets)];
+    const unit=assets.length&&assets.every(Boolean)&&unique.length===1?unique[0]:null;
+    return {account:{state:"flat",byCurrency:unit?[{currency:unit,realizedOpen:present("0"),unrealized:present("0")}]:[]} as AccountDisplay,qualifiedPositions};
+}
+// Current raw fill-page identity/currency review for presentation only. Do
+// not change reconciliation or risk proof; optional absent fields remain
+// compatible with signed scoped responses, explicit contradictions do not.
+// UUID spellings are one receipt for presentation purposes. Do not
+// rewrite identities or change legacy non-UUID receipt matching.
+const displayFillKey=(id:string)=>/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(id)
+    ?"uuid:"+id.replaceAll("-","").toLowerCase():"raw:"+id;
+export function uniqueDisplayFillIds(ids:readonly unknown[]):boolean{
+    const keys=new Set<string>();
+    for(const value of ids){
+        const id=text(value);if(!id)return false;
+        const key=displayFillKey(id);if(keys.has(key))return false;keys.add(key);
+    }
+    return true;
+}
+export function displayFillPageQualified(raw:unknown[],instruments:Instrument[],terms:Record<string,ProductTerms>,owner:string|undefined){
+    if(!owner||!canonicalId(owner)||!uniqueDisplayFillIds(raw.map(x=>row(x).id)))return false;
+    return raw.every(item=>{
+        const p=row(item),id=text(p.product_id);
+        if(!id||!canonicalId(id)||!scopedOwner(p,owner))return false;
+        const i=instruments.find(i=>i.id===id),t=terms[id],nested=row(p.product);
+        if(((hasSettlementAlias(nested)||Object.hasOwn(nested,"symbol"))&&text(nested.id)!==id)||!positionCurrency(p,i))return false;
+        return !i||!t||consistentPositionFacts(p,id,i.symbol,t.currency,t,owner);
+    });
+}
+const digest=(x:unknown)=>createHash("sha256").update(canonical(x)).digest("hex");
+function projection(p:PerformanceProjection){
+    const ids=new Set(p.positions.map(x=>x.productId));
+    return {positions:p.positions,assets:p.balances.map(x=>x.asset),fills:p.fills,metadataAt:p.metadataAt,
+        instruments:p.instruments.filter(i=>ids.has(i.id)).map(i=>({id:i.id,symbol:i.symbol,lot:i.lot,settlementCurrency:i.settlementCurrency})),
+        terms:[...ids].sort().map(id=>[id,p.riskProducts?.[id]??null,p.positionPnlProducts?.[id]??null])};
+}
+export function sealAccountPnl(p:PerformanceProjection,observedAt:string,owner:string,
+    evidence:{account:AccountDisplay;qualifiedPositions:string[]},fillHistoryComplete:boolean):AccountPnlProof{
+    const body={revision:accountPnlRevision,observedAt,venueUserId:owner,...evidence,fillHistoryComplete};
+    return {...body,digest:digest([body,projection(p)])};
+}
+export function verifiedAccountPnl(s:TestnetBrokerStatus|null|undefined,owner:string|undefined):AccountPnlProof|null{
+    try{
+        const proof=s?.sync?.accountPnlProof;
+        if(!s||!proof||!owner||!canonicalId(owner)||proof.revision!==accountPnlRevision||proof.venueUserId!==owner||
+           s.sync?.riskVenueUserId!==owner||s.provider!=="delta-india"||s.environment!=="india-testnet"||s.mode!=="TESTNET"||
+           proof.observedAt!==s.lastVerifiedAt||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(proof.observedAt)||
+           new Date(proof.observedAt).toISOString()!==proof.observedAt||typeof proof.fillHistoryComplete!=="boolean")return null;
+        const {digest:expected,...body}=proof;
+        const {account,qualifiedPositions}=body;
+        if(!account||!["flat","open_positions","unverified_currency"].includes(account.state)||!Array.isArray(account.byCurrency)||
+           !Array.isArray(qualifiedPositions)||new Set(qualifiedPositions).size!==qualifiedPositions.length||
+           qualifiedPositions.some(id=>!canonicalId(id)||!s.positions.some(p=>p.productId===id&&!zeroSize(p.size)))||
+           new Set(account.byCurrency.map(r=>r.currency)).size!==account.byCurrency.length||
+           account.byCurrency.some(r=>!currency(r.currency)||[r.realizedOpen,r.unrealized].some(v=>!v||
+               (v.reason==="available"?typeof v.value!=="string"||amount(v.value)===null:
+                 v.value!==null||!["missing_evidence","missing_mark","unverified_currency"].includes(v.reason))))||
+           account.state==="unverified_currency"&&account.byCurrency.length!==0||
+           account.state==="flat"&&(s.positions.some(p=>!zeroSize(p.size))||account.byCurrency.length>1||
+             account.byCurrency.some(r=>[r.realizedOpen,r.unrealized].some(v=>v.reason!=="available"||v.value!=="0")))||
+           account.state==="open_positions"&&(!s.positions.some(p=>!zeroSize(p.size))||!account.byCurrency.length))return null;
+        const age=Date.parse(proof.observedAt)-s.sync.metadataAt;
+        if(body.account.state==="open_positions"&&(!Number.isSafeInteger(age)||age<0||age>=300000))return null;
+        if(expected!==digest([body,projection({...s,metadataAt:s.sync.metadataAt,riskProducts:s.sync.riskProducts,positionPnlProducts:s.sync.positionPnlProducts})]))return null;
+        return proof;
+    }catch{return null;}
+}
+// Separate display term lookup; riskProducts are never altered.
+export function qualifiedBotDisplayTerms(s:TestnetBrokerStatus,product:string,symbol:string):ProductTerms|undefined{
+    const age=Date.parse(s.lastVerifiedAt??"")-(s.sync?.metadataAt??NaN);
+    if(!Number.isSafeInteger(age)||age<0||age>=300000)return undefined;
+    const matches=s.instruments.filter(i=>i.id===product),i=matches[0],t=s.sync?.riskProducts?.[product],q=s.sync?.positionPnlProducts?.[product];
+    return matches.length===1&&i?.symbol===symbol&&currency(i.settlementCurrency)!==null&&t?.currency===i.settlementCurrency&&q?.currency===t.currency&&
+        samePositionMultiplier(t.multiplier,q.multiplier)&&samePositionMultiplier(i.lot,t.multiplier)?t:undefined;
+}
+export function legacyAccountPnl(account:AccountDisplay|undefined){
+    const one=account?.state!=="unverified_currency"&&account?.byCurrency.length===1?account.byCurrency[0]:undefined;
+    return {realized:null,unrealized:one?.unrealized.value??null,currency:one?.currency??null};
+}
+
+type BotInput={id:string;revision:string;product:string;symbol?:string;terms:ProductTerms|undefined;venueUserId:string;now:number;
     journal:Journal;position:{size:string;markPrice:string|null;entryPrice:string|null}|null;exclusive:boolean;historyVerified:boolean;micros:(x:unknown)=>number|null};
 
 // FIFO confirmed-lot attribution, separate from venue pooled position P&L.
 // Require authenticated admission genesis and terminal reconciliation proof;
 // legacy or manually resolved execution histories cannot be guessed.
 export function botPerformance(input:BotInput):BotPerformance{
-    const {id,revision,product,terms,venueUserId,journal,now,micros,position,exclusive,historyVerified}=input;
-    if(!terms||!currency(terms.currency)||positive(terms.multiplier)===null)return noBot(id,revision,"unverified_currency");
+    const {id,revision,product,symbol,terms,venueUserId,journal,now,micros,position,exclusive,historyVerified}=input;
+    if(!terms||!currency(terms.currency)||positive(terms.multiplier)===null||!/^[1-9]\d{0,19}$/.test(venueUserId))return noBot(id,revision,"unverified_currency");
     const invalid=()=>({...noBot(id,revision,"incomplete_journal"),currency:terms.currency});
     const multiplier=positive(terms.multiplier)!;
     if(journal.intents.length>10000||journal.fills.length>10000)return invalid();
     const byClient=new Map<string,Journal["fills"]>(),seen=new Set<string>(),clients=new Set<string>();
     for(const f of journal.fills){
-        if(seen.has(f.venueId))return invalid();
-        seen.add(f.venueId);
+        if(typeof f.venueId!=="string"||!f.venueId||seen.has(displayFillKey(f.venueId)))return invalid();
+        seen.add(displayFillKey(f.venueId));
         const group=byClient.get(f.clientId)??[];group.push(f);byClient.set(f.clientId,group);
     }
     const ordered:{size:bigint;price:bigint;fee:bigint|null;time:number;close:boolean}[]=[];
@@ -177,7 +330,9 @@ export function botPerformance(input:BotInput):BotPerformance{
         let total=0n;
         for(const f of matched){
             const r=row(f.facts),p=qualifiedProduct(r.product,product),q=lots(r.size),price=positive(r.price),time=micros(r.created_at);
-            if(!p||!termsEqual(p,terms)||r.id!==f.venueId||r.order_id!==i.venueOrderId||r.product_id!==product||
+            if(!p||!termsEqual(p,terms)||!scopedOwner(r,venueUserId)||!settlementAliasesAgree(r,terms.currency)||!settlementAliasesAgree(r.product,terms.currency)||
+               (r.client_order_id!=null&&r.client_order_id!==i.clientId)||
+               (symbol!==undefined&&(r.product_symbol!=null&&r.product_symbol!==symbol||row(r.product).symbol!=null&&row(r.product).symbol!==symbol))||r.id!==f.venueId||r.order_id!==i.venueOrderId||r.product_id!==product||
                r.side!==t.side||r.settling_asset_symbol!==terms.currency||!q||q<0n||price===null||time===null||time<admitted*1000||time>now*1000||
                (r.fill_type!=null&&r.fill_type!=="normal"))return invalid();
             // Explicit settling-asset commission only; the generic commission

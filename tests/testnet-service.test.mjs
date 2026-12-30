@@ -1636,6 +1636,17 @@ test("GET TESTNET performance presents scoped confirmed account and bot evidence
  assert.equal(value.account.byCurrency[0].realizedOpen.value,"0.125");
  assert.equal(value.historicalRealized.value,null);
  assert.deepEqual(value.bots.map(x=>[x.id,x.realized.value,x.unrealized.value,x.fees.value]),[[bot.id,"-0.05","0.2","0.05"]]);
+ const evidenceUrl=base+"/performance?accountPnlEvidence=v1";
+ const optResponse=await fetch(evidenceUrl);assert.equal(optResponse.status,200);assert.equal(optResponse.headers.get("cache-control"),"private, no-store");
+ const opt=await optResponse.json();assert.ok(futuresValid("TestnetPerformance",opt));
+ const {accountPnlEvidence,bots:marked,...otherFields}=opt;
+ assert.deepEqual(accountPnlEvidence,{revision:"verified-account-pnl.1",observedAt:value.observedAt});
+ assert.deepEqual(marked[0].pnlEvidence,{revision:"verified-bot-pnl.1",observedAt:value.observedAt});
+ assert.deepEqual({...otherFields,bots:marked.map(({pnlEvidence,...row})=>row)},value);
+ assert.equal(value.accountPnlEvidence,undefined);assert.equal(value.bots[0].pnlEvidence,undefined);
+ for(const query of ["accountPnlEvidence=true","accountPnlEvidence=v2","accountPnlEvidence=v1&accountPnlEvidence=v1","accountPnlEvidence[v]=v1","accountPnlEvidence=v1&tenantId="+other.tenantId]){
+   assert.equal((await fetch(base+"/performance?"+query)).status,422);
+ }
  const legacy=await (await fetch(base+"/broker")).json();assert.ok(futuresValid("TestnetBrokerStatus",legacy));
  assert.deepEqual(legacy.pnl,{realized:null,unrealized:"0.2",currency:"USD"});assert.equal(legacy.sync,undefined);
  assert.equal(legacy.positions[0].unrealizedPnl,"0.2");
@@ -1651,16 +1662,16 @@ test("GET TESTNET performance presents scoped confirmed account and bot evidence
  snapshot.sync.riskVenueUserId="42";
  const originalJournal=store.dailyLossJournal;
  store.dailyLossJournal=async b=>{const j=await originalJournal(b);changed=true;return j;};
- const raced=await (await fetch(base+"/performance")).json();assert.equal(raced.account.state,"unavailable");assert.equal(raced.bots[0].realized.value,null);
+ const raced=await (await fetch(evidenceUrl)).json();assert.equal(raced.account.state,"unavailable");assert.equal(raced.bots[0].realized.value,null);assert.equal(raced.accountPnlEvidence,undefined);assert.equal(raced.bots[0].pnlEvidence,undefined);
  store.dailyLossJournal=originalJournal;changed=false;
  const prior=await (await fetch(base+"/bots")).json();assert.ok(futuresValid("TestnetBotBoard",prior));
  assert.deepEqual(prior.items[0].pnl,{realized:null,unrealized:null});
  permissions=["account.read"];assert.equal((await fetch(base+"/performance")).status,403);
  permissions=["bot.manage","audit.read","account.read"];identity=other;
- const isolated=await (await fetch(base+"/performance")).json();assert.equal(isolated.account.state,"unavailable");assert.deepEqual(isolated.bots,[]);
+ const isolated=await (await fetch(evidenceUrl)).json();assert.equal(isolated.account.state,"unavailable");assert.deepEqual(isolated.bots,[]);assert.equal(isolated.accountPnlEvidence,undefined);
  identity=scope;assert.equal((await fetch(base+"/performance?tenantId="+other.tenantId)).status,422);
  clock+=16000;
- const stale=await (await fetch(base+"/performance")).json();assert.equal(stale.account.state,"unavailable");assert.equal(stale.bots[0].unrealized.value,null);
+ const stale=await (await fetch(evidenceUrl)).json();assert.equal(stale.account.state,"unavailable");assert.equal(stale.bots[0].unrealized.value,null);assert.equal(stale.accountPnlEvidence,undefined);assert.equal(stale.bots[0].pnlEvidence,undefined);
  assert.equal((await (await fetch(base+"/broker")).json()).positions[0].unrealizedPnl,null);
  assert.equal(mock.calls.length,before);
 });
@@ -1982,4 +1993,72 @@ test("legacy long-lived account retains healthy incremental worker refresh when 
   now+=75000;reads.length=0;await svc.tickAll(async()=>true);
   assert.equal(reads.length,1);assert.match(reads[0],/start_time=/);
   assert.equal((await store.getBroker(scope)).state,"connected");
+});
+
+test("account P&L provenance fails closed independently of broker health, flatness or historical realized",async t=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};let clock=1700000000000;
+ let positions=[{product_id:27,product_symbol:"BTCUSD",size:"2",entry_price:"100",mark_price:"125",realized_pnl:"0.01",unrealized_pnl:"0.05",user_id:42}];
+ let balances=[{user_id:42,asset_symbol:"USD",balance:"1000",available_balance:"1000"}];
+ const mock=mockDeltaTransport({position:()=>positions,fills:()=>[]});
+ const transport=async(url,init)=>{const r=await mock.fn(url,init);return new URL(String(url)).pathname==="/v2/wallet/balances"?Response.json({success:true,result:balances}):r;};
+ const svc=createTestnetService(SECRET_ENV,store,transport,()=>clock);t.after(()=>svc.close());
+ await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+ const read=async()=>{
+  const before=mock.calls.length,result=await svc.performance(scope,true),broker=await svc.getStatus(scope,true);
+  assert.equal(mock.calls.length,before);assert.ok(futuresValid("TestnetPerformance",result));assert.ok(futuresValid("TestnetBrokerStatus",broker));assert.equal(broker.sync,undefined);
+  assert.deepEqual(result.accountPnlEvidence,result.account.state==="unavailable"?undefined:{revision:"verified-account-pnl.1",observedAt:result.observedAt});
+  assert.equal(result.historicalRealized.value,null);assert.equal(broker.pnl.realized,null);assert.deepEqual((await svc.getStatus(scope)).pnl,broker.pnl);return {result,broker};
+ };
+ const initial=await read();assert.equal(initial.result.account.byCurrency[0].realizedOpen.value,"0.01");assert.equal(initial.broker.pnl.unrealized,"0.05");
+ const normal=structuredClone(positions[0]),fresh=structuredClone(await store.getBroker(scope));
+ // Old or tampered persisted aggregate proofs are not valid current evidence.
+ for(const mutate of [r=>delete r.snapshot.sync.accountPnlProof,r=>r.snapshot.sync.accountPnlProof.account.byCurrency[0].unrealized.value="99",
+  r=>r.snapshot.positions[0].markPrice="999",r=>r.snapshot.balances[0].asset="INR",r=>r.snapshot.sync.accountPnlProof.venueUserId="999",
+  r=>r.lastVerifiedAt=new Date(clock-1).toISOString(),r=>r.state="error",r=>r.lastError="contradicted account record"]){
+  const copy=structuredClone(fresh);mutate(copy);assert.equal(await store.refreshBroker(copy),true);
+  const x=await read();assert.equal(x.result.account.state,"unavailable");assert.equal(x.broker.pnl.unrealized,null);
+ }
+ assert.equal(await store.refreshBroker(fresh),true);
+ const refresh=async()=>{clock+=3000;const start=mock.calls.length;assert.equal((await svc.refresh(scope,true)).state,"connected");assert.equal(mock.calls.length-start,4);return read();};
+ for(const bad of [{user_id:"999"},{user_id:null},{settlement_currency:"INR"},{product_symbol:"ETHINR"},{product:{id:"27",contract_value:"0.1"}}]){
+  positions=[{...normal,...bad}];const x=await refresh();assert.equal(x.result.account.state,"unverified_currency");assert.deepEqual(x.result.account.byCurrency,[]);
+  assert.deepEqual(x.broker.pnl,{realized:null,unrealized:null,currency:null});assert.equal(x.broker.positions[0].unrealizedPnlEvidence,undefined);
+ }
+ positions=[{product_id:27,size:"0",user_id:999}];const contradictoryFlat=await refresh();
+ assert.equal(contradictoryFlat.result.account.state,"unverified_currency");assert.equal(contradictoryFlat.broker.pnl.unrealized,null);
+ positions=[];const flat=await refresh();assert.equal(flat.result.account.state,"flat");assert.equal(flat.result.account.byCurrency[0].unrealized.value,"0");
+ assert.deepEqual(flat.broker.pnl,{realized:null,unrealized:"0",currency:"USD"});
+ balances=[...balances,{user_id:42,asset_symbol:"INR",balance:"100",available_balance:"100"}];
+ const multi=await refresh();assert.equal(multi.result.account.state,"flat");assert.deepEqual(multi.result.account.byCurrency,[]);
+ assert.deepEqual(multi.broker.pnl,{realized:null,unrealized:null,currency:null});
+ assert.ok(mock.calls.every(c=>c.method==="GET"));
+});
+test("bot performance requires complete presentation history for open mark and rejects contradictory journal owner without extra retrieval",async t=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};let clock=1700000000000;
+ let fills=[{id:"historical-fill",order_id:"777",product_id:27,product_symbol:"BTCUSD",side:"buy",size:"2",price:"95000",commission:"0.05",created_at:String((clock-500)*1000)}];
+ const mock=mockDeltaTransport({position:[{product_id:27,size:"2",entry_price:"95000",mark_price:"95100",realized_pnl:"0.125"}],fills:()=>fills});
+ const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>clock);t.after(()=>svc.close());
+ await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+ const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",positionSize:"1",
+   maxPositionSize:"5",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+ await seedQualifiedEntry(store,scope,bot,clock,2);
+ const first=await svc.performance(scope);assert.equal(first.bots[0].unrealized.value,"0.2");assert.equal(first.bots[0].realized.value,"-0.05");
+ const stored=structuredClone(await store.getBroker(scope));assert.ok(stored.snapshot.sync.accountPnlProof.fillHistoryComplete);
+ // The signed display page may carry an explicit contradictory owner even
+ // when legacy mapping removes it. Evidence rejects mark attribution only.
+ const originalFill={...fills[0]};fills=[{...originalFill,user_id:null}];clock+=3000;
+ let pageStart=mock.calls.length;await svc.refresh(scope);assert.equal(mock.calls.length-pageStart,4);
+ const badPage=await svc.performance(scope,true);assert.equal(badPage.bots[0].realized.value,"-0.05");assert.equal(badPage.bots[0].unrealized.reason,"inventory_mismatch");assert.deepEqual(badPage.bots[0].pnlEvidence,{revision:"verified-bot-pnl.1",observedAt:badPage.observedAt});
+ fills=[originalFill];assert.equal(await store.refreshBroker(stored),true);
+ // A legacy complete *resume* projection is not new display proof and does
+ // not authorize a full history fetch. Existing refresh remains four GETs.
+ const legacy=structuredClone(stored);delete legacy.snapshot.sync.accountPnlProof;assert.equal(await store.refreshBroker(legacy),true);
+ clock+=3000;let before=mock.calls.length;await svc.refresh(scope);assert.equal(mock.calls.length-before,4);
+ const read=await svc.performance(scope);assert.equal(read.bots[0].realized.value,"-0.05");assert.equal(read.bots[0].unrealized.reason,"inventory_mismatch");
+ assert.equal(mock.calls.length-before,4);
+ // Contradictory explicit persisted receipt owner is not authoritative.
+ store._debug.fills.get("historical-fill").facts.user_id="999";
+ const contradicted=await svc.performance(scope,true);assert.equal(contradicted.bots[0].realized.reason,"incomplete_journal");assert.equal(contradicted.bots[0].unrealized.value,null);assert.equal(contradicted.bots[0].pnlEvidence,undefined);assert.deepEqual(contradicted.accountPnlEvidence,{revision:"verified-account-pnl.1",observedAt:contradicted.observedAt});
+ assert.equal(mock.calls.length-before,4);
+ assert.ok(mock.calls.every(c=>c.method==="GET"));
 });

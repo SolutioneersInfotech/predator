@@ -98,8 +98,9 @@ export function testnetRouter(service: TestnetControlService,auth?:Pick<ReturnTy
   router.get("/performance",async(req,res)=>{
     res.set("Cache-Control","private, no-store");
     const session=res.locals.session as Session;
-    if(Object.keys(req.query).length)return handleError(res,new TestnetError(422,"Invalid performance request."));
-    try{return sendChecked(res,"TestnetPerformance",await service.performance({tenantId:session.tenantId,memberId:session.userId}));}
+    const keys=Object.keys(req.query);
+    if(keys.length&&(keys.length!==1||req.query.accountPnlEvidence!=="v1"))return handleError(res,new TestnetError(422,"Invalid performance request."));
+    try{return sendChecked(res,"TestnetPerformance",await service.performance({tenantId:session.tenantId,memberId:session.userId},keys.length===1));}
     catch(error){return handleError(res,error);}
   });
 

@@ -220,3 +220,70 @@ test("proven local abort is not a fill or venue-history genesis; malformed proof
   assert.equal(verifyBotHistory(copy.journal,"27",history,Number,current),false);
  }
 });
+
+test("strict account P&L rejects contradicted owner, product, currency and multiplier without suppressing valid precision",async()=>{
+ const {accountDisplayProjection,legacyAccountPnl}=await import("../src/testnet/performance.ts");
+ const proof={"27":terms},wallet=[{user_id:"42",asset_symbol:"USD"}];
+ const strict=(rows,cat=instruments,qualified=proof)=>accountDisplayProjection(rows,wallet,cat,proof,qualified,"42",snapshotPerformance(rows,cat,proof,"42",qualified).account);
+ const native={...base,user_id:"42",product_symbol:"BTCUSD",unrealized_pnl:"0.123456789012345678"};
+ const valid=strict([native]);assert.equal(valid.account.state,"open_positions");assert.deepEqual(valid.qualifiedPositions,["27"]);
+ assert.equal(valid.account.byCurrency[0].unrealized.value,"0.123456789012345678");
+ assert.equal(valid.account.byCurrency[0].realizedOpen.value,"0.000000000000000001");
+ for(const p of [{...native,user_id:"999"},{...native,user_id:null},{...native,settlement_currency:"INR"},
+    {...native,product_symbol:"ETHINR"},{...native,unrealized_pnl:null,product:{...product,contract_value:"0.1"}},
+    {...native,product:{...product,settling_asset:{symbol:"INR"}}},{...native,size:"1.5"}]){
+   const result=strict([p]);assert.equal(result.account.state,"unverified_currency");assert.deepEqual(result.account.byCurrency,[]);
+   assert.deepEqual(legacyAccountPnl(result.account),{unrealized:null,realized:null,currency:null});
+ }
+ assert.equal(strict([native,native]).account.state,"unverified_currency");
+ assert.equal(strict([native],[...instruments,instruments[0]]).account.state,"unverified_currency");
+ assert.equal(strict([native],instruments,{}).account.state,"unverified_currency");
+ const second={product_id:"28",product_symbol:"ETHINR",size:"1",user_id:"42",realized_pnl:"3",unrealized_pnl:"4"};
+ const mixedCat=[...instruments,{id:"28",symbol:"ETHINR",lot:"0.01",settlementCurrency:"INR"}],mixedTerms={...proof,"28":{currency:"INR",multiplier:"0.01"}};
+ const mixed=accountDisplayProjection([base,second],wallet,mixedCat,mixedTerms,mixedTerms,"42",snapshotPerformance([base,second],mixedCat,mixedTerms,"42",mixedTerms).account);
+ assert.deepEqual(mixed.account.byCurrency.map(r=>[r.currency,r.unrealized.value]),[["INR","4"],["USD","0.1"]]);
+ assert.deepEqual(legacyAccountPnl(mixed.account),{realized:null,unrealized:null,currency:null});
+ const missing=strict([{...base,mark_price:null}]);assert.equal(missing.account.state,"open_positions");
+ assert.equal(missing.account.byCurrency[0].unrealized.reason,"missing_mark");assert.equal(missing.account.byCurrency[0].realizedOpen.value,"0.000000000000000001");
+ const nativeZero=strict([{...native,unrealized_pnl:"0"}]);assert.equal(nativeZero.account.byCurrency[0].unrealized.value,"0");
+});
+test("flat zero is only established by exact scoped zero inventory and a genuine denomination, never contradictory row",async()=>{
+ const {accountDisplayProjection,legacyAccountPnl}=await import("../src/testnet/performance.ts");
+ const proof={"27":terms};
+ const strict=(raw,wallet)=>accountDisplayProjection(raw,wallet,instruments,proof,proof,"42",snapshotPerformance(raw,instruments,proof,"42",proof).account);
+ const wallet=[{user_id:"42",asset_symbol:"USD"}],zero={product_id:"27",size:"0.0",user_id:"42"};
+ for(const raw of [[],[zero]]){const flat=strict(raw,wallet);assert.equal(flat.account.state,"flat");assert.deepEqual(legacyAccountPnl(flat.account),{realized:null,unrealized:"0",currency:"USD"});}
+ for(const raw of [[{...zero,user_id:"999"}],[{...zero,user_id:null}],[{...zero,unrealized_pnl:"1"}],[{...zero,realized_pnl:"1"}],
+  [{...zero,settlement_currency:"INR"}],[{...zero,product_symbol:"ETHINR"}],[{...zero,product:{settling_asset:{symbol:"USD"}}}],
+  [{...zero,product:{id:"27",contract_value:"0.1"}}],[zero,zero]]){
+  const bad=strict(raw,wallet);assert.equal(bad.account.state,"unverified_currency");assert.deepEqual(legacyAccountPnl(bad.account),{unrealized:null,realized:null,currency:null});
+ }
+ for(const b of [[...wallet,{user_id:"42",asset_symbol:"INR"}],[...wallet,{user_id:"42"}]]){
+  const flat=strict([],b);assert.equal(flat.account.state,"flat");assert.deepEqual(flat.account.byCurrency,[]);
+  assert.deepEqual(legacyAccountPnl(flat.account),{realized:null,unrealized:null,currency:null});
+ }
+ for(const b of [[],[{user_id:"999",asset_symbol:"USD"}],[...wallet,{asset_symbol:"INR"}]])assert.equal(strict([],b).account.state,"unverified_currency");
+});
+test("contradictory explicit bot receipt identities and currency aliases block display, missing optional owner remains valid",()=>{
+ const x=fixture();x.symbol="BTCUSD";
+ assert.equal(botPerformance(x).realized.value,"0.034");
+ for(const patch of [{user_id:"999"},{user_id:null},{settlement_currency:"INR"},{product_symbol:"ETHINR"},{client_order_id:"foreign"},
+   {product:{...product,symbol:"ETHINR"}},{product:{...product,settling_asset_symbol:"INR"}}]){
+  const y=fixture();y.symbol="BTCUSD";Object.assign(y.journal.fills[0].facts,patch);
+  const r=botPerformance(y);assert.equal(r.realized.reason,"incomplete_journal");assert.equal(r.unrealized.value,null);assert.equal(r.fees.value,null);
+ }
+ const valid=fixture();valid.symbol="BTCUSD";valid.journal.fills[0].facts.user_id="42";valid.journal.fills[0].facts.settlement_currency="USD";assert.equal(botPerformance(valid).realized.value,"0.034");
+});
+
+test("presentation deduplicates dashed/compact UUID fill aliases without rewriting legacy IDs",async()=>{
+ const {uniqueDisplayFillIds,displayFillPageQualified}=await import("../src/testnet/performance.ts");
+ const dash="12345678-1234-1234-1234-123456789abc",compact=dash.replaceAll("-","");
+ assert.equal(uniqueDisplayFillIds([dash,compact]),false);assert.equal(uniqueDisplayFillIds([dash,compact.toUpperCase()]),false);
+ assert.equal(uniqueDisplayFillIds(["historical-fill","legacy-123"]),true);
+ const x=fixture();
+ x.journal.fills[0].venueId=x.journal.fills[0].facts.id=dash;
+ x.journal.fills[1].venueId=x.journal.fills[1].facts.id=compact;
+ assert.equal(botPerformance(x).realized.reason,"incomplete_journal");
+ assert.equal(displayFillPageQualified(x.journal.fills.map(f=>f.facts),instruments,{"27":terms},"42"),false);
+ const valid=fixture();assert.equal(displayFillPageQualified(valid.journal.fills.map(f=>f.facts),instruments,{"27":terms},"42"),true);
+});

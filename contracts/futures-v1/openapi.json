@@ -3617,7 +3617,21 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "accountPnlEvidence",
+            "in": "query",
+            "required": false,
+            "description": "Opt in to current scoped account and independent bot P&L evidence revision 1. Omit for strict legacy response shape.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "v1"
+              ]
+            }
+          }
+        ]
       }
     },
     "/strategy-backtests": {
@@ -14116,7 +14130,47 @@
                 },
                 "fees": {
                   "$ref": "#/components/schemas/TestnetPerformanceValue"
+                },
+                "pnlEvidence": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Current per-bot revision and independently qualified available values only; unavailable members remain unavailable. Same cut as observedAt.",
+                  "required": [
+                    "revision",
+                    "observedAt"
+                  ],
+                  "properties": {
+                    "revision": {
+                      "type": "string",
+                      "const": "verified-bot-pnl.1"
+                    },
+                    "observedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                    }
+                  }
                 }
+              }
+            }
+          },
+          "accountPnlEvidence": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Current account snapshot scope and display proof; unavailable denominated amounts remain unavailable. Same cut as observedAt.",
+            "required": [
+              "revision",
+              "observedAt"
+            ],
+            "properties": {
+              "revision": {
+                "type": "string",
+                "const": "verified-account-pnl.1"
+              },
+              "observedAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
               }
             }
           }
