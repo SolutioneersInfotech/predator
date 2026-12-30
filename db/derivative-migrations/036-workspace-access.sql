@@ -65,9 +65,30 @@ CREATE FUNCTION workspace_control(t uuid,u uuid,op text,p jsonb) RETURNS jsonb
 DECLARE actor text; target uuid; access text:=p->>'role'; inv workspace_invite; g workspace_guest; home runtime_binding; env text:=p->>'environment'; old workspace_broker;
 BEGIN
  IF current_database()<>'ta_paper' OR t IS NULL OR u IS NULL THEN RAISE insufficient_privilege; END IF;
- PERFORM pg_advisory_xact_lock(hashtextextended(t::text,3620));
+ -- A guest's session fence already holds a shared guest row lock on
+ -- another connection. Read freshness must not wait on the tenant-wide lock.
+ IF op='load' THEN
+   RETURN (SELECT coalesce(jsonb_agg(jsonb_build_object('environment',environment,'sealed',sealed,'revision',revision)),'[]')
+       FROM workspace_broker WHERE tenant_id=t AND member_id=u AND workspace_role(t,u)<>'viewer');
+ END IF;
+ IF op IN ('save','confirm','forget') THEN
+   -- Serialize protected credential writes against membership revocation
+   -- without taking a second guest row lock on the directory connection.
+   PERFORM pg_advisory_xact_lock(hashtextextended(t::text||':'||u::text,3622));
+ ELSIF op IN ('role','remove') THEN
+   -- Wait for the target's active session fence *before* taking the tenant
+   -- lock. An admin cannot target another admin, even while locking.
+   actor:=workspace_role(t,u);
+   target:=(p->>'id')::uuid;
+   SELECT * INTO g FROM workspace_guest WHERE tenant_id=t AND member_id=target AND state='ready'
+     AND (actor='owner' OR (actor='admin' AND access_role<>'admin' AND access IS DISTINCT FROM 'admin')) FOR UPDATE;
+   IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+   PERFORM pg_advisory_xact_lock(hashtextextended(t::text,3620));
+   PERFORM pg_advisory_xact_lock(hashtextextended(t::text||':'||target::text,3622));
+ ELSE
+   PERFORM pg_advisory_xact_lock(hashtextextended(t::text,3620));
+ END IF;
  actor:=workspace_role(t,u);
- IF actor IS NULL AND op='load' THEN RETURN '[]'::jsonb; END IF;
  IF actor IS NULL THEN RAISE insufficient_privilege; END IF;
  IF op='status' THEN
    RETURN jsonb_build_object('role',actor,'members',CASE WHEN actor IN ('owner','admin') THEN
@@ -93,11 +114,7 @@ BEGIN
      SELECT * INTO STRICT g FROM workspace_guest WHERE tenant_id=inv.tenant_id AND issuer=home.issuer AND subject=home.subject AND state='pending';
    END IF;
    RETURN to_jsonb(g);
- ELSIF op IN ('load','save','confirm','forget') THEN
-   IF op='load' THEN
-     RETURN (SELECT coalesce(jsonb_agg(jsonb_build_object('environment',environment,'sealed',sealed,'revision',revision)),'[]')
-        FROM workspace_broker WHERE tenant_id=t AND member_id=u AND actor<>'viewer');
-   END IF;
+ ELSIF op IN ('save','confirm','forget') THEN
    IF actor='viewer' AND op<>'forget' THEN RAISE insufficient_privilege; END IF;
    SELECT * INTO old FROM workspace_broker WHERE tenant_id=t AND member_id=u AND environment=env FOR UPDATE;
    IF old.revision IS DISTINCT FROM (p->>'previous')::uuid THEN RAISE serialization_failure; END IF;

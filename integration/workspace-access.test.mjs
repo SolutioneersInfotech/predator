@@ -112,7 +112,31 @@ test("workspace link admission, member revocation, protected storage and Upstox 
  assert.equal((await ok(guest)).role,"admin");
  assert.ok(!guest.session.permissions.includes("bot.manage"));
  assert.equal((await request(guest,{action:"remove",id:a.session.userId})).status,403);
- await ok(a,{action:"remove",id});
+ // Reproduce a guest session holding the identity fence while an owner
+ // revokes the guest on a separate directory connection. A concurrent load
+ // and confirmation must complete, then the queued revocation must succeed.
+ let removal;
+ await auth.withSession(guest.token,guest.session,async()=>{
+   removal=d.control(a.session.tenantId,a.session.userId,"remove",{id});
+   // Wait for the owner transaction to actually block on the guest row,
+   // rather than relying on a timing-sensitive sleep.
+   const deadline=Date.now()+3000;
+   let waiting=false;
+   while(Date.now()<deadline){
+     const {rows:[row]}=await paper.query(`select exists(select 1 from pg_stat_activity
+       where usename='ta_paper_onboarding' and wait_event_type='Lock'
+         and query like 'select ta.workspace_control%') as waiting`);
+     if(row.waiting){waiting=true;break;}
+     await new Promise(r=>setTimeout(r,20));
+   }
+   assert.equal(waiting,true);
+   const personal=(await access.load(guest.session)).get(sandbox.environment);
+   assert.ok(personal);
+   assert.equal(await access.current(guest.session,sandbox.environment,personal.revision),true);
+   await access.confirm(guest.session,sandbox.environment,personal);
+ });
+ await removal;
+
  assert.equal((await d.memberships(undefined,undefined,a.session.tenantId,id)).length,0);
  assert.ok([401,403].includes((await request(guest)).status));
 });
