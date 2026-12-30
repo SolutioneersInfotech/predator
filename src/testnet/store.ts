@@ -486,6 +486,16 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       );
     },
 
+    async hasDailyEntryHalt(bot: StoredBotRecord, day: string): Promise<boolean> {
+      const result = await db().query(
+        `select 1 from ta_testnet.activity
+         where bot_id=$1 and tenant_id=$2 and member_id=$3
+           and event='daily_entry_halt' and detail=$4 limit 1`,
+        [bot.id, bot.tenantId, bot.memberId, day],
+      );
+      return result.rowCount === 1;
+    },
+
     async botEvidence(bot: StoredBotRecord) {
       const params = [bot.id, bot.tenantId, bot.memberId, bot.instrumentId];
       const scope = "i.bot_id=$1 and i.tenant_id=$2 and i.member_id=$3 and i.instrument_id=$4";

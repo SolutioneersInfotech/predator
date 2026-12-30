@@ -911,6 +911,69 @@ export function createTestnetService(
       if (!settled) return;
     }
 
+    const pos = status.positions.find((p) => p.productId === bot.instrumentId);
+    const currentSize = pos ? Number(pos.size) : 0;
+    if (currentSize !== await store.netConfirmedLots(bot.id)) {
+      bot.lastError = "Venue position differs from confirmed bot inventory. Owner reconciliation required.";
+      await store.updateBot(bot);
+      return;
+    }
+    const maxSize = Number(bot.maxPositionSize);
+    const orderSize = Number(bot.positionSize);
+    const maxLoss = Number(bot.maxDailyLoss);
+    const unrealized = pos?.unrealizedPnl ? Number(pos.unrealizedPnl) : 0;
+    const cumulativeLoss = Number(bot.cumulativeLoss);
+
+    // Keep the risk loop active for an attributed open position. A daily loss
+    // breach halts entries for the UTC day, even after restart or recovery;
+    // do not move an open position out of the running/protection loop.
+    const day = new Date(now()).toISOString().slice(0,10);
+    const lossBreached = Number.isFinite(unrealized) && cumulativeLoss - unrealized >= maxLoss;
+    let entryHalted = lossBreached;
+    let haltEvidenceUnavailable = false;
+    try {
+      const latched = await store.hasDailyEntryHalt(bot,day);
+      entryHalted ||= latched;
+      if (lossBreached && !latched) {
+        await store.appendActivity(bot.id, scope, "daily_entry_halt", day);
+        await store.appendActivity(bot.id, scope, "risk_halt", `Cumulative daily loss limit (${bot.maxDailyLoss}) breached.`);
+      }
+    } catch {
+      // Missing halt evidence is never permission to enter. It must not suppress
+      // existing, otherwise-authorized protective exits from fresh positions.
+      haltEvidenceUnavailable = true;
+    }
+
+    // Mark-based exits must not depend on the strategy candle endpoint.
+    if (pos && pos.entryPrice && pos.markPrice && currentSize !== 0) {
+      const entry = Number(pos.entryPrice);
+      const mark = Number(pos.markPrice);
+      if (entry > 0 && mark > 0) {
+        const movePct = ((mark - entry) / entry) * 100 * (currentSize > 0 ? 1 : -1);
+        const sl = -Number(bot.stopLossPct);
+        const tp = Number(bot.takeProfitPct);
+        if (movePct <= sl || movePct >= tp) {
+          const closeSide = currentSize > 0 ? "sell" : "buy";
+          const reason = movePct <= sl ? `Stop-loss triggered (${movePct.toFixed(2)}%)` : `Take-profit triggered (${movePct.toFixed(2)}%)`;
+          bot.lastSignal = { action: closeSide, reason, at: new Date(now()).toISOString() };
+          await submitJournaledOrder(scope, bot, cred, "close", closeSide, Math.abs(currentSize), reason, authorizeScope,generation);
+          return;
+        }
+      }
+    }
+
+    if (entryHalted || haltEvidenceUnavailable) {
+      bot.lastError = haltEvidenceUnavailable
+        ? "Daily risk halt evidence unavailable; new entries prohibited."
+        : `Cumulative daily loss limit (${bot.maxDailyLoss}) breached; new entries halted for the UTC day.`;
+      if (entryHalted && !haltEvidenceUnavailable && currentSize === 0) {
+        bot.state = "paused";
+        bot.revision += 1;
+      }
+      await store.updateBot(bot);
+      return;
+    }
+
     const sec = RESOLUTION_SECONDS[bot.frame] ?? 300;
     const nowSec = Math.floor(now() / 1000);
     const startSec = nowSec - sec * 30;
@@ -957,45 +1020,6 @@ export function createTestnetService(
       await store.updateBot(bot);
       await store.appendActivity(bot.id, scope, "feed_stale", bot.lastError);
       return;
-    }
-
-    const pos = status.positions.find((p) => p.productId === bot.instrumentId);
-    const currentSize = pos ? Number(pos.size) : 0;
-    if (currentSize !== await store.netConfirmedLots(bot.id)) {
-      bot.lastError = "Venue position differs from confirmed bot inventory. Owner reconciliation required.";
-      await store.updateBot(bot);
-      return;
-    }
-    const maxSize = Number(bot.maxPositionSize);
-    const orderSize = Number(bot.positionSize);
-    const maxLoss = Number(bot.maxDailyLoss);
-    const unrealized = pos?.unrealizedPnl ? Number(pos.unrealizedPnl) : 0;
-    const cumulativeLoss = Number(bot.cumulativeLoss);
-
-    if (Number.isFinite(unrealized) && cumulativeLoss - unrealized >= maxLoss) {
-      bot.state = "paused";
-      bot.revision += 1;
-      bot.lastError = `Cumulative daily loss limit (${bot.maxDailyLoss}) breached.`;
-      await store.updateBot(bot);
-      await store.appendActivity(bot.id, scope, "risk_halt", bot.lastError);
-      return;
-    }
-
-    if (pos && pos.entryPrice && pos.markPrice && currentSize !== 0) {
-      const entry = Number(pos.entryPrice);
-      const mark = Number(pos.markPrice);
-      if (entry > 0 && mark > 0) {
-        const movePct = ((mark - entry) / entry) * 100 * (currentSize > 0 ? 1 : -1);
-        const sl = -Number(bot.stopLossPct);
-        const tp = Number(bot.takeProfitPct);
-        if (movePct <= sl || movePct >= tp) {
-          const closeSide = currentSize > 0 ? "sell" : "buy";
-          const reason = movePct <= sl ? `Stop-loss triggered (${movePct.toFixed(2)}%)` : `Take-profit triggered (${movePct.toFixed(2)}%)`;
-          bot.lastSignal = { action: closeSide, reason, at: new Date(now()).toISOString() };
-          await submitJournaledOrder(scope, bot, cred, "close", closeSide, Math.abs(currentSize), reason, authorizeScope,generation);
-          return;
-        }
-      }
     }
 
     // The protection loop wakes several times per candle. Only entries consume
