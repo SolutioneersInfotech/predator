@@ -2289,7 +2289,7 @@ test("successful scoped cancel uses detached canceling snapshot for terminal obs
 });
 
 test("wrong-client or contradictory terms ACK never binds an order ID, later exact GET can reconcile",async()=>{
- for(const mismatch of ["client","side","size","reduce_only"]){
+ for(const mismatch of ["client","side","size","reduce_only","missing-reduce-only","string-reduce-only"]){
   const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()},mock=mockDeltaTransport();
   const svc=createTestnetService(SECRET_ENV,store,async(url,init)=>{
     if(init.method==="POST"){
@@ -2299,6 +2299,8 @@ test("wrong-client or contradictory terms ACK never binds an order ID, later exa
       if(mismatch==="side")body.result.side=body.result.side==="buy"?"sell":"buy";
       if(mismatch==="size")body.result.size="99";
       if(mismatch==="reduce_only")body.result.reduce_only=!body.result.reduce_only;
+      if(mismatch==="missing-reduce-only")delete body.result.reduce_only;
+      if(mismatch==="string-reduce-only")body.result.reduce_only=String(body.result.reduce_only);
       return Response.json(body);
     }
     return mock.fn(url,init);
