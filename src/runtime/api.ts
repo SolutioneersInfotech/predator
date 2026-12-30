@@ -47,7 +47,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
   if(req.path==="/market/intelligence")diagnose("binding_missing");
   return res.sendStatus(403);
  }bindSessionAccounts(s,b.accounts);next();});
- const access=directory&&config.origin.startsWith("https://")?workspaceAccess(directory,auth,env.TA_WORKSPACE_SECRET_KEY??env.TA_TESTNET_SECRET_KEY):undefined;
+ const access=directory&&config.origin.startsWith("https://")?workspaceAccess(directory,auth,env.TA_WORKSPACE_SECRET_KEY??env.TA_TESTNET_SECRET_KEY,env.TA_DELTA_INDIA_PRODUCTION_READ==="1"):undefined;
  if(access)extension.use("/workspace-access",access.router);
  if(directory)extension.use("/profile",selfProfile(directory,auth));
  const connections=brokerConnections(env,config.origin,auth,fetch,Date.now,undefined,access);disposers.push(async()=>connections.close());

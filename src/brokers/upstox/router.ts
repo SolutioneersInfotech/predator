@@ -67,6 +67,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
     const angel=provider==="angel",fyers=provider==="fyers";
     const crypto=Object.hasOwn(venues,environment)?environment as CryptoVenue:undefined;
     const delta=profile===deltaIndia;
+    const deltaEnabled=delta&&env.TA_DELTA_INDIA_PRODUCTION_READ==="1"&&access?.deltaProductionRead===true&&access.ready;
     const provisioned=delta||dhan||angel||!!crypto;
     const route=crypto??(sandbox?"dhan-sandbox":provider);
     const prefix="TA_"+route.toUpperCase().replaceAll("-","_")+"_";
@@ -134,6 +135,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
     const prune=setInterval(dropExpired,5000);
     prune.unref();
     function context(session:Session,token:string,settings?:Map<string,Personal>){
+        if(delta&&!deltaEnabled)return;
         // Expired grants disappear from lookup, so their slot IDs may no longer be derivable.
         dropExpired();
         const configured=grants.find(g=>g.expiresAt>now()&&g.tenantId===session.tenantId&&g.memberId===session.userId);
@@ -184,12 +186,13 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         return {grant,id,slot,current,api,cryptoApi,deltaApi,budget,personal,app,fresh,owner:owner(session)};
     }
     const handler=(fn:(req:express.Request,res:express.Response)=>Promise<void>):express.RequestHandler=>async(req,res)=>{
-        try{await fn(req,res);}catch(e){
+        try{if(delta&&!deltaEnabled)throw new Unavailable(403,"broker_profile_unavailable");await fn(req,res);}catch(e){
             if(e instanceof Unavailable)res.status(e.status).json({code:e.reason});
             else res.status(503).json({code:"broker_unavailable"});
         }
     };
     function directory(session:Session,token:string,personal?:Map<string,Personal>){
+        if(delta&&!deltaEnabled)return [];
         const ctx=context(session,token,personal);
         return (upstox?profiles:[profile]).map(p=>{
             const allowed=p.environment===environment&&!!ctx;

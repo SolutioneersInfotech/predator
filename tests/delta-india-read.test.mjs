@@ -13,7 +13,7 @@ test("Delta India production reads use independent encrypted credentials, owner 
     const origin="https://terminal.invalid",sessionId=generate(),token=generate(),feedToken=generate();
     const environment="india-production",accountId="123456",user={tenantId:"org",userId:"member",sessionRevision:"1",
         permissions:["catalog.read","account.read"],csrfToken:"csrf",expiresAt:new Date(Date.now()+3600000).toISOString()};
-    let current=user,now=Date.now(),owner="456",rows=[],confirmed=0,limited=false,positionOwner=accountId;
+    let current=user,now=Date.now(),owner="456",rows=[],confirmed=0,limited=false,scopeRejected=false,positionOwner=accountId;
     const auth={read:async()=>current,withSession:async(_,s,fn)=>{assert.equal(current,s);return fn();}};
     const access=workspaceAccess({async control(tenant,member,op,p){
         if(op==="load")return tenant===user.tenantId&&member===user.userId?rows:[];
@@ -22,9 +22,9 @@ test("Delta India production reads use independent encrypted credentials, owner 
         else if(op==="forget")rows=[];
         else throw Error("unexpected access");
         return {};
-    }},auth,generate());
+    }},auth,generate(),true);
     const calls=[];
-    const broker=brokerConnections({},origin,auth,async(input,init)=>{
+    const broker=brokerConnections({TA_DELTA_INDIA_PRODUCTION_READ:"1"},origin,auth,async(input,init)=>{
         const url=new URL(input),headers=new Headers(init.headers);
         calls.push(url.pathname);
         assert.equal(url.origin,"https://api.india.delta.exchange");
@@ -34,6 +34,7 @@ test("Delta India production reads use independent encrypted credentials, owner 
         assert.equal(headers.get("timestamp"),timestamp);
         assert.ok(headers.get("signature")===createHmac("sha256",feedToken).update("GET"+timestamp+url.pathname).digest("hex"));
         const reply=result=>Response.json({success:true,result});
+        if(scopeRejected)return new Response(null,{status:403});
         if(limited)return new Response(null,{status:429,headers:{"retry-after":"90"}});
         if(url.pathname==="/v2/users/trading_preferences")return reply({user_id:Number(accountId)});
         if(url.pathname==="/v2/wallet/balances")return reply([{user_id:owner,asset_symbol:"USD",balance:"12.00000000000000001",available_balance:"2",blocked_margin:"10"}]);
@@ -59,6 +60,9 @@ test("Delta India production reads use independent encrypted credentials, owner 
     assert.equal((await request(path+"connect",{environment:"india-testnet"})).status,422);
     assert.equal(calls.length,0);
     assert.equal((await connect()).status,403);assert.equal(confirmed,0);
+    scopeRejected=true;
+    const rejected=await connect();assert.equal(rejected.status,403);assert.deepEqual(await rejected.json(),{code:"reauthorization_required"});
+    assert.equal(confirmed,0);assert.equal((await profile()).connection,"disconnected");scopeRejected=false;
     owner=accountId;
     assert.equal((await connect()).status,204);assert.equal(confirmed,1);
     const p=await profile();assert.deepEqual(p.enabled,["balances","positions"]);
@@ -93,4 +97,40 @@ test("Delta India production reads use independent encrypted credentials, owner 
     now+=3600000;
     assert.equal((await read()).status,403);
     assert.notEqual((await profile()).connection,"connected");
+});
+
+test("production account reads default off: no listing, credential writes, decryption or outbound calls; forget remains available",async t=>{
+    const origin="https://terminal.invalid",sessionId=randomBytes(32).toString("hex");
+    const user={tenantId:"org",userId:"member",sessionRevision:"1",permissions:["catalog.read","account.read"],
+        csrfToken:"csrf",expiresAt:new Date(Date.now()+3600000).toISOString()};
+    const auth={read:async()=>user,withSession:async(_,s,fn)=>{assert.equal(s,user);return fn();}};
+    const revision="01234567-89ab-4def-8901-23456789abcd",environment="india-production";
+    // A previously saved opaque record must be removable even after disabling
+    // or losing the original vault key. It must not be decrypted while disabled.
+    let rows=[{environment,revision,sealed:"opaque prior encrypted record"}],writes=[],calls=0;
+    const access=workspaceAccess({async control(tenant,member,op,p){
+        assert.equal(tenant,user.tenantId);assert.equal(member,user.userId);
+        if(op==="load")return rows;
+        if(op==="status")return {role:"owner"};
+        if(op==="forget"){assert.equal(p.environment,environment);assert.equal(p.previous,revision);rows=[];writes.push(op);return {};}
+        throw Error("Unexpected write: "+op);
+    }},auth,randomBytes(32).toString("hex"));
+    const broker=brokerConnections({},origin,auth,async()=>{calls++;throw Error("Unexpected provider request");},Date.now,undefined,access);
+    const app=express(),extension=express.Router();extension.use("/workspace-access",access.router);
+    extension.use("/broker-connections",broker.router);app.use("/api/v1",sessionRouter(origin,auth,{},undefined,extension));
+    const server=app.listen(0,"127.0.0.1");t.after(()=>{server.close();broker.close()});await once(server,"listening");
+    const base="http://127.0.0.1:"+server.address().port+"/api/v1";
+    const request=(path,body)=>fetch(base+path,{method:body?"POST":"GET",headers:{origin,
+        cookie:"__Host-ta_session="+sessionId,"X-CSRF-Token":"csrf","Content-Type":"application/json"},body:JSON.stringify(body)});
+    assert.ok(!(await (await request("/broker-connections")).json()).items.some(p=>p.environment===environment));
+    assert.deepEqual((await (await request("/workspace-access")).json()).saved,[{environment,revision}]);
+    const save={action:"save",environment,accountId:"123456",expires:Date.now()+3600000,previous:revision,consent:true,
+        token:randomBytes(32).toString("hex"),feedToken:randomBytes(32).toString("hex")};
+    for(const [path,body] of [["/workspace-access",save],["/broker-connections/delta-india/connect",{environment}],
+        ["/broker-connections/delta-india/read?resource=account",undefined]]){
+        const res=await request(path,body);assert.equal(res.status,403);assert.deepEqual(await res.json(),{code:"broker_profile_unavailable"});
+    }
+    assert.equal(calls,0);assert.deepEqual(writes,[]);
+    assert.equal((await request("/workspace-access",{action:"forget",environment,previous:revision})).status,200);
+    assert.deepEqual(writes,["forget"]);assert.deepEqual(rows,[]);assert.equal(calls,0);
 });

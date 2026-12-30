@@ -59,7 +59,7 @@ function credentials(b:Record<string,unknown>,environment:string):Credentials{
  return data;
 }
 
-export function workspaceAccess(directory:Directory,auth:Auth,material:string|undefined){
+export function workspaceAccess(directory:Directory,auth:Auth,material:string|undefined,deltaProductionRead=false){
  const router=express.Router();
  const derive=(context:string)=>{
    if(!material||material.length<32)throw new Unavailable(503,"protected_storage_required");
@@ -123,6 +123,7 @@ export function workspaceAccess(directory:Directory,auth:Auth,material:string|un
      if(typeof environment!=="string"||!Object.hasOwn(fields,environment)||
         !(previous===null||typeof previous==="string"&&uuid.test(previous)))return invalid();
      if(action==="save"){
+       if(environment==="india-production"&&!deltaProductionRead)throw new Unavailable(403,"broker_profile_unavailable");
        const data=credentials(b,environment),revision=randomUUID();
        if(conflicts.get(environment)?.(s,data)!==false)throw new Unavailable(409,"workspace_conflict");
        const sealed=cipher(s,environment,revision).encryptText(JSON.stringify(data));
@@ -140,13 +141,14 @@ export function workspaceAccess(directory:Directory,auth:Auth,material:string|un
  router.use((e:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{
    const code=(e as {code?:string})?.code;
    const status=e instanceof Unavailable?e.status:code==="42501"||code==="P0002"?403:code==="40001"||code==="23505"||code==="55P03"?409:503;
-   res.status(status).json({code:status===403?"workspace_access_denied":status===409?"workspace_conflict":status===422?"invalid_workspace_request":"workspace_unavailable"});
+   res.status(status).json({code:e instanceof Unavailable&&e.reason==="broker_profile_unavailable"?"broker_profile_unavailable":status===403?"workspace_access_denied":status===409?"workspace_conflict":status===422?"invalid_workspace_request":"workspace_unavailable"});
  });
- return {router,ready,slots,conflicts,
+ return {router,ready,deltaProductionRead,slots,conflicts,
    sessionKey:()=>derive("session").toString("hex"),
    async load(s:Session){
      const values=new Map<string,Personal>();
      if(ready&&canRead(s))for(const {environment,revision,sealed} of await records(s)){
+       if(environment==="india-production"&&!deltaProductionRead)continue;
        const data:Credentials=JSON.parse(cipher(s,environment,revision).decryptText(sealed));
        if(data.expires>Date.now())values.set(environment,{...data,revision});
      }
