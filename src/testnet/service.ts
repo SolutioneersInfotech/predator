@@ -1,3 +1,5 @@
+import { candleSignal, candleStrategies, type Candle } from "../strategy/candleSignals.js";
+import { numeric } from "../marketData/delta/wire.js";
 import {accountPerformance,botPerformance,noBot,verifyBotHistory,type AccountPerformance,type BotPerformance} from "./performance.js";
 import { dailyLossLimit, evaluateDailyLoss, replayProtectiveLosses, qualifiedProduct, type AdmissionEvidence, type ProductTerms, type Journal } from "./dailyLoss.js";
 import {privateHints,type Listen} from "./privateHints.js";
@@ -137,6 +139,7 @@ const STRATEGIES = [
   { id: "TA-002.futures@1", label: "Channel Breaker" },
   { id: "TA-003.futures@1", label: "Volatility Shield" },
   { id: "TA-004.futures@1", label: "Range Master" },
+  ...candleStrategies,
 ];
 const FRAMES = ["1m", "5m", "15m", "1h", "4h", "1d"];
 const RESOLUTION_SECONDS: Record<string, number> = {
@@ -865,7 +868,12 @@ export function createTestnetService(
       .slice(0, 32);
 
     const terms = { action, product: bot.instrumentId, side, size, limit: null, candleClose, riskBasis };
-    if(!await admit(action==="close"?"emergency":"entry",0))return false;
+    const protective = action==="close" && candleClose===undefined;
+    const expiresAt = candleClose!==undefined && candleStrategies.some(s=>s.id===bot.strategyId)
+      ? (candleClose+RESOLUTION_SECONDS[bot.frame]!)*1000 : Infinity;
+    // Leave time for the durable admission and final authorization. Never
+    // allocate a new candle intent right at the next interval boundary.
+    if(now()+5000>=expiresAt || !await admit(protective?"emergency":"entry",0) || now()+5000>=expiresAt)return false;
     onCandidate?.(clientId,terms);
     try{
       await store.beginIntent({
@@ -878,7 +886,7 @@ export function createTestnetService(
         reservation: String(size),
       },generation,riskDay);
     }catch(error){
-      if(action!=="open"||!(error instanceof TestnetDeploymentDrainError))throw error;
+      if(protective||!(error instanceof TestnetDeploymentDrainError))throw error;
       bot.lastError="Deployment maintenance: new TESTNET entries temporarily held.";
       await store.updateBot(bot);
       return false;
@@ -887,6 +895,12 @@ export function createTestnetService(
     try {
       if (!(await authorizeScope(scope))) {
         await store.recordEvent(clientId, "unknown", "unknown", { reason: "authorization_revoked" });
+        return false;
+      }
+      if (now()>=expiresAt) {
+        await store.recordEvent(clientId,"unknown","unknown",{reason:"expired_before_dispatch"});
+        bot.lastError="Candle expired during admission. Dispatch withheld pending reconciliation.";
+        await store.updateBot(bot);
         return false;
       }
       const res = await deltaRequest("POST", "/v2/orders", {}, cred, {
@@ -924,7 +938,7 @@ export function createTestnetService(
       await store.recordEvent(clientId, "observed", nextState, { venueId, rawState, remaining }, venueId);
       bot.lastError = null;
       await store.updateBot(bot);
-      await store.appendActivity(bot.id, scope, action === "close" ? "risk_close_order" : "order_submitted", `${side} ${size} ${bot.symbol} (${reason})`);
+      await store.appendActivity(bot.id, scope, protective ? "risk_close_order" : "order_submitted", `${side} ${size} ${bot.symbol} (${reason})`);
       return true;
     } catch {
       await store.recordEvent(clientId, "unknown", "unknown", { reason: "transport_error" }).catch(() => {});
@@ -1094,18 +1108,24 @@ export function createTestnetService(
       return;
     }
 
-    const sec = RESOLUTION_SECONDS[bot.frame] ?? 300;
+    const sec = RESOLUTION_SECONDS[bot.frame];
+    if (!FRAMES.includes(bot.frame) || !sec || !STRATEGIES.some(s=>s.id===bot.strategyId)) {
+      bot.lastError = "Unsupported strategy or timeframe. Entries blocked.";
+      await store.updateBot(bot);
+      return;
+    }
+    const advanced = candleStrategies.some(s=>s.id===bot.strategyId);
     const nowSec = Math.floor(now() / 1000);
     const startSec = nowSec - sec * 30;
-    let closedCandles: Array<{ time: number; close: number; high: number; low: number }> = [];
+    let closedCandles: Candle[] = [];
     try {
       const candleRes = await deltaRequest("GET", "/v2/history/candles", {
         resolution: bot.frame,
         symbol: bot.symbol,
         start: String(startSec),
         end: String(nowSec),
-      });
-      if (candleRes.status !== 200 || !candleRes.json || candleRes.json.success === false || !Array.isArray(candleRes.json.result)) {
+      }, undefined, undefined, undefined, "poll", advanced);
+      if (candleRes.status !== 200 || !candleRes.json || (advanced ? candleRes.json.success !== true : candleRes.json.success === false) || !Array.isArray(candleRes.json.result)) {
         bot.lastError = `Delta TESTNET candles unavailable (HTTP ${candleRes.status}).`;
         await store.updateBot(bot);
         await store.appendActivity(bot.id, scope, "feed_error", bot.lastError);
@@ -1114,9 +1134,11 @@ export function createTestnetService(
       closedCandles = candleRes.json.result
         .map((c) => {
           const r = c as Record<string, unknown>;
-          return { time: Number(r.time), close: Number(r.close), high: Number(r.high), low: Number(r.low) };
+          if (advanced && (typeof r.time!=="string" || !/^[1-9]\d{0,11}$/.test(r.time))) throw Error("Invalid candle time");
+          const price = (v:unknown) => advanced ? numeric(v) : String(Number(v));
+          return { time: Number(r.time), close: price(r.close), high: price(r.high), low: price(r.low) };
         })
-        .filter((c) => Number.isFinite(c.time) && Number.isFinite(c.close) && Number.isFinite(c.high) && Number.isFinite(c.low) && c.time + sec <= nowSec)
+        .filter((c) => Number.isFinite(c.time) && Number.isFinite(+c.close) && Number.isFinite(+c.high) && Number.isFinite(+c.low) && c.time + sec <= nowSec)
         .sort((a, b) => a.time - b.time);
     } catch {
       bot.lastError = "Unable to fetch Delta TESTNET candles for signal evaluation.";
@@ -1142,32 +1164,42 @@ export function createTestnetService(
       return;
     }
 
-    // The protection loop wakes several times per candle. Only entries consume
-    // the durable bar cursor, including attempts that Delta rejected.
+    // The protection loop wakes several times per candle. Include exits for
+    // the new strategies to prevent reopening on the very same observation.
     const candleClose=latestCandle.time+sec;
-    if(!Number.isSafeInteger(candleClose)||await store.entryRecorded(bot,candleClose))return;
+    if(!Number.isSafeInteger(candleClose)||await store.entryRecorded(bot,candleClose,advanced))return;
 
     // Retired instruments may still require reconciliation and protective exits.
-    if(!status.instruments.some(i=>i.id===bot.instrumentId && i.symbol===bot.symbol))return;
-    const latest = latestCandle.close;
-    const prev = closedCandles[closedCandles.length - 2]!.close;
-    const avg = closedCandles.slice(-5).reduce((s, c) => s + c.close, 0) / 5;
+    const instrument=status.instruments.find(i=>i.id===bot.instrumentId && i.symbol===bot.symbol);
+    if(!instrument)return;
+    const latest = +latestCandle.close;
+    const prev = +closedCandles[closedCandles.length - 2]!.close;
+    const avg = closedCandles.slice(-5).reduce((s, c) => s + Number(c.close), 0) / 5;
     let signal: "buy" | "sell" | "hold" = "hold";
     let reason = "Neutral closed-candle condition";
 
-    if (bot.strategyId === "TA-001.futures@1") {
+    let reducing = false;
+    if (advanced) {
+      const decision = candleSignal(bot.strategyId, closedCandles, sec, nowSec, currentSize, orderSize, pos?.entryPrice??null, instrument.tick);
+      reason = decision.reason;
+      if (decision.action==="exit") {
+        if (!currentSize || !pos?.entryPrice || !pos.markPrice) return;
+        reducing = true;
+        signal = currentSize>0 ? "sell" : "buy";
+      } else signal = decision.action;
+    } else if (bot.strategyId === "TA-001.futures@1") {
       if (latest > avg && latest > prev) { signal = "buy"; reason = "Uptrend above 5-bar mean"; }
       else if (latest < avg && latest < prev) { signal = "sell"; reason = "Downtrend below 5-bar mean"; }
     } else if (bot.strategyId === "TA-002.futures@1") {
-      const hi = Math.max(...closedCandles.slice(-5, -1).map((c) => c.high));
-      const lo = Math.min(...closedCandles.slice(-5, -1).map((c) => c.low));
+      const hi = Math.max(...closedCandles.slice(-5, -1).map((c) => +c.high));
+      const lo = Math.min(...closedCandles.slice(-5, -1).map((c) => +c.low));
       if (latest > hi) { signal = "buy"; reason = "Upper channel breakout"; }
       else if (latest < lo) { signal = "sell"; reason = "Lower channel breakdown"; }
     } else if (bot.strategyId === "TA-003.futures@1") {
-      const range = latestCandle.high - latestCandle.low;
+      const range = +latestCandle.high - +latestCandle.low;
       if (range / latest < 0.03 && latest > avg) { signal = "buy"; reason = "Low-volatility trend entry"; }
       else if (range / latest < 0.03 && latest < avg) { signal = "sell"; reason = "Low-volatility short entry"; }
-    } else {
+    } else if (bot.strategyId === "TA-004.futures@1") {
       if (latest < avg * 0.995) { signal = "buy"; reason = "Range lower-band reversion"; }
       else if (latest > avg * 1.005) { signal = "sell"; reason = "Range upper-band reversion"; }
     }
@@ -1176,7 +1208,8 @@ export function createTestnetService(
     await store.updateBot(bot);
     if (signal === "hold") return;
 
-    const projected = signal === "buy" ? currentSize + orderSize : currentSize - orderSize;
+    const size = reducing ? Math.abs(currentSize) : orderSize;
+    const projected = signal === "buy" ? currentSize + size : currentSize - size;
     if (Math.abs(projected) > maxSize) {
       await store.appendActivity(bot.id, scope, "risk_cap", `Skipped ${signal}: projected position ${projected} exceeds max ${maxSize}`);
       return;
@@ -1207,7 +1240,14 @@ export function createTestnetService(
       }
     }
     if(new Date(now()).toISOString().slice(0,10)!==day)return;
-    await submitJournaledOrder(scope, bot, cred, "open", signal, orderSize, reason, authorizeScope,generation,candleClose,
+    // A candle exit shares the entry cursor, admission fences and quota. It
+    // must close only confirmed inventory and retain the pre-close loss proof.
+    if (advanced && Math.floor(now()/1000)>=candleClose+sec) return;
+    if (reducing && pos?.entryPrice && pos.markPrice) {
+      riskBasis.protectiveObservation={observedAt,positionSize:pos.size,entryPrice:pos.entryPrice,
+        mark:pos.markPrice,maxLoss:bot.maxDailyLoss};
+    }
+    await submitJournaledOrder(scope, bot, cred, reducing ? "close" : "open", signal, size, reason, authorizeScope,generation,candleClose,
       {...riskBasis,admittedAt:now()},day);
   }
 

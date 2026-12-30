@@ -96,6 +96,9 @@ test("release admission is administrator-fenced and serializes with durable entr
       venueUserId:"7123419",generation:"0",state:"connected",lastVerifiedAt:null,lastError:null,snapshot:null},"0"),false);
     await assert.rejects(store.deleteBroker(scope),TestnetDeploymentDrainError);
     assert.deepEqual(await store.listUnresolvedIntents(bot.id),[]);
+    const scheduledExit=intent("close");
+    scheduledExit.terms.candleClose=1800000000;
+    await assert.rejects(store.beginIntent(scheduledExit),TestnetDeploymentDrainError);
     await store.beginIntent(intent("close"));
     assert.equal((await store.listUnresolvedIntents(bot.id))[0].terms.action,"close");
   }finally{
@@ -687,11 +690,16 @@ test("confirmed daily-loss journal preserves scoped immutable receipts and atomi
     assert.equal(await store.beginDailyRiskEvaluation(bot,today),"pending");
     assert.equal(await store.completeDailyRiskEvaluation(bot,today,true),true);
     await assert.rejects(store.beginIntent(make(),account.generation,today),TestnetBusyError);
-    // Same verified authority permits reduce-only intent despite the entry halt.
+    const candleExit=make("close");
+    candleExit.terms.candleClose=Math.floor(Date.now()/1000);
+    await assert.rejects(store.beginIntent(candleExit,account.generation,today),TestnetBusyError);
+    // Same verified authority permits protective reduction despite the entry halt.
     const close=make("close");
     close.terms.riskBasis.protectiveObservation={observedAt:close.terms.riskBasis.admittedAt,
       positionSize:"1",entryPrice:"100",mark:"98",maxLoss:"1"};
     await store.beginIntent(close,account.generation);
+    assert.equal(await rival.entryRecorded(bot,candleExit.terms.candleClose-1,true),true);
+    assert.equal(await rival.entryRecorded({...bot,memberId:randomUUID()},candleExit.terms.candleClose-1,true),false);
     const favorable={...fill,id:randomUUID(),order_id:"124",side:"sell",price:"101",created_at:String(Date.now()*1000)};
     await store.recordFill(favorable.id,close.clientId,bot.id,favorable);
     await store.recordEvent(close.clientId,"observed","observed_filled",{venueId:"124",rawState:"closed",remaining:0,riskVenueUserId:venueUserId},"124");

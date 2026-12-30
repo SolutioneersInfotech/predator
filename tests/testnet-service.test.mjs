@@ -153,8 +153,8 @@ function createMemoryStore() {
         .filter((i) => i.botId === botId && !["observed_filled", "observed_canceled","observed_rejected"].includes(i.state))
         .map((i) => structuredClone(i));
     },
-    async entryRecorded(bot,close) {
-      return [...intents.values()].some(i=>i.botId===bot.id&&i.terms.action==="open"&&i.terms.candleClose>=close);
+    async entryRecorded(bot,close,includeExits=false) {
+      return [...intents.values()].some(i=>i.botId===bot.id&&(includeExits||i.terms.action==="open")&&i.terms.candleClose>=close);
     },
     async legacyMarginRejection(){return null;},
     async recordMarginRejection(bot,id){
@@ -1449,6 +1449,108 @@ test("accepted leading-zero daily-loss config admits qualified first entry and i
   const writes=mock.calls.filter(c=>c.method==="POST");
   assert.equal(writes.length,1);assert.equal(writes[0].body.reduce_only,false);
   await svc.close();
+});
+
+test("Grid Bot journals one layer per close and exits only confirmed exposure after restart",async t=>{
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+  let now=1800000005, price=99000, position=0;
+  const fills=[],orders=new Map();
+  const mock=mockDeltaTransport({
+    position:()=>position?[{product_id:27,size:position,entry_price:99000,mark_price:price}]:[],
+    lookupOrder:cid=>orders.get(cid),fills:()=>fills
+  });
+  const transport=async(url,init)=>{
+    if(url.pathname==="/v2/history/candles"){
+      const end=now-now%300;
+      return Response.json({success:true,result:Array.from({length:23},(_,i)=>{
+        const close=i===21?price:i===22?50000:100000;
+        return {time:end-(22-i)*300,high:close,low:close,close};
+      }).reverse()});
+    }
+    if(init.method==="POST"){
+      const body=JSON.parse(init.body),id=String(500+orders.size);
+      orders.set(body.client_order_id,{...body,id,unfilled_size:0,state:"closed"});
+      fills.push(qualifiedFill({id:"fill"+id,order_id:id,product_id:"27",side:body.side,
+        price:String(price),size:String(body.size),created_at:String(now*1e6)}));
+      position+=body.side==="buy"?body.size:-body.size;
+      return Response.json({success:true,result:orders.get(body.client_order_id)});
+    }
+    return mock.fn(url,init);
+  };
+  const service=()=>createTestnetService(SECRET_ENV,store,transport,()=>now*1000);
+  let svc=service();
+  t.after(()=>svc.close());
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const board=await svc.board(scope);
+  assert.equal(futuresValid("TestnetBotBoard",board),true);
+  assert.deepEqual(board.strategies.slice(-3).map(s=>s.label),["Grid Bot","Donchian Breakout","Bollinger Re-entry"]);
+  const config={action:"create",instrumentId:"27",strategyId:"grid.futures@1",frame:"5m",
+    positionSize:"2",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"5",takeProfitPct:"5"};
+  await assert.rejects(svc.command(scope,{...config,strategyId:"cross.futures@1"}),/Unsupported strategy/);
+  const {bot}=await svc.command(scope,config);
+  assert.equal(bot.state,"stopped");
+  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  const tick=()=>svc.tickAll(async()=>true);
+  await tick();
+  assert.equal(position,2);
+  await svc.close();
+  svc=service();
+  now+=80;
+  await tick();
+  assert.equal(orders.size,1);
+  assert.equal(await store.netConfirmedLots(bot.id),2);
+  now+=300;
+  price=98000;
+  await tick();
+  assert.equal(orders.size,1);
+  assert.equal((await store.listActivity(bot.id)).at(-1).event,"risk_cap");
+  now+=300;
+  price=100000;
+  await tick();
+  assert.deepEqual([...orders.values()].map(o=>[o.side,o.size,o.reduce_only]),[["buy",2,false],["sell",2,true]]);
+  assert.equal(position,0);
+  now+=80;
+  price=99000;
+  await tick();
+  assert.equal(await store.netConfirmedLots(bot.id),0);
+  assert.equal(orders.size,2);
+  now+=300;
+  await tick();
+  assert.equal(orders.size,3);
+});
+
+test("TESTNET candle strategies fail closed on invalid responses and expiration during admission",async t=>{
+  for(const failure of ["missing_success","off_tick","shifted","expiry","late","disarmed"]){
+    const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore(),mock=mockDeltaTransport();
+    const end=1800000000;
+    let now=end+(failure==="late"?298:292),posts=0;
+    const transport=async(url,init)=>{
+      if(init.method==="POST")posts++;
+      if(url.pathname!=="/v2/history/candles")return mock.fn(url,init);
+      return Response.json({success:failure==="missing_success"?undefined:true,result:Array.from({length:22},(_,i)=>{
+        const close=i===21?(failure==="off_tick"?98999.9:99000):100000;
+        return {time:end-(22-i)*300-(failure==="shifted"?1:0),high:close,low:close,close};
+      })});
+    };
+    const insert=store.beginIntent;
+    store.beginIntent=async(...args)=>{
+      await insert(...args);
+      if(failure==="expiry")now=end+300;
+    };
+    const svc=createTestnetService({...SECRET_ENV,TA_TESTNET_ARMED:failure==="disarmed"?"0":"1"},store,transport,()=>now*1000);
+    t.after(()=>svc.close());
+    await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+    const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"grid.futures@1",frame:"5m",
+      positionSize:"1",maxPositionSize:"3",maxDailyLoss:"100",stopLossPct:"5",takeProfitPct:"5"});
+    await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+    await svc.tickAll(async()=>true);
+    assert.equal(posts,0,failure);
+    assert.equal(store._debug.intents.size,failure==="expiry"?1:0,failure);
+    if(failure==="expiry"){
+      assert.equal((await store.listUnresolvedIntents(bot.id))[0].state,"unknown");
+      assert.match((await store.getBot(scope,bot.id)).lastError,/expired during admission/);
+    }
+  }
 });
 
 test("GET TESTNET performance presents scoped confirmed account and bot evidence without exchange calls",async(t)=>{
