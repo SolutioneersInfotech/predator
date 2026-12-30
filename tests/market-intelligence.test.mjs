@@ -516,3 +516,22 @@ test("native retry timeout cannot outlive the remaining grant window",async()=>{
  assert.equal(result.reason,"grounding_evidence_missing");
  assert.equal(result.grounding,undefined);
 });
+
+test("native HTTP response preserves existing public reason while diagnostic remains server-only",async t=>{
+ const logs=[];t.mock.method(console,"warn",(...args)=>logs.push(args));
+ const candidate=grounded();delete candidate.groundingMetadata.groundingSupports;
+ const {get,calls}=await catalogueApi(t,[searchPolicy],{
+  ...searchConfig,TA_NEWS_GEMINI_DISPLAY:"google-search-v2",TA_INTELLIGENCE_AI_PER_HOUR:"2"
+ },{candidate});
+ const response=await get("ETHUSD","t","5m","google-search-v2");
+ assert.equal(response.status,200);
+ assert.match(response.headers.get("cache-control"),/no-store/);
+ const body=await response.json();
+ assert.equal(body.technicalState,"fresh");
+ assert.equal(body.availability.news,"grounding_evidence_missing");
+ assert.equal(body.news.grounding,undefined);
+ assert.ok(futuresValid("MarketIntelligence",body));
+ assert.ok(!JSON.stringify(body).includes("supports_missing"));
+ assert.deepEqual(logs,[["news_grounding_rejected supports_missing"]]);
+ assert.equal(calls.news.length,1);
+});
