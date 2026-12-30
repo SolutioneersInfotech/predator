@@ -1615,6 +1615,47 @@ test("GET TESTNET performance presents scoped confirmed account and bot evidence
  assert.equal(mock.calls.length,before);
 });
 
+test("position P&L proof is opt-in, snapshot-bound, currency-qualified and never promoted from legacy evidence",async(t)=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()},other={tenantId:randomUUID(),memberId:randomUUID()};
+ let clock=1700000000000,positions=[{product_id:27,size:"2",entry_price:"100",mark_price:"99",realized_pnl:"0"},
+   {product_id:28,size:"-3",unrealized_pnl:"0",realized_pnl:"0"}];
+ const opts={position:()=>positions,fills:()=>[]},mock=mockDeltaTransport(opts);
+ const indian={...qualifiedProduct,id:"28",symbol:"ETHINR",underlying_asset:{symbol:"ETH"},quoting_asset:{symbol:"INR"},settling_asset:{symbol:"INR"},contract_unit_currency:"ETH",contract_value:"0.01"};
+ const transport=async(url,init)=>{const result=await mock.fn(url,init);return new URL(String(url)).pathname==="/v2/products"?Response.json({success:true,result:[qualifiedProduct,indian]}):result;};
+ const svc=createTestnetService(SECRET_ENV,store,transport,()=>clock);t.after(()=>svc.close());
+ const enrollment=await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+ assert.equal(enrollment.state,"connected");assert.ok(enrollment.positions.every(p=>!Object.hasOwn(p,"unrealizedPnlEvidence")));
+ let identity=scope,permissions=["bot.manage","audit.read","account.read"];
+ const csrf="test-csrf-proof",app=express();app.use(express.json());app.use((_req,res,next)=>{res.locals.session={tenantId:identity.tenantId,userId:identity.memberId,permissions,csrfToken:csrf};next();});app.use("/testnet",testnetRouter(svc));
+ const srv=await new Promise(r=>{const s=app.listen(0,"127.0.0.1",()=>r(s));});t.after(()=>new Promise(r=>srv.close(r)));
+ const base="http://127.0.0.1:"+srv.address().port+"/testnet/broker",suffix="?positionPnlEvidence=v1";
+ const read=(q="")=>fetch(base+q),refresh=(q="")=>fetch(base+"/refresh"+q,{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf},body:"{}"});
+ const json=async promise=>{const r=await promise;assert.equal(r.status,200);const data=await r.json();assert.ok(futuresValid("TestnetBrokerStatus",data));assert.equal(data.sync,undefined);return data;};
+ const proofs=data=>data.positions.map(p=>p.unrealizedPnlEvidence);
+ const noProof=data=>assert.ok(data.positions.every(p=>!Object.hasOwn(p,"unrealizedPnlEvidence")));
+ const before=mock.calls.length,legacy=await json(read()),response=await read(suffix);assert.equal(response.headers.get("cache-control"),"private, no-store");
+ const explicit=await json(Promise.resolve(response));
+ assert.deepEqual(proofs(explicit),[{revision:"verified-position-pnl.1",productId:"27",size:"2",amount:"-0.002",currency:"USD",method:"linear_mark",observedAt:explicit.lastVerifiedAt},{revision:"verified-position-pnl.1",productId:"28",size:"-3",amount:"0",currency:"INR",method:"venue_reported",observedAt:explicit.lastVerifiedAt}]);
+ assert.deepEqual(explicit.pnl,legacy.pnl);assert.deepEqual(explicit.positions.map(({unrealizedPnlEvidence,...row})=>row),legacy.positions);
+ noProof(legacy);noProof(await json(refresh()));assert.deepEqual(proofs(await json(refresh(suffix))),proofs(explicit));assert.equal(mock.calls.length,before);
+ for(const bad of ["?positionPnlEvidence=v2","?positionPnlEvidence=v1&positionPnlEvidence=v1","?positionPnlEvidence=v1&tenantId=foreign"]){assert.equal((await read(bad)).status,422);assert.equal((await refresh(bad)).status,422);}assert.equal(mock.calls.length,before);
+ const record=await store.getBroker(scope),original=structuredClone(record);
+ const change=async(mutator)=>{const copy=structuredClone(original);mutator(copy);assert.equal(await store.refreshBroker(copy),true);return json(read(suffix));};
+ for(const mutate of [r=>delete r.snapshot.sync.positionPnlProof,r=>{r.snapshot.positions[0].unrealizedPnlEvidence=explicit.positions[0].unrealizedPnlEvidence;delete r.snapshot.sync.positionPnlProof;},
+   r=>r.snapshot.sync.positionPnlProof.revision="legacy",r=>r.snapshot.sync.positionPnlProof.observedAt=new Date(clock-1).toISOString(),
+   r=>r.snapshot.sync.riskVenueUserId="999",r=>r.state="error",r=>r.lastError="failed",r=>r.lastVerifiedAt=new Date(clock-1).toISOString(),r=>r.snapshot.sync.metadataAt=clock-300001,r=>r.snapshot.sync.metadataAt=clock+1,r=>{r.lastVerifiedAt=r.snapshot.lastVerifiedAt=r.snapshot.sync.positionPnlProof.observedAt=new Date(clock+1).toISOString();}])noProof(await change(mutate));
+ for(const mutate of [r=>{const p=r.snapshot.sync.positionPnlProof;p.facts.push({...p.facts[0]});},r=>r.snapshot.positions.push({...r.snapshot.positions[0]}),r=>r.snapshot.sync.positionPnlProof.facts[0].size="3",r=>r.snapshot.sync.positionPnlProof.facts[0].amount="99",r=>r.snapshot.sync.positionPnlProof.facts[0].currency="EUR",r=>r.snapshot.sync.positionPnlProof.facts[0].method="unsupported",r=>delete r.snapshot.sync.riskProducts["27"],r=>r.snapshot.instruments.find(i=>i.id==="27").settlementCurrency="EUR",r=>r.snapshot.instruments.push({...r.snapshot.instruments.find(i=>i.id==="27")})]){
+   const x=await change(mutate);assert.ok(x.positions.filter(p=>p.productId==="27").every(p=>!Object.hasOwn(p,"unrealizedPnlEvidence")));assert.deepEqual(x.positions.find(p=>p.productId==="28").unrealizedPnlEvidence,explicit.positions[1].unrealizedPnlEvidence);
+ }
+ assert.equal(await store.refreshBroker(original),true);identity=other;noProof(await json(read(suffix)));assert.equal((await json(read(suffix))).positions.length,0);identity=scope;permissions=["account.read"];assert.equal((await read(suffix)).status,403);permissions=["bot.manage","audit.read","account.read"];
+ clock+=15000;const stale=await json(read(suffix));assert.equal(stale.state,"error");noProof(stale);assert.equal(stale.positions[0].unrealizedPnl,null);assert.equal(mock.calls.length,before);
+ // Same ordinary refresh budget: one wallet, one position, orders and fills,
+ // no metadata/other calls in either version while the catalogue is fresh.
+ clock+=1000;const legacyRefresh=await json(refresh());let calls=mock.calls.length-before;assert.equal(calls,4);noProof(legacyRefresh);
+ clock+=3000;positions=positions.map((p,i)=>i===0?{...p,mark_price:"101"}:p);const newest=await json(refresh(suffix));assert.equal(mock.calls.length-before,2*calls);assert.equal(newest.positions[0].unrealizedPnlEvidence.amount,"0.002");assert.equal(newest.positions[0].unrealizedPnlEvidence.observedAt,new Date(clock).toISOString());
+ clock+=3000;opts.failPositions=true;const failed=await json(refresh(suffix));assert.equal(failed.state,"error");noProof(failed);assert.equal(failed.positions[0].unrealizedPnl,null);assert.ok(mock.calls.every(c=>c.method==="GET"));
+});
+
 test("expired Grid layer is terminal local non-dispatch; restart protects confirmed inventory",async t=>{
   const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
   let now=1800000005,price=99000,position=0,expireLayer=false,posts=0,lookups=0;

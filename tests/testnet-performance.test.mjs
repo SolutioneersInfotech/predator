@@ -40,6 +40,26 @@ test("position P&L stays scoped to each product, preserving zero, signs and miss
  }
  assert.equal(snapshotPerformance([base],catalogue,{}).positionPnl.size,0);
 });
+test("explicit position evidence records exact row currency, size and method without changing legacy totals",()=>{
+ const native={...base,product_id:"28",size:"3",unrealized_pnl:"-0.000000000000000001"};
+ const cat=[...instruments,{id:"28",settlementCurrency:"INR"}],proof={"27":terms,"28":{currency:"INR",multiplier:"0.01"}};
+ const result=snapshotPerformance([base,native],cat,proof);
+ assert.deepEqual([...result.positionPnlFacts.values()],[{productId:"27",size:"-10",amount:"0.1",currency:"USD",method:"linear_mark"},{productId:"28",size:"3",amount:"-0.000000000000000001",currency:"INR",method:"venue_reported"}]);
+ assert.equal(result.account.byCurrency.find(x=>x.currency==="INR").unrealized.value,"-0.000000000000000001");
+ assert.equal(snapshotPerformance([{...base,unrealized_pnl:"0"}],cat,proof).positionPnlFacts.get("27").amount,"0");
+ for(const rows of [[base,base],[base,{...base,size:"0"}],[{...base,size:"0.0"},base],[{...base,mark_price:null}],
+   [{...base,unrealized_pnl:"NaN"}],[{...base,product:{id:"27",settling_asset:{symbol:"INR"}}}],[{...base,size:"1.5",unrealized_pnl:"2"}]])
+   assert.equal(snapshotPerformance(rows,cat,proof).positionPnlFacts.size,0);
+ // Native legacy amount does not imply sufficiently qualified product proof.
+ const unsupported=snapshotPerformance([{...base,unrealized_pnl:"2"}],cat,{});
+ assert.equal(unsupported.positionPnl.get("27"),"2");assert.equal(unsupported.positionPnlFacts.size,0);
+ assert.equal(snapshotPerformance([{...base,unrealized_pnl:"2"}],cat,{"27":{currency:"INR",multiplier:"1"}}).positionPnlFacts.size,0);
+ assert.equal(snapshotPerformance([base],[...cat,instruments[0]],proof).positionPnlFacts.size,0);
+ assert.equal(snapshotPerformance([{...base,unrealized_pnl:"2",product:{id:"27",settling_asset:{symbol:"USD"}}}],[],proof).positionPnlFacts.size,0);
+ const valid={revision:"verified-position-pnl.1",productId:"27",size:"-10",amount:"0",currency:"USD",method:"linear_mark",observedAt:"2026-12-30T00:00:00.000Z"};
+ assert.equal(futuresValid("TestnetPositionPnlEvidence",valid),true);
+ for(const bad of [{...valid,amount:0},{...valid,amount:"1e3"},{...valid,currency:"usd"},{...valid,method:"approximate"},{...valid,size:"0"},{...valid,revision:"legacy"},{...valid,observedAt:"not-a-date"},{...valid,venueUserId:"42"}])assert.equal(futuresValid("TestnetPositionPnlEvidence",bad),false);
+});
 const current=1700000000000;
 function fixture({short=false,missingFee=false}={}){
  const journal={intents:[],fills:[]};

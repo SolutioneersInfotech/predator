@@ -1,6 +1,6 @@
 import { candleSignal, candleStrategies, type Candle } from "../strategy/candleSignals.js";
 import { numeric } from "../marketData/delta/wire.js";
-import {snapshotPerformance,botPerformance,noBot,verifyBotHistory,type AccountPerformance,type BotPerformance} from "./performance.js";
+import {snapshotPerformance,botPerformance,noBot,verifyBotHistory,positionPnlRevision,type PositionPnlFact,type PositionPnlEvidence,type AccountPerformance,type BotPerformance} from "./performance.js";
 import { dailyLossLimit, evaluateDailyLoss, replayProtectiveLosses, qualifiedProduct, type AdmissionEvidence, type ProductTerms, type Journal } from "./dailyLoss.js";
 import {privateHints,type Listen} from "./privateHints.js";
 import {retirement,RetirementError} from "./retirement.js";
@@ -44,6 +44,7 @@ export type TestnetPosition = {
   margin: string | null;
   liquidationPrice: string | null;
   unrealizedPnl: string | null;
+  unrealizedPnlEvidence?: PositionPnlEvidence;
 };
 
 export type TestnetOrder = {
@@ -70,7 +71,7 @@ export type TestnetFill = {
 };
 
 export type TestnetBrokerStatus = {
-  sync?: {metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; riskVenueUserId?: string; performance?: ReturnType<typeof snapshotPerformance>["account"]};
+  sync?: {metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; riskVenueUserId?: string; performance?: ReturnType<typeof snapshotPerformance>["account"]; positionPnlProof?: {revision:typeof positionPnlRevision;observedAt:string;facts:PositionPnlFact[]}};
   provider: "delta-india";
   environment: "india-testnet";
   mode: "TESTNET";
@@ -263,13 +264,37 @@ export function createTestnetService(
     const age=now()-Date.parse(status?.lastVerifiedAt??"");
     return status?.state==="connected" && status.instruments.length>0 && age>=0 && age<15000;
   }
-  function view(status:TestnetBrokerStatus,venueId?:string){
+  function view(status:TestnetBrokerStatus,venueId?:string,includeProof=false){
     const {sync,...visible}=status;
     const fresh=snapshotFresh(status);
-    const safe=venueId&&sync?.riskVenueUserId===venueId&&sync.performance&&fresh&&!status.lastError?visible:{
-      ...visible,pnl:{unrealized:null,realized:null,currency:null},
-      positions:visible.positions.map(p=>({...p,unrealizedPnl:null})),
-    };
+    const verified=Boolean(venueId&&sync?.riskVenueUserId===venueId&&sync.performance&&fresh&&!status.lastError);
+    const proof=sync?.positionPnlProof,observedAt=status.lastVerifiedAt;
+    const metadataAge=Date.parse(observedAt??"")-(sync?.metadataAt??0);
+    const eligible=includeProof&&verified&&status.provider==="delta-india"&&status.environment==="india-testnet"&&status.mode==="TESTNET"&&
+      proof?.revision===positionPnlRevision&&proof.observedAt===observedAt&&typeof sync?.metadataAt==="number"&&
+      metadataAge>=0&&metadataAge<300000&&Array.isArray(proof.facts);
+    const products=new Map<string,number>(),facts=new Map<string,PositionPnlFact|null>(),catalog=new Map<string,string|null>();
+    if(eligible){
+      for(const p of visible.positions)products.set(p.productId,(products.get(p.productId)??0)+1);
+      for(const i of visible.instruments)catalog.set(i.id,catalog.has(i.id)?null:i.settlementCurrency);
+    }
+    if(eligible)for(const f of proof!.facts){
+      if(f&&typeof f.productId==="string")facts.set(f.productId,facts.has(f.productId)?null:f);
+    }
+    const positions=visible.positions.map(({unrealizedPnlEvidence:_discard,...p})=>{
+      // Always discard arbitrary legacy/public fields from persisted snapshots.
+      // Only versioned internal facts from the same qualified observation may
+      // be exposed, and never on old clients' strict legacy contract.
+      const f=facts.get(p.productId),terms=sync?.riskProducts?.[p.productId];
+      if(!verified)return {...p,unrealizedPnl:null};
+      if(!f||products.get(p.productId)!==1||f.productId!==p.productId||f.size!==p.size||f.amount!==p.unrealizedPnl||
+         !/^[1-9]\d{0,19}$/.test(p.productId)||!/^-?[1-9]\d{0,14}$/.test(p.size))return p;
+      if(typeof f.amount!=="string"||!/^-?(?:0|[1-9]\d*)(?:\.\d{1,18})?$/.test(f.amount)||f.amount.length>64||
+        typeof f.currency!=="string"||!/^[A-Z0-9]{1,12}$/.test(f.currency)||terms?.currency!==f.currency||catalog.get(p.productId)!==f.currency||
+        !["venue_reported","linear_mark"].includes(f.method)||!observedAt)return p;
+      return {...p,unrealizedPnlEvidence:{revision:positionPnlRevision,productId:f.productId,size:f.size,amount:f.amount,currency:f.currency,method:f.method,observedAt}};
+    });
+    const safe={...visible,positions,...(!verified?{pnl:{unrealized:null,realized:null,currency:null}}:{})};
     return status.state==="connected"&&!fresh
       ? {...safe,state:"error" as const,lastError:"Stale TESTNET snapshot. Refresh required."}:safe;
   }
@@ -646,12 +671,13 @@ export function createTestnetService(
     // Bound only the display history. Execution evidence remains in PostgreSQL.
     const fills=[...incoming,...previous.filter(f=>!seen.has(f.id))].slice(0,1000);
 
-    const {account:performance,positionPnl}=snapshotPerformance(posRes.json!.result as unknown[],instruments,riskProducts);
+    const {account:performance,positionPnl,positionPnlFacts}=snapshotPerformance(posRes.json!.result as unknown[],instruments,riskProducts);
     const positions=mapPositions(posRes.json!.result,symbolById,positionPnl);
     // Old clients retain the existing response shape and account-total
     // semantics. Do not represent open-position realized as lifetime realized.
     const single=performance.unknownCurrency||performance.byCurrency.length!==1?null:performance.byCurrency[0]!;
 
+    const snapshotAt=now(),observedAt=new Date(snapshotAt).toISOString();
     return {
       provider: "delta-india",
       environment: "india-testnet",
@@ -659,8 +685,9 @@ export function createTestnetService(
       state: "connected",
       enrolled: true,
       accountHint,
-      lastVerifiedAt: new Date(now()).toISOString(),
-      sync:{metadataAt:renew?now():metadataAt,retryAt:0,failures:0,attemptedAt:now(),riskProducts,riskVenueUserId,performance},
+      lastVerifiedAt: observedAt,
+      sync:{metadataAt:renew?snapshotAt:metadataAt,retryAt:0,failures:0,attemptedAt:snapshotAt,riskProducts,riskVenueUserId,performance,
+        positionPnlProof:{revision:positionPnlRevision,observedAt,facts:[...positionPnlFacts.values()]}},
       lastError: null,
       balances,
       positions,
@@ -1290,7 +1317,7 @@ export function createTestnetService(
 
   // Project public reads against the same binding that supplied the snapshot,
   // including coalesced refreshes. Internal consumers still need the full sync state.
-  async function synchronize(scope:TestnetScope,urgent=false,maintenance=false,project:(s:TestnetBrokerStatus,venueId:string)=>TestnetBrokerStatus=s=>s){
+  async function synchronize(scope:TestnetScope,urgent=false,maintenance=false,project:(s:TestnetBrokerStatus,venueId:string,bindingCurrent:boolean)=>TestnetBrokerStatus=s=>s){
     const expected=await store.getBroker(scope);
     if(!expected?.venueUserId||expected.state==="disconnected")return emptyStatus();
     return store.withLock(scope,"refresh",async()=>{
@@ -1298,7 +1325,7 @@ export function createTestnetService(
       if(!acct?.venueUserId||acct.generation!==expected.generation||acct.state==="disconnected")return emptyStatus();
       const prior=acct.snapshot,started=now();
       if(prior && ((prior.sync?.retryAt??0)>started ||
-        (!maintenance&&snapshotFresh(prior)&&started-Date.parse(prior.lastVerifiedAt!)<(urgent?2000:10000))))return project(prior,acct.venueUserId);
+        (!maintenance&&snapshotFresh(prior)&&started-Date.parse(prior.lastVerifiedAt!)<(urgent?2000:10000))))return project(prior,acct.venueUserId,acct.state==="connected"&&!acct.lastError&&acct.lastVerifiedAt===prior.lastVerifiedAt&&acct.tenantId===scope.tenantId&&acct.memberId===scope.memberId);
       let next:TestnetBrokerStatus;
       try{
         next=await fetchLiveSnapshot(unseal(scope,acct.encryptedCredentials),acct.accountHint,prior);
@@ -1317,7 +1344,7 @@ export function createTestnetService(
       if(!saved)return emptyStatus();
       if(next.state==="connected")void hints.mark(scope);
       else void hints.invalidate(scope);
-      return project(next,acct.venueUserId);
+      return project(next,acct.venueUserId,next.state==="connected"&&!next.lastError&&acct.tenantId===scope.tenantId&&acct.memberId===scope.memberId);
     },expected.venueUserId);
   }
 
@@ -1356,10 +1383,10 @@ export function createTestnetService(
     },
     metrics,close:()=>{streams.close();return hints.close();},
     executionArmed: () => env.TA_TESTNET_ARMED === "1",
-    async getStatus(scope: TestnetScope): Promise<TestnetBrokerStatus> {
+    async getStatus(scope: TestnetScope,includeProof=false): Promise<TestnetBrokerStatus> {
       const acct = await store.getBroker(scope);
       if (!acct?.venueUserId || acct.state === "disconnected") return emptyStatus("disconnected");
-      return view(acct.snapshot ?? {...emptyStatus("error",acct.lastError??"TESTNET snapshot unavailable."),enrolled:true,accountHint:acct.accountHint},acct.venueUserId);
+      return view(acct.snapshot ?? {...emptyStatus("error",acct.lastError??"TESTNET snapshot unavailable."),enrolled:true,accountHint:acct.accountHint},acct.venueUserId,includeProof&&acct.state==="connected"&&!acct.lastError&&acct.lastVerifiedAt===acct.snapshot?.lastVerifiedAt&&acct.tenantId===scope.tenantId&&acct.memberId===scope.memberId);
     },
 
     async revealApiKey(scope: TestnetScope) {
@@ -1431,11 +1458,11 @@ export function createTestnetService(
     },
 
     async maintenanceSnapshot(scope: TestnetScope): Promise<TestnetBrokerStatus> {
-      return synchronize(scope,true,true,view);
+      return synchronize(scope,true,true,(s,id)=>view(s,id));
     },
 
-    async refresh(scope: TestnetScope): Promise<TestnetBrokerStatus> {
-      return synchronize(scope,true,false,view);
+    async refresh(scope: TestnetScope,includeProof=false): Promise<TestnetBrokerStatus> {
+      return synchronize(scope,true,false,(s,id,bindingCurrent)=>view(s,id,includeProof&&bindingCurrent));
     },
 
     async disconnect(scope: TestnetScope): Promise<TestnetBrokerStatus> {
