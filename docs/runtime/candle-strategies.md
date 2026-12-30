@@ -67,6 +67,31 @@ BTC-daily.json f243d69c89b6806d0531603ed739516bd37d8e95ddfeeec695cc483ca2c07504
 ETH-daily.json 73ee18fd18cf962d64267c7512f0baca8dd6e31c9c1c6c92e72a7e76802c8234
 ```
 
+### Strategy catalogue benchmarks
+
+The TESTNET strategy cards show window C only, 31 October through 29 December 2026 UTC, using daily prices and the 8 bp cost assumption above. This fixed illustration covers all seven versioned catalogue rules, including the four-bar Channel Breaker, Volatility Shield and Range Master. It is a short sample selected after research. Do not use it to rank expected profitability. Returns reflect different exposures, and the model permits hypothetical short positions even on spot price series.
+
+Use the following representative benchmarks. They are a curated selection, with no volume ranking or inferred broker eligibility.
+
+| Reference prices | Symbols |
+| --- | --- |
+| Crypto spot | BTCUSDT, ETHUSDT |
+| Metals and energy perpetuals | XAUUSDT, XAGUSDT, CLUSDT, BZUSDT |
+| Equity and ETF perpetuals | NVDAUSDT, TSLAUSDT, SPYUSDT, QQQUSDT |
+| Crypto index perpetuals | BTCDOMUSDT, ALLUSDT |
+| FX perpetual | USDBRLUSDT |
+
+Perpetual contracts have their own pricing and calendar. The comparison does not simulate cash shares, fund holdings or direct currency trades. Only USD/BRL had enough history among the FX series checked. No bars are filled across missing days.
+
+For each symbol, save the public response as `inputs/<symbol>.json`. Use the spot endpoint above for BTC and ETH and `https://fapi.binance.com/fapi/v1/klines` for perpetuals. Append `?symbol=<symbol>&interval=1d&startTime=1791504000000&endTime=1798588799999&limit=82`. Verify the symbol and source at download time because kline rows omit both. Run from the Predator root with BitbotUI alongside it.
+
+```sh
+node --import tsx scripts/compare-candle-signals.mjs --daily --cards inputs > comparison.ts &&
+  cmp comparison.ts ../BitbotUI/client/src/session/strategy-backtests.generated.ts
+```
+
+The generated file carries a SHA-256 per instrument over the 82 normalized daily rows (22 warm-up and 60 evaluation), serialized in chronological order with `JSON.stringify`. Each row contains `time` in seconds, the original `open`, `high`, `low`, `close` strings and inclusive `end` milliseconds. Compare the digests before updating the static snapshot. Changing the window requires updating the date label and tests together. No broker request or account data is used by the cards.
+
 ### Release compatibility
 
 No new migration, credential, permission, API schema or data request is required. Update all workers before exposing new strategy IDs through the API. Older workers interpret unfamiliar IDs as Range Master. Never mix versions or roll back to those workers with these bots running. Use the existing maintenance procedure, stop the new bots, verify positions and outstanding orders independently, and keep them stopped until compatible workers are in place. Stopping does not flatten exposure.
