@@ -9,6 +9,16 @@ import {amount,day,text,valid} from "../upstox/india.js";
 import {Unavailable} from "../upstox/read.js";
 import type {Access} from "./read.js";
 
+export type RetailReadFlags=Readonly<{groww?:boolean;breeze?:boolean}>;
+// Explicit independent production activation, never inferred from vault readiness,
+// an account token, or another broker's setting. Unrecognized values stay off.
+export function retailReadFlags(env:NodeJS.ProcessEnv):RetailReadFlags{
+    return Object.freeze({groww:env.TA_GROWW_PRODUCTION_READ==="1",breeze:env.TA_BREEZE_PRODUCTION_READ==="1"});
+}
+export function retailReadAllowed(environment:string,flags:RetailReadFlags={}){
+    return environment==="groww-read"?flags.groww===true:environment==="breeze-read"?flags.breeze===true:true;
+}
+
 export const retailProfiles:BrokerOffering[]=["groww","breeze"].map(provider=>({
     provider,label:provider==="groww"?"Groww":"ICICI Direct Breeze",environment:provider+"-read",
     markets:["NSE","BSE"],access:"production-read",mode:"READ_ONLY",authentication:"access-token",
@@ -114,7 +124,12 @@ export function retailReads(provider:string,accountId:string,app:{clientId:strin
             const rows=groww?(await growwRead("holdings/user",access)).holdings:await signed("dematholdings",access);
             valid(Array.isArray(rows)&&rows.length<=2000);
             const holdings=rows.map(value=>{
-                const r=object(value),isin=text(groww?r.isin:r.stock_ISIN);
+                const r=object(value),rawIsin=text(groww?r.isin:r.stock_ISIN);
+                // Official Breeze demat example uses grouped ASCII ISIN
+                // (INE 694 A 01020). Accept that exact 3-3-1-5 grouping only
+                // for Breeze; preserve strict compact validation and dedupe
+                // after canonicalization. Never strip arbitrary whitespace.
+                const isin=!groww&&/^[A-Z]{2}[A-Z0-9] [A-Z0-9]{3} [A-Z0-9] [A-Z0-9]{4}[0-9]$/.test(rawIsin)?rawIsin.replaceAll(" ",""):rawIsin;
                 const symbol=text(groww?r.trading_symbol:r.stock_code),quantity=amount(r.quantity);
                 valid(/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin)&&/^[A-Za-z0-9&. _-]{1,64}$/.test(symbol)&&/^\d+$/.test(quantity));
                 return {isin,symbol,quantity};

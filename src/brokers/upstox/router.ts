@@ -1,4 +1,4 @@
-import {retailProfiles,retailReads,breezeGet} from "../india/retail.js";
+import {retailProfiles,retailReads,breezeGet,retailReadFlags,retailReadAllowed} from "../india/retail.js";
 import type {Personal,WorkspaceAccess} from "../../runtime/workspaceAccess.js";
 import {deltaIndia,deltaIndiaReads} from "../crypto/deltaIndia.js";
 import {cryptoProfiles,venues,type Venue as CryptoVenue} from "../crypto/profiles.js";
@@ -41,10 +41,14 @@ type DeltaAccount=ReturnType<ReturnType<typeof deltaIndiaReads>["account"]>;
 type Slot={owner:string;accountOnly?:{until:number;read:DeltaAccount|RetailAccount};publicData?:ReturnType<typeof market>;recent?:{key:string;until:number;read:ReturnType<CryptoAccount>};account:string;inventory?:{until:number;revision:number;read:Promise<{observedAt:number;data:Inventory}>};state?:string;until:number;sealed?:string;generation:string;market:ReturnType<typeof hints>;portfolio:ReturnType<typeof hints>};
 const digest=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const deny=():never=>{throw new Unavailable(403,"broker_grant_required");};
+function runtimeReadAllowed(env:NodeJS.ProcessEnv){
+    const retail=retailReadFlags(env),delta=env.TA_DELTA_INDIA_PRODUCTION_READ==="1";
+    return (environment:string)=>environment==="india-production"?delta:retailReadAllowed(environment,retail);
+}
 
 export function brokerConnections(env:NodeJS.ProcessEnv,origin:string,auth:ReturnType<typeof createSessionAuthority>,
     request:typeof fetch=fetch,now=Date.now,connect?:Parameters<typeof hints>[0],access?:WorkspaceAccess,sendBreeze=breezeGet){
-    const router=express.Router();
+    const router=express.Router(),runtimeAllowed=runtimeReadAllowed(env);
     let cache:ReturnType<typeof scopedCache>|undefined;
     const seenTokens=new Set<string>();
     const adapters:ReturnType<typeof mount>[]=[];
@@ -53,7 +57,7 @@ export function brokerConnections(env:NodeJS.ProcessEnv,origin:string,auth:Retur
     catch(error){for(const a of adapters)a.close();cache?.close();throw error;}
     router.get("/",async(_req,res)=>{
         if(!res.locals.session.permissions.includes("catalog.read"))return res.status(403).json({code:"broker_grant_required"});
-        const personal=await access?.load(res.locals.session);
+        const personal=await access?.load(res.locals.session,runtimeAllowed);
         const items=adapters.flatMap(a=>a.directory(res.locals.session,res.locals.token,personal));
         valid(futuresValid("BrokerDirectory",{items}));res.json({items});
     });
@@ -69,14 +73,18 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
     const angel=provider==="angel",fyers=provider==="fyers";
     const crypto=Object.hasOwn(venues,environment)?environment as CryptoVenue:undefined;
     const delta=profile===deltaIndia,retail=retailProfiles.includes(profile),accountOnly=delta||retail;
-    const deltaEnabled=delta&&env.TA_DELTA_INDIA_PRODUCTION_READ==="1"&&access?.deltaProductionRead===true&&access.ready;
+    const runtimeAllowed=runtimeReadAllowed(env);
+    const deltaEnabled=delta&&runtimeAllowed(environment)&&access?.deltaProductionRead===true&&access.ready;
+    const retailEnabled=retail&&runtimeAllowed(environment)&&access?.ready===true&&retailReadAllowed(environment,access.retailProductionRead);
+    const dormant=(delta&&!deltaEnabled)||(retail&&!retailEnabled);
+    const load=(session:Session)=>access?.load(session,runtimeAllowed);
     const provisioned=accountOnly||dhan||angel||!!crypto;
     const route=crypto??(sandbox?"dhan-sandbox":provider);
     const prefix="TA_"+route.toUpperCase().replaceAll("-","_")+"_";
     const setting=(key:string)=>env[prefix+key];
     const enabled=!accountOnly&&setting("READ")==="1";
     const schema=retail?(provider==="groww"?"Groww":"Breeze"):delta?"DeltaIndia":crypto?venues[crypto].schema:angel?"Angel":fyers?"Fyers":upstox?"Broker":sandbox?"DhanSandbox":dhan?"Dhan":"Kite";
-    const personalEnabled=access?.ready===true;
+    const personalEnabled=access?.ready===true&&!dormant;
     const unavailable=():never=>{throw new Unavailable(503,"security_master_expired");};
     const catalogue=!upstox&&!crypto&&!accountOnly?(enabled||setting("MASTER")?master(environment as Venue,setting("MASTER")!,now):
         {available:()=>false,current:unavailable,search:unavailable,calendar:unavailable,resolve:unavailable,history:unavailable}):undefined;
@@ -137,7 +145,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
     const prune=setInterval(dropExpired,5000);
     prune.unref();
     function context(session:Session,token:string,settings?:Map<string,Personal>){
-        if(delta&&!deltaEnabled)return;
+        if(dormant)return;
         // Expired grants disappear from lookup, so their slot IDs may no longer be derivable.
         dropExpired();
         const configured=grants.find(g=>g.expiresAt>now()&&g.tenantId===session.tenantId&&g.memberId===session.userId);
@@ -193,13 +201,13 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         return {grant,id,slot,current,api,cryptoApi,accountApi,budget,personal,app,fresh,owner:owner(session)};
     }
     const handler=(fn:(req:express.Request,res:express.Response)=>Promise<void>):express.RequestHandler=>async(req,res)=>{
-        try{if(delta&&!deltaEnabled)throw new Unavailable(403,"broker_profile_unavailable");await fn(req,res);}catch(e){
+        try{if(dormant)throw new Unavailable(403,"broker_profile_unavailable");await fn(req,res);}catch(e){
             if(e instanceof Unavailable)res.status(e.status).json({code:e.reason});
             else res.status(503).json({code:"broker_unavailable"});
         }
     };
     function directory(session:Session,token:string,personal?:Map<string,Personal>){
-        if(delta&&!deltaEnabled)return [];
+        if(dormant)return [];
         const ctx=context(session,token,personal);
         return (upstox?profiles:[profile]).map(p=>{
             const allowed=p.environment===environment&&!!ctx;
@@ -216,7 +224,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         });
     }
     router.post("/"+route+"/connect",handler(async(req,res)=>{
-        const ctx=context(res.locals.session,res.locals.token,await access?.load(res.locals.session))??deny();
+        const ctx=context(res.locals.session,res.locals.token,await load(res.locals.session))??deny();
         if(!req.is("application/json")||!futuresValid(schema+"Connect",req.body))throw new Unavailable(422,"unsupported_profile");
 
         const state=randomBytes(32).toString("base64url");
@@ -227,7 +235,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
                 market:hints(connect,now),portfolio:hints(connect,now)});
         });
         if(provisioned){
-            const pending=context(res.locals.session,res.locals.token,await access?.load(res.locals.session))??deny();
+            const pending=context(res.locals.session,res.locals.token,await load(res.locals.session))??deny();
             const verifier=pending.accountApi??pending.cryptoApi??pending.api;
             if(pending.slot?.state!==state||!verifier||!("verify" in verifier))return deny();
             try{
@@ -251,14 +259,14 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         });
     }
     if(environment==="dhan-read")router.post("/dhan/renew",handler(async(req,res)=>{
-        const ctx=context(res.locals.session,res.locals.token,await access?.load(res.locals.session))??deny(),slot=ctx.slot;
+        const ctx=context(res.locals.session,res.locals.token,await load(res.locals.session))??deny(),slot=ctx.slot;
         if(ctx.personal||!slot?.sealed||!ctx.api||!("renew" in ctx.api)||setting("WEB_RENEWAL")!=="1")return deny();
         if(!req.is("application/json")||!futuresValid(schema+"Connect",req.body))throw new Unavailable(422,"unsupported_profile");
         const credential=JSON.parse(vault!.decryptText(slot.sealed));
         if(credential.id!==ctx.id||credential.expires<=now())return deny();
         slot.market.close();slot.portfolio.close();
         slots.set(ctx.id,{...slot,sealed:undefined,generation:randomUUID(),inventory:undefined,market:hints(connect,now),portfolio:hints(connect,now)});
-        const next=context(res.locals.session,res.locals.token,await access?.load(res.locals.session))??deny();
+        const next=context(res.locals.session,res.locals.token,await load(res.locals.session))??deny();
         try{
             if(!next.api||!("renew" in next.api))return deny();
             const refreshed=await next.api.renew(credential);
@@ -269,7 +277,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         res.sendStatus(204);
     }));
     router.post("/"+route+"/disconnect",handler(async(req,res)=>{
-        const ctx=context(res.locals.session,res.locals.token,await access?.load(res.locals.session))??deny();
+        const ctx=context(res.locals.session,res.locals.token,await load(res.locals.session))??deny();
         if(!req.is("application/json")||!futuresValid(schema+"Connect",req.body))throw new Unavailable(422,"unsupported_profile");
         drop(ctx.id);res.sendStatus(204);
     }));
@@ -279,7 +287,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         res.set({"Referrer-Policy":"no-referrer","Cache-Control":"private, no-store"});
         const token=cookie(req,"__Host-ta_session"),session=token&&await auth.readPassive(token);
         if(!session)return deny();
-        const ctx=context(session,token,await access?.load(session))??deny(),slot=ctx.slot;
+        const ctx=context(session,token,await load(session))??deny(),slot=ctx.slot;
         const {state}=req.query,code=fyers?req.query.auth_code:upstox?req.query.code:req.query.request_token;
         if(req.method!=="GET"||!slot?.state||slot.state!==state||typeof code!=="string"||!code||code.length>2048)return deny();
         slot.state=undefined;
@@ -297,7 +305,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         res.redirect(303,"/integrations");
     });
     router.get("/"+route+"/read",handler(async(req,res)=>{
-        const ctx=context(res.locals.session,res.locals.token,await access?.load(res.locals.session))??deny(),slot=ctx.slot;
+        const ctx=context(res.locals.session,res.locals.token,await load(res.locals.session))??deny(),slot=ctx.slot;
         if(!slot?.sealed)return deny();
         if(!futuresValid(crypto?"CryptoRead":schema+"Read",req.query))throw new Unavailable(422,"invalid_broker_query");
         const {resource,instrumentId,query,page="1",minutes="5",date=day(now())}=req.query as Record<string,string>;

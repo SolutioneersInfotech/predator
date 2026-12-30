@@ -1,4 +1,4 @@
-import {dailyExpiry} from "../brokers/india/retail.js";
+import {dailyExpiry,retailReadAllowed,type RetailReadFlags} from "../brokers/india/retail.js";
 import {createHmac,hkdfSync,randomBytes,randomUUID,createHash} from "node:crypto";
 import {isIP} from "node:net";
 import express from "express";
@@ -64,7 +64,9 @@ function credentials(b:Record<string,unknown>,environment:string):Credentials{
  return data;
 }
 
-export function workspaceAccess(directory:Directory,auth:Auth,material:string|undefined,deltaProductionRead=false){
+export function workspaceAccess(directory:Directory,auth:Auth,material:string|undefined,deltaProductionRead=false,retailFlags:RetailReadFlags={}){
+ const retailProductionRead=Object.freeze({groww:retailFlags.groww===true,breeze:retailFlags.breeze===true});
+ const productionReadAllowed=(environment:string)=>environment==="india-production"?deltaProductionRead===true:retailReadAllowed(environment,retailProductionRead);
  const router=express.Router();
  const derive=(context:string)=>{
    if(!material||material.length<32)throw new Unavailable(503,"protected_storage_required");
@@ -128,7 +130,7 @@ export function workspaceAccess(directory:Directory,auth:Auth,material:string|un
      if(typeof environment!=="string"||!Object.hasOwn(fields,environment)||
         !(previous===null||typeof previous==="string"&&uuid.test(previous)))return invalid();
      if(action==="save"){
-       if(environment==="india-production"&&!deltaProductionRead)throw new Unavailable(403,"broker_profile_unavailable");
+       if(!productionReadAllowed(environment))throw new Unavailable(403,"broker_profile_unavailable");
        const data=credentials(b,environment),revision=randomUUID();
        if(conflicts.get(environment)?.(s,data)!==false)throw new Unavailable(409,"workspace_conflict");
        const sealed=cipher(s,environment,revision).encryptText(JSON.stringify(data));
@@ -148,21 +150,25 @@ export function workspaceAccess(directory:Directory,auth:Auth,material:string|un
    const status=e instanceof Unavailable?e.status:code==="42501"||code==="P0002"?403:code==="40001"||code==="23505"||code==="55P03"?409:503;
    res.status(status).json({code:e instanceof Unavailable&&e.reason==="broker_profile_unavailable"?"broker_profile_unavailable":status===403?"workspace_access_denied":status===409?"workspace_conflict":status===422?"invalid_workspace_request":"workspace_unavailable"});
  });
- return {router,ready,deltaProductionRead,slots,conflicts,
+ return {router,ready,deltaProductionRead,retailProductionRead,slots,conflicts,
    sessionKey:()=>derive("session").toString("hex"),
-   async load(s:Session){
+   async load(s:Session,permitted:(environment:string)=>boolean=()=>true){
      const values=new Map<string,Personal>();
      if(ready&&canRead(s))for(const {environment,revision,sealed} of await records(s)){
-       if(environment==="india-production"&&!deltaProductionRead)continue;
+       // Opaque disabled records are still listed by metadata-only GET and
+       // removable via explicit forget, but are never decrypted for discovery.
+       if(!productionReadAllowed(environment)||!permitted(environment))continue;
        const data:Credentials=JSON.parse(cipher(s,environment,revision).decryptText(sealed));
        if(data.expires>Date.now())values.set(environment,{...data,revision});
      }
      return values;
    },
    async current(s:Session,environment:string,revision:string){
+     if(!productionReadAllowed(environment))return false;
      return (await records(s)).some(row=>row.environment===environment&&row.revision===revision);
    },
    async confirm(s:Session,environment:string,p:Personal){
+     if(!productionReadAllowed(environment))throw new Unavailable(403,"broker_profile_unavailable");
      await call(s,"confirm",{environment,previous:p.revision,account:fingerprint(JSON.stringify([environment,p.accountId]))});
    }
  };
