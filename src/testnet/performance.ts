@@ -5,6 +5,9 @@ type Row=Record<string,unknown>;
 type Reason="available"|"snapshot_unavailable"|"missing_evidence"|"unverified_currency"|"missing_mark"|"inventory_mismatch"|"incomplete_journal";
 type Value={value:string|null;reason:Reason};
 export type AccountPerformance={currency:string;realizedOpen:Value;unrealized:Value};
+export const positionPnlRevision="verified-position-pnl.1" as const;
+export type PositionPnlFact={productId:string;size:string;amount:string;currency:string;method:"venue_reported"|"linear_mark";symbol:string;multiplier:string};
+export type PositionPnlEvidence=Omit<PositionPnlFact,"symbol"|"multiplier">&{revision:typeof positionPnlRevision;observedAt:string};
 export type BotPerformance={id:string;revision:string;currency:string|null;realized:Value;unrealized:Value;fees:Value};
 const absent=(reason:Reason):Value=>({value:null,reason});
 const present=(value:string):Value=>({value,reason:"available"});
@@ -13,6 +16,13 @@ const currency=(x:unknown):string|null=>typeof x==="string"&&/^[A-Z0-9]{1,12}$/.
 const text=(x:unknown)=>typeof x==="string"?x:typeof x==="number"&&Number.isSafeInteger(x)?String(x):null;
 function amount(x:unknown):bigint|null{try{return decimal(text(x)??"");}catch{return null;}}
 const positive=(x:unknown)=>{const v=amount(x);return v!==null&&v>0n?v:null;};
+// Persisted catalogue lot and qualified multiplier must be the same exact, positive
+// decimal in source units. Do not accept malformed values or silently coerce numbers.
+export function samePositionMultiplier(a:unknown,b:unknown){
+    if(typeof a!=="string"||typeof b!=="string")return false;
+    const first=positive(a);
+    return first!==null&&first===positive(b);
+}
 const lots=(x:unknown)=>{const v=text(x);return v&&/^-?(0|[1-9]\d{0,14})$/.test(v)?BigInt(v):null;};
 function money(v:bigint|null):Value{if(v===null)return absent("missing_evidence");try{return present(format(v));}catch{return absent("missing_evidence");}}
 const noBot=(id:string,revision:string,reason:Reason):BotPerformance=>({id,revision,currency:null,realized:absent(reason),unrealized:absent(reason),fees:absent(reason)});
@@ -22,30 +32,68 @@ function termsEqual(a:ProductTerms,b:ProductTerms){return a.currency===b.currenc
 // established 18-decimal output quantum, never at each lot.
 function linear(size:bigint,entry:bigint,mark:bigint,multiplier:bigint){return size*(mark-entry)*multiplier;}
 
+// Legacy snapshot totals/rows intentionally preserve their established
+// interpretation. A new verified proof must never silently replace an
+// explicit contradictory or malformed venue fact with catalog metadata.
+// Currency names are exact uppercase source units. A present alias is
+// evidence, not a fallback; malformed/null or contradictory aliases fail closed.
+const settlementAliases=["settlement_currency","settling_asset_symbol","settlement_asset_symbol","settling_currency"] as const;
+function hasSettlementAlias(r:Row){return Object.hasOwn(r,"settling_asset")||settlementAliases.some(name=>Object.hasOwn(r,name));}
+export function settlementAliasesAgree(value:unknown,unit:string){
+    const r=row(value);
+    return (!Object.hasOwn(r,"settling_asset")||currency(row(r.settling_asset).symbol)===unit)&&
+      settlementAliases.every(name=>!Object.hasOwn(r,name)||currency(r[name])===unit);
+}
+function consistentPositionFacts(p:Row,id:string,symbol:string,unit:string,t:ProductTerms,venueUserId?:string){
+    if(Object.hasOwn(p,"user_id")&&(!venueUserId||!/^[1-9]\d{0,19}$/.test(text(p.user_id)??"")||text(p.user_id)!==venueUserId))return false;
+    if(p.product_symbol!=null&&p.product_symbol!==symbol)return false;
+    if(!settlementAliasesAgree(p,unit))return false;
+    if(p.product==null)return true;
+    if(typeof p.product!=="object"||Array.isArray(p.product))return false;
+    const nested=row(p.product),bound=text(nested.id)===id;
+    if(Object.hasOwn(nested,"id")&&!bound)return false;
+    if(hasSettlementAlias(nested)&&(!bound||!settlementAliasesAgree(nested,unit)))return false;
+    if(Object.hasOwn(nested,"symbol")&&(!bound||nested.symbol!==symbol))return false;
+    if(Object.hasOwn(nested,"contract_value")&&(!bound||positive(nested.contract_value)!==positive(t.multiplier)))return false;
+    for(const [name,value] of [["contract_type","perpetual_futures"],["notional_type","vanilla"]] as const)
+        if(Object.hasOwn(nested,name)&&(!bound||nested[name]!==value))return false;
+    for(const name of ["is_inverse","is_quanto"])
+        if(Object.hasOwn(nested,name)&&(!bound||nested[name]!=null&&nested[name]!==false))return false;
+    if(Object.hasOwn(nested,"quoting_asset")&&(!bound||currency(row(nested.quoting_asset).symbol)!==unit))return false;
+    if(Object.hasOwn(nested,"underlying_asset")||Object.hasOwn(nested,"contract_unit_currency")){
+        const underlying=currency(row(nested.underlying_asset).symbol),contract=currency(nested.contract_unit_currency);
+        if(!bound||Object.hasOwn(nested,"underlying_asset")&&!underlying||Object.hasOwn(nested,"contract_unit_currency")&&!contract||underlying&&contract&&underlying!==contract)return false;
+    }
+    return true;
+}
+
 // Margined positions contain *open-position* realized results, not historical
 // account realized returns. Do not replace absent provider fields with zero or
 // sum unrelated currencies. Product metadata may qualify a linear mark fallback.
-export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlementCurrency:string|null}[],terms:Record<string,ProductTerms>){
+export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlementCurrency:string|null;symbol?:string;lot?:string}[],terms:Record<string,ProductTerms>,venueUserId?:string,proofTerms:Record<string,ProductTerms>=terms){
     const buckets=new Map<string,{realized:bigint|null;unrealized:bigint|null;markMissing:boolean}>();
     let unknownCurrency=false;
     const products=new Set<string>();
     const positionPnl=new Map<string,string>();
+    const positionPnlFacts=new Map<string,PositionPnlFact>();
     for(const item of raw){
         const p=row(item),id=text(p.product_id),size=lots(p.size);
         if(!id){unknownCurrency=true;continue;}
-        if(products.has(id)){positionPnl.delete(id);unknownCurrency=true;continue;}
+        if(products.has(id)){positionPnl.delete(id);positionPnlFacts.delete(id);unknownCurrency=true;continue;}
         products.add(id);
         if(size===0n||/^-?0+(?:\.0+)?$/.test(text(p.size)??""))continue;
         const nested=row(p.product);
         if(nested.id!=null&&text(nested.id)!==id){unknownCurrency=true;continue;}
         const venueCurrency=text(nested.id)===id?currency(row(nested.settling_asset).symbol):null;
-        const catalogCurrency=currency(instruments.find(i=>i.id===id)?.settlementCurrency);
+        const catalogRows=instruments.filter(i=>i.id===id);
+        const catalogCurrency=currency(catalogRows[0]?.settlementCurrency);
         const unit=(venueCurrency&&catalogCurrency&&venueCurrency!==catalogCurrency)?null:venueCurrency??catalogCurrency;
         if(!unit){unknownCurrency=true;continue;}
         const b=buckets.get(unit)??{realized:0n,unrealized:0n,markMissing:false};
         const realized=amount(p.realized_pnl);
         b.realized=realized!==null&&size!==null&&b.realized!==null?b.realized+realized:null;
         let marked=amount(p.unrealized_pnl);
+        const method=marked!==null?"venue_reported":"linear_mark";
         if(marked!==null)marked*=SCALE;
         if(marked===null&&p.unrealized_pnl==null&&id&&size!==null){
             const t=terms[id],entry=positive(p.entry_price),mark=positive(p.mark_price),multiplier=positive(t?.multiplier);
@@ -57,7 +105,18 @@ export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlem
         // below, never the rounded display rows or another position’s P&L.
         if(marked!==null&&size!==null){
             const value=money(round(marked,SCALE)).value;
-            if(value!==null)positionPnl.set(id,value);
+            if(value!==null){
+                positionPnl.set(id,value);
+                // New evidence is deliberately stricter than the legacy value:
+                // the same qualified product/settlement used for fallback must
+                // also be present for venue-reported amounts. No promotion of
+                // ambiguous or unsupported product metadata.
+                const t=terms[id],qualified=proofTerms[id],symbol=catalogRows[0]?.symbol;
+                if(/^[1-9]\d{0,19}$/.test(id)&&catalogRows.length===1&&catalogCurrency===unit&&typeof symbol==="string"&&symbol.length>0&&symbol.length<=64&&
+                   t?.currency===unit&&qualified?.currency===unit&&samePositionMultiplier(qualified.multiplier,t.multiplier)&&
+                   samePositionMultiplier(catalogRows[0]?.lot,t.multiplier)&&consistentPositionFacts(p,id,symbol,unit,t,venueUserId))
+                    positionPnlFacts.set(id,{productId:id,size:size.toString(),amount:value,currency:unit,method,symbol,multiplier:t.multiplier});
+            }
         }
         b.unrealized=marked!==null&&size!==null&&b.unrealized!==null?b.unrealized+marked:null;
         buckets.set(unit,b);
@@ -66,7 +125,7 @@ export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlem
         currency,realizedOpen:unknownCurrency?absent("unverified_currency"):money(b.realized),
         unrealized:unknownCurrency?absent("unverified_currency"):b.unrealized===null&&b.markMissing?absent("missing_mark"):money(b.unrealized===null?null:round(b.unrealized,SCALE)),
     }));
-    return {account:{unknownCurrency,byCurrency},positionPnl};
+    return {account:{unknownCurrency,byCurrency},positionPnl,positionPnlFacts};
 }
 
 type BotInput={id:string;revision:string;product:string;terms:ProductTerms|undefined;venueUserId:string;now:number;

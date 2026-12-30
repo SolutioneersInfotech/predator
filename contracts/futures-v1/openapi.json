@@ -1430,7 +1430,21 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "positionPnlEvidence",
+            "in": "query",
+            "required": false,
+            "description": "Opt in to verified per-position unrealized P&L evidence revision 1. Omit for the strict legacy response shape.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "v1"
+              ]
+            }
+          }
+        ]
       }
     },
     "/testnet/broker/enroll": {
@@ -1552,7 +1566,21 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "positionPnlEvidence",
+            "in": "query",
+            "required": false,
+            "description": "Opt in to verified per-position unrealized P&L evidence revision 1. Omit for the strict legacy response shape.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "v1"
+              ]
+            }
+          }
+        ]
       }
     },
     "/testnet/broker/disconnect": {
@@ -8013,6 +8041,56 @@
           }
         }
       },
+      "TestnetPositionPnlEvidence": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revision",
+          "productId",
+          "size",
+          "amount",
+          "currency",
+          "method",
+          "observedAt"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string",
+            "enum": [
+              "verified-position-pnl.1"
+            ]
+          },
+          "productId": {
+            "type": "string",
+            "pattern": "^[1-9]\\d{0,19}$"
+          },
+          "size": {
+            "type": "string",
+            "pattern": "^-?[1-9]\\d{0,14}$"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d{1,18})?$",
+            "maxLength": 64
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{1,12}$"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "venue_reported",
+              "linear_mark"
+            ]
+          },
+          "observedAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+          }
+        }
+      },
       "TestnetBrokerStatus": {
         "type": "object",
         "additionalProperties": false,
@@ -8176,6 +8254,10 @@
                     "string",
                     "null"
                   ]
+                },
+                "unrealizedPnlEvidence": {
+                  "$ref": "#/components/schemas/TestnetPositionPnlEvidence",
+                  "description": "Optional proof for this position only, from the same fresh owner-bound snapshot; absent for legacy, unknown or unsupported evidence."
                 }
               }
             }
