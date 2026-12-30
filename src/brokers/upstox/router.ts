@@ -167,9 +167,13 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         const slot=slots.get(id);
         const current=()=>slots.get(id)===slot&&!!slot&&slot.until>now()&&grant.expiresAt>now()&&Date.parse(session.expiresAt)>now();
         const fresh=async()=>current()&&(!personal||await access!.current(session,environment,personal.revision))&&current();
-        // A claimed production UID is unverified until connect succeeds. Do not
-        // let a different member throttle that owner by claiming the same UID.
-        const cooldown=accountOnly?digest([owner(session),grant.accountId]):grant.accountId;
+        // Production UID, app ID, token and credential revision are
+        // user-controlled until verification. Use the authenticated member's
+        // stable tenant-scoped identity for both attempts and cooldown, so
+        // rotating credentials or claiming a victim UID cannot bypass or
+        // transfer a member's limits. No credential material enters quota keys.
+        const member=owner(session);
+        const cooldown=accountOnly?member:grant.accountId;
         const budget={
             async take(category="account"){
                 if(!await fresh())deny();
@@ -190,9 +194,26 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
                 if(category==="history")quotas.unshift([1000,dhan?5:fyers?2:3,category]);
                 if(angel&&category==="history")quotas.push([60000,120,category],[3600000,450,category]);
                 if(dhan&&category==="history")quotas.push([86400000,100000,category]);
+                const limited=()=>new Unavailable(429,"broker_rate_limited");
+                if((blocked.get(cooldown)??0)>now())throw limited();
+                if(accountOnly){
+                    // Check member limits before using the aggregate provider
+                    // budget. Failed pre-verification attempts have a smaller
+                    // allowance, independent of saved keys, account claims,
+                    // reconnects and sessions. Preserve headroom for another
+                    // member's connect/read within the aggregate ceiling.
+                    const memberQuotas:[number,number,string][]=[
+                        [1000,6,"member"],[60000,20,"member"]
+                    ];
+                    if(!slot?.sealed)memberQuotas.unshift([1000,4,"verify"],[60000,10,"verify"]);
+                    for(const [ms,limit,group] of memberQuotas){
+                        if(!await cache!.allow([provider,environment,member,group,ms],limit,ms))throw limited();
+                    }
+                }
                 for(const [ms,limit,group] of quotas){
-                    if((blocked.get(cooldown)??0)>now()||!await cache!.allow(upstox?["upstox",grant.accountId,ms]:retail?[provider,environment,owner(session),ms]:[provider,environment,app.clientId,group,ms],limit,ms))
-                        throw new Unavailable(429,"broker_rate_limited");
+                    const key=accountOnly?[provider,environment,"aggregate",group,ms]:
+                        upstox?["upstox",grant.accountId,ms]:[provider,environment,app.clientId,group,ms];
+                    if((blocked.get(cooldown)??0)>now()||!await cache!.allow(key,limit,ms))throw limited();
                 }
                 if(!await fresh())deny();
             },block:(seconds:number)=>blocked.set(cooldown,now()+seconds*1000)

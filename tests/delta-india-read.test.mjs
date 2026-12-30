@@ -63,7 +63,7 @@ test("Delta India production reads use independent encrypted credentials, owner 
     scopeRejected=true;
     const rejected=await connect();assert.equal(rejected.status,403);assert.deepEqual(await rejected.json(),{code:"reauthorization_required"});
     assert.equal(confirmed,0);assert.equal((await profile()).connection,"disconnected");scopeRejected=false;
-    owner=accountId;
+    owner=accountId;now+=1100;
     assert.equal((await connect()).status,204);assert.equal(confirmed,1);
     const p=await profile();assert.deepEqual(p.enabled,["balances","positions"]);
     assert.equal(p.mode,"READ_ONLY");assert.equal(p.execution,false);
@@ -93,7 +93,7 @@ test("Delta India production reads use independent encrypted credentials, owner 
     assert.equal((await request("/workspace-access",{action:"forget",environment,previous:rows[0].revision})).status,200);
     assert.equal((await read()).status,403);
     assert.equal((await request("/workspace-access",save)).status,200);
-    assert.equal((await connect()).status,204);
+    now+=1100;assert.equal((await connect()).status,204);
     now+=3600000;
     assert.equal((await read()).status,403);
     assert.notEqual((await profile()).connection,"connected");

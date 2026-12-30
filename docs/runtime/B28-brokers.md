@@ -162,3 +162,5 @@ Release Predator before the UI. Older APIs and disabled current APIs omit these 
 
 - Kotak Neo — separate integration pending production identity, credential and environment verification.
 - 5paisa — separate integration pending production identity, credential and environment verification.
+
+Production account-only read quotas (Delta India, Groww and Breeze) use the authenticated tenant/member identity, not unverified account claims, session revisions or credentials. Verification outbound requests are limited to 4/second and 10/minute per member, all account requests to 6/second and 20/minute per member; requests must also fit the aggregate provider ceiling of 8/second and 45/minute for Delta India or 60/minute for Groww/Breeze (Breeze additionally 4,500/day). Member limits precede the aggregate check, so rejected member attempts cannot burn other members’ remaining provider capacity. Broker retry-after cooldown is scoped to the same member; rotating credentials cannot reset it. Aggregate exhaustion still fails closed for the provider. These limits do not constitute provider permission or a production activation decision.
