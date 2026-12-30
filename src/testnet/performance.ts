@@ -35,14 +35,24 @@ function linear(size:bigint,entry:bigint,mark:bigint,multiplier:bigint){return s
 // Legacy snapshot totals/rows intentionally preserve their established
 // interpretation. A new verified proof must never silently replace an
 // explicit contradictory or malformed venue fact with catalog metadata.
+// Currency names are exact uppercase source units. A present alias is
+// evidence, not a fallback; malformed/null or contradictory aliases fail closed.
+const settlementAliases=["settlement_currency","settling_asset_symbol","settlement_asset_symbol","settling_currency"] as const;
+function hasSettlementAlias(r:Row){return Object.hasOwn(r,"settling_asset")||settlementAliases.some(name=>Object.hasOwn(r,name));}
+export function settlementAliasesAgree(value:unknown,unit:string){
+    const r=row(value);
+    return (!Object.hasOwn(r,"settling_asset")||currency(row(r.settling_asset).symbol)===unit)&&
+      settlementAliases.every(name=>!Object.hasOwn(r,name)||currency(r[name])===unit);
+}
 function consistentPositionFacts(p:Row,id:string,symbol:string,unit:string,t:ProductTerms,venueUserId?:string){
     if(Object.hasOwn(p,"user_id")&&(!venueUserId||!/^[1-9]\d{0,19}$/.test(text(p.user_id)??"")||text(p.user_id)!==venueUserId))return false;
     if(p.product_symbol!=null&&p.product_symbol!==symbol)return false;
+    if(!settlementAliasesAgree(p,unit))return false;
     if(p.product==null)return true;
     if(typeof p.product!=="object"||Array.isArray(p.product))return false;
     const nested=row(p.product),bound=text(nested.id)===id;
     if(Object.hasOwn(nested,"id")&&!bound)return false;
-    if(Object.hasOwn(nested,"settling_asset")&&(!bound||currency(row(nested.settling_asset).symbol)!==unit))return false;
+    if(hasSettlementAlias(nested)&&(!bound||!settlementAliasesAgree(nested,unit)))return false;
     if(Object.hasOwn(nested,"symbol")&&(!bound||nested.symbol!==symbol))return false;
     if(Object.hasOwn(nested,"contract_value")&&(!bound||positive(nested.contract_value)!==positive(t.multiplier)))return false;
     for(const [name,value] of [["contract_type","perpetual_futures"],["notional_type","vanilla"]] as const)
@@ -60,7 +70,7 @@ function consistentPositionFacts(p:Row,id:string,symbol:string,unit:string,t:Pro
 // Margined positions contain *open-position* realized results, not historical
 // account realized returns. Do not replace absent provider fields with zero or
 // sum unrelated currencies. Product metadata may qualify a linear mark fallback.
-export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlementCurrency:string|null;symbol?:string;lot?:string}[],terms:Record<string,ProductTerms>,venueUserId?:string){
+export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlementCurrency:string|null;symbol?:string;lot?:string}[],terms:Record<string,ProductTerms>,venueUserId?:string,proofTerms:Record<string,ProductTerms>=terms){
     const buckets=new Map<string,{realized:bigint|null;unrealized:bigint|null;markMissing:boolean}>();
     let unknownCurrency=false;
     const products=new Set<string>();
@@ -101,9 +111,10 @@ export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlem
                 // the same qualified product/settlement used for fallback must
                 // also be present for venue-reported amounts. No promotion of
                 // ambiguous or unsupported product metadata.
-                const t=terms[id],symbol=catalogRows[0]?.symbol;
+                const t=terms[id],qualified=proofTerms[id],symbol=catalogRows[0]?.symbol;
                 if(/^[1-9]\d{0,19}$/.test(id)&&catalogRows.length===1&&catalogCurrency===unit&&typeof symbol==="string"&&symbol.length>0&&symbol.length<=64&&
-                   t?.currency===unit&&samePositionMultiplier(catalogRows[0]?.lot,t.multiplier)&&consistentPositionFacts(p,id,symbol,unit,t,venueUserId))
+                   t?.currency===unit&&qualified?.currency===unit&&samePositionMultiplier(qualified.multiplier,t.multiplier)&&
+                   samePositionMultiplier(catalogRows[0]?.lot,t.multiplier)&&consistentPositionFacts(p,id,symbol,unit,t,venueUserId))
                     positionPnlFacts.set(id,{productId:id,size:size.toString(),amount:value,currency:unit,method,symbol,multiplier:t.multiplier});
             }
         }

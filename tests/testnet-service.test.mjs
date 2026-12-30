@@ -1621,7 +1621,8 @@ test("position P&L proof is opt-in, snapshot-bound, currency-qualified and never
    {product_id:28,size:"-3",unrealized_pnl:"0",realized_pnl:"0"}];
  const opts={position:()=>positions,fills:()=>[]},mock=mockDeltaTransport(opts);
  const indian={...qualifiedProduct,id:"28",symbol:"ETHINR",underlying_asset:{symbol:"ETH"},quoting_asset:{symbol:"INR"},settling_asset:{symbol:"INR"},contract_unit_currency:"ETH",contract_value:"0.01"};
- const transport=async(url,init)=>{const result=await mock.fn(url,init);return new URL(String(url)).pathname==="/v2/products"?Response.json({success:true,result:[qualifiedProduct,indian]}):result;};
+ let catalogAliases={};
+ const transport=async(url,init)=>{const result=await mock.fn(url,init);return new URL(String(url)).pathname==="/v2/products"?Response.json({success:true,result:[{...qualifiedProduct,...catalogAliases},indian]}):result;};
  const svc=createTestnetService(SECRET_ENV,store,transport,()=>clock);t.after(()=>svc.close());
  const enrollment=await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
  assert.equal(enrollment.state,"connected");assert.ok(enrollment.positions.every(p=>!Object.hasOwn(p,"unrealizedPnlEvidence")));
@@ -1641,10 +1642,10 @@ test("position P&L proof is opt-in, snapshot-bound, currency-qualified and never
  for(const bad of ["?positionPnlEvidence=v2","?positionPnlEvidence=v1&positionPnlEvidence=v1","?positionPnlEvidence=v1&tenantId=foreign"]){assert.equal((await read(bad)).status,422);assert.equal((await refresh(bad)).status,422);}assert.equal(mock.calls.length,before);
  const record=await store.getBroker(scope),original=structuredClone(record);
  const change=async(mutator)=>{const copy=structuredClone(original);mutator(copy);assert.equal(await store.refreshBroker(copy),true);return json(read(suffix));};
- for(const mutate of [r=>delete r.snapshot.sync.positionPnlProof,r=>{r.snapshot.positions[0].unrealizedPnlEvidence=explicit.positions[0].unrealizedPnlEvidence;delete r.snapshot.sync.positionPnlProof;},
+ for(const mutate of [r=>delete r.snapshot.sync.positionPnlProducts,r=>delete r.snapshot.sync.positionPnlProof,r=>{r.snapshot.positions[0].unrealizedPnlEvidence=explicit.positions[0].unrealizedPnlEvidence;delete r.snapshot.sync.positionPnlProof;},
    r=>r.snapshot.sync.positionPnlProof.revision="legacy",r=>r.snapshot.sync.positionPnlProof.observedAt=new Date(clock-1).toISOString(),
    r=>r.snapshot.sync.riskVenueUserId="999",r=>r.state="error",r=>r.lastError="failed",r=>r.lastVerifiedAt=new Date(clock-1).toISOString(),r=>r.snapshot.sync.metadataAt=clock-300001,r=>r.snapshot.sync.metadataAt=clock+1,r=>{r.lastVerifiedAt=r.snapshot.lastVerifiedAt=r.snapshot.sync.positionPnlProof.observedAt=new Date(clock+1).toISOString();},r=>{r.lastVerifiedAt=r.snapshot.lastVerifiedAt=r.snapshot.sync.positionPnlProof.observedAt=new Date(clock).toISOString().replace(".000Z","Z");}])noProof(await change(mutate));
- for(const mutate of [r=>{const p=r.snapshot.sync.positionPnlProof;p.facts.push({...p.facts[0]});},r=>r.snapshot.positions.push({...r.snapshot.positions[0]}),r=>r.snapshot.sync.positionPnlProof.facts[0].size="3",r=>r.snapshot.sync.positionPnlProof.facts[0].amount="99",r=>r.snapshot.sync.positionPnlProof.facts[0].currency="EUR",r=>r.snapshot.sync.positionPnlProof.facts[0].method="unsupported",r=>delete r.snapshot.sync.riskProducts["27"],r=>r.snapshot.instruments.find(i=>i.id==="27").settlementCurrency="EUR",r=>r.snapshot.instruments.push({...r.snapshot.instruments.find(i=>i.id==="27")}),r=>r.snapshot.positions[0].symbol="ETHINR",r=>r.snapshot.sync.positionPnlProof.facts[0].symbol="ETHINR",r=>r.snapshot.instruments.find(i=>i.id==="27").symbol="ETHINR",r=>r.snapshot.sync.riskProducts["27"].multiplier="0.01",r=>r.snapshot.sync.positionPnlProof.facts[0].multiplier="NaN"]) {
+ for(const mutate of [r=>{const p=r.snapshot.sync.positionPnlProof;p.facts.push({...p.facts[0]});},r=>r.snapshot.positions.push({...r.snapshot.positions[0]}),r=>r.snapshot.sync.positionPnlProof.facts[0].size="3",r=>r.snapshot.sync.positionPnlProof.facts[0].amount="99",r=>r.snapshot.sync.positionPnlProof.facts[0].currency="EUR",r=>r.snapshot.sync.positionPnlProof.facts[0].method="unsupported",r=>delete r.snapshot.sync.riskProducts["27"],r=>delete r.snapshot.sync.positionPnlProducts["27"],r=>r.snapshot.sync.positionPnlProducts["27"].currency="INR",r=>r.snapshot.sync.positionPnlProducts["27"].multiplier="0.01",r=>r.snapshot.instruments.find(i=>i.id==="27").settlementCurrency="EUR",r=>r.snapshot.instruments.push({...r.snapshot.instruments.find(i=>i.id==="27")}),r=>r.snapshot.positions[0].symbol="ETHINR",r=>r.snapshot.sync.positionPnlProof.facts[0].symbol="ETHINR",r=>r.snapshot.instruments.find(i=>i.id==="27").symbol="ETHINR",r=>r.snapshot.sync.riskProducts["27"].multiplier="0.01",r=>r.snapshot.sync.positionPnlProof.facts[0].multiplier="NaN"]) {
    const x=await change(mutate);assert.ok(x.positions.filter(p=>p.productId==="27").every(p=>!Object.hasOwn(p,"unrealizedPnlEvidence")));assert.deepEqual(x.positions.find(p=>p.productId==="28").unrealizedPnlEvidence,explicit.positions[1].unrealizedPnlEvidence);
  }
  // A persisted catalogue row may contradict the qualified risk terms and proof.
@@ -1671,6 +1672,25 @@ test("position P&L proof is opt-in, snapshot-bound, currency-qualified and never
  clock+=3000;positions=positions.map((p,i)=>i===0?{...p,user_id:"999",product_symbol:"ETHINR",product:{id:"27",settling_asset:{symbol:"usd"}}}:{...p,user_id:42});
  const contradictory=await json(refresh(suffix));assert.equal(contradictory.positions[0].symbol,"ETHINR");assert.equal(contradictory.positions[0].unrealizedPnl,"0.002");assert.equal(contradictory.positions[0].unrealizedPnlEvidence,undefined);assert.equal(contradictory.positions[1].unrealizedPnlEvidence.amount,"0");
  assert.equal(mock.calls.length-before,3*calls);
+ // Preserve old projection and suppress contradictory position and catalogue aliases.
+ clock+=3000;positions=[{product_id:27,size:"2",entry_price:"100",mark_price:"101",settlement_currency:"INR",
+   product:{id:"27",settling_asset:{symbol:"USD"},settlement_currency:"INR"}},{product_id:28,size:"-3",unrealized_pnl:"0"}];
+ const aliasConflict=await json(refresh(suffix));assert.equal(aliasConflict.positions[0].unrealizedPnl,"0.002");
+ assert.equal(aliasConflict.positions[0].unrealizedPnlEvidence,undefined);
+ assert.equal(aliasConflict.positions[1].unrealizedPnlEvidence.amount,"0");assert.equal(mock.calls.length-before,4*calls);
+ positions[0]={product_id:27,size:"2",entry_price:"100",mark_price:"101",settlement_currency:"USD",settling_asset_symbol:"USD"};
+ catalogAliases={settlement_currency:"INR"};
+ clock+=300001;const metadataStart=mock.calls.length,conflictingCatalog=await json(refresh(suffix));
+ assert.equal(mock.calls.length-metadataStart,calls+1);assert.equal(conflictingCatalog.positions[0].unrealizedPnl,"0.002");
+ assert.equal(conflictingCatalog.positions[0].unrealizedPnlEvidence,undefined);assert.equal(conflictingCatalog.positions[1].unrealizedPnlEvidence.amount,"0");
+ const conflictingStored=await store.getBroker(scope);
+ assert.equal(conflictingStored.snapshot.sync.riskProducts["27"].currency,"USD");
+ assert.equal(conflictingStored.snapshot.sync.positionPnlProducts["27"],undefined);
+ catalogAliases={settlement_currency:"USD",settling_asset_symbol:"USD"};
+ clock+=3000;const warmStart=mock.calls.length,warm=await json(refresh(suffix));
+ assert.equal(mock.calls.length-warmStart,calls);assert.equal(warm.positions[0].unrealizedPnlEvidence,undefined);assert.equal(warm.positions[0].unrealizedPnl,"0.002");
+ clock+=300001;const recovered=await json(refresh(suffix));assert.equal(recovered.positions[0].unrealizedPnlEvidence.amount,"0.002");
+ assert.equal(recovered.positions[0].unrealizedPnlEvidence.currency,"USD");assert.equal(recovered.positions[1].unrealizedPnlEvidence.amount,"0");
  clock+=3000;opts.failPositions=true;const failed=await json(refresh(suffix));assert.equal(failed.state,"error");noProof(failed);assert.equal(failed.positions[0].unrealizedPnl,null);assert.ok(mock.calls.every(c=>c.method==="GET"));
 });
 

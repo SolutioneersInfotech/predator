@@ -1,6 +1,6 @@
 import { candleSignal, candleStrategies, type Candle } from "../strategy/candleSignals.js";
 import { numeric } from "../marketData/delta/wire.js";
-import {snapshotPerformance,botPerformance,noBot,verifyBotHistory,positionPnlRevision,samePositionMultiplier,type PositionPnlFact,type PositionPnlEvidence,type AccountPerformance,type BotPerformance} from "./performance.js";
+import {snapshotPerformance,botPerformance,noBot,verifyBotHistory,positionPnlRevision,samePositionMultiplier,settlementAliasesAgree,type PositionPnlFact,type PositionPnlEvidence,type AccountPerformance,type BotPerformance} from "./performance.js";
 import { dailyLossLimit, evaluateDailyLoss, replayProtectiveLosses, qualifiedProduct, type AdmissionEvidence, type ProductTerms, type Journal } from "./dailyLoss.js";
 import {privateHints,type Listen} from "./privateHints.js";
 import {retirement,RetirementError} from "./retirement.js";
@@ -71,7 +71,7 @@ export type TestnetFill = {
 };
 
 export type TestnetBrokerStatus = {
-  sync?: {metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; riskVenueUserId?: string; performance?: ReturnType<typeof snapshotPerformance>["account"]; positionPnlProof?: {revision:typeof positionPnlRevision;observedAt:string;facts:PositionPnlFact[]}};
+  sync?: {metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; positionPnlProducts?: Record<string,ProductTerms>; riskVenueUserId?: string; performance?: ReturnType<typeof snapshotPerformance>["account"]; positionPnlProof?: {revision:typeof positionPnlRevision;observedAt:string;facts:PositionPnlFact[]}};
   provider: "delta-india";
   environment: "india-testnet";
   mode: "TESTNET";
@@ -286,13 +286,13 @@ export function createTestnetService(
       // Always discard arbitrary legacy/public fields from persisted snapshots.
       // Only versioned internal facts from the same qualified observation may
       // be exposed, and never on old clients' strict legacy contract.
-      const f=facts.get(p.productId),terms=sync?.riskProducts?.[p.productId],instrument=catalog.get(p.productId);
+      const f=facts.get(p.productId),terms=sync?.riskProducts?.[p.productId],qualified=sync?.positionPnlProducts?.[p.productId],instrument=catalog.get(p.productId);
       if(!verified)return {...p,unrealizedPnl:null};
       if(!f||products.get(p.productId)!==1||f.productId!==p.productId||f.size!==p.size||f.amount!==p.unrealizedPnl||
          !/^[1-9]\d{0,19}$/.test(p.productId)||!/^-?[1-9]\d{0,14}$/.test(p.size))return p;
       if(typeof f.amount!=="string"||!/^-?(?:0|[1-9]\d*)(?:\.\d{1,18})?$/.test(f.amount)||f.amount.length>64||
-        typeof f.currency!=="string"||!/^[A-Z0-9]{1,12}$/.test(f.currency)||terms?.currency!==f.currency||instrument?.currency!==f.currency||typeof f.symbol!=="string"||f.symbol!==p.symbol||instrument?.symbol!==f.symbol||
-        !samePositionMultiplier(terms?.multiplier,f.multiplier)||!samePositionMultiplier(instrument?.lot,f.multiplier)||
+        typeof f.currency!=="string"||!/^[A-Z0-9]{1,12}$/.test(f.currency)||terms?.currency!==f.currency||qualified?.currency!==f.currency||instrument?.currency!==f.currency||typeof f.symbol!=="string"||f.symbol!==p.symbol||instrument?.symbol!==f.symbol||
+        !samePositionMultiplier(terms?.multiplier,f.multiplier)||!samePositionMultiplier(qualified?.multiplier,f.multiplier)||!samePositionMultiplier(instrument?.lot,f.multiplier)||
         !["venue_reported","linear_mark"].includes(f.method)||!observedAt)return p;
       return {...p,unrealizedPnlEvidence:{revision:positionPnlRevision,productId:f.productId,size:f.size,amount:f.amount,currency:f.currency,method:f.method,observedAt}};
     });
@@ -564,6 +564,7 @@ export function createTestnetService(
     const metadataAt=priorStatus?.sync?.metadataAt??0;
     let instruments=priorStatus?.instruments??[];
     let riskProducts=priorStatus?.sync?.riskProducts??{};
+    let positionPnlProducts=priorStatus?.sync?.positionPnlProducts??{};
     const renew=!instruments.length||!priorStatus?.sync?.riskProducts||now()<metadataAt||now()-metadataAt>=300000||!metadataAt;
     if(renew){
     const products: unknown[] = [];
@@ -590,14 +591,17 @@ export function createTestnetService(
     }
     const eligible = products.filter(item => item && typeof item === "object" && (item as Record<string,unknown>).contract_type === "perpetual_futures" && (item as Record<string,unknown>).state === "live");
     const mapped = mapInstruments(products);
-    riskProducts={};
+    riskProducts={};positionPnlProducts={};
     const productIds=new Set<string>();
     for(const raw of products){
       const id=raw && typeof raw==="object" ? strOrNull((raw as Record<string,unknown>).id) : null;
       if(id && /^[1-9]\d{0,19}$/.test(id)){
         const proof=qualifiedProduct(raw,id);
-        if(productIds.has(id))delete riskProducts[id];
-        else if(proof)riskProducts[id]=proof;
+        if(productIds.has(id)){delete riskProducts[id];delete positionPnlProducts[id];}
+        else if(proof){
+          riskProducts[id]=proof;
+          if(settlementAliasesAgree(raw,proof.currency))positionPnlProducts[id]=proof;
+        }
         productIds.add(id);
       }
     }
@@ -673,7 +677,7 @@ export function createTestnetService(
     // Bound only the display history. Execution evidence remains in PostgreSQL.
     const fills=[...incoming,...previous.filter(f=>!seen.has(f.id))].slice(0,1000);
 
-    const {account:performance,positionPnl,positionPnlFacts}=snapshotPerformance(posRes.json!.result as unknown[],instruments,riskProducts,riskVenueUserId);
+    const {account:performance,positionPnl,positionPnlFacts}=snapshotPerformance(posRes.json!.result as unknown[],instruments,riskProducts,riskVenueUserId,positionPnlProducts);
     const positions=mapPositions(posRes.json!.result,symbolById,positionPnl);
     // Old clients retain the existing response shape and account-total
     // semantics. Do not represent open-position realized as lifetime realized.
@@ -688,7 +692,7 @@ export function createTestnetService(
       enrolled: true,
       accountHint,
       lastVerifiedAt: observedAt,
-      sync:{metadataAt:renew?snapshotAt:metadataAt,retryAt:0,failures:0,attemptedAt:snapshotAt,riskProducts,riskVenueUserId,performance,
+      sync:{metadataAt:renew?snapshotAt:metadataAt,retryAt:0,failures:0,attemptedAt:snapshotAt,riskProducts,positionPnlProducts,riskVenueUserId,performance,
         positionPnlProof:{revision:positionPnlRevision,observedAt,facts:[...positionPnlFacts.values()]}},
       lastError: null,
       balances,
@@ -1339,7 +1343,7 @@ export function createTestnetService(
       if(next.state!=="connected"){
         metrics.failures++;
         const failures=Math.min(6,(prior?.sync?.failures??0)+1);
-        next.sync={metadataAt:prior?.sync?.metadataAt??0,riskProducts:prior?.sync?.riskProducts,failures,attemptedAt:started,
+        next.sync={metadataAt:prior?.sync?.metadataAt??0,riskProducts:prior?.sync?.riskProducts,positionPnlProducts:prior?.sync?.positionPnlProducts,failures,attemptedAt:started,
           retryAt:now()+Math.min(60000,2000*2**failures)+Math.floor(Math.random()*1000)};
       }
       const saved=await store.refreshBroker({...acct,state:next.state,lastVerifiedAt:next.lastVerifiedAt,lastError:next.lastError,snapshot:next});

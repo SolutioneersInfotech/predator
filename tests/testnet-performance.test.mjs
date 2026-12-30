@@ -85,6 +85,34 @@ test("new proof rejects contradictory explicit row identity and nested product t
  assert.equal(snapshotPerformance([{...base,user_id:"42"}],cat,proof).positionPnlFacts.size,0);
  assert.equal(snapshotPerformance([base],[{id:"27",settlementCurrency:"USD"}],proof,"42").positionPnlFacts.size,0);
 });
+test("every present settlement currency alias must agree exactly for either proof method",()=>{
+ const proof={"27":terms},aliases=["settlement_currency","settling_asset_symbol","settlement_asset_symbol","settling_currency"];
+ for(const method of ["linear_mark","venue_reported"]){
+   const r=method==="venue_reported"?{...base,unrealized_pnl:"0.1"}:base;
+   const expected=snapshotPerformance([r],instruments,proof);
+   for(const alias of aliases){
+     for(const bad of ["INR","usd"," USD","USD ","",null,0,[],{symbol:"USD"}]){
+       for(const explicit of [{[alias]:bad},{product:{...product,[alias]:bad}}]){
+         const result=snapshotPerformance([{...r,...explicit}],instruments,proof);
+         assert.equal(result.positionPnlFacts.size,0,JSON.stringify(explicit));
+         assert.deepEqual(result.account,expected.account);
+         assert.deepEqual(result.positionPnl,expected.positionPnl);
+       }
+     }
+     for(const explicit of [{[alias]:"USD"},{product:{...product,[alias]:"USD"}}])
+       assert.deepEqual(snapshotPerformance([{...r,...explicit}],instruments,proof).positionPnlFacts,expected.positionPnlFacts);
+     assert.equal(snapshotPerformance([{...r,product:{[alias]:"USD"}}],instruments,proof).positionPnlFacts.size,0);
+   }
+   for(const bad of ["USD",null,{}, {symbol:"INR"},{symbol:"usd"}]){
+     const result=snapshotPerformance([{...r,settling_asset:bad}],instruments,proof);
+     assert.equal(result.positionPnlFacts.size,0);assert.deepEqual(result.positionPnl,expected.positionPnl);
+   }
+   const valid=snapshotPerformance([{...r,settling_asset:{symbol:"USD"},settlement_currency:"USD",product:{...product,settling_asset_symbol:"USD"}}],instruments,proof);
+   assert.deepEqual(valid.positionPnlFacts,expected.positionPnlFacts);
+   const unavailable=snapshotPerformance([r],instruments,proof,undefined,{});
+   assert.equal(unavailable.positionPnlFacts.size,0);assert.deepEqual(unavailable.account,expected.account);
+ }
+});
 test("new proof requires exact positive catalogue lot, with decimal-equivalent spellings and legacy values unchanged",()=>{
  for(const method of ["linear_mark","venue_reported"]){
    const r=method==="venue_reported"?{...base,unrealized_pnl:"0.1"}:base;
