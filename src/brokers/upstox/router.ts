@@ -123,9 +123,15 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
     access?.conflicts.set(environment,(s,c)=>grants.some(g=>g.expiresAt>now()&&
         (g.accountId===c.accountId||g.tenantId===s.tenantId&&g.memberId===s.userId))||
         [c.token,c.feedToken].some(v=>v&&seenTokens.has(digest(v))));
-    const prune=setInterval(()=>{for(const [id,s] of slots)if(s.until<=now())drop(id);},5000);
+    function dropExpired(){
+        const at=now();
+        for(const [id,slot] of slots)if(slot.until<=at)drop(id);
+    }
+    const prune=setInterval(dropExpired,5000);
     prune.unref();
     function context(session:Session,token:string,settings?:Map<string,Personal>){
+        // Expired grants disappear from lookup, so their slot IDs may no longer be derivable.
+        dropExpired();
         const configured=grants.find(g=>g.expiresAt>now()&&g.tenantId===session.tenantId&&g.memberId===session.userId);
         const personal=configured?undefined:settings?.get(environment);
         if(personal&&access!.conflicts.get(environment)!(session,personal))return;
