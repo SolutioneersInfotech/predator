@@ -3302,6 +3302,130 @@
           }
         }
       }
+    },
+    "/expert-picks/settings": {
+      "get": {
+        "operationId": "marketPickSettings",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped approved configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketPickSettings"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "updateMarketPickSettings",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped approved configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketPickSettings"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketPickSettingsCommand"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/expert-picks/permissions": {
+      "get": {
+        "operationId": "workspaceProfileSettings",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped approved configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceProfileSettings"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "manageWorkspaceProfile",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped approved configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceProfileResult"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceProfileCommand"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -12504,6 +12628,298 @@
           "unreadCount",
           "muted"
         ]
+      },
+      "MarketPickScanSetting": {
+        "type": "object",
+        "properties": {
+          "scanId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "instrumentKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "strategy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timeframe": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "validUntil": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "enabled",
+              "paused",
+              "disabled"
+            ]
+          },
+          "health": {
+            "enum": [
+              "ready",
+              "degraded",
+              "warming"
+            ]
+          },
+          "lastAttempt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastSuccess": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "enum": [
+              "rights_revoked",
+              "rights_not_yet_valid",
+              "rights_expired",
+              "paused",
+              "disabled",
+              "awaiting_scan",
+              "data_unavailable",
+              "stale_window",
+              "none"
+            ]
+          }
+        },
+        "required": [
+          "scanId",
+          "instrumentKey",
+          "revision",
+          "strategy",
+          "timeframe",
+          "validUntil",
+          "state",
+          "health",
+          "lastAttempt",
+          "lastSuccess",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "MarketPickSettings": {
+        "type": "object",
+        "properties": {
+          "featureEnabled": {
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "scanner_disabled",
+                  "no_approved_rights"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MarketPickScanSetting"
+            },
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "featureEnabled",
+          "reason",
+          "scans"
+        ],
+        "additionalProperties": false
+      },
+      "MarketPickSettingsCommand": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "enum": [
+              "enable",
+              "pause",
+              "disable"
+            ]
+          },
+          "scanIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "minItems": 1,
+            "maxItems": 16,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "action",
+          "scanIds"
+        ],
+        "additionalProperties": false
+      },
+      "WorkspaceProfileSettings": {
+        "type": "object",
+        "properties": {
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9-]{1,40}$"
+                },
+                "permissions": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "picks.read",
+                      "research.read",
+                      "research.run",
+                      "strategy.read",
+                      "notifications.manageOwn"
+                    ]
+                  },
+                  "maxItems": 5
+                },
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "permissions",
+                "enabled"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "profiles"
+        ],
+        "additionalProperties": false
+      },
+      "WorkspaceProfileCommand": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "enum": [
+              "preview",
+              "assign",
+              "revoke"
+            ]
+          },
+          "memberId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "profileId": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{1,40}$"
+          }
+        },
+        "required": [
+          "action",
+          "memberId",
+          "profileId"
+        ],
+        "additionalProperties": false
+      },
+      "WorkspaceProfileResult": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "memberId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "profileId": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{1,40}$"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "picks.read",
+                "research.read",
+                "research.run",
+                "strategy.read",
+                "notifications.manageOwn"
+              ]
+            },
+            "maxItems": 5
+          },
+          "assigned": {
+            "type": "boolean"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "dryRun": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tenantId",
+          "memberId",
+          "profileId",
+          "permissions",
+          "assigned",
+          "changed",
+          "dryRun"
+        ],
+        "additionalProperties": false
       }
     },
     "securitySchemes": {

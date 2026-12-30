@@ -17,6 +17,8 @@ test("market picks grant fencing, recovery, atomic revision/outbox, isolated rea
  const id=randomUUID(),call=(op,payload)=>api.marketPicks(scope,op,payload);
  await db.query(`insert into ta.market_scan(id,tenant_id,account_id,member_id,terms,valid_from,valid_until)
  values($1,$2,$3,$4,$5,now(),now()+interval '1 hour')`,[id,scope.tenantId,scope.accountId,scope.memberId,job.terms]);
+ assert.deepEqual(await call("claim"),{});
+ await api.marketSettings(scope,"enable",{scanIds:[id]});
  const a=await call("claim");
  assert.equal(a.id,id);
  assert.deepEqual(await call("claim"),{});
@@ -81,6 +83,8 @@ test("worker resumes through the public adapter and serves only entitled publica
  const id=randomUUID();
  await db.query(`insert into ta.market_scan(id,tenant_id,account_id,member_id,terms,valid_from,valid_until,chart)
  values($1,$2,$3,$4,$5,now()-interval '5 minutes',now()+interval '1 hour',true)`,[id,scope.tenantId,scope.accountId,scope.memberId,terms]);
+ const config=createFuturesStore("PAPER",process.env);
+ try{await config.marketSettings(scope,"enable",{scanIds:[id]});}finally{await config.close();}
  const cut=Math.floor((Date.now()-2000)/60000)*60000;
  for(const i of [0,1]){
   const end=cut-(1-i)*60000;
