@@ -16,6 +16,9 @@ export function loginStage(reason:Stage){
  if(['token_transport','jwks_transport','identity_resolution','session_creation'].includes(reason))
   delete trace.upstreamStatus;
 }
+// The browser may distinguish a verified identity's workspace setup failure
+// from an expired/unbound sign-in attempt, without exposing any diagnostic data.
+export function identityEnrollmentFailed(){return context.getStore()?.reason==='identity_enrollment';}
 export function upstreamStatus(status:number){
  const trace=context.getStore();
  if(trace && Number.isInteger(status)&&status>=100&&status<=599)trace.upstreamStatus=status;
