@@ -242,6 +242,9 @@ export function createTestnetService(
   const aesKey = createHash("sha256").update(keyMaterial).digest();
   const inFlight = new Set<string>();
   const lastTickByBot = new Map<string, number>();
+  // A local pending observation can only make entries more restrictive;
+  // the durable daily risk fence is required to admit any entry.
+  const pendingRiskHalts = new Map<string,string>();
 
   if(env.TA_TESTNET_QUOTA_MODE!==undefined && env.TA_TESTNET_QUOTA_MODE!=="postgres")
     throw Error("Unsupported TESTNET quota mode. All replicas must share PostgreSQL.");
@@ -911,6 +914,84 @@ export function createTestnetService(
       if (!settled) return;
     }
 
+    const pos = status.positions.find((p) => p.productId === bot.instrumentId);
+    const currentSize = pos ? Number(pos.size) : 0;
+    if (currentSize !== await store.netConfirmedLots(bot.id)) {
+      bot.lastError = "Venue position differs from confirmed bot inventory. Owner reconciliation required.";
+      await store.updateBot(bot);
+      return;
+    }
+    const maxSize = Number(bot.maxPositionSize);
+    const orderSize = Number(bot.positionSize);
+    const maxLoss = Number(bot.maxDailyLoss);
+    const unrealized = pos?.unrealizedPnl ? Number(pos.unrealizedPnl) : 0;
+    const cumulativeLoss = Number(bot.cumulativeLoss);
+
+    // Keep the risk loop active for an attributed open position. First
+    // establish a durable pending evaluation independent of audit activity.
+    // An interrupted pending evaluation is conservatively halted on retry.
+    const day = new Date(now()).toISOString().slice(0,10);
+    for(const [id,prior] of pendingRiskHalts)if(prior<day)pendingRiskHalts.delete(id);
+    const lossBreached = Number.isFinite(unrealized) && cumulativeLoss - unrealized >= maxLoss;
+    if(lossBreached)pendingRiskHalts.set(bot.id,day);
+    let entryHalted = pendingRiskHalts.get(bot.id)===day;
+    let haltEvidenceUnavailable = false;
+    let recordAudit=false;
+    try {
+      const state=await store.beginDailyRiskEvaluation(bot,day);
+      if(!state)throw Error("daily_risk_fence_unavailable");
+      if(state==="halted")entryHalted=true;
+      else {
+        if(!await store.completeDailyRiskEvaluation(bot,day,entryHalted))
+          throw Error("daily_risk_fence_changed");
+        recordAudit=entryHalted;
+      }
+      pendingRiskHalts.delete(bot.id);
+    } catch {
+      // A pending durable evaluation, if created, cannot be reopened on restart.
+      // Try an independent durable audit latch when the observed threshold or
+      // an earlier unsaved observation breached. Even if evidence is unavailable,
+      // never admit an entry; an otherwise-authorized protective exit still runs.
+      haltEvidenceUnavailable=true;
+      if(entryHalted)await store.appendActivity(bot.id,scope,"daily_entry_halt",day).catch(()=>{});
+    }
+    if(recordAudit){
+      await store.appendActivity(bot.id,scope,"daily_entry_halt",day).catch(()=>{});
+      await store.appendActivity(bot.id,scope,"risk_halt",`Cumulative daily loss limit (${bot.maxDailyLoss}) breached.`).catch(()=>{});
+    }
+
+    // Mark-based exits must not depend on the strategy candle endpoint.
+    if (pos && pos.entryPrice && pos.markPrice && currentSize !== 0) {
+      const entry = Number(pos.entryPrice);
+      const mark = Number(pos.markPrice);
+      if (entry > 0 && mark > 0) {
+        const movePct = ((mark - entry) / entry) * 100 * (currentSize > 0 ? 1 : -1);
+        const sl = -Number(bot.stopLossPct);
+        const tp = Number(bot.takeProfitPct);
+        if (movePct <= sl || movePct >= tp) {
+          const closeSide = currentSize > 0 ? "sell" : "buy";
+          const reason = movePct <= sl ? `Stop-loss triggered (${movePct.toFixed(2)}%)` : `Take-profit triggered (${movePct.toFixed(2)}%)`;
+          bot.lastSignal = { action: closeSide, reason, at: new Date(now()).toISOString() };
+          await submitJournaledOrder(scope, bot, cred, "close", closeSide, Math.abs(currentSize), reason, authorizeScope,generation);
+          return;
+        }
+      }
+    }
+
+    if (entryHalted || haltEvidenceUnavailable) {
+      bot.lastError = haltEvidenceUnavailable
+        ? "Daily risk halt evidence unavailable; new entries prohibited."
+        : lossBreached
+          ? `Cumulative daily loss limit (${bot.maxDailyLoss}) breached; new entries halted for the UTC day.`
+          : "Daily risk halt is active; new entries halted for the UTC day.";
+      if (entryHalted && !haltEvidenceUnavailable && currentSize === 0) {
+        bot.state = "paused";
+        bot.revision += 1;
+      }
+      await store.updateBot(bot);
+      return;
+    }
+
     const sec = RESOLUTION_SECONDS[bot.frame] ?? 300;
     const nowSec = Math.floor(now() / 1000);
     const startSec = nowSec - sec * 30;
@@ -957,45 +1038,6 @@ export function createTestnetService(
       await store.updateBot(bot);
       await store.appendActivity(bot.id, scope, "feed_stale", bot.lastError);
       return;
-    }
-
-    const pos = status.positions.find((p) => p.productId === bot.instrumentId);
-    const currentSize = pos ? Number(pos.size) : 0;
-    if (currentSize !== await store.netConfirmedLots(bot.id)) {
-      bot.lastError = "Venue position differs from confirmed bot inventory. Owner reconciliation required.";
-      await store.updateBot(bot);
-      return;
-    }
-    const maxSize = Number(bot.maxPositionSize);
-    const orderSize = Number(bot.positionSize);
-    const maxLoss = Number(bot.maxDailyLoss);
-    const unrealized = pos?.unrealizedPnl ? Number(pos.unrealizedPnl) : 0;
-    const cumulativeLoss = Number(bot.cumulativeLoss);
-
-    if (Number.isFinite(unrealized) && cumulativeLoss - unrealized >= maxLoss) {
-      bot.state = "paused";
-      bot.revision += 1;
-      bot.lastError = `Cumulative daily loss limit (${bot.maxDailyLoss}) breached.`;
-      await store.updateBot(bot);
-      await store.appendActivity(bot.id, scope, "risk_halt", bot.lastError);
-      return;
-    }
-
-    if (pos && pos.entryPrice && pos.markPrice && currentSize !== 0) {
-      const entry = Number(pos.entryPrice);
-      const mark = Number(pos.markPrice);
-      if (entry > 0 && mark > 0) {
-        const movePct = ((mark - entry) / entry) * 100 * (currentSize > 0 ? 1 : -1);
-        const sl = -Number(bot.stopLossPct);
-        const tp = Number(bot.takeProfitPct);
-        if (movePct <= sl || movePct >= tp) {
-          const closeSide = currentSize > 0 ? "sell" : "buy";
-          const reason = movePct <= sl ? `Stop-loss triggered (${movePct.toFixed(2)}%)` : `Take-profit triggered (${movePct.toFixed(2)}%)`;
-          bot.lastSignal = { action: closeSide, reason, at: new Date(now()).toISOString() };
-          await submitJournaledOrder(scope, bot, cred, "close", closeSide, Math.abs(currentSize), reason, authorizeScope,generation);
-          return;
-        }
-      }
     }
 
     // The protection loop wakes several times per candle. Only entries consume

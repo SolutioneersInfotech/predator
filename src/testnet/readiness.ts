@@ -14,6 +14,9 @@ export async function validateTestnetStorage(env: NodeJS.ProcessEnv): Promise<vo
         and has_function_privilege(current_user,to_regprocedure('ta_testnet.emergency_complete(ta_testnet.bot)'),'EXECUTE')
         and has_table_privilege(current_user,to_regclass('ta_testnet.request_metrics'),'SELECT')
         and has_table_privilege(current_user,to_regclass('ta_testnet.retirement'),'SELECT')
+        and has_table_privilege(current_user,to_regclass('ta_testnet.daily_risk_day'),'SELECT')
+        and has_table_privilege(current_user,to_regclass('ta_testnet.daily_risk_day'),'INSERT')
+        and has_table_privilege(current_user,to_regclass('ta_testnet.daily_risk_day'),'UPDATE')
         and has_function_privilege(current_user,to_regprocedure('ta_testnet.retire(uuid,uuid,uuid,integer,bigint,text,jsonb)'),'EXECUTE')
         and not has_table_privilege(current_user,to_regclass('ta_testnet.retirement_admin'),'INSERT,UPDATE,DELETE')
         and exists(select from pg_constraint where conrelid=to_regclass('ta_testnet.intent') and conname='intent_outcome_check')
@@ -30,7 +33,7 @@ export async function validateTestnetStorage(env: NodeJS.ProcessEnv): Promise<vo
           where n.nspname='ta_testnet' and c.relkind='S' and not has_sequence_privilege(current_user,c.oid,'USAGE')) as ready
     `);
     if (row.ready !== true) {
-      throw new RuntimeDiagnosticError("DATABASE_MIGRATIONS_MISSING", "Apply existing TESTNET migrations 026 through 034 with db/scripts/admin.mjs migrate using the dedicated administrator. Preserve keys and restricted role passwords.");
+      throw new RuntimeDiagnosticError("DATABASE_MIGRATIONS_MISSING", "Apply the current versioned TESTNET migrations with db/scripts/admin.mjs migrate using the dedicated administrator. Preserve keys and restricted role passwords.");
     }
   } finally {
     await pool.end();
