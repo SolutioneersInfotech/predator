@@ -73,17 +73,18 @@ export async function verifyQuarantine(env,scope,probe,upgrade){
    await db.query("insert into ta_testnet.event(client_id,kind) values($1,'unknown')",[client]);
    assert.equal((await db.query('select from ta_testnet.valid_owner_resolution')).rowCount,0);
   }finally{await db.query('rollback');}
-  // Archive the surviving 029 quarantine without changing attribution or
-  // authorizing recreation. Only a separately designated owner may archive.
+  // Migration 033 intentionally permits the verified owner's archival of
+  // an already-established quarantine without a new retirement_admin grant.
+  // Quarantine creation, attribution changes and recreation remain forbidden.
   const service=createTestnetService(env,store,globalThis.fetch);
   try{
    await new Promise(resolve=>setTimeout(resolve,1100));
    const b=await store.getBot(scope,bot);
    const archive=()=>service.retirement.apply(scope,'archive',{id:bot,revision:String(b.revision),generation:'1',
      confirmation:'archive'},randomUUID(),work=>work());
-   await assert.rejects(archive(),/administrative grant required/);
-   await db.query('insert into ta_testnet.retirement_admin values ($1,$2)',[tenantId,memberId]);
+   assert.equal((await db.query('select from ta_testnet.retirement_admin where tenant_id=$1 and member_id=$2',[tenantId,memberId])).rowCount,0);
    await archive();
+   assert.equal((await db.query('select from ta_testnet.retirement_admin where tenant_id=$1 and member_id=$2',[tenantId,memberId])).rowCount,0);
    assert.equal(await store.getBot(scope,bot),null);
    assert.equal((await service.retirement.list(scope,'archived')).items[0].quarantined,true);
    assert.equal(await store.instrumentBlocked(scope,'27','DOGEUSD'),true);

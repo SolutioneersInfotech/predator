@@ -109,6 +109,10 @@ function lockKey(scope: TestnetScope, instrumentId: string, venue?: string | nul
 }
 
 export class TestnetCommandConflict extends Error {}
+export class TestnetDeploymentDrainError extends Error {
+  constructor(){super("TESTNET entry admission is paused for deployment.");}
+}
+
 
 export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv) {
   // Only the standard API can attest. No TESTNET table access for identity.
@@ -233,9 +237,9 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         `insert into ta_testnet.broker_account
           (tenant_id, member_id, provider, environment, encrypted_credentials, account_hint, verified_venue_id, state, last_verified_at, last_error, snapshot)
          select $1::uuid,$2::uuid,'delta-india','india-testnet',$3,$4,$5,$6,$7,$8,$9
-         where $10::bigint = 0 or exists (
+         where ta_testnet.release_entry_allowed() and ($10::bigint = 0 or exists (
            select 1 from ta_testnet.broker_account where tenant_id=$1 and member_id=$2 and generation=$10
-         )
+         ))
          on conflict (tenant_id, member_id) do update set
           encrypted_credentials=excluded.encrypted_credentials, account_hint=excluded.account_hint,
           verified_venue_id=excluded.verified_venue_id, state=excluded.state,
@@ -260,18 +264,21 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
     },
 
     async deleteBroker(scope: TestnetScope): Promise<void> {
-      await db().query(`with disconnected as (
+      const {rows:[row]}=await db().query<{allowed:boolean}>(`with disconnected as (
         insert into ta_testnet.broker_account
           (tenant_id,member_id,provider,environment,encrypted_credentials,account_hint,state)
-        values ($1,$2,'delta-india','india-testnet',''::bytea,'','disconnected')
+        select $1::uuid,$2::uuid,'delta-india','india-testnet',''::bytea,'','disconnected'
+        where ta_testnet.release_entry_allowed()
         on conflict (tenant_id,member_id) do update
           set state='disconnected',updated_at=clock_timestamp(),generation=ta_testnet.broker_account.generation+1,
             encrypted_credentials=''::bytea,snapshot=null,last_verified_at=null,last_error=null
         returning tenant_id,member_id
-      )
-      update ta_testnet.bot b set state='stopped',updated_at=clock_timestamp(),revision=revision+1
-      from disconnected a where (b.tenant_id,b.member_id)=(a.tenant_id,a.member_id)
-        and b.state in ('running','paused')`, [scope.tenantId,scope.memberId]);
+      ), stopped as (
+        update ta_testnet.bot b set state='stopped',updated_at=clock_timestamp(),revision=revision+1
+        from disconnected a where (b.tenant_id,b.member_id)=(a.tenant_id,a.member_id)
+          and b.state in ('running','paused') returning b.id
+      ) select exists(select 1 from disconnected) as allowed`, [scope.tenantId,scope.memberId]);
+      if(row?.allowed!==true)throw new TestnetDeploymentDrainError();
     },
 
     async listAllConnectedScopes(): Promise<StoredBrokerRecord[]> {
@@ -299,6 +306,12 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         "select exists(select 1 from ta_testnet.intent where tenant_id=$1 and member_id=$2) as found",
         [scope.tenantId,scope.memberId]);
       return row.found === true;
+    },
+
+
+    async entryAdmissionOpen(): Promise<boolean> {
+      const {rows:[row]}=await db().query("select attempt_sha is null as open from ta_testnet.release_admission where singleton");
+      return row?.open===true;
     },
 
     async mayDispatch(scope: TestnetScope, id: string, generation: string): Promise<boolean> {
@@ -714,6 +727,13 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       const db = held ?? await pool.connect();
       try {
         await db.query("begin");
+        // The administrator's exclusive fence update serializes with this
+        // shared singleton lock through COMMIT. A previously journaled entry
+        // remains an unresolved intent; a post-fence entry cannot be journaled.
+        if(intent.terms.action==="open"){
+          const gate=await db.query<{allowed:boolean}>("select ta_testnet.release_entry_allowed() as allowed");
+          if(gate.rows[0]?.allowed!==true)throw new TestnetDeploymentDrainError();
+        }
         if (generation !== undefined) {
           // Serialize durable admission with the scoped stop mutation. The
           // scheduler's venue lock also excludes credential rotation.

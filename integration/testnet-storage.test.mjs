@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { admin } from "../db/scripts/admin.mjs";
-import { createPostgresTestnetStore, createTestnetPool, TestnetBusyError, TestnetCommandConflict } from "../src/testnet/store.ts";
+import { createPostgresTestnetStore, createTestnetPool, TestnetBusyError, TestnetCommandConflict, TestnetDeploymentDrainError } from "../src/testnet/store.ts";
 import { validateTestnetStorage } from "../src/testnet/readiness.ts";
 
 test("TESTNET migration, restricted roles and independent scheduler locks", async t => {
@@ -68,6 +68,41 @@ test("TESTNET migration, restricted roles and independent scheduler locks", asyn
   const wrongRole=new Pool({host:env.B03_HOST,port:Number(env.B03_PORT),database:"ta_paper",user:"ta_paper_app",password:env.B03_PAPER_PASSWORD});
   t.after(()=>wrongRole.end());
   await assert.rejects(wrongRole.query("select * from ta_testnet.broker_account"),{code:"42501"});
+});
+
+test("release admission is administrator-fenced and serializes with durable entry journaling",async t=>{
+  const adminDb=await admin("ta_paper"),workerPool=createTestnetPool(process.env),store=createPostgresTestnetStore(workerPool);
+  t.after(()=>Promise.all([store.close(),adminDb.end()]));
+  const scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const bot={...scope,id:randomUUID(),revision:1,state:"running",instrumentId:"17",symbol:"BTCUSD",
+    strategyId:"trend",frame:"5m",positionSize:"1",maxPositionSize:"1",maxDailyLoss:"1",
+    stopLossPct:"1",takeProfitPct:"2",leverage:"1",cumulativeLoss:"0",lastSignal:null,lastError:null};
+  await store.insertBot(bot);
+  const intent=action=>({...scope,botId:bot.id,clientId:randomUUID().replaceAll("-",""),instrumentId:"17",
+    terms:{action,product:"17",side:action==="open"?"buy":"sell",size:1,limit:null},reservation:"1"});
+  const target="a".repeat(40);
+  assert.equal(await store.entryAdmissionOpen(),true);
+  await assert.rejects(workerPool.query("update ta_testnet.release_admission set attempt_sha=$1,requested_at=now() where singleton",[target]),{code:"42501"});
+  try{
+    await adminDb.query("begin");
+    await adminDb.query("update ta_testnet.release_admission set attempt_sha=$1,requested_at=now() where singleton",[target]);
+    // The security-definer check takes a row share lock in the same
+    // transaction as the journal insert. It cannot admit after this update.
+    const rejected=assert.rejects(store.beginIntent(intent("open")),TestnetDeploymentDrainError);
+    await adminDb.query("commit");
+    await rejected;
+    assert.equal(await store.entryAdmissionOpen(),false);
+    assert.equal(await store.upsertBroker({...scope,encryptedCredentials:Buffer.from("fixture"),accountHint:"fixture",
+      venueUserId:"7123419",generation:"0",state:"connected",lastVerifiedAt:null,lastError:null,snapshot:null},"0"),false);
+    await assert.rejects(store.deleteBroker(scope),TestnetDeploymentDrainError);
+    assert.deepEqual(await store.listUnresolvedIntents(bot.id),[]);
+    await store.beginIntent(intent("close"));
+    assert.equal((await store.listUnresolvedIntents(bot.id))[0].terms.action,"close");
+  }finally{
+    await adminDb.query("rollback").catch(()=>{});
+    await adminDb.query("update ta_testnet.release_admission set attempt_sha=null,requested_at=null where singleton and attempt_sha=$1",[target]);
+  }
+  assert.equal(await store.entryAdmissionOpen(),true);
 });
 
 test("canonical account, generation, durable stop, and command receipt fences across pools", async t => {

@@ -53,3 +53,26 @@ jobs:
           export B132_TENANT=36a5e268-e2a0-4d9e-be84-8c8bba65b237 B132_ACCOUNT=0137ba24-9ec7-4ce4-9519-099156bc8ade B132_VENUE_USER=79
           node db/scripts/provision-sandbox.mjs
           node --import tsx --test --test-concurrency=1 integration/*.test.mjs
+  gcp-drain-rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - run: npm ci --ignore-scripts --no-audit
+      - run: npm run build
+      - name: Rehearse protected release drain against disposable PostgreSQL and GET-only fixtures
+        shell: bash
+        run: |
+          set -eu
+          export B03_HOST=127.0.0.1 B03_PORT=55439 B03_ADMIN_USER=postgres TA_BOOTSTRAP=fresh-dedicated-pg16
+          B03_ADMIN_PASSWORD=$(openssl rand -hex 32)
+          export B03_ADMIN_PASSWORD
+          dir=$(mktemp -d)
+          trap 'docker compose -f compose.postgres.yml down -v; rm -rf "$dir"' EXIT
+          docker compose -f compose.postgres.yml up -d --wait
+          node deploy/gcp/verify.mjs "$dir/roles"

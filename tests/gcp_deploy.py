@@ -1,4 +1,6 @@
 import io
+import hashlib
+import re
 import json
 import os
 import textwrap
@@ -13,6 +15,15 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'deploy/gcp'))
 import activate as cd
 import receive
+
+class HelperPins(unittest.TestCase):
+    def test_reviewed_helper_installer_hash_pins_match_source(self):
+        root=Path(__file__).resolve().parents[1]
+        docs=(root/'docs/runtime/GCP-CD.md').read_text()
+        for name in ('activate.py','receive.py'):
+            matches=re.findall(r'^([a-f0-9]{64})  '+re.escape(name)+r'$',docs,re.MULTILINE)
+            self.assertEqual(matches,[hashlib.sha256((root/'deploy/gcp'/name).read_bytes()).hexdigest()])
+
 
 class Approval(unittest.TestCase):
     def setUp(self):
@@ -312,6 +323,87 @@ class Deployment(unittest.TestCase):
         cd.schema.return_value=['schema']*2
         cd.manifest.return_value='schema'
         cd.backup.side_effect=lambda path:path.mkdir()
+
+    def install_drain(self,old=True,target=True):
+        for release,enabled in [(self.old,old),(self.new,target)]:
+            if enabled:
+                (release/'deploy/gcp/entry-drain-v1').write_text('testnet-entry-admission-v1\n')
+        self.gate='open'
+        def query(database,sql):
+            if 'pg_database_size' in sql:return '1024'
+            if "to_regclass('ta_testnet.release_admission')" in sql:return 't'
+            if "coalesce(attempt_sha,'open')" in sql:return self.gate
+            if "set attempt_sha=null" in sql:
+                if self.gate!=self.new.name:return ''
+                self.gate='open';return 'true'
+            if "set attempt_sha='" in sql:
+                self.gate=self.new.name;return self.gate
+            self.fail("unexpected deployment database query")
+        cd.query.side_effect=query
+
+    def test_drain_running_flat_handoff_keeps_fence_until_post_start_reconciliation(self):
+        self.install_drain()
+        checks=[]
+        def reconcile(release,runner,**kw):
+            self.assertEqual(self.gate,self.new.name)
+            self.assertEqual(kw.get('drain'),self.new.name)
+            checks.append((release,runner))
+        cd.reconcile.side_effect=reconcile
+        cd.deploy(self.new)
+        self.assertEqual(checks,[(self.old,self.new),(self.old,self.new),(self.new,self.new)])
+        self.assertEqual(cd.CURRENT.resolve(),self.new)
+        self.assertEqual(self.gate,'open')
+        self.assertFalse(cd.HOLD.exists())
+        self.assertTrue((self.new/'cd-success').exists())
+
+    def test_drain_nonflat_defers_without_stopping_and_reopens_old_admission(self):
+        self.install_drain()
+        cd.reconcile.side_effect=RuntimeError("MAINTENANCE_FLATNESS_UNVERIFIED")
+        with self.assertRaisesRegex(RuntimeError,"FLATNESS_UNVERIFIED"):
+            cd.deploy(self.new)
+        self.assertEqual(cd.CURRENT.resolve(),self.old)
+        self.assertEqual(self.gate,'open')
+        self.assertFalse(cd.HOLD.exists())
+        cd.backup.assert_not_called()
+        self.assertFalse(any(a.args[:2]==('systemctl','stop') for a in cd.run.call_args_list))
+
+    def test_drain_partial_migration_stays_held_then_verified_target_recovery_reopens(self):
+        self.install_drain()
+        cd.manifest.side_effect=lambda release:'schema' if release==self.old else 'schema\n038'
+        cd.migrate.side_effect=lambda release:setattr(cd.schema,'return_value',['schema\n038']*2)
+        cd.doctor.side_effect=RuntimeError()
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        self.assertTrue(cd.HOLD.exists())
+        self.assertEqual(self.gate,self.new.name)
+        cd.doctor.side_effect=None
+        cd.recover('target')
+        self.assertEqual(cd.CURRENT.resolve(),self.new)
+        self.assertFalse(cd.HOLD.exists())
+        self.assertEqual(self.gate,'open')
+
+    def test_drain_compatible_rollback_reopens_only_after_old_health(self):
+        self.install_drain()
+        cd.health.side_effect=[None]+[RuntimeError()]*12+[None]
+        with self.assertRaises(RuntimeError):cd.deploy(self.new)
+        self.assertEqual(cd.CURRENT.resolve(),self.old)
+        self.assertEqual(self.gate,'open')
+        self.assertFalse(cd.HOLD.exists())
+        cd.record.assert_called_with(self.new.name,'rolled-back')
+
+    def test_first_gate_rollout_retains_strict_preflight_and_downgrade_refuses(self):
+        self.install_drain(old=False,target=True)
+        cd.deploy(self.new)
+        self.assertEqual(self.gate,'open')
+        self.assertTrue(all('drain' not in call.kwargs for call in cd.reconcile.call_args_list))
+
+    def test_gate_capable_old_release_cannot_downgrade_to_unfenced_worker(self):
+        self.install_drain(old=True,target=False)
+        with self.assertRaises(RuntimeError):cd.deploy(self.new)
+        self.assertEqual(cd.CURRENT.resolve(),self.old)
+        self.assertEqual(self.gate,'open')
+        self.assertFalse(cd.HOLD.exists())
+        cd.backup.assert_not_called()
 
     def test_backup_limit_excludes_manual_and_owner_archives(self):
         cd.BACKUPS.mkdir(mode=0o700)
