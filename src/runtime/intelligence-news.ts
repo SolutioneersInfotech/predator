@@ -170,7 +170,21 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
                 try{
                     if(!await cache.allow(["ai"],budget,3600000))displayReason="budget_exhausted";
                     else if(now()<expiry){
-                        const {display:grounding}=await (native?nativeInteractive!:interactive).discover(asset);
+                        const started=performance.now();
+                        const provider=native?nativeInteractive!:interactive;
+                        let batch=await provider.discover(asset);
+                        // Both attempts are charged against the existing hourly
+                        // allowance. Retry once only for a native response with
+                        // no search grounding at all, within the original 12s
+                        // total search window, and never at grant expiry.
+                        let remaining=Math.floor(12000-(performance.now()-started));
+                        if(native&&batch.searchNotRun&&remaining>=1000&&now()<expiry&&
+                            await cache.allow(["ai"],budget,3600000)){
+                            remaining=Math.floor(12000-(performance.now()-started));
+                            if(remaining>=1000&&now()<expiry)
+                                batch=await provider.discover(asset,{retry:true,timeoutMs:remaining});
+                        }
+                        const grounding=batch.display;
                         const observedAt=now();
                         if(observedAt>=expiry)return unavailable("permission_denied");
                         if(grounding&&grounding.citations.every(c=>c.publishedAt===null?native:validTime(c.publishedAt,observedAt))){

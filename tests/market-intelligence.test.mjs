@@ -447,3 +447,44 @@ test("native header is negotiated at HTTP boundary, legacy callers never see unv
  assert.equal(body.news.grounding.citations[0].publishedAt,null);
  assert.deepEqual(body.news.items,[]);
 });
+
+test("native search retries once only if Google did not run Search, within original allowance",async()=>{
+ const missing={finishReason:"STOP",content:{parts:[{text:"Ethereum: no verified search evidence."}]},groundingMetadata:{}};
+ const good=grounded();
+ good.groundingMetadata.groundingChunks[0].web={uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/opaque",title:"publisher.invalid"};
+ const config={...searchConfig,TA_NEWS_DISCOVERY_MODEL:"gemini-3.5-flash-lite",TA_NEWS_GEMINI_DISPLAY:"google-search-v2",TA_INTELLIGENCE_AI_PER_HOUR:"2"};
+ const requests=[];
+ const reader=newsReader(config,async(_url,options)=>{
+  const body=JSON.parse(options.body);requests.push(body);
+  return Response.json({candidates:[requests.length===1?missing:good]});
+ },()=>now);
+ const read=display=>reader("tenant/member","Ethereum",true,now+60000,{code:"ETH",kind:"crypto"},["gemini"],display);
+ assert.equal((await read(false)).reason,"grounding_display_required");
+ assert.equal(requests.length,0);
+ const result=await read("google-search-v2");
+ assert.equal(result.state,"available");
+ assert.equal(result.grounding.mode,"native");
+ assert.equal(result.grounding.citations[0].publishedAt,null);
+ assert.deepEqual(result.items,[]);
+ assert.equal(requests.length,2);
+ assert.match(requests[0].contents[0].parts[0].text,/Call the Google Search tool before answering/);
+ assert.match(requests[1].contents[0].parts[0].text,/previous search response did not contain Google Search grounding/);
+ assert.equal((await read("google-search-v2")).reason,"budget_exhausted");
+ assert.equal(requests.length,2);
+
+ for(const scenario of ["one-budget","two-missing","strict","invalid-attribution","upstream","expired"]){
+  let calls=0,clock=now;
+  const bad=grounded();bad.groundingMetadata.groundingChunks[0].web.uri="javascript:alert(1)";
+  const exhausted=newsReader({...config,TA_INTELLIGENCE_AI_PER_HOUR:scenario==="one-budget"?"1":"5"},async()=>{
+   calls++;
+   if(scenario==="expired")clock+=61000;
+   if(scenario==="upstream")return new Response(null,{status:503});
+   return Response.json({candidates:[scenario==="invalid-attribution"?bad:missing]});
+  },()=>clock);
+  const answer=await exhausted("tenant/member","Ethereum",true,now+60000,{code:"ETH",kind:"crypto"},["gemini"],scenario==="strict"?true:"google-search-v2");
+  assert.equal(answer.state,"unavailable");
+  assert.equal(answer.grounding,undefined);
+  assert.equal(calls,scenario==="two-missing"?2:1,scenario);
+  assert.equal(answer.reason,scenario==="upstream"?"upstream_failure":scenario==="expired"?"permission_denied":"grounding_evidence_missing",scenario);
+ }
+});
