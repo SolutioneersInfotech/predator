@@ -3,6 +3,12 @@ import { interval } from "../strategy/research/features.js";
 
 export type Variant = "TA-001.futures@1" | "TA-002.futures@1" | "TA-003.futures@1" | "TA-004.futures@1";
 export const variants = ["TA-001.futures@1", "TA-002.futures@1", "TA-003.futures@1", "TA-004.futures@1"] as const;
+// Canonical display labels shared by the existing futures catalogue, PAPER
+// setup and unactionable synthetic discovery. Strategy IDs are unchanged.
+export const variantLabels:Readonly<Record<Variant,string>>=Object.freeze({
+    "TA-001.futures@1":"Trend Rider","TA-002.futures@1":"Channel Breaker",
+    "TA-003.futures@1":"Volatility Shield","TA-004.futures@1":"Range Master"
+});
 export const catalogueVersion = "synthetic-futures-catalogue.1";
 export const baseCut = 20000 * interval;
 export type Profile = EligibleContract & Readonly<{
