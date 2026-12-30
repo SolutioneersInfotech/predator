@@ -1,5 +1,6 @@
 import pg from "pg";
 import {privatePaperConnection} from "../../staging/database.js";
+import {nonQueuedHistory,type HistoryBoard} from "./history.js";
 import type {Job,Pick as IntelligencePick,Snapshot} from "./model.js";
 export type Board={source:"tradeastra";status:"unavailable"|"warming"|"ready"|"degraded";
  reason:"licensed_source_required"|"scanner_disabled"|"source_degraded"|"source_warming"|"capacity_configuration_invalid"|null;
@@ -14,7 +15,9 @@ export function intelligenceStore(env:NodeJS.ProcessEnv){
   connectionTimeoutMillis:3000,idleTimeoutMillis:15000,query_timeout:5000,options:"-c search_path=pg_catalog -c statement_timeout=4s -c lock_timeout=200ms"});
  pool.on("error",()=>console.error("Idle intelligence DB connection lost"));
  const call=async<T>(op:string,p:object={})=>(await pool.query<{value:T}>("select ta.intelligence_job($1,$2) as value",[op,JSON.stringify(p)])).rows[0]!.value;
- return {read:()=>call<Omit<Board,"source">>("read"),claim:()=>call<Job|Record<string,never>>("claim"),
+ const history=nonQueuedHistory(()=>pool.waitingCount===0&&pool.totalCount===pool.idleCount,
+  async r=>(await pool.query<{value:HistoryBoard}>("select ta.intelligence_history($1) as value",[JSON.stringify(r)])).rows[0]!.value);
+ return {history,read:()=>call<Omit<Board,"source">>("read"),claim:()=>call<Job|Record<string,never>>("claim"),
   valid:(r:Receipt)=>call<boolean>("valid",r),commit:(r:Receipt,s:Snapshot)=>call<boolean>("commit",{...r,...s}),
   fail:(r:Receipt)=>call<boolean>("fail",r),close:()=>pool.end()};
 }
