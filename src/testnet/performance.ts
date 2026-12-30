@@ -25,14 +25,17 @@ function linear(size:bigint,entry:bigint,mark:bigint,multiplier:bigint){return s
 // Margined positions contain *open-position* realized results, not historical
 // account realized returns. Do not replace absent provider fields with zero or
 // sum unrelated currencies. Product metadata may qualify a linear mark fallback.
-export function accountPerformance(raw:unknown[],instruments:{id:string;settlementCurrency:string|null}[],terms:Record<string,ProductTerms>){
+export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlementCurrency:string|null}[],terms:Record<string,ProductTerms>){
     const buckets=new Map<string,{realized:bigint|null;unrealized:bigint|null;markMissing:boolean}>();
     let unknownCurrency=false;
     const products=new Set<string>();
+    const positionPnl=new Map<string,string>();
     for(const item of raw){
         const p=row(item),id=text(p.product_id),size=lots(p.size);
-        if(size===0n)continue;
-        if(!id||products.has(id)){unknownCurrency=true;continue;}products.add(id);
+        if(!id){unknownCurrency=true;continue;}
+        if(products.has(id)){positionPnl.delete(id);unknownCurrency=true;continue;}
+        products.add(id);
+        if(size===0n||/^-?0+(?:\.0+)?$/.test(text(p.size)??""))continue;
         const nested=row(p.product);
         if(nested.id!=null&&text(nested.id)!==id){unknownCurrency=true;continue;}
         const venueCurrency=text(nested.id)===id?currency(row(nested.settling_asset).symbol):null;
@@ -50,13 +53,20 @@ export function accountPerformance(raw:unknown[],instruments:{id:string;settleme
                 marked=linear(size,entry,mark,multiplier);
             else if(mark===null)b.markMissing=true;
         }
+        // Project each verified mark independently. Sum the unrounded marks
+        // below, never the rounded display rows or another position’s P&L.
+        if(marked!==null&&size!==null){
+            const value=money(round(marked,SCALE)).value;
+            if(value!==null)positionPnl.set(id,value);
+        }
         b.unrealized=marked!==null&&size!==null&&b.unrealized!==null?b.unrealized+marked:null;
         buckets.set(unit,b);
     }
-    return {unknownCurrency,byCurrency:[...buckets].sort(([a],[b])=>a.localeCompare(b)).map(([currency,b]):AccountPerformance=>({
+    const byCurrency=[...buckets].sort(([a],[b])=>a.localeCompare(b)).map(([currency,b]):AccountPerformance=>({
         currency,realizedOpen:unknownCurrency?absent("unverified_currency"):money(b.realized),
         unrealized:unknownCurrency?absent("unverified_currency"):b.unrealized===null&&b.markMissing?absent("missing_mark"):money(b.unrealized===null?null:round(b.unrealized,SCALE)),
-    }))};
+    }));
+    return {account:{unknownCurrency,byCurrency},positionPnl};
 }
 
 type BotInput={id:string;revision:string;product:string;terms:ProductTerms|undefined;venueUserId:string;now:number;

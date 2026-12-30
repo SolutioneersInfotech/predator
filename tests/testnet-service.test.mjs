@@ -1588,6 +1588,17 @@ test("GET TESTNET performance presents scoped confirmed account and bot evidence
  assert.deepEqual(value.bots.map(x=>[x.id,x.realized.value,x.unrealized.value,x.fees.value]),[[bot.id,"-0.05","0.2","0.05"]]);
  const legacy=await (await fetch(base+"/broker")).json();assert.ok(futuresValid("TestnetBrokerStatus",legacy));
  assert.deepEqual(legacy.pnl,{realized:null,unrealized:"0.2",currency:"USD"});assert.equal(legacy.sync,undefined);
+ assert.equal(legacy.positions[0].unrealizedPnl,"0.2");
+ const snapshot=(await store.getBroker(scope)).snapshot;
+ for(const owner of ["43",undefined]){
+   snapshot.sync.riskVenueUserId=owner;
+   for(const report of [await svc.getStatus(scope),await svc.refresh(scope)]){
+     assert.equal(report.pnl.unrealized,null);
+     assert.equal(report.positions[0].unrealizedPnl,null);
+     assert.equal(report.sync,undefined);
+   }
+ }
+ snapshot.sync.riskVenueUserId="42";
  const originalJournal=store.dailyLossJournal;
  store.dailyLossJournal=async b=>{const j=await originalJournal(b);changed=true;return j;};
  const raced=await (await fetch(base+"/performance")).json();assert.equal(raced.account.state,"unavailable");assert.equal(raced.bots[0].realized.value,null);
@@ -1600,6 +1611,7 @@ test("GET TESTNET performance presents scoped confirmed account and bot evidence
  identity=scope;assert.equal((await fetch(base+"/performance?tenantId="+other.tenantId)).status,422);
  clock+=16000;
  const stale=await (await fetch(base+"/performance")).json();assert.equal(stale.account.state,"unavailable");assert.equal(stale.bots[0].unrealized.value,null);
+ assert.equal((await (await fetch(base+"/broker")).json()).positions[0].unrealizedPnl,null);
  assert.equal(mock.calls.length,before);
 });
 
