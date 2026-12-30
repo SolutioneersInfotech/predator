@@ -86,7 +86,39 @@ def publish(stage,sha):
     (stage/'.cd-managed').write_text(sha)
     stage.rename(target)
 
+# Fixed enum only: no request identifiers, exception text, headers, tokens,
+# provider data or filesystem paths enter the receiver diagnostics journal.
+PHASES={
+    'lock','release-header','instance-zone','oidc-proof','nonce-replay',
+    'disk-require-over-2-GiB','bundle-size-or-digest','archive-validation',
+    'existing-release-content','staging-capacity-check-four-incomplete',
+    'activation-helper','hold-service-state','activation-receipt',
+}
+OUTCOMES={
+    'failed','staged-only-unsafe-metadata','maintenance-held',
+    'hold-state-unverified','staged-only-unresolved-recovery',
+    'activation-unconfirmed','activated',
+}
 phase='lock'
+
+def log_phase(outcome):
+    # Diagnostics are best-effort and never alter admission or a receipt.
+    # A missing journal message remains inconclusive, not success.
+    safe_phase=phase if phase in PHASES else 'unknown'
+    safe_outcome=outcome if outcome in OUTCOMES else 'failed'
+    try:
+        subprocess.run(['/usr/bin/logger','-t','tradeastra-cd','--',
+                        'receiver outcome='+safe_outcome+' phase='+safe_phase],
+                       stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL,timeout=2,check=False,
+                       env={'PATH':'/usr/bin:/bin'})
+    except Exception:
+        pass
+
+def reject(outcome,message):
+    log_phase(outcome)
+    sys.exit(message)
+
 def main():
     global phase
     os.umask(0o077)
@@ -136,28 +168,38 @@ def main():
     activate(sha,lock)
 
 def activate(sha,lock):
+    global phase
+    phase='activation-helper'
     print('verified-staged '+sha,file=sys.stderr,flush=True)
     if (ROOT/'maintenance.hold').is_symlink() or (ROOT/'.recovery').is_symlink():
-        sys.exit('failed staged-only unsafe maintenance metadata')
+        reject('staged-only-unsafe-metadata','failed staged-only unsafe maintenance metadata')
     if (ROOT/'maintenance.hold').exists():
+        phase='hold-service-state'
         stopped=all(subprocess.run(['systemctl','show','-p','ActiveState','--value',unit],
             capture_output=True,timeout=10,check=True).stdout.strip()==b'inactive'
             for unit in ('tradeastra@api.service','tradeastra@worker.service'))
         status='maintenance-held' if stopped else 'failed hold-present-check-service-state'
-        sys.exit(status+' staged-only '+sha+' inspect hold and recovery record before resuming')
+        reject('maintenance-held' if stopped else 'hold-state-unverified',
+               status+' staged-only '+sha+' inspect hold and recovery record before resuming')
     if (ROOT/'.recovery').exists():
-        sys.exit('failed staged-only '+sha+' unresolved recovery record requires owner review')
+        reject('staged-only-unresolved-recovery','failed staged-only '+sha+' unresolved recovery record requires owner review')
     result=subprocess.run(['/usr/local/libexec/tradeastra-activate',sha],stdout=subprocess.PIPE,
         env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},pass_fds=(lock.fileno(),))
     if result.returncode:
-        sys.exit('failed activation unconfirmed. Inspect the helper phase and tradeastra-cd journal.')
+        reject('activation-unconfirmed','failed activation unconfirmed. Inspect the helper phase and tradeastra-cd journal.')
+    phase='activation-receipt'
     require(result.stdout==('activated '+sha+'\n').encode() and (ROOT/'current').is_symlink()
             and (ROOT/'current').resolve(strict=True)==ROOT/sha and not (ROOT/'maintenance.hold').exists()
             and not (ROOT/'.recovery').exists() and not (ROOT/'.rolling').exists())
+    log_phase('activated')
     print('activated '+sha)
 
-if __name__=='__main__':
+def run_receiver():
     try:
         main()
     except Exception:
-        sys.exit('failed phase='+phase+' inspect receiver prerequisites and tradeastra-cd journal')
+        reject('failed','failed phase='+ (phase if phase in PHASES else 'unknown') +
+               ' inspect receiver prerequisites and tradeastra-cd journal')
+
+if __name__=='__main__':
+    run_receiver()
