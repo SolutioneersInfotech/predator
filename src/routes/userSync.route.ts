@@ -63,7 +63,6 @@ router.post(
     verifyAuth("Bitbot1"), // 🔐 AUTH REQUIRED
     async (req: AuthRequest, res: Response) => {
         try {
-            console.log("🔥 SYNC BODY:", req.body);
 
             // 🔥 authId JWT se aaya
             const authId = req.user?.authId;
@@ -91,7 +90,7 @@ router.post(
 
             return res.json({ success: true, user });
         } catch (err: any) {
-            console.error("❌ User sync error:", err);
+            console.error("❌ User sync error");
             return res.status(500).json({
                 message: "Server error",
                 error: err.message,

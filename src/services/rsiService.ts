@@ -14,7 +14,6 @@ export interface RSIStrategyResponse {
     }[];
 }
 
-const API_KEY = process.env.ALPHA_VANTAGE_KEY || "BXX8DMFBRW3NNJQ1";
 
 function getSignalFromRSI(rsi: number): "BUY" | "SELL" | "NEUTRAL" {
     if (rsi < 40) return "BUY";
@@ -28,6 +27,8 @@ export async function runRSIStrategy(
     period: number = 14
 ): Promise<RSIStrategyResponse> {
     try {
+        const apiKey = process.env.ALPHA_VANTAGE_KEY;
+        if (!apiKey) throw new Error("RSI provider key unavailable");
         const candles = await fetchCandlesFromBinance(symbol, interval, 500);
         if (!candles || candles.length === 0) throw new Error("No candle data");
 
@@ -39,7 +40,7 @@ export async function runRSIStrategy(
 
         const url = `https://www.alphavantage.co/query?function=RSI&symbol=${encodeURIComponent(
             cleanSymbol
-        )}&interval=${encodeURIComponent(apiInterval)}&time_period=${period}&series_type=close&apikey=${API_KEY}`;
+        )}&interval=${encodeURIComponent(apiInterval)}&time_period=${period}&series_type=close&apikey=${encodeURIComponent(apiKey)}`;
 
         const { data } = await axios.get(url, { timeout: 10000 });
         const note = data?.Note || data?.["Error Message"] || data?.Information;
@@ -96,7 +97,7 @@ export async function runRSIStrategy(
         return { candles: candlesData, rsiSignals, signals };
 
     } catch (err: any) {
-        console.error("runRSIStrategy error:", err?.message ?? err);
-        throw err;
+        console.error("runRSIStrategy error");
+        throw new Error("RSI data unavailable");
     }
 }

@@ -1,0 +1,209 @@
+name: GCP release
+on:
+  push:
+    branches: [testing]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full validated testing commit SHA
+        required: true
+        type: string
+permissions: {}
+jobs:
+  package:
+    if: github.ref == 'refs/heads/testing'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sha: ${{ steps.gate.outputs.sha }}
+      digest: ${{ steps.bundle.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Expected an exact lowercase release SHA"; exit 1; }
+          git merge-base --is-ancestor "$TARGET" "$GITHUB_SHA" || { echo "::error::Release is outside testing history"; exit 1; }
+          deadline=$((SECONDS+1650))
+          for workflow in foundation postgres-foundation staging-containers windows-contracts demo-launcher; do
+            while true; do
+              (( SECONDS < deadline )) || { echo "::error::Timed out waiting for $workflow on the release SHA"; exit 1; }
+              result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow.yml/runs?branch=testing&event=push&head_sha=$TARGET&per_page=1" --jq '.workflow_runs[0].conclusion // "waiting"') || { echo "::error::Cannot read CI history for $workflow"; exit 1; }
+              case "$result" in
+                success) break ;;
+                waiting) sleep 20 ;;
+                *) echo "::error::Validation failed for $workflow ($result)"; exit 1 ;;
+              esac
+            done
+          done
+          echo "sha=$TARGET" >> "$GITHUB_OUTPUT"
+          git checkout --detach "$TARGET"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - id: bundle
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit
+          npm run build
+          npm prune --omit=dev --ignore-scripts --no-audit
+          python3 scripts/scan-secrets.py dist
+          git rev-parse HEAD > RELEASE
+          tar --exclude='*/.bin' -czf release.tgz RELEASE dist src contracts db deploy node_modules package.json package-lock.json
+          echo "digest=$(sha256sum release.tgz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: predator-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release.tgz
+          retention-days: 5
+          compression-level: 0
+  deploy:
+    needs: package
+    if: vars.TA_CD_ENABLED == 'true'
+    environment: gcp-india-maintenance
+    concurrency:
+      group: gcp-india-maintenance
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SHA: ${{ needs.package.outputs.sha }}
+      DIGEST: ${{ needs.package.outputs.digest }}
+      PROJECT: ${{ vars.GCP_PROJECT }}
+      ZONE: ${{ vars.GCP_ZONE }}
+      VM: ${{ vars.GCP_INSTANCE }}
+      INSTANCE_ID: ${{ vars.GCP_INSTANCE_ID }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: predator-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify release digest and testing tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$DIGEST  release.tgz" | sha256sum -c - || { echo "::error::Release artifact checksum failed"; exit 1; }
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/branches/testing" --jq .commit.sha) || { echo "::error::Cannot read testing tip"; exit 1; }
+          [[ "$tip" == "$GITHUB_SHA" ]] || { echo "::error::Testing moved since this run started. Start a fresh release"; exit 1; }
+      - name: Verify maintenance approval
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json, os, subprocess
+
+          def deny(message):
+              print("::error::" + message)
+              raise SystemExit(1)
+
+          def read(path, label):
+              try:
+                  return json.loads(subprocess.check_output(
+                      ["gh", "api", "repos/" + os.environ["GITHUB_REPOSITORY"] + path],
+                      stderr=subprocess.DEVNULL, timeout=30))
+              except (ValueError, OSError, subprocess.SubprocessError):
+                  deny("Cannot read " + label + ". Check GitHub API access and actions: read")
+
+          name = "gcp-india-maintenance"
+          env = read("/environments/" + name, "maintenance environment")
+          if env.get("name") != name or type(env.get("id")) is not int:
+              deny("Missing or invalid maintenance environment identity")
+          rules = [r for r in env.get("protection_rules", []) if r.get("type") == "required_reviewers"]
+          if len(rules) != 1:
+              deny("Configure required reviewers on gcp-india-maintenance")
+          rule = rules[0]
+          users = {r["reviewer"]["id"] for r in rule.get("reviewers", [])
+                   if r.get("type") == "User" and type(r.get("reviewer", {}).get("id")) is int}
+          if not users:
+              deny("Assign the authorized maintainer directly as a required user reviewer")
+          history = read("/actions/runs/" + os.environ["GITHUB_RUN_ID"] + "/approvals", "run approval history")
+          reviews = [r for r in history if any(e.get("name") == name and e.get("id") == env["id"]
+                                             for e in r.get("environments", []))]
+          if not reviews or any(r.get("state") != "approved" for r in reviews):
+              deny("Missing or conflicting maintenance approval for this run. Start a new run and approve it")
+          for review in reviews:
+              user = review.get("user") or {}
+              if user.get("type") != "User" or user.get("id") not in users:
+                  deny("Approval does not match a current required user reviewer")
+              if str(user["id"]) == os.environ["GITHUB_ACTOR_ID"] and rule.get("prevent_self_review") is not False:
+                  deny("Environment does not allow self-review. Use another required reviewer")
+          print("Verified maintenance approval for this run and environment")
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
+      - env:
+          HOST_KEY: ${{ vars.GCP_HOST_KEY }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$ZONE" == asia-south2-a && "$INSTANCE_ID" =~ ^[0-9]+$ ]] || fail "Invalid GCP zone or numeric instance ID"
+          [[ "$(gcloud compute instances describe "$VM" --zone="$ZONE" --project="$PROJECT" --format='value(id)')" == "$INSTANCE_ID" ]] || fail "GCP instance identity unavailable or mismatched"
+          [[ "$HOST_KEY" =~ ^ssh-ed25519[[:blank:]][A-Za-z0-9+/]{68}$ ]] || fail "Expected pinned Ed25519 host key without comment"
+          gcloud compute instances describe "$VM" --zone="$ZONE" --project="$PROJECT" --format=json |
+            jq -e 'any(.metadata.items[]; .key=="enable-oslogin" and (.value|ascii_upcase)=="TRUE")' >/dev/null || fail "Cannot verify instance-level OS Login"
+          mkdir -p ~/.ssh
+          printf 'compute.%s %s\n' "$INSTANCE_ID" "$HOST_KEY" > ~/.ssh/google_compute_known_hosts
+          ssh-keygen -lf ~/.ssh/google_compute_known_hosts >/dev/null || fail "SSH host key validation failed"
+          audience="tradeastra-$INSTANCE_ID-$SHA-$DIGEST"
+          proof=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -er .value) || fail "Cannot obtain release-bound GitHub OIDC proof"
+          # Keep SSH stdout byte-exact until validation. Never echo transport output.
+          check_receipt() {
+            python3 -c '
+          import os, re, sys
+          raw = sys.stdin.buffer.read(65537)
+          def reject(reason):
+              sys.exit("::error::Activation receipt rejected (" + reason + ")")
+          if len(raw) > 65536:
+              reject("oversize")
+          sha = os.environ["SHA"].encode()
+          if not re.fullmatch(rb"[0-9a-f]{40}", sha):
+              reject("invalid requested SHA")
+          lines = raw.replace(b"\r\n", b"\n").split(b"\n")
+          receipts = []
+          wrapper = re.compile(
+              rb"Generating public/private |Your (identification|public key) has been saved in |"
+              rb"The key(?: fingerprint|\x27s randomart image) is:|SHA256:|[+|]|WARNING: |INFO: |"
+              rb"Generated SSH keys at |Uploading public SSH key |Using private SSH key |"
+              rb"Deleted temporary OS Login SSH certificate "
+          )
+          for line in lines:
+              if not line.strip(b" "):
+                  continue
+              if not re.fullmatch(rb"[ -~]+", line):
+                  reject("invalid framing")
+              if re.fullmatch(rb"activated [0-9a-f]{40}", line):
+                  receipts.append(line)
+              elif re.search(rb"activat|maintenance-held|staged-only|verified-staged|failed phase", line, re.I):
+                  reject("malformed or conflicting status")
+              elif not wrapper.match(line):
+                  reject("unexpected stdout")
+          if len(receipts) != 1:
+              reject("duplicate or conflicting" if receipts else "missing")
+          if receipts[0] != b"activated " + sha:
+              reject("wrong SHA")
+          print("Receipt validated: wrapper_lines=%d crlf=%d" % (sum(bool(x.strip()) for x in lines)-1, raw.count(b"\r\n")))
+          '
+          }
+          stats=$({ printf '%s %s %s\n' "$SHA" "$DIGEST" "$proof"; cat release.tgz; } |
+            gcloud compute ssh "$VM" --zone="$ZONE" --project="$PROJECT" --tunnel-through-iap --quiet \
+              --ssh-key-expire-after=25m --strict-host-key-checking=yes --ssh-flag=-T \
+              --ssh-flag="-oHostKeyAlias=compute.$INSTANCE_ID" --ssh-flag="-oUserKnownHostsFile=$HOME/.ssh/google_compute_known_hosts" \
+              --command='sudo -n /usr/local/sbin/tradeastra-release' 2>/dev/null |
+            check_receipt) || fail "Activation unconfirmed. Check SSH/IAP, hold and VM journal before retrying."
+          echo "$stats"
+          echo "Activated verified release $SHA" >> "$GITHUB_STEP_SUMMARY"

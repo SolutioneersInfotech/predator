@@ -21,7 +21,7 @@ router.get("/candles/:commodity", async (req: Request, res: Response) => {
 
         return res.json({ candles });
     } catch (err: any) {
-        console.error("Candle fetch error:", err);
+        console.error("Candle fetch error");
         return res.status(500).json({ error: err?.message || "Failed to fetch candles" });
     }
 });
@@ -43,7 +43,7 @@ router.get("/:commodity/:strategyName", async (req: Request, res: Response) => {
                 );
                 return res.json(result);
             } catch (err: any) {
-                console.error("RSI strategy failed:", err?.message || err);
+                console.error("RSI strategy failed");
                 return res.status(500).json({
                     error: err?.message || "RSI strategy failed"
                 });
@@ -64,7 +64,7 @@ router.get("/:commodity/:strategyName", async (req: Request, res: Response) => {
 
         return res.json(result);
     } catch (err: any) {
-        console.error("Strategy route error:", err);
+        console.error("Strategy route error");
         return res.status(500).json({ error: err?.message || "Strategy failure" });
     }
 });

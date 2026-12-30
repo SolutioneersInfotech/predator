@@ -1,0 +1,23 @@
+✔ picks generated validation rejects missing origin and invalid hypothetical levels (3.116031ms)
+✔ picks use scoped generated transport, CSRF and drop delayed previous-session responses (40.902341ms)
+✔ copy parameters contains public plan fields and carries no execution authority (1.150688ms)
+✔ explicit pick mutations carry one UUID command identity and current CSRF proof (11.837777ms)
+✔ a card alert carries only that pick filter and global preferences explicitly clear it (4.688096ms)
+✔ instrument switches reset incompatible strategy and parameters; stale and empty discovery fails closed (1.739481ms)
+✔ signed and missing prices retain their meaning and exact precision (11.494914ms)
+✔ GET and all bot commands opt in with current CSRF and stable caller keys; invalid discovery is rejected (37.04145ms)
+✔ capital follows BotCommand syntax and rejects leading zeros before numeric bounds (0.406276ms)
+✔ chart state rejects mismatched revisions, future bars, empty and invalid prices (2.088898ms)
+✔ generated board accepts optional HLC frame and rejects invented fields (1.645385ms)
+✔ chart validation rejects invalid timestamps and exact decimal inconsistencies (0.483382ms)
+✔ renderer switching preserves shared immutable frame and viewport (1.262364ms)
+✔ frame identity resets only for a new pick, revision or data hash (1.568972ms)
+✔ invalid observation selection is repaired without losing the viewport (0.355039ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 708.648592

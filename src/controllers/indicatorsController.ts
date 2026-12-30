@@ -9,7 +9,7 @@ export async function getIndicators(req, res) {
 
     const type = detectMarketType(symbol);
 
-    console.log("debug icts =>>>>>>>> typemarket = ",type);
+    console.log("debug icts =>>>>>>>> typemarket =");
 
     if (type === "crypto") {
     //   const s = symbol.replace("-", "/").replace("", "");
@@ -31,7 +31,7 @@ export async function getIndicators(req, res) {
       indicators: indicators,
     });
   } catch (err) {
-    console.error("Indicator fetch error:", err);
+    console.error("Indicator fetch error");
     res.status(500).json({ error: "Failed to fetch indicators" });
   }
 }

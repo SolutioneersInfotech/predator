@@ -1,0 +1,15 @@
+{
+  "product": {
+    "id": 27, "symbol": "BTCUSD", "contract_type": "perpetual_futures", "state": "live",
+    "tick_size": "0.5", "contract_value": "0.001", "contract_unit_currency": "BTC",
+    "settlement_time": null, "underlying_asset": {"symbol": "BTC"},
+    "quoting_asset": {"symbol": "USD"}, "settling_asset": {"symbol": "USD"}
+  },
+  "index": {
+    "id": 423, "symbol": ".DEXBTUSD_Syn", "index_type": "spot_pair",
+    "tick_size": "0.010000000000000000", "quoting_asset_id": 14, "underlying_asset_id": 1
+  },
+  "bar": {"time": 1796661060, "open": 47346.5, "high": 47512.0, "low": 47346.5, "close": 47487.5, "volume": 87332.0},
+  "quote": {"type":"ob_l1", "sy":"BTCUSD", "ap":"68519.0","as":"285","bp":"68518.0","bs":"2452",
+    "lts":1775037882675402,"ts":1775037882748105}
+}

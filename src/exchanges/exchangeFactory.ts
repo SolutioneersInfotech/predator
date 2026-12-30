@@ -1,3 +1,4 @@
+import { denyExternalExecution } from "../security/executionContainment.js";
 import ccxt from "ccxt";
 
 /**
@@ -5,6 +6,7 @@ import ccxt from "ccxt";
  * You can extend this to read API keys from bot.broker_config if needed.
  */
 export function exchangeFor(nameOrEndpoint: string, options: any) {
+    denyExternalExecution();
   // Accepts something like "binance" or an apiEndpoint string used in your broker_config
   const id = (nameOrEndpoint ?? "binance").toLowerCase();
   

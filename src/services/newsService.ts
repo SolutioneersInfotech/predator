@@ -108,8 +108,7 @@ export async function getNewsSummary(
   const enableSearch = process.env.GEMINI_ENABLE_SEARCH?.toLowerCase() === "true";
 
   if (normalizedModel && !requestedModel) {
-    console.warn(
-      `Deprecated GEMINI_MODEL "${normalizedModel}" detected; falling back to ${defaultModel}.`
+    console.warn("newsService diagnostic"
     );
   }
 
@@ -146,8 +145,7 @@ export async function getNewsSummary(
     const key = `${apiVersion}:${model}`;
     if (warnOnce.has(key)) return;
     warnOnce.add(key);
-    console.warn(
-      `Gemini model "${model}" not found in ${apiVersion} model list; attempting anyway.`
+    console.warn("newsService diagnostic"
     );
   };
 
@@ -158,14 +156,7 @@ export async function getNewsSummary(
     model: string,
     withSearch: boolean
   ) => {
-    console.error("Gemini request failed", {
-      status: response.status,
-      statusText: response.statusText,
-      apiVersion,
-      model,
-      googleSearch: withSearch,
-      body: bodyText,
-    });
+    console.error("Gemini request failed");
   };
 
   const buildGeminiError = (
@@ -175,10 +166,9 @@ export async function getNewsSummary(
     model: string,
     withSearch: boolean
   ): Error => {
-    const excerpt = bodyText ? bodyText.slice(0, 300) : "No response body.";
     return new Error(
       `Gemini request failed with status ${response.status} ${response.statusText} ` +
-        `(apiVersion=${apiVersion}, model=${model}, googleSearch=${withSearch}): ${excerpt}`
+        `(apiVersion=${apiVersion}, model=${model}, googleSearch=${withSearch})`
     );
   };
 
@@ -291,8 +281,7 @@ export async function getNewsSummary(
 
           if ([400, 403, 404].includes(response.status)) {
             if (availableModels && isModelNotFound(response, errorBody)) {
-              console.warn(
-                `Gemini model "${model}" rejected by API; trying fallback model from list.`
+              console.warn("newsService diagnostic"
               );
             }
             response = null;
@@ -375,7 +364,7 @@ export async function getNewsSummary(
     return summary;
   } catch (error: any) {
     const message = error?.message ?? String(error);
-    console.error("Gemini news error:", message);
+    console.error("Gemini news error");
     const fallback = buildFallback(
       symbol,
       sanitizedPage,

@@ -1,0 +1,1467 @@
+import {privateHints,type Listen} from "./privateHints.js";
+import {retirement,RetirementError} from "./retirement.js";
+import {localQuota,retrySeconds,type Priority} from './quota.js';
+import {syncHints} from './hints.js';
+import { verifyTestnetIdentity } from "./identity.js";
+import type {StoredBrokerRecord} from "./store.js";
+import { canonical } from "../backtest/manifest.js";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { deltaFailure, deltaTestnetRest } from "../brokers/deltaRead.js";
+import type { StoredBotRecord, StoredIntentRecord, TestnetStore } from "./store.js";
+
+export type TestnetScope = { tenantId: string; memberId: string };
+export type BrokerState = "disconnected" | "connected" | "error" | "unauthorized";
+export type BotState = "stopped" | "running" | "paused" | "emergency_stopped";
+
+export type TestnetInstrument = {
+  id: string;
+  symbol: string;
+  kind: string;
+  tick: string;
+  lot: string;
+  settlementCurrency: string | null;
+  markPrice: string | null;
+  maxLeverage: string | null;
+};
+
+export type TestnetBalance = {
+  asset: string;
+  balance: string;
+  available: string;
+  blockedMargin: string;
+};
+
+export type TestnetPosition = {
+  productId: string;
+  symbol: string;
+  size: string;
+  entryPrice: string | null;
+  markPrice: string | null;
+  margin: string | null;
+  liquidationPrice: string | null;
+  unrealizedPnl: string | null;
+};
+
+export type TestnetOrder = {
+  id: string;
+  productId: string;
+  symbol: string;
+  side: "buy" | "sell" | null;
+  size: string;
+  remaining: string;
+  limitPrice: string | null;
+  state: string;
+  reduceOnly: boolean;
+};
+
+export type TestnetFill = {
+  id: string;
+  productId: string;
+  symbol: string;
+  side: "buy" | "sell" | null;
+  size: string;
+  price: string;
+  fee: string | null;
+  createdAt: string | null;
+};
+
+export type TestnetBrokerStatus = {
+  sync?: {metadataAt:number; retryAt:number; failures:number; attemptedAt:number};
+  provider: "delta-india";
+  environment: "india-testnet";
+  mode: "TESTNET";
+  state: BrokerState;
+  enrolled: boolean;
+  accountHint: string | null;
+  lastVerifiedAt: string | null;
+  lastError: string | null;
+  balances: TestnetBalance[];
+  positions: TestnetPosition[];
+  orders: TestnetOrder[];
+  fills: TestnetFill[];
+  instruments: TestnetInstrument[];
+  pnl: { unrealized: string | null; realized: string | null; currency: string | null };
+};
+
+export type TestnetBotReport = {
+  id: string;
+  revision: string;
+  state: BotState;
+  instrumentId: string;
+  symbol: string;
+  strategyId: string;
+  frame: string;
+  positionSize: string;
+  maxPositionSize: string;
+  maxDailyLoss: string;
+  stopLossPct: string;
+  takeProfitPct: string;
+  leverage: string;
+  lastSignal: { action: string; reason: string; at: string } | null;
+  lastError: string | null;
+  activity: Array<{ at: string; event: string; detail: string }>;
+  orders: TestnetOrder[];
+  fills: TestnetFill[];
+  pnl: { realized: string | null; unrealized: string | null };
+};
+
+export type TestnetBotBoard = {
+  mode: "TESTNET";
+  brokerState: BrokerState;
+  strategies: Array<{ id: string; label: string }>;
+  frames: string[];
+  instruments: TestnetInstrument[];
+  items: TestnetBotReport[];
+};
+
+export type TestnetBotCommand =
+  | {
+      action: "create";
+      instrumentId: string;
+      strategyId: string;
+      frame: string;
+      positionSize: string;
+      maxPositionSize: string;
+      maxDailyLoss: string;
+      stopLossPct: string;
+      takeProfitPct: string;
+      leverage?: string;
+    }
+  | { action: "start" | "pause" | "resume" | "stop"; id: string; revision: string }
+  | { action: "emergency_stop"; id?: string; revision?: string };
+
+const STRATEGIES = [
+  { id: "TA-001.futures@1", label: "Trend Rider" },
+  { id: "TA-002.futures@1", label: "Channel Breaker" },
+  { id: "TA-003.futures@1", label: "Volatility Shield" },
+  { id: "TA-004.futures@1", label: "Range Master" },
+];
+const FRAMES = ["1m", "5m", "15m", "1h", "4h", "1d"];
+const RESOLUTION_SECONDS: Record<string, number> = {
+  "1m": 60,
+  "5m": 300,
+  "15m": 900,
+  "1h": 3600,
+  "4h": 14400,
+  "1d": 86400,
+};
+
+function maskKey(apiKey: string) {
+  const clean = apiKey.trim();
+  if (clean.length <= 4) return "****";
+  return "****" + clean.slice(-4);
+}
+
+function strOrNull(v: unknown): string | null {
+  if (v === null || v === undefined || v === "") return null;
+  if (typeof v === "string") return v;
+  if (typeof v === "number" && Number.isFinite(v)) return String(v);
+  return null;
+}
+
+// Both the venue and persisted snapshots may encode epoch micros as text.
+// Parse only zoned ISO timestamps and keep sub-millisecond precision.
+function fillMicros(value:unknown):number|null {
+  const text=strOrNull(value);
+  if(!text)return null;
+  if(/^[1-9]\d{15}$/.test(text)){
+    const micros=Number(text);
+    return Number.isSafeInteger(micros)?micros:null;
+  }
+  const parts=/^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,6}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(text);
+  if(!parts)return null;
+  const [,date,hour,minute,second,fraction="",zone]=parts;
+  const midnight=Date.parse(date!);
+  if(!Number.isFinite(midnight)||new Date(midnight).toISOString().slice(0,10)!==date)return null;
+  const micros=Date.parse(`${date}T${hour}:${minute}:${second}${zone}`)*1000+Number(fraction.padEnd(6,"0"));
+  return Number.isSafeInteger(micros)&&micros>0?micros:null;
+}
+
+function strOrZero(v: unknown): string {
+  return strOrNull(v) ?? "0";
+}
+
+function parsePositiveDecimal(raw: string | undefined, max = 1_000_000): number | null {
+  if (!raw || !/^\d+(\.\d+)?$/.test(raw)) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0 || n > max) return null;
+  return n;
+}
+
+function parsePositiveInteger(raw: string | undefined, max = 10_000): number | null {
+  if (!raw || !/^[1-9]\d{0,5}$/.test(raw)) return null;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0 || n > max) return null;
+  return n;
+}
+
+function deltaSign(secret: string, method: string, timestamp: string, path: string, query = "", body = "") {
+  return createHmac("sha256", secret).update(method + timestamp + path + query + body).digest("hex");
+}
+
+function emptyStatus(state: BrokerState = "disconnected", lastError: string | null = null): TestnetBrokerStatus {
+  return {
+    provider: "delta-india",
+    environment: "india-testnet",
+    mode: "TESTNET",
+    state,
+    enrolled: false,
+    accountHint: null,
+    lastVerifiedAt: null,
+    lastError,
+    balances: [],
+    positions: [],
+    orders: [],
+    fills: [],
+    instruments: [],
+    pnl: { unrealized: null, realized: null, currency: null },
+  };
+}
+
+export class TestnetError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export type AuthorizeScopeFn = (scope: TestnetScope) => Promise<boolean>;
+
+export function createTestnetService(
+  env: NodeJS.ProcessEnv,
+  store: TestnetStore,
+  transport: typeof fetch = fetch,
+  now: () => number = Date.now,
+  listen?: Listen,
+) {
+  const keyMaterial = env.TA_TESTNET_SECRET_KEY;
+  if (!keyMaterial || keyMaterial.length < 32) {
+    throw Error("TA_TESTNET_SECRET_KEY required (minimum 32 characters) for TESTNET credential encryption.");
+  }
+  const aesKey = createHash("sha256").update(keyMaterial).digest();
+  const inFlight = new Set<string>();
+  const lastTickByBot = new Map<string, number>();
+
+  if(env.TA_TESTNET_QUOTA_MODE!==undefined && env.TA_TESTNET_QUOTA_MODE!=="postgres")
+    throw Error("Unsupported TESTNET quota mode. All replicas must share PostgreSQL.");
+  if(!store.admitRequest && (transport===fetch || env.TA_PROFILE==="gcp-loopback" || env.TA_TESTNET_QUOTA_MODE))
+    throw Error("Shared TESTNET quota required");
+  const admit=store.admitRequest?.bind(store)??localQuota(now);
+  const hints=syncHints(env);
+  const streams=privateHints(listen,now);
+  const metrics={requests:0,syncs:0,lastLatencyMs:0,failures:0,redis:hints.metrics};
+  function snapshotFresh(status?:TestnetBrokerStatus|null){
+    const age=now()-Date.parse(status?.lastVerifiedAt??"");
+    return status?.state==="connected" && status.instruments.length>0 && age>=0 && age<15000;
+  }
+  function view(status:TestnetBrokerStatus){
+    const {sync,...visible}=status;
+    return status.state==="connected"&&!snapshotFresh(status)
+      ? {...visible,state:"error" as const,lastError:"Stale TESTNET snapshot. Refresh required."}:visible;
+  }
+  function seal(scope: TestnetScope, payload: { apiKey: string; apiSecret: string; accountId?: string }): Buffer {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", aesKey, iv);
+    cipher.setAAD(Buffer.from(`${scope.tenantId}:${scope.memberId}`, "utf8"));
+    const enc = Buffer.concat([cipher.update(JSON.stringify(payload), "utf8"), cipher.final()]);
+    return Buffer.concat([iv, cipher.getAuthTag(), enc]);
+  }
+
+  function unseal(scope: TestnetScope, record: Buffer): { apiKey: string; apiSecret: string; accountId?: string } {
+    const iv = record.subarray(0, 12);
+    const tag = record.subarray(12, 28);
+    const data = record.subarray(28);
+    const decipher = createDecipheriv("aes-256-gcm", aesKey, iv);
+    decipher.setAAD(Buffer.from(`${scope.tenantId}:${scope.memberId}`, "utf8"));
+    decipher.setAuthTag(tag);
+    return JSON.parse(Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8"));
+  }
+
+  const send:typeof fetch=async(input,init)=>{
+    metrics.requests++;
+    const response=await transport(input,init);
+    if(response.status===429)await admit("poll",retrySeconds(response.headers.get("retry-after"),now()));
+    return response;
+  };
+  const identityRead:typeof fetch=async(input,init)=>{
+    if(!await admit("poll",0))return Response.json({success:false},{status:429});
+    return send(input,init);
+  };
+
+  async function deltaRequest(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    query: Record<string, string> = {},
+    cred?: { apiKey: string; apiSecret: string },
+    bodyObj?: unknown,
+    deadline?:AbortSignal,
+    priority:Priority="poll",
+  ): Promise<{ status: number; json: Record<string, unknown> | null }> {
+    if (method !== "GET" && (env.TA_TESTNET_ARMED !== "1" || path !== "/v2/orders")) {
+      throw Error("testnet_execution_disarmed");
+    }
+    // Mutations reserve capacity before journaling so local throttling cannot strand an intent.
+    if(method==="GET"&&!await admit(priority,0))return {status:429,json:null};
+    const url = new URL(path, deltaTestnetRest);
+    if (url.origin !== deltaTestnetRest || url.username || url.password || url.hash) {
+      throw Error("testnet_endpoint_denied");
+    }
+    for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
+    const body = bodyObj === undefined ? "" : JSON.stringify(bodyObj);
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "User-Agent": "TradeAstra-Testnet/1",
+    };
+    if (body) headers["Content-Type"] = "application/json";
+    if (cred) {
+      const timestamp = Math.floor(now() / 1000).toString();
+      headers["api-key"] = cred.apiKey;
+      headers["timestamp"] = timestamp;
+      headers["signature"] = deltaSign(cred.apiSecret, method, timestamp, url.pathname, url.search, body);
+    }
+    const response = await send(url, {
+      method,
+      headers,
+      redirect: "error",
+      signal: deadline?AbortSignal.any([deadline,AbortSignal.timeout(8000)]):AbortSignal.timeout(8000),
+      ...(body ? { body } : {}),
+    });
+    let json: Record<string, unknown> | null = null;
+    try {
+      json = (await response.json()) as Record<string, unknown>;
+    } catch {
+      json = null;
+    }
+    return { status: response.status, json };
+  }
+
+  function mapInstruments(raw: unknown): TestnetInstrument[] {
+    if (!Array.isArray(raw)) throw Error("testnet_product_schema_invalid");
+    const out: TestnetInstrument[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const r = item as Record<string, unknown>;
+      const id = strOrNull(r.id);
+      const symbol = strOrNull(r.symbol);
+      const kind = strOrNull(r.contract_type) ?? strOrNull(r.product_type) ?? "unknown";
+      const state = strOrNull(r.state);
+      if (!id || !symbol) continue;
+      if (state && state !== "live") continue;
+      if (kind !== "perpetual_futures") continue;
+      const tick = strOrNull(r.tick_size);
+      const lot = strOrNull(r.contract_value);
+      const settlementCurrency = strOrNull((r.settling_asset as Record<string, unknown> | undefined)?.symbol ?? r.settlement_currency);
+      if (!tick || !lot || !settlementCurrency || !(Number(tick) > 0) || !(Number(lot) > 0)) continue;
+      out.push({
+        id,
+        symbol,
+        kind,
+        tick,
+        lot,
+        settlementCurrency,
+        markPrice: strOrNull(r.mark_price),
+        maxLeverage: strOrNull(r.default_leverage ?? r.max_leverage_notional),
+      });
+
+    }
+    return out;
+  }
+
+  function mapBalances(raw: unknown): TestnetBalance[] {
+    if (!Array.isArray(raw)) return [];
+    const out: TestnetBalance[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const r = item as Record<string, unknown>;
+      const asset = strOrNull(r.asset_symbol);
+      if (!asset) continue;
+      out.push({
+        asset,
+        balance: strOrZero(r.balance),
+        available: strOrZero(r.available_balance),
+        blockedMargin: strOrZero(r.blocked_margin ?? r.order_margin ?? "0"),
+      });
+    }
+    return out;
+  }
+
+  function mapPositions(raw: unknown, symbolById: Map<string, string>): TestnetPosition[] {
+    if (!Array.isArray(raw)) return [];
+    const out: TestnetPosition[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const r = item as Record<string, unknown>;
+      const productId = strOrNull(r.product_id);
+      if (!productId) continue;
+      const symbol = strOrNull(r.product_symbol) ?? symbolById.get(productId) ?? productId;
+      out.push({
+        productId,
+        symbol,
+        size: strOrZero(r.size),
+        entryPrice: strOrNull(r.entry_price),
+        markPrice: strOrNull(r.mark_price),
+        margin: strOrNull(r.margin),
+        liquidationPrice: strOrNull(r.liquidation_price),
+        unrealizedPnl: strOrNull(r.unrealized_pnl),
+      });
+    }
+    return out;
+  }
+
+  function mapOrders(raw: unknown, symbolById: Map<string, string>): TestnetOrder[] {
+    if (!Array.isArray(raw)) return [];
+    const out: TestnetOrder[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const r = item as Record<string, unknown>;
+      const id = strOrNull(r.id);
+      const productId = strOrNull(r.product_id);
+      if (!id || !productId) continue;
+      const side = r.side === "buy" || r.side === "sell" ? r.side : null;
+      out.push({
+        id,
+        productId,
+        symbol: strOrNull(r.product_symbol) ?? symbolById.get(productId) ?? productId,
+        side,
+        size: strOrZero(r.size),
+        remaining: strOrZero(r.unfilled_size ?? r.size),
+        limitPrice: strOrNull(r.limit_price),
+        state: strOrNull(r.state) ?? "unknown",
+        reduceOnly: Boolean(r.reduce_only),
+      });
+    }
+    return out;
+  }
+
+  function mapFills(raw: unknown, symbolById: Map<string, string>): TestnetFill[] {
+    if (!Array.isArray(raw)) return [];
+    const out: TestnetFill[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const r = item as Record<string, unknown>;
+      const id = strOrNull(r.id);
+      const productId = strOrNull(r.product_id);
+      if (!id || !productId || !strOrNull(r.size) || !strOrNull(r.price)) continue;
+      const side = r.side === "buy" || r.side === "sell" ? r.side : null;
+      out.push({
+        id,
+        productId,
+        symbol: strOrNull(r.product_symbol) ?? symbolById.get(productId) ?? productId,
+        side,
+        size: strOrZero(r.size),
+        price: strOrZero(r.price),
+        fee: strOrNull(r.commission),
+        createdAt: strOrNull(r.created_at),
+      });
+    }
+    return out;
+  }
+
+
+  // Every page uses the normal signed GET, quota priority and shared deadline.
+  // Only return a complete window. Never infer a terminal order from a prefix.
+  async function accountPages(path: "/v2/orders"|"/v2/fills", query: Record<string,string>,
+    cred: {apiKey:string;apiSecret:string}, priority:Priority, deadline:AbortSignal
+  ): Promise<{status:number;json:Record<string,unknown>|null;failure?:string}> {
+    const rows=new Map<string,Record<string,unknown>>();
+    const cursors=new Set<string>();
+    const invalid=(failure:string)=>({status:200,json:null,failure});
+    let after="";
+    const pageSize=path==="/v2/fills"?50:100;
+    for(let page=0;page<1000/pageSize;page++){
+      if(deadline.aborted) return {status:0,json:null};
+      const response=await deltaRequest("GET",path,{...query,page_size:String(pageSize),...(after?{after}:{})},
+        cred,undefined,deadline,priority);
+      const data=response.json;
+      if(response.status!==200 || data?.success!==true) return response;
+      if(!Array.isArray(data.result)||data.result.length>pageSize||
+         (!data.meta||typeof data.meta!=="object"||Array.isArray(data.meta)||!Object.hasOwn(data.meta,"after"))) return invalid("invalid_page");
+      for(const item of data.result){
+        const id=strOrNull(item?.id);
+        if(!id||!strOrNull(item.product_id)||(typeof item.id==="number"&&!Number.isSafeInteger(item.id))||
+           (path==="/v2/fills"&&(!strOrNull(item.size)||!strOrNull(item.price))))return invalid("invalid_record");
+        if(path==="/v2/fills"&&item.created_at!=null&&fillMicros(item.created_at)===null)return invalid("invalid_timestamp");
+        const prior=rows.get(id);
+        if(prior&&canonical(prior)!==canonical(item))return invalid("conflicting_duplicate");
+        rows.set(id,item);
+      }
+      const next=(data.meta as {after?:unknown}|undefined)?.after;
+      if(next===null)return {status:200,json:{success:true,result:[...rows.values()]}};
+      if(typeof next!=="string"||!next||/\s|[\x00-\x1f\x7f]/.test(next)||next.length>2048||cursors.has(next))return invalid("pagination_invalid");
+      cursors.add(next);
+      after=next;
+    }
+    return invalid("pagination_limit");
+  }
+
+  async function fetchLiveSnapshot(
+    cred: { apiKey: string; apiSecret: string; accountId?: string },
+    accountHint: string,
+    priorStatus?: TestnetBrokerStatus | null,
+    verifiedBalances?: {status: number; json: Record<string, unknown>},
+    priority:Priority="poll",
+  ): Promise<TestnetBrokerStatus> {
+    const deadline=AbortSignal.timeout(12000);
+    async function snapshotRead(path: string, query: Record<string, string>, auth?: typeof cred) {
+      try {
+        return await deltaRequest("GET", path, query, auth,undefined,deadline,priority);
+      } catch (error) {
+        if (!verifiedBalances) throw error;
+        return {status: 0, json: null};
+      }
+    }
+    function diagnostic(path: string, response: {status: number; json: Record<string, unknown> | null}) {
+      if (!response.status) return path + " HTTP unavailable transport_failure";
+      return `${path} HTTP ${response.status} ${deltaFailure(response.json, response.status)}`;
+    }
+    const balRes = verifiedBalances ?? await snapshotRead("/v2/wallet/balances", {}, cred);
+    if (balRes.status !== 200 || balRes.json?.success !== true || !Array.isArray(balRes.json.result)) {
+      return {...(priorStatus ?? emptyStatus("error")), state: "error", enrolled: true,
+        accountHint, lastError: diagnostic("/v2/wallet/balances", balRes)};
+    }
+    const metadataAt=priorStatus?.sync?.metadataAt??0;
+    let instruments=priorStatus?.instruments??[];
+    const renew=!instruments.length||now()<metadataAt||now()-metadataAt>=300000||!metadataAt;
+    if(renew){
+    const products: unknown[] = [];
+    const cursors = new Set<string>();
+    let rejectedMetadata = 0;
+    let cursor: string | null = null;
+    try {
+      for (let page = 0; page < 20; page++) {
+        const query: Record<string,string> = {contract_types:"perpetual_futures",states:"live",page_size:"100"};
+        if (cursor) query.after = cursor;
+        const response = await snapshotRead("/v2/products", query);
+        if (response.status !== 200 || response.json?.success !== true || !Array.isArray(response.json.result))
+          throw Error(diagnostic("/v2/products", response));
+        products.push(...response.json.result);
+        const next = (response.json.meta as Record<string,unknown> | undefined)?.after;
+        if (next == null || next === "") {cursor = null; break;}
+        if (typeof next !== "string" || next.length > 2048 || cursors.has(next)) throw Error("/v2/products pagination_invalid");
+        cursors.add(next); cursor = next;
+      }
+      if (cursor) throw Error("/v2/products pagination_limit");
+    } catch (error) {
+      return {...(priorStatus ?? emptyStatus("error")), state:"error", enrolled:true,
+        accountHint, lastError: error instanceof Error && /^\/v2\/products (pagination_invalid|pagination_limit|HTTP (unavailable|\d{3}) [a-z_]+)$/.test(error.message) ? error.message : "/v2/products discovery_failed"};
+    }
+    const eligible = products.filter(item => item && typeof item === "object" && (item as Record<string,unknown>).contract_type === "perpetual_futures" && (item as Record<string,unknown>).state === "live");
+    const mapped = mapInstruments(products);
+    rejectedMetadata = eligible.length - mapped.length;
+    instruments = [...new Map(mapped.map(item => [item.id,item])).values()]
+      .sort((a,b) => a.symbol.localeCompare(b.symbol) || a.id.localeCompare(b.id));
+    if (!instruments.length) return {...(priorStatus ?? emptyStatus("error")), state:"error", enrolled:true,
+      accountHint, lastError: rejectedMetadata ? `/v2/products rejected_metadata count=${rejectedMetadata}` : "/v2/products empty_eligible_catalogue"};
+    }
+    else instruments=instruments.map(i=>({...i,markPrice:null}));
+    const symbolById = new Map(instruments.map((i) => [i.id, i.symbol]));
+
+    // Delta start_time uses microseconds. Overlap the last confirmed fill
+    // by one minute for delayed receipts. Intent reconciliation never uses this cursor.
+    const previous=priorStatus?.fills??[];
+    const cutoff=now()*1000;
+    const latest=previous.reduce((max,f)=>{
+      const time=fillMicros(f.createdAt)??0;
+      return time>max&&time<=cutoff?time:max;
+    },0);
+    const fillQuery:Record<string,string>={};
+    if(latest>60000000)fillQuery.start_time=String(latest-60000000);
+    const [posRes, ordRes, fillRes] = await Promise.all([
+      snapshotRead("/v2/positions/margined", {}, cred),
+      accountPages("/v2/orders",{state:"open,pending"},cred,priority,deadline),
+      accountPages("/v2/fills",fillQuery,cred,priority,deadline),
+    ]);
+
+    // Fail closed: never interpret failed position, order, or fill calls as empty.
+    for (const [label, r] of [
+      ["/v2/positions/margined", posRes],
+      ["/v2/orders", ordRes],
+      ["/v2/fills", fillRes],
+    ] as const) {
+      if (r.status === 401 || r.status === 403) {
+        return {
+          ...(priorStatus ?? emptyStatus("unauthorized")),
+          state: "unauthorized",
+          enrolled: true,
+          accountHint,
+          lastError: diagnostic(label, r),
+        };
+      }
+      if (r.status !== 200 || r.json?.success !== true || !Array.isArray(r.json.result) || (r.json.meta as Record<string, unknown> | undefined)?.after) {
+        return {
+          ...(priorStatus ?? emptyStatus("error")),
+          state: "error",
+          enrolled: true,
+          accountHint,
+          lastError: "failure" in r && r.failure ? label+" "+r.failure : r.status === 200 && r.json?.success === true ? label + " HTTP 200 incomplete" : diagnostic(label, r),
+        };
+      }
+    }
+
+    const balances = mapBalances(balRes.json.result);
+    const positions = mapPositions(posRes.json!.result, symbolById);
+    if((posRes.json!.result as unknown[]).some((item:any)=>!strOrNull(item?.product_id)||
+        !/^-?\d+(?:\.\d+)?$/.test(strOrNull(item?.size)??"")))
+      return {...(priorStatus??emptyStatus()),state:"error",enrolled:true,lastError:"Invalid TESTNET position evidence."};
+    const orders = mapOrders(ordRes.json!.result, symbolById);
+    const incoming=mapFills(fillRes.json!.result,symbolById);
+    const priorById=new Map(previous.map(f=>[f.id,f]));
+    for(const fill of incoming){
+      const old=priorById.get(fill.id);
+      if(priorStatus&&old&&(old.productId!==fill.productId||old.side!==fill.side||old.size!==fill.size||
+          old.price!==fill.price||old.fee!==fill.fee)){
+        return {...priorStatus,state:"error",lastError:"/v2/fills conflicting_duplicate"};
+      }
+    }
+    const seen=new Set(incoming.map(f=>f.id));
+    // Bound only the display history. Execution evidence remains in PostgreSQL.
+    const fills=[...incoming,...previous.filter(f=>!seen.has(f.id))].slice(0,1000);
+
+    let unrealizedSum = 0;
+    let hasUnrealized = false;
+    for (const p of positions) {
+      if (p.unrealizedPnl !== null && Number.isFinite(Number(p.unrealizedPnl))) {
+        unrealizedSum += Number(p.unrealizedPnl);
+        hasUnrealized = true;
+      }
+    }
+
+    return {
+      provider: "delta-india",
+      environment: "india-testnet",
+      mode: "TESTNET",
+      state: "connected",
+      enrolled: true,
+      accountHint,
+      lastVerifiedAt: new Date(now()).toISOString(),
+      sync:{metadataAt:renew?now():metadataAt,retryAt:0,failures:0,attemptedAt:now()},
+      lastError: null,
+      balances,
+      positions,
+      orders,
+      fills,
+      instruments,
+      pnl: {
+        unrealized: hasUnrealized ? unrealizedSum.toFixed(4) : null,
+        realized: null,
+        currency: balances[0]?.asset ?? null,
+      },
+    };
+  }
+
+  async function toReport(b: StoredBotRecord, liveStatus?: TestnetBrokerStatus | null): Promise<TestnetBotReport> {
+    const activity = await store.listActivity(b.id, 20);
+    const evidence = await store.botEvidence(b);
+    const orders = liveStatus?.orders.filter(o => o.productId === b.instrumentId && evidence.ids.has(o.id)) ?? [];
+    const fills = mapFills(evidence.fills,new Map([[b.instrumentId,b.symbol]]));
+    return {
+      id: b.id,
+      revision: String(b.revision),
+      state: b.state,
+      instrumentId: b.instrumentId,
+      symbol: b.symbol,
+      strategyId: b.strategyId,
+      frame: b.frame,
+      positionSize: b.positionSize,
+      maxPositionSize: b.maxPositionSize,
+      maxDailyLoss: b.maxDailyLoss,
+      stopLossPct: b.stopLossPct,
+      takeProfitPct: b.takeProfitPct,
+      leverage: b.leverage,
+      lastSignal: b.lastSignal,
+      lastError: b.lastError,
+      activity,
+      orders,
+      fills,
+      pnl: {
+        // Account marks and the loss guard cannot establish bot-level P&L.
+        realized: null, unrealized: null,
+      },
+    };
+  }
+
+  async function buildBoard(scope: TestnetScope): Promise<TestnetBotBoard> {
+    const record = await store.getBroker(scope);
+    const acct = record?.venueUserId && record.state !== "disconnected" ? record : null;
+    const bots = await store.listBots(scope);
+    const valid=snapshotFresh(acct?.snapshot);
+    const items = await Promise.all(bots.map((b) => toReport(b, valid?acct?.snapshot:null)));
+    return {
+      mode: "TESTNET",
+      brokerState: acct ? (valid?acct.state:"error") : "disconnected",
+      strategies: STRATEGIES,
+      frames: FRAMES,
+      instruments: valid?acct?.snapshot?.instruments??[]:[],
+      items,
+    };
+  }
+
+  async function reconcileIntent(
+    scope: TestnetScope,
+    bot: StoredBotRecord,
+    intent: StoredIntentRecord,
+    cred: { apiKey: string; apiSecret: string },
+    priority:Priority="reconcile",
+    deferred?:string[],
+  ): Promise<boolean> {
+    try {
+      const ordRes = await deltaRequest("GET", `/v2/orders/client_order_id/${intent.clientId}`, {}, cred,undefined,undefined,priority);
+      if (ordRes.status !== 200 || !ordRes.json || ordRes.json.success === false || !ordRes.json.result) {
+        // A missing lookup alone proves nothing. Require the original POST rejection,
+        // an unambiguous journal and no evidence of an accepted order.
+        if (intent.state==="unknown" && !intent.venueOrderId && intent.terms.candleClose===undefined && intent.terms.action==="open" &&
+            (ordRes.status===400 || ordRes.status===404) && ordRes.json?.success===false && ordRes.json.result==null &&
+            (ordRes.json.error as {code?:unknown}|undefined)?.code==="order_not_found") {
+          const proof=await store.legacyMarginRejection(bot,intent.clientId);
+          if(proof==="verified"){
+            const marginRejectionNotice=await store.recordMarginRejection(bot,intent.clientId,true);
+            if(bot.lastError==="Order submission uncertain/rejected (insufficient_margin); reconciliation required." ||
+               bot.lastError===`Paused on restart: unresolved order ${intent.clientId}.`)
+              bot.lastError=marginRejectionNotice;
+            return true;
+          }
+          if(proof==="pre_migration" && deferred && env.TA_TESTNET_ARMED!=="1"){
+            deferred.push(intent.clientId);
+            return true;
+          }
+        }
+        await store.recordEvent(intent.clientId, "unknown", "unknown", { status: ordRes.status });
+        return false;
+      }
+      const row = ordRes.json.result as Record<string, unknown>;
+      const venueId = strOrNull(row.id);
+      const productId = strOrNull(row.product_id);
+      const side = row.side === "buy" || row.side === "sell" ? row.side : null;
+      const size = Number(row.size);
+      const remaining = row.unfilled_size==null ? NaN : Number(row.unfilled_size);
+      const reduceOnly = Boolean(row.reduce_only);
+      const rawState = strOrNull(row.state);
+
+      if (
+        !venueId || !/^[1-9][0-9]{0,14}$/.test(venueId) ||
+        (intent.venueOrderId !== null && intent.venueOrderId !== venueId) ||
+        !["closed","filled","cancelled","canceled","open","pending"].includes(rawState??"") ||
+        !Number.isSafeInteger(remaining) || remaining < 0 || remaining > size ||
+        row.client_order_id !== intent.clientId ||
+        productId !== intent.terms.product ||
+        side !== intent.terms.side ||
+        size !== intent.terms.size ||
+        reduceOnly !== (intent.terms.action === "close")
+      ) {
+        await store.recordEvent(intent.clientId, "unknown", "discrepancy", { reason: "order_mismatch" }, venueId);
+        if (bot.state === "running") { bot.state = "paused"; bot.revision += 1; }
+        bot.lastError = `Order reconciliation mismatch for ${intent.clientId}.`;
+        await store.updateBot(bot);
+        await store.appendActivity(bot.id, scope, "reconcile_discrepancy", bot.lastError);
+        return false;
+      }
+
+      const fillsRes = await accountPages("/v2/fills",{product_ids:intent.instrumentId},cred,priority,AbortSignal.timeout(12000));
+      if (fillsRes.status !== 200 || !fillsRes.json || fillsRes.json.success !== true || !Array.isArray(fillsRes.json.result)) {
+        await store.recordEvent(intent.clientId, "unknown", "unknown", { reason: "fills_unavailable" }, venueId);
+        return false;
+      }
+
+      const matchedFills = (fillsRes.json.result as Array<Record<string, unknown>>).filter(
+        (f) => strOrNull(f.order_id) === venueId,
+      );
+      const fillIds = matchedFills.map(f => strOrNull(f.id));
+      const complete = fillIds.every(Boolean) && new Set(fillIds).size === fillIds.length &&
+        matchedFills.every(f => strOrNull(f.product_id) === productId && f.side === side &&
+          Number.isSafeInteger(Number(f.size)) && Number(f.size) > 0);
+      const filledQty = matchedFills.reduce((sum, f) => sum + Number(f.size ?? 0), 0);
+      if (!complete || filledQty !== size - remaining) {
+        await store.recordEvent(intent.clientId, "unknown", "discrepancy", { reason: "fill_qty_mismatch", filledQty, expected: size - remaining }, venueId);
+        if (bot.state === "running") { bot.state = "paused"; bot.revision += 1; }
+        bot.lastError = `Fill quantity discrepancy on order ${venueId}.`;
+        await store.updateBot(bot);
+        await store.appendActivity(bot.id, scope, "fill_discrepancy", bot.lastError);
+        return false;
+      }
+
+      for (const f of matchedFills) {
+        const fid = strOrNull(f.id);
+        if (fid) await store.recordFill(fid, intent.clientId, bot.id, f);
+      }
+
+      const nextState: StoredIntentRecord["state"] =
+        (rawState === "closed" || rawState === "filled") && remaining === 0
+          ? "observed_filled"
+          : rawState === "cancelled" || rawState === "canceled"
+            ? "observed_canceled"
+            : "observed_working";
+
+      await store.recordEvent(intent.clientId, "observed", nextState, { venueId, rawState, remaining }, venueId);
+      return nextState === "observed_filled" || nextState === "observed_canceled";
+    } catch {
+      await store.recordEvent(intent.clientId, "unknown", "unknown").catch(() => {});
+      return false;
+    }
+  }
+
+  async function submitJournaledOrder(
+    scope: TestnetScope,
+    bot: StoredBotRecord,
+    cred: { apiKey: string; apiSecret: string },
+    action: "open" | "close",
+    side: "buy" | "sell",
+    size: number,
+    reason: string,
+    authorizeScope: AuthorizeScopeFn,
+    generation: string,
+    candleClose?: number,
+  ): Promise<boolean> {
+    const unresolved = await store.listUnresolvedIntents(bot.id);
+    for (const u of unresolved) {
+      const settled = await reconcileIntent(scope, bot, u, cred);
+      if (!settled) {
+        bot.lastError = `Unresolved order intent ${u.clientId} blocks new order submission.`;
+        await store.updateBot(bot);
+        await store.appendActivity(bot.id, scope, "intent_blocked", bot.lastError);
+        return false;
+      }
+    }
+
+    if (env.TA_TESTNET_ARMED !== "1" || !(await authorizeScope(scope))) {
+      await store.appendActivity(bot.id,scope,"signal_only",env.TA_TESTNET_ARMED !== "1"
+        ? "Execution disarmed. Signal recorded without an order." : "Execution authorization unavailable.");
+      return false;
+    }
+    const seq = (await store.countIntents(bot.id)) + 1;
+    const clientId = createHash("sha256")
+      .update(JSON.stringify(["delta-india-testnet", scope.tenantId, scope.memberId, bot.id, seq]))
+      .digest("hex")
+      .slice(0, 32);
+
+    const terms = { action, product: bot.instrumentId, side, size, limit: null, candleClose };
+    if(!await admit(action==="close"?"emergency":"entry",0))return false;
+    await store.beginIntent({
+      clientId,
+      botId: bot.id,
+      tenantId: scope.tenantId,
+      memberId: scope.memberId,
+      instrumentId: bot.instrumentId,
+      terms,
+      reservation: String(size),
+    },generation);
+
+    try {
+      if (!(await authorizeScope(scope))) {
+        await store.recordEvent(clientId, "unknown", "unknown", { reason: "authorization_revoked" });
+        return false;
+      }
+      const res = await deltaRequest("POST", "/v2/orders", {}, cred, {
+        product_id: Number(bot.instrumentId),
+        size,
+        side,
+        order_type: "market_order",
+        reduce_only: action === "close",
+        client_order_id: clientId,
+      });
+
+      if (action==="open" && res.status===400 && res.json?.success===false &&
+          res.json.result==null && res.json.id==null && res.json.order_id==null && (res.json.error as {code?:unknown}|undefined)?.code==="insufficient_margin"){
+        await store.recordMarginRejection(bot,clientId,false);
+        return false;
+      }
+      if (res.status < 200 || res.status >= 300 || !res.json || res.json.success === false || !res.json.result) {
+        const msg = strOrNull((res.json?.error as Record<string, unknown> | undefined)?.code) ?? `HTTP ${res.status}`;
+        await store.recordEvent(clientId, "unknown", "unknown", { status: res.status, code: msg, ambiguous:true });
+        bot.lastError = `Order submission uncertain/rejected (${msg}); reconciliation required.`;
+        await store.updateBot(bot);
+        await store.appendActivity(bot.id, scope, "order_uncertain", bot.lastError);
+        return false;
+      }
+
+      const row = res.json.result as Record<string, unknown>;
+      const venueId = strOrNull(row.id);
+      if (row.client_order_id !== clientId || strOrNull(row.product_id) !== bot.instrumentId) {
+        await store.recordEvent(clientId, "unknown", "unknown", { reason: "ack_mismatch" }, venueId);
+        return false;
+      }
+      const remaining = Number(row.unfilled_size ?? row.size ?? size);
+      const rawState = strOrNull(row.state);
+      const nextState: StoredIntentRecord["state"] = "acknowledged";
+      await store.recordEvent(clientId, "observed", nextState, { venueId, rawState, remaining }, venueId);
+      bot.lastError = null;
+      await store.updateBot(bot);
+      await store.appendActivity(bot.id, scope, action === "close" ? "risk_close_order" : "order_submitted", `${side} ${size} ${bot.symbol} (${reason})`);
+      return true;
+    } catch {
+      await store.recordEvent(clientId, "unknown", "unknown", { reason: "transport_error" }).catch(() => {});
+      bot.lastError = "Order submission transport failed; reconciliation required before next order.";
+      await store.updateBot(bot);
+      await store.appendActivity(bot.id, scope, "order_unknown", bot.lastError);
+      return false;
+    }
+  }
+
+  async function evaluateAndExecuteBot(
+    scope: TestnetScope,
+    bot: StoredBotRecord,
+    cred: { apiKey: string; apiSecret: string },
+    status: TestnetBrokerStatus,
+    authorizeScope: AuthorizeScopeFn,
+    generation: string,
+  ) {
+    const unresolved = await store.listUnresolvedIntents(bot.id);
+    for (const u of unresolved) {
+      const settled = await reconcileIntent(scope, bot, u, cred);
+      if (!settled) return;
+    }
+
+    const sec = RESOLUTION_SECONDS[bot.frame] ?? 300;
+    const nowSec = Math.floor(now() / 1000);
+    const startSec = nowSec - sec * 30;
+    let closedCandles: Array<{ time: number; close: number; high: number; low: number }> = [];
+    try {
+      const candleRes = await deltaRequest("GET", "/v2/history/candles", {
+        resolution: bot.frame,
+        symbol: bot.symbol,
+        start: String(startSec),
+        end: String(nowSec),
+      });
+      if (candleRes.status !== 200 || !candleRes.json || candleRes.json.success === false || !Array.isArray(candleRes.json.result)) {
+        bot.lastError = `Delta TESTNET candles unavailable (HTTP ${candleRes.status}).`;
+        await store.updateBot(bot);
+        await store.appendActivity(bot.id, scope, "feed_error", bot.lastError);
+        return;
+      }
+      closedCandles = candleRes.json.result
+        .map((c) => {
+          const r = c as Record<string, unknown>;
+          return { time: Number(r.time), close: Number(r.close), high: Number(r.high), low: Number(r.low) };
+        })
+        .filter((c) => Number.isFinite(c.time) && Number.isFinite(c.close) && Number.isFinite(c.high) && Number.isFinite(c.low) && c.time + sec <= nowSec)
+        .sort((a, b) => a.time - b.time);
+    } catch {
+      bot.lastError = "Unable to fetch Delta TESTNET candles for signal evaluation.";
+      await store.updateBot(bot);
+      await store.appendActivity(bot.id, scope, "feed_error", bot.lastError);
+      return;
+    }
+
+    // Validate strictly increasing closed candle ordering and freshness.
+    for (let i = 1; i < closedCandles.length; i++) {
+      if (closedCandles[i]!.time <= closedCandles[i - 1]!.time) {
+        bot.lastError = "Invalid duplicate or out-of-order candle timestamps from Delta TESTNET.";
+        await store.updateBot(bot);
+        await store.appendActivity(bot.id, scope, "feed_invalid", bot.lastError);
+        return;
+      }
+    }
+    const latestCandle = closedCandles[closedCandles.length - 1];
+    if (closedCandles.length < 5 || !latestCandle || nowSec - latestCandle.time > sec * 3) {
+      bot.lastError = "Stale or insufficient closed Delta TESTNET candle history.";
+      await store.updateBot(bot);
+      await store.appendActivity(bot.id, scope, "feed_stale", bot.lastError);
+      return;
+    }
+
+    const pos = status.positions.find((p) => p.productId === bot.instrumentId);
+    const currentSize = pos ? Number(pos.size) : 0;
+    if (currentSize !== await store.netConfirmedLots(bot.id)) {
+      bot.lastError = "Venue position differs from confirmed bot inventory. Owner reconciliation required.";
+      await store.updateBot(bot);
+      return;
+    }
+    const maxSize = Number(bot.maxPositionSize);
+    const orderSize = Number(bot.positionSize);
+    const maxLoss = Number(bot.maxDailyLoss);
+    const unrealized = pos?.unrealizedPnl ? Number(pos.unrealizedPnl) : 0;
+    const cumulativeLoss = Number(bot.cumulativeLoss);
+
+    if (Number.isFinite(unrealized) && cumulativeLoss - unrealized >= maxLoss) {
+      bot.state = "paused";
+      bot.revision += 1;
+      bot.lastError = `Cumulative daily loss limit (${bot.maxDailyLoss}) breached.`;
+      await store.updateBot(bot);
+      await store.appendActivity(bot.id, scope, "risk_halt", bot.lastError);
+      return;
+    }
+
+    if (pos && pos.entryPrice && pos.markPrice && currentSize !== 0) {
+      const entry = Number(pos.entryPrice);
+      const mark = Number(pos.markPrice);
+      if (entry > 0 && mark > 0) {
+        const movePct = ((mark - entry) / entry) * 100 * (currentSize > 0 ? 1 : -1);
+        const sl = -Number(bot.stopLossPct);
+        const tp = Number(bot.takeProfitPct);
+        if (movePct <= sl || movePct >= tp) {
+          const closeSide = currentSize > 0 ? "sell" : "buy";
+          const reason = movePct <= sl ? `Stop-loss triggered (${movePct.toFixed(2)}%)` : `Take-profit triggered (${movePct.toFixed(2)}%)`;
+          bot.lastSignal = { action: closeSide, reason, at: new Date(now()).toISOString() };
+          await submitJournaledOrder(scope, bot, cred, "close", closeSide, Math.abs(currentSize), reason, authorizeScope,generation);
+          return;
+        }
+      }
+    }
+
+    // The protection loop wakes several times per candle. Only entries consume
+    // the durable bar cursor, including attempts that Delta rejected.
+    const candleClose=latestCandle.time+sec;
+    if(!Number.isSafeInteger(candleClose)||await store.entryRecorded(bot,candleClose))return;
+
+    // Retired instruments may still require reconciliation and protective exits.
+    if(!status.instruments.some(i=>i.id===bot.instrumentId && i.symbol===bot.symbol))return;
+    const latest = latestCandle.close;
+    const prev = closedCandles[closedCandles.length - 2]!.close;
+    const avg = closedCandles.slice(-5).reduce((s, c) => s + c.close, 0) / 5;
+    let signal: "buy" | "sell" | "hold" = "hold";
+    let reason = "Neutral closed-candle condition";
+
+    if (bot.strategyId === "TA-001.futures@1") {
+      if (latest > avg && latest > prev) { signal = "buy"; reason = "Uptrend above 5-bar mean"; }
+      else if (latest < avg && latest < prev) { signal = "sell"; reason = "Downtrend below 5-bar mean"; }
+    } else if (bot.strategyId === "TA-002.futures@1") {
+      const hi = Math.max(...closedCandles.slice(-5, -1).map((c) => c.high));
+      const lo = Math.min(...closedCandles.slice(-5, -1).map((c) => c.low));
+      if (latest > hi) { signal = "buy"; reason = "Upper channel breakout"; }
+      else if (latest < lo) { signal = "sell"; reason = "Lower channel breakdown"; }
+    } else if (bot.strategyId === "TA-003.futures@1") {
+      const range = latestCandle.high - latestCandle.low;
+      if (range / latest < 0.03 && latest > avg) { signal = "buy"; reason = "Low-volatility trend entry"; }
+      else if (range / latest < 0.03 && latest < avg) { signal = "sell"; reason = "Low-volatility short entry"; }
+    } else {
+      if (latest < avg * 0.995) { signal = "buy"; reason = "Range lower-band reversion"; }
+      else if (latest > avg * 1.005) { signal = "sell"; reason = "Range upper-band reversion"; }
+    }
+
+    bot.lastSignal = { action: signal, reason, at: new Date(now()).toISOString() };
+    await store.updateBot(bot);
+    if (signal === "hold") return;
+
+    const projected = signal === "buy" ? currentSize + orderSize : currentSize - orderSize;
+    if (Math.abs(projected) > maxSize) {
+      await store.appendActivity(bot.id, scope, "risk_cap", `Skipped ${signal}: projected position ${projected} exceeds max ${maxSize}`);
+      return;
+    }
+
+    await submitJournaledOrder(scope, bot, cred, "open", signal, orderSize, reason, authorizeScope,generation,candleClose);
+  }
+
+  async function processStop(scope: TestnetScope, bot: StoredBotRecord, account: StoredBrokerRecord,
+    authorizeScope?: AuthorizeScopeFn): Promise<void> {
+    if (env.TA_TESTNET_ARMED !== "1" || !authorizeScope || !(await authorizeScope(scope))) return;
+    const credential = unseal(scope, account.encryptedCredentials);
+    for (const intent of await store.listUnresolvedIntents(bot.id)) {
+      if (await reconcileIntent(scope,bot,intent,credential,"emergency")) continue;
+      const observed = (await store.listUnresolvedIntents(bot.id)).find(row => row.clientId === intent.clientId);
+      if (observed?.state !== "observed_working" || !observed.venueOrderId) continue;
+      if (await store.cancelAttempted(intent.clientId) || !(await authorizeScope(scope))) continue;
+      if(!await admit("emergency",0))return;
+      // A crash after journaling leaves a reconciliation obligation, never a blind cancel replay.
+      await store.recordEvent(intent.clientId,"canceling","canceling");
+      try {
+        if (!(await authorizeScope(scope))) return;
+        await deltaRequest("DELETE","/v2/orders",{},credential,{
+          id:Number(observed.venueOrderId),product_id:Number(observed.instrumentId),
+        });
+      } catch { /* Exchange observation determines the outcome. */ }
+      await reconcileIntent(scope,bot,observed,credential,"emergency");
+    }
+    if ((await store.listUnresolvedIntents(bot.id)).length) return;
+    const snapshot = await fetchLiveSnapshot(credential,account.accountHint,account.snapshot,undefined,"emergency");
+    if (snapshot.state !== "connected") return;
+    const residual = snapshot.positions.find(p => p.productId === bot.instrumentId && Number(p.size) !== 0);
+    const note = residual
+      ? `Bot orders reconciled. Residual account position (${residual.size}) requires owner review.`
+      : "Bot orders reconciled. No residual account position observed for this instrument.";
+    await store.refreshBroker({...account,snapshot,lastVerifiedAt:snapshot.lastVerifiedAt});
+    await store.finishStop(bot,note,!!residual);
+    await store.appendActivity(bot.id,scope,"emergency_reconciled",note);
+  }
+
+  async function synchronize(scope:TestnetScope,urgent=false,maintenance=false){
+    const expected=await store.getBroker(scope);
+    if(!expected?.venueUserId||expected.state==="disconnected")return emptyStatus();
+    return store.withLock(scope,"refresh",async()=>{
+      const acct=await store.getBroker(scope);
+      if(!acct?.venueUserId||acct.generation!==expected.generation||acct.state==="disconnected")return emptyStatus();
+      const prior=acct.snapshot,started=now();
+      if(prior && ((prior.sync?.retryAt??0)>started ||
+        (!maintenance&&snapshotFresh(prior)&&started-Date.parse(prior.lastVerifiedAt!)<(urgent?2000:10000))))return prior;
+      let next:TestnetBrokerStatus;
+      try{
+        next=await fetchLiveSnapshot(unseal(scope,acct.encryptedCredentials),acct.accountHint,prior);
+      }catch{
+        next={...(prior??emptyStatus()),state:"error",enrolled:true,lastError:"TESTNET transport unavailable"};
+      }
+      metrics.syncs++;
+      metrics.lastLatencyMs=now()-started;
+      if(next.state!=="connected"){
+        metrics.failures++;
+        const failures=Math.min(6,(prior?.sync?.failures??0)+1);
+        next.sync={metadataAt:prior?.sync?.metadataAt??0,failures,attemptedAt:started,
+          retryAt:now()+Math.min(60000,2000*2**failures)+Math.floor(Math.random()*1000)};
+      }
+      const saved=await store.refreshBroker({...acct,state:next.state,lastVerifiedAt:next.lastVerifiedAt,lastError:next.lastError,snapshot:next});
+      if(!saved)return emptyStatus();
+      if(next.state==="connected")void hints.mark(scope);
+      else void hints.invalidate(scope);
+      return next;
+    },expected.venueUserId);
+  }
+
+  return {
+    retirement:retirement(store,now,aesKey,snapshotFresh,async(scope,a,bot,history,orderId)=>{
+      const credential=unseal(scope,a.encryptedCredentials);
+      const identity=await verifyTestnetIdentity(credential,identityRead,now);
+      if(!identity.ok||identity.id!==a.venueUserId)throw new TestnetError(403,"Venue identity could not be verified.");
+      const snapshot=await synchronize(scope,true,true);
+      if(!snapshotFresh(snapshot))throw new RetirementError(409,"refresh_required","Verify the TESTNET account again.");
+      if(snapshot.orders.length)throw new RetirementError(409,"outstanding_orders","Resolve outstanding TESTNET account orders before retirement.");
+      if(snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size)))
+        throw new RetirementError(409,"account_not_flat","Fresh flat TESTNET account with no open orders required.");
+      if(!history)return {fills:[],order:null};
+      const deadline=AbortSignal.timeout(12000);
+      const result=await accountPages("/v2/fills",{product_ids:bot.instrumentId},credential,"reconcile",deadline);
+      if(result.status!==200||result.json?.success!==true||!Array.isArray(result.json.result))
+        throw new RetirementError(409,"incomplete_close_history","Cannot verify complete TESTNET fill history.");
+      let order=null;
+      if(typeof orderId==="function")orderId=orderId(result.json.result);
+      if(orderId){
+        if(!/^[1-9][0-9]{0,14}$/.test(orderId))throw new TestnetError(422,"Invalid closing order ID.");
+        const reply=await deltaRequest("GET","/v2/orders/"+orderId,{},credential,undefined,deadline,"reconcile");
+        if(reply.status!==200||reply.json?.success!==true||!reply.json.result)
+          throw new RetirementError(409,"manual_order_unverified","Closing order not verified.");
+        order=reply.json.result as Record<string,unknown>;
+      }
+      return {fills:result.json.result,order};
+    },fillMicros),
+    async monitoring(scope:TestnetScope){
+      const record=await store.getBroker(scope);
+      const snapshot=record?.snapshot;
+      return {fresh:snapshotFresh(snapshot),state:record?.state??"disconnected",
+        lastVerifiedAt:record?.lastVerifiedAt??null,failures:snapshot?.sync?.failures??0,
+        retryAt:snapshot?.sync?.retryAt??null};
+    },
+    metrics,close:()=>{streams.close();return hints.close();},
+    executionArmed: () => env.TA_TESTNET_ARMED === "1",
+    async getStatus(scope: TestnetScope): Promise<TestnetBrokerStatus> {
+      const acct = await store.getBroker(scope);
+      if (!acct?.venueUserId || acct.state === "disconnected") return emptyStatus("disconnected");
+      return view(acct.snapshot ?? {...emptyStatus("error",acct.lastError??"TESTNET snapshot unavailable."),enrolled:true,accountHint:acct.accountHint});
+    },
+
+    async enroll(
+      scope: TestnetScope,
+      input: { apiKey: string; apiSecret: string; accountId?: string },
+    ): Promise<TestnetBrokerStatus> {
+      const previous = await store.getBroker(scope);
+      const failed=async(failure:TestnetBrokerStatus)=>{
+        const current=await store.getBroker(scope);
+        if(!current?.venueUserId||current.state==="disconnected")return view({...failure,enrolled:false});
+        return view({...current.snapshot??emptyStatus(),state:failure.state,enrolled:true,
+          accountHint:current.accountHint,lastError:failure.lastError});
+      };
+      const hint = maskKey(input.apiKey);
+      let status: TestnetBrokerStatus;
+      let venueId: string;
+      try {
+        const identity = await verifyTestnetIdentity(input, identityRead, now);
+        if (identity.ok === false) return failed(emptyStatus(identity.state, identity.error));
+        venueId = identity.id;
+        status = await fetchLiveSnapshot(input, hint, null, identity.balances);
+      } catch {
+        return failed({...emptyStatus("error","Unable to reach Delta Exchange India TESTNET."),accountHint:hint});
+      }
+      if (status.state !== "connected") return failed(status);
+      try {
+        return await store.withLock(scope,"enroll",async () => {
+          if (previous && !previous.venueUserId && await store.hasOrders(scope)) {
+            throw new TestnetError(409,"Legacy TESTNET orders lack verified venue ownership. Owner reconciliation is required.");
+          }
+          const saved = await store.upsertBroker({
+            ...scope, encryptedCredentials:seal(scope,input), accountHint:hint,
+            venueUserId:venueId, generation:previous?.generation??"0",state:"connected",
+            lastVerifiedAt:status.lastVerifiedAt,lastError:null,snapshot:status,
+          },previous?.generation??"0");
+          if (!saved) throw new TestnetError(409,"TESTNET enrollment changed. Refresh before retrying.");
+          void hints.invalidate(scope);
+          return view(status);
+        },venueId);
+      } catch (error) {
+        if ((error as {code?: string}).code === "23505") throw new TestnetError(409,"TESTNET venue account already assigned.");
+        throw error;
+      }
+    },
+
+    async verifyMaintenanceIdentity(scope:TestnetScope,generation:string,venue:string){
+      const account=await store.getBroker(scope);
+      if(!account||account.state==="disconnected"||account.generation!==generation||account.venueUserId!==venue)return false;
+      const result=await verifyTestnetIdentity(unseal(scope,account.encryptedCredentials),identityRead,now);
+      return result.ok&&result.id===venue;
+    },
+
+    async maintenanceSnapshot(scope: TestnetScope): Promise<TestnetBrokerStatus> {
+      return view(await synchronize(scope,true,true));
+    },
+
+    async refresh(scope: TestnetScope): Promise<TestnetBrokerStatus> {
+      return view(await synchronize(scope,true));
+    },
+
+    async disconnect(scope: TestnetScope): Promise<TestnetBrokerStatus> {
+      await store.withLock(scope,"disconnect",async () => {await store.deleteBroker(scope);});
+      void hints.invalidate(scope);
+      return emptyStatus("disconnected");
+    },
+
+    async board(scope: TestnetScope): Promise<TestnetBotBoard> {
+      return buildBoard(scope);
+    },
+
+    async command(scope: TestnetScope, cmd: TestnetBotCommand, requestKey?: string): Promise<{ bot: TestnetBotReport | null; board: TestnetBotBoard }> {
+      let expected:StoredBrokerRecord|null|undefined;
+      const prepare=async()=>{
+        if(cmd.action==="create"||cmd.action==="start"||cmd.action==="resume"){
+          expected=await store.getBroker(scope);
+          if(!expected?.venueUserId||!snapshotFresh(await synchronize(scope)))throw new TestnetError(422,"Fresh TESTNET snapshot required.");
+        }
+      };
+      const apply=async()=>{
+      const acct = await store.getBroker(scope);
+
+      if (cmd.action === "create") {
+        if (!acct || acct.state !== "connected" || !acct.snapshot || !snapshotFresh(acct.snapshot)) {
+          throw new TestnetError(422, "Connect and verify Delta Exchange India TESTNET before creating bots.");
+        }
+        const instrument = acct.snapshot.instruments.find((i) => i.id === cmd.instrumentId || i.symbol === cmd.instrumentId);
+        if (!instrument) throw new TestnetError(422, "Selected instrument is not qualified on Delta TESTNET.");
+        if(await store.instrumentBlocked(scope,instrument.id,instrument.symbol))throw new TestnetError(409,"Instrument quarantined.");
+        if (!STRATEGIES.some((s) => s.id === cmd.strategyId)) throw new TestnetError(422, "Unsupported strategy.");
+        if (!FRAMES.includes(cmd.frame)) throw new TestnetError(422, "Unsupported timeframe.");
+
+        const posSize = parsePositiveInteger(cmd.positionSize, 1000);
+        const maxPos = parsePositiveInteger(cmd.maxPositionSize, 10000);
+        const maxLoss = parsePositiveDecimal(cmd.maxDailyLoss, 1_000_000);
+        const sl = parsePositiveDecimal(cmd.stopLossPct, 100);
+        const tp = parsePositiveDecimal(cmd.takeProfitPct, 1000);
+        const lev = cmd.leverage ? parsePositiveDecimal(cmd.leverage, 100) : 1;
+        const maxLev = instrument.maxLeverage ? Number(instrument.maxLeverage) : 100;
+        if (!posSize || !maxPos || posSize > maxPos || !maxLoss || !sl || !tp || !lev || lev > maxLev) {
+          throw new TestnetError(422, "Invalid contract quantity, leverage, or risk parameters.");
+        }
+
+        const bot: StoredBotRecord = {
+          id: randomUUID(),
+          tenantId: scope.tenantId,
+          memberId: scope.memberId,
+          revision: 1,
+          state: "stopped",
+          instrumentId: instrument.id,
+          symbol: instrument.symbol,
+          strategyId: cmd.strategyId,
+          frame: cmd.frame,
+          positionSize: String(posSize),
+          maxPositionSize: String(maxPos),
+          maxDailyLoss: cmd.maxDailyLoss,
+          stopLossPct: cmd.stopLossPct,
+          takeProfitPct: cmd.takeProfitPct,
+          leverage: cmd.leverage ?? "1",
+          cumulativeLoss: "0",
+          lastSignal: null,
+          lastError: null,
+        };
+        await store.insertBot(bot);
+        await store.appendActivity(bot.id, scope, "created", `Configured ${instrument.symbol} (${cmd.strategyId})`);
+        return { bot: await toReport(bot, acct.snapshot), board: await buildBoard(scope) };
+      }
+
+      if (cmd.action === "emergency_stop") {
+        const written = await store.requestStop(scope,cmd.id);
+        if (cmd.id && !written) throw new TestnetError(404,"Bot not found.");
+        const bot = cmd.id ? await store.getBot(scope,cmd.id) : null;
+        return {bot:bot ? await toReport(bot,acct?.snapshot) : null,board:await buildBoard(scope)};
+      }
+
+      const existing = await store.getBot(scope, cmd.id);
+      if (!existing) throw new TestnetError(404, "Bot not found.");
+
+      const updated = await store.withLock(scope, existing.instrumentId, async () => {
+        const bot = await store.getBot(scope, cmd.id);
+        if (!bot) throw new TestnetError(404, "Bot not found.");
+        if (String(bot.revision) !== cmd.revision) throw new TestnetError(409, "Bot revision conflict.");
+
+        if (bot.stopPending || bot.state === "emergency_stopped")
+          throw new TestnetError(409,"Emergency-stopped bots cannot be restarted.");
+        if (cmd.action === "start" || cmd.action === "resume") {
+          const current = await store.getBroker(scope);
+          if(await store.isQuarantined(bot.id)||await store.instrumentBlocked(scope,bot.instrumentId,bot.symbol)||await store.hasDisposition(bot.id))throw new TestnetError(409,"Historical attribution quarantined. Restart prohibited.");
+          if (!current?.venueUserId || current.generation!==expected?.generation || current.venueUserId!==expected?.venueUserId || current.state !== "connected" || !snapshotFresh(current.snapshot) || !current.snapshot?.instruments.some(i=>i.id===bot.instrumentId&&i.symbol===bot.symbol)) {
+            throw new TestnetError(422, "Connected Delta Exchange India TESTNET broker required.");
+          }
+          const peers = await store.listBots(scope);
+          if (peers.some((p) => p.id !== bot.id && p.instrumentId === bot.instrumentId && (p.state === "running" || p.state === "paused"))) {
+            throw new TestnetError(409, "Only one active TESTNET bot per account and instrument is permitted.");
+          }
+          bot.state = "running";
+          bot.lastError = null;
+        } else if (cmd.action === "pause") {
+          bot.state = "paused";
+        } else if (cmd.action === "stop") {
+          bot.state = "stopped";
+        }
+        bot.revision += 1;
+        const ok = await store.updateBot(bot, Number(cmd.revision));
+        if (!ok) throw new TestnetError(409, "Bot revision conflict.");
+        await store.appendActivity(bot.id, scope, cmd.action, `Bot ${cmd.action} in TESTNET mode.`);
+        return bot;
+      });
+
+      return { bot: await toReport(updated, acct?.snapshot), board: await buildBoard(scope) };
+      };
+      const commit=async()=>{
+        if(cmd.action!=="create"||!expected?.venueUserId)return apply();
+        const pinned=expected;
+        return store.withLock(scope,"admission",async()=>{
+          const current=await store.getBroker(scope);
+          if(current?.generation!==pinned.generation||current.venueUserId!==pinned.venueUserId||
+             current.state!=="connected"||!snapshotFresh(current.snapshot))
+            throw new TestnetError(409,"TESTNET account changed. Refresh before retrying.");
+          return apply();
+        },expected.venueUserId);
+      };
+      if(requestKey){
+        const fingerprint=createHash("sha256").update(canonical(cmd)).digest("hex");
+        return store.withCommand(scope,requestKey,fingerprint,commit,prepare);
+      }
+      await prepare();
+      return commit();
+    },
+
+    async reconcileOnStartup(authorizeScope?: AuthorizeScopeFn): Promise<string[]> {
+      const deferred:string[]=[];
+      const scopes = await store.listAllConnectedScopes();
+      for (const s of scopes) {
+        const scope: TestnetScope = { tenantId: s.tenantId, memberId: s.memberId };
+        const bots = await store.listBots(scope);
+        for (const b of bots) {
+          await store.withLock(scope, b.instrumentId, async () => {
+            const [freshBot, account] = await Promise.all([store.getBot(scope,b.id),store.getBroker(scope)]);
+            if (!freshBot || !account || account.generation !== s.generation || account.state !== "connected") return;
+            if (!authorizeScope || !(await authorizeScope(scope))) {
+              if (freshBot.state === "running") {
+                freshBot.state = "paused";
+                freshBot.revision += 1;
+                freshBot.lastError = "Authorization revoked; halted on startup reconciliation.";
+                await store.updateBot(freshBot);
+                await store.appendActivity(freshBot.id, scope, "authorization_revoked", freshBot.lastError);
+              }
+              return;
+            }
+            if(await store.isQuarantined(freshBot.id))return;
+            const unresolved = await store.listUnresolvedIntents(freshBot.id);
+            if (!unresolved.length) return;
+            const cred = unseal(scope, account.encryptedCredentials);
+            for (const u of unresolved) {
+              const settled = await reconcileIntent(scope, freshBot, u, cred,"reconcile",deferred);
+              if (!settled && freshBot.state === "running") {
+                freshBot.state = "paused";
+                freshBot.revision += 1;
+                freshBot.lastError = `Paused on restart: unresolved order ${u.clientId}.`;
+                await store.updateBot(freshBot);
+                await store.appendActivity(freshBot.id, scope, "restart_reconcile_paused", freshBot.lastError);
+              }
+            }
+          }).catch(() => {});
+        }
+      }
+      return deferred;
+    },
+
+    async tickAll(authorizeScope?: AuthorizeScopeFn): Promise<void> {
+      const scopes = await store.listAllConnectedScopes().catch(error=>{streams.close();throw error;});
+      streams.prune(scopes);
+      let index=0;
+      const processAccount=async(s:StoredBrokerRecord)=>{
+        const scope: TestnetScope = { tenantId: s.tenantId, memberId: s.memberId };
+        const allBots = await store.listBots(scope);
+        const pending = allBots.filter(b => b.stopPending);
+        if (pending.length && s.state==="connected") {
+          for (const stop of pending) {
+            if (now() - (lastTickByBot.get(stop.id) ?? 0) < 5000) continue;
+            await store.withLock(scope,stop.instrumentId,async () => {
+              const [bot,account] = await Promise.all([store.getBot(scope,stop.id),store.getBroker(scope)]);
+              if (bot?.stopPending && account?.state === "connected" && account.generation === s.generation) {
+                lastTickByBot.set(bot.id,now());
+                await processStop(scope,bot,account,authorizeScope);
+              }
+            }).catch(() => {});
+          }
+        }
+        const bots = allBots.filter(b => b.state === "running");
+
+        if (!authorizeScope || !(await authorizeScope(scope))) {
+          streams.release(s);
+          for (const b of bots) {
+            await store.withLock(scope,b.instrumentId,async () => {
+              const fresh = await store.getBot(scope,b.id);
+              if (fresh?.state !== "running") return;
+              const revision = fresh.revision++;
+              fresh.state = "paused";
+              fresh.lastError = "Effective authorization revoked; unattended execution halted.";
+              await store.updateBot(fresh,revision);
+            }).catch(() => {});
+          }
+          return;
+        }
+        const dirty=streams.demand(s,()=>unseal(scope,s.encryptedCredentials));
+        if(!dirty && !bots.length && s.snapshot && ((s.snapshot.sync?.retryAt??0)>now() ||
+          (snapshotFresh(s.snapshot)&&now()-Date.parse(s.snapshot.lastVerifiedAt!)<10000)))return;
+        const due=bots.some(b=>now()-(lastTickByBot.get(b.id)??0)>=Math.max(5000,(RESOLUTION_SECONDS[b.frame]??60)*250));
+        const nextStatus=await synchronize(scope,due||dirty);
+        const recovering=new Set<string>();
+        if(!pending.length&&snapshotFresh(nextStatus)&&nextStatus.lastVerifiedAt!==s.lastVerifiedAt){
+          // No dispatch from recovery. Re-read authority and intent under the canonical venue lock.
+          for(const id of await store.recoveryBots(scope)){
+            recovering.add(id);
+            await store.withLock(scope,"recovery",async()=>{
+              const account=await store.getBroker(scope),bot=await store.getBot(scope,id);
+              if(!account||account.generation!==s.generation||account.venueUserId!==s.venueUserId||
+                account.state!=="connected"||!snapshotFresh(account.snapshot)||!bot||bot.stopPending||
+                await store.isQuarantined(id)||await store.hasDisposition(id)||!await authorizeScope(scope))return;
+              const intent=(await store.listUnresolvedIntents(id))[0];
+              if(intent)await reconcileIntent(scope,bot,intent,unseal(scope,account.encryptedCredentials));
+            },s.venueUserId!).catch(()=>{metrics.failures++;});
+          }
+        }
+        if(!bots.length||pending.length||!snapshotFresh(nextStatus))return;
+        const cred=unseal(scope,s.encryptedCredentials);
+        for (const b of bots) {
+          const flightKey = `${scope.tenantId}:${scope.memberId}:${b.instrumentId}`;
+          if (recovering.has(b.id)||inFlight.has(flightKey)) continue;
+          const intervalMs = Math.max(5000, (RESOLUTION_SECONDS[b.frame] ?? 60) * 250);
+          if (now() - (lastTickByBot.get(b.id) ?? 0) < intervalMs) continue;
+
+          inFlight.add(flightKey);
+          try {
+            await store.withLock(scope, b.instrumentId, async () => {
+              const fresh = await store.getBot(scope, b.id);
+              if (!fresh || fresh.state !== "running") return;
+              const latest=await store.getBroker(scope);
+              if(latest?.generation!==s.generation||!snapshotFresh(latest.snapshot)||latest.lastVerifiedAt!==nextStatus.lastVerifiedAt)return;
+              const allowed = async () => snapshotFresh(nextStatus) && await authorizeScope(scope) && await store.mayDispatch(scope,b.id,s.generation);
+              if (!(await allowed())) return;
+              lastTickByBot.set(fresh.id,now());
+              await evaluateAndExecuteBot(scope,fresh,cred,nextStatus,allowed,s.generation);
+            });
+          } catch {
+            // Lock busy or transient error; keep scheduler resilient.
+          } finally {
+            inFlight.delete(flightKey);
+          }
+        }
+      };
+      async function lane(){
+        while(index<scopes.length){
+          const s=scopes[index++]!;
+          await processAccount(s).catch(()=>{streams.release(s);metrics.failures++;});
+        }
+      }
+      await Promise.all([lane(),lane()]);
+    },
+  };
+}

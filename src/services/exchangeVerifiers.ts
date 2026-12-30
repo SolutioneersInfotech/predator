@@ -1,3 +1,4 @@
+import { denyExternalExecution } from "../security/executionContainment.js";
 
 
 
@@ -41,6 +42,7 @@ export async function verifyDeltaCredentials(
     apiSecret: string,
     useTestnet: boolean = true
 ): Promise<boolean> {
+    denyExternalExecution();
     try {
         // ✅ Correct Base URLs
         const BASE_URL = useTestnet
@@ -67,13 +69,6 @@ export async function verifyDeltaCredentials(
 
         const url = `${BASE_URL}${path}`;
 
-        console.log("🔐 Delta Signature Debug", {
-            BASE_URL,
-            path,
-            timestamp,
-            signatureData,
-            signature,
-        });
 
 
 
@@ -87,16 +82,15 @@ export async function verifyDeltaCredentials(
             },
         });
 
-        console.log("✅ Delta verify response:", res.status, res.data);
 
         if (res.status === 200 && res.data?.success === true) {
             return true;
         } else {
-            console.error("❌ Delta verification failed:", res.data);
+            console.error("❌ Delta verification failed");
             return false;
         }
     } catch (err: any) {
-        console.error("verifyDeltaCredentials error:", err.response?.data || err.message || err);
+        console.error("verifyDeltaCredentials error");
         return false;
     }
 }

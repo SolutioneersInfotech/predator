@@ -1,0 +1,327 @@
+# India deployment from testing
+
+The API and worker share one VM and one current symlink. This release process has downtime. No infrastructure is created by CI. Keep the repository variable TA_CD_ENABLED unset until the following controls have been installed and reviewed.
+
+## One-time owner setup
+
+Use an existing India VM, project, dedicated deploy service account and dedicated GitHub workload pool. The commands below describe owner changes only. Obtain approval before creating any missing identity resources, enabling APIs or changing firewall rules. Use the existing Compute, IAP, IAM Credentials, STS and OS Login services. Require IAP access to TCP 22 from 35.235.240.0/20 only. Keep the existing HTTPS ingress and loopback database. Do not give the deploy account project editor, OS Admin Login, docker membership or a service account key.
+
+In an authenticated administrator shell fill in the existing resource names. Record the numeric VM ID and check its zone and attached identity.
+
+```bash
+export P=YOUR_PROJECT Z=asia-south2-a VM=YOUR_INSTANCE POOL=YOUR_DEDICATED_POOL
+export SA=YOUR_DEPLOY_ACCOUNT@YOUR_PROJECT.iam.gserviceaccount.com
+export N=$(gcloud projects describe "$P" --format='value(projectNumber)')
+gcloud compute instances describe "$VM" --project="$P" --zone="$Z" --format='yaml(id,zone,serviceAccounts)'
+export WIF="projects/$N/locations/global/workloadIdentityPools/$POOL/providers/github-predator"
+export PRINCIPAL="principalSet://iam.googleapis.com/projects/$N/locations/global/workloadIdentityPools/$POOL/attribute.repository_id/1050382640"
+```
+
+If the dedicated provider is missing, the following is the approved-owner creation procedure. For an existing provider use update-oidc with the same restrictions. No other provider in the pool may assert the same attribute. The GitHub repository and owner IDs were checked via the GitHub API.
+
+```bash
+gcloud iam workload-identity-pools providers create-oidc github-predator \
+ --project="$P" --location=global --workload-identity-pool="$POOL" \
+ --issuer-uri=https://token.actions.githubusercontent.com \
+ --attribute-mapping='google.subject=assertion.sub,attribute.repository_id=assertion.repository_id' \
+ --attribute-condition="assertion.repository_id=='1050382640' && assertion.repository_owner_id=='177202424' && assertion.ref=='refs/heads/testing' && assertion.workflow_ref=='SolutioneersInfotech/predator/.github/workflows/gcp-release.yml@refs/heads/testing' && assertion.sub=='repo:SolutioneersInfotech/predator:environment:gcp-india-maintenance' && assertion.event_name in ['push','workflow_dispatch']"
+gcloud iam service-accounts add-iam-policy-binding "$SA" --project="$P" \
+ --member="$PRINCIPAL" --role=roles/iam.workloadIdentityUser
+gcloud compute instances add-iam-policy-binding "$VM" --project="$P" --zone="$Z" \
+ --member="serviceAccount:$SA" --role=roles/compute.osLogin
+```
+
+In the [IAP console](https://console.cloud.google.com/security/iap) select the project, SSH and TCP Resources, then only the verified VM in asia-south2-a. Grant the deploy service account IAP-secured Tunnel User (roles/iap.tunnelResourceAccessor) with condition destination.port == 22. Check inherited grants for broader access. See [Google TCP forwarding](https://cloud.google.com/iap/docs/using-tcp-forwarding).
+
+Grant a project custom role containing compute.projects.get, compute.instances.list and serviceusage.services.use to the deploy identity for CLI discovery. Grant compute.instances.get on this VM if missing. For a VM with an attached service account, grant roles/iam.serviceAccountUser to the deploy identity on that specific attached identity only. Review its privileges first since a shell on the VM may use instance credentials. Confirm an independent owner login works before enabling OS Login. Preserve the recovery session.
+
+```bash
+gcloud iam roles create tradeastraDiscovery --project="$P" --title=TradeAstraDiscovery \
+ --permissions=compute.projects.get,compute.instances.list,serviceusage.services.use
+gcloud projects add-iam-policy-binding "$P" --member="serviceAccount:$SA" --role="projects/$P/roles/tradeastraDiscovery"
+gcloud compute instances add-metadata "$VM" --zone="$Z" --project="$P" --metadata=enable-oslogin=TRUE
+gcloud iam service-accounts describe "$SA" --format='value(uniqueId)'
+```
+
+## VM trust boundary
+
+From a reviewed checkout on the VM, install the receiver separately from the releases. Debian 13 needs Python 3.13, PyJWT with cryptography, Docker, Node 24 at /usr/bin/node and PostgreSQL client tools compatible with PostgreSQL 16. Confirm the existing admin owns both application databases. Use the original password, never regenerate it. The file below contains only that password on one line. No GitHub secret stores database or broker credentials.
+
+```bash
+sudo apt-get install --no-install-recommends python3-jwt python3-cryptography postgresql-client curl
+sudo install -d -m 755 /usr/local/libexec
+sudo install -o root -g root -m 755 deploy/gcp/receive.py /usr/local/sbin/tradeastra-release
+sudo install -o root -g root -m 755 deploy/gcp/activate.py /usr/local/libexec/tradeastra-activate
+sudo install -o root -g root -m 644 deploy/gcp/tradeastra@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo install -d -m 700 /var/backups/tradeastra
+sudo sh -c 'umask 077; touch /etc/tradeastra/deploy-password'
+sudo chmod 600 /etc/tradeastra/deploy-password
+sudoedit /etc/tradeastra/deploy-password
+sudo visudo -f /etc/sudoers.d/tradeastra-release
+sudo visudo -c
+sudo cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+Use the verified OS Login username (normally sa_ followed by the numeric service account uniqueId). Substitute it in the following single sudoers entry. Empty argument quotes are required.
+
+```text
+sa_NUMERIC_ID ALL=(root) NOPASSWD: /usr/local/sbin/tradeastra-release ""
+```
+
+Keep /opt/tradeastra, release directories, both helper scripts, unit files and the current symlink root-controlled. The existing current release must have both migration directories, compiled TESTNET service, runtime config and identity modules. Preserve the original root-only /etc/tradeastra files including roles.env, runtime.env, api.env, optional worker.env and encryption keys. Confirm TA_PROFILE=gcp-loopback, TA_EXECUTION_MODE=PAPER, TA_TESTNET_ARMED=1 and the existing TA_TESTNET_SECRET_KEY. Never put administrator credentials in service environment files. Provide outbound HTTPS for GitHub OIDC public keys and Delta TESTNET reads. Lock down access to the instance metadata service for untrusted workloads.
+
+## GitHub controls and dispatch
+
+Protect testing and require reviewed changes including workflow and deploy files. Restrict the gcp-india-maintenance environment to testing, enable Required reviewers, add the authorized repository maintainer directly as a User and disable administrator bypass. For single-maintainer operation uncheck Prevent self-review and save the protection rule. Keep the required reviewer in place. For separate approval, enable Prevent self-review and add another authorized user. Use the default GitHub OIDC subject format. Set these environment variables under Settings → Environments.
+
+| Name | Value |
+|---|---|
+| GCP_PROJECT, GCP_ZONE, GCP_INSTANCE | P, Z and VM values above |
+| GCP_INSTANCE_ID | Numeric ID from instance description |
+| GCP_DEPLOY_SA, GCP_WIF_PROVIDER | SA and WIF values above |
+| GCP_HOST_KEY | Verified public host key including ssh-ed25519 prefix |
+
+Set repository variable TA_CD_ENABLED to true only after setup. No persistent SSH key or cloud JSON secret is needed. The runner obtains a short-lived OS Login key over IAP. The receiver checks a separate GitHub OIDC proof bound to the instance ID, full release SHA and SHA-256 digest. It verifies the workflow, repository, environment, expiry and single-use token ID. A deployment job is privileged code. Require owner review for all changes to that workflow.
+
+Every testing push waits for the five existing push workflows for that SHA. No suite is rerun by the release workflow. The five-day Actions artifact includes production dependencies and replay sources. Manual runs require an exact validated testing ancestor with the readiness marker and maintenance helper. GitHub requires the workflow file on the default branch (currently main) before dispatch is available. Select testing as the execution ref. A changed testing tip requires a new run. Rerun all jobs of this release workflow if its artifact expired.
+
+```bash
+gh workflow run gcp-release.yml --ref testing -f sha=FULL_40_CHARACTER_TESTING_SHA
+```
+
+## Maintenance and recovery
+
+The maintainer must still open the waiting GCP release run, select **Review deployments**, select **gcp-india-maintenance**, then **Approve and deploy**. Pushing, dispatching or having repository write access alone grants no approval. Team-only rules are unsupported. Before cloud authentication the job reads the environment and this run’s approval history with the existing GitHub token. It checks the environment ID and name, approved state and current direct reviewer ID. A matching initiator is allowed only when GitHub explicitly permits self-review.
+
+If validation fails, inspect the first Actions error annotation. For missing or conflicting history, verify the protection settings and start a fresh run with a new approval. For API errors check Actions read permission and environment visibility. For a moved tip or digest mismatch, rebuild from a validated testing commit. Resolve VM identity, OS Login or pinned key errors through the trusted console. Never bypass the gate by removing the environment or disabling SSH verification.
+
+Before approval, confirm the SHA, backups, VM disk space and one operator in charge. Quiesce UI mutations at ingress for the window, retaining anonymous GET /api/v1/session for health. Stop bots through existing controls, resolve emergency stops and confirm no open orders or exposure. Confirm no other processes trade on the same venue accounts. Approval authorizes downtime. The restricted worker checks grants and reconciles pending intents using GET only. Unresolved orders, authorization failures, unverified accounts and non-flat states block release. The API and worker stop together and a second check precedes backup. Release scripts never call bootstrap or issue test orders.
+
+The helper records results with logger. Check the release, holds and services from the VM.
+
+```bash
+sudo journalctl -t tradeastra-cd -n 20
+readlink -f /opt/tradeastra/current
+sudo systemctl is-active tradeastra@api tradeastra@worker
+sudo journalctl --namespace=tradeastra -u tradeastra@worker --grep=tradeastra_worker_ready -n 1
+sudo ls -l /var/backups/tradeastra
+```
+
+Success requires the worker's current invocation marker, matching process working directories, local armed TESTNET and LIVE-disabled health, anonymous public JSON 401, exact migration digests and a final reconciliation. Restore normal ingress only after verification. Keep encrypted off-host recovery copies through the existing owner backup process. Dump verification decodes each archive and verifies checksums. Restore rehearsal remains an owner responsibility.
+
+If a migration fails or health checks fail, automatic application rollback requires unchanged digests in both databases, an intact previous release with its own readiness marker and maintenance helper, a passing doctor and safe reconciliation. The first pre-CD release lacks these markers and requires manual recovery. Any uncertainty leaves services stopped with /opt/tradeastra/maintenance.hold. Do not remove it until both database histories, backup SHA256SUMS, protected files and account state are verified. For a partial migration, repair forward with the same reviewed release and existing admin.mjs migrate procedure in GCP.md. Never blindly downgrade or restore over newer execution evidence. Rehearse restoration into an isolated cluster before any DBA-directed recovery. Use only the supervised recovery procedure below. An interrupted SSH transfer can leave an incomplete attempt. Inspect the journal and hold before retrying.
+
+## CD-R4 helper upgrade on an existing R3 VM
+
+These helpers live outside the application symlink. Upgrade **both** before approving the first deployment with the new workflow. The old receiver does not emit the activation receipt. Leave TA_CD_ENABLED false, drain any previously approved jobs and have the maintainer confirm no owner recovery or maintenance operation is active. Keep the existing environment approval rule, IAP tunnel, OS Login, pinned host key, WIF and exact no-argument sudoers entry. Do not grant the deploy identity direct activator access.
+
+Use a trusted administrator shell in the reviewed Predator checkout on the VM. The following commands verify this revision's helper bytes and hold the VM deployment lock while replacing the helpers. They do not deploy an application, run migrations, restart services or touch keys. If either install fails, keep CD disabled and rerun the complete verified pair before approval. Never replace just one helper to resume normal deployments.
+
+```bash
+set -euo pipefail
+git diff --exit-code HEAD -- deploy/gcp/receive.py deploy/gcp/activate.py
+sudo flock -n /run/tradeastra-release.lock /bin/bash -s -- "$PWD" <<'ROOT'
+set -euo pipefail
+umask 077
+src=$1/deploy/gcp
+test ! -e /opt/tradeastra/maintenance.hold
+test ! -e /opt/tradeastra/.recovery
+test -L /opt/tradeastra/current
+test "$(stat -c %u /opt/tradeastra)" = 0
+test -z "$(find /opt/tradeastra -maxdepth 0 -perm /022 -print)"
+/usr/bin/python3 -I -c 'import jwt,cryptography'
+visudo -c
+tmp=$(mktemp -d /root/tradeastra-cd.XXXXXXXX)
+install -m 0600 /usr/local/sbin/tradeastra-release "$tmp/previous-receiver"
+install -m 0600 /usr/local/libexec/tradeastra-activate "$tmp/previous-activator"
+install -m 0600 "$src/receive.py" "$tmp/receive.py"
+install -m 0600 "$src/activate.py" "$tmp/activate.py"
+cd "$tmp"
+sha256sum --check <<'HASH'
+964ad381aa42c157102faebc24a49fad34f18ffda0a2c595fba2384a957c25e8  receive.py
+9159afa23e69d7926bddd8f8fbcc7927aa1a8eba5d6bf06b1e6f55c34c6f24c5  activate.py
+HASH
+/usr/bin/python3 -I -m py_compile receive.py activate.py
+install -o root -g root -m 0755 activate.py /usr/local/libexec/.tradeastra-activate.new
+install -o root -g root -m 0755 receive.py /usr/local/sbin/.tradeastra-release.new
+mv -Tf /usr/local/libexec/.tradeastra-activate.new /usr/local/libexec/tradeastra-activate
+mv -Tf /usr/local/sbin/.tradeastra-release.new /usr/local/sbin/tradeastra-release
+cmp activate.py /usr/local/libexec/tradeastra-activate
+cmp receive.py /usr/local/sbin/tradeastra-release
+printf 'Previous helpers retained in %s\n' "$tmp"
+ROOT
+```
+
+Review the retained helper copies under the existing administrative backup policy. No unit changes or daemon reload are required for this upgrade. If the VM is held, follow the existing recovery procedure first. Never remove a hold or recovery record to get past the installer.
+
+R3 through 029 stays on the existing runtime with TA_TESTNET_ARMED=1 and LIVE disabled. This CD change contains no migration 030. When a separately reviewed target includes 030, both live histories must first match the current manifest exactly and the target must extend that prefix. Keep all backup, doctor, worker, HTTP and GET-only reconciliation gates. Once either database advances, never restart the 029 application against the changed schema. If histories diverge, repair forward under maintenance. Use supervised target recovery only after both match the target, with a verified backup and fresh reconciliation. No bootstrap or migration ledger edits.
+
+After helper verification and owner approval, re-enable CD for an approved testing release using the dispatch procedure above. Check the exact SHA and service health independently. The receiver prints verified-staged only after authenticated payload verification and publication or exact payload comparison. A hold with both units inactive produces maintenance-held and staged-only, with a failing job and no activation. A stale recovery record, uncertain service state or failed check requires investigation. Only matching activator and receiver receipts for the requested SHA after readiness and reconciliation allow the workflow to report activation. A lost SSH response is inconclusive. Inspect the VM before retrying.
+
+### Retention and diagnosis
+
+| VM contents | Capacity and cleanup |
+|---|---|
+| New CD SHA release or timestamp-SHA deployment backup | The helper writes a .cd-managed marker bound to the directory name. Only a separate trusted cd-success marker after activation allows pruning. |
+| Managed staging or backup without verified success | Preserve and count toward four incomplete stages or three incomplete deployment backups. Existing identical stages can be verified again at the stage limit. |
+| Legacy releases, pre-upgrade backups and ambiguous directories | Never adopt or prune automatically, even with SHA names or an old success file. |
+| Owner-resolution owner-* sets, manual archives and preserved recovery records | Excluded from attempt limits and automatic deletion. Preserve referenced releases and backups. |
+
+Keep the newest three managed successful releases and five successful deployment backups plus protected active, predecessor and recovery dependencies. Successful roll-forward through manual recovery does not create a CD success marker. Do not manufacture either marker. Review incomplete attempts with an administrator before moving resolved sets to separately protected storage. Preserve unresolved evidence. All files still consume space. Staging requires over 2 GiB free and backup requires more than twice the summed database sizes plus 1 GiB with over 1 GiB on the release filesystem.
+
+For a capacity or disk phase inspect the following locally. For proof or digest failure verify workflow provenance and rebuild through CI. For maintenance diagnostics resolve the indicated execution condition. For a retention warning the release passed health but cleanup needs review. Check archived recovery references before the next deployment.
+
+```bash
+df -h /opt/tradeastra /var/backups/tradeastra
+sudo find /opt/tradeastra /var/backups/tradeastra -mindepth 2 -maxdepth 2 -name .cd-managed -print
+sudo journalctl -t tradeastra-cd -n 30 --no-pager
+sudo readlink -f /opt/tradeastra/current
+sudo systemctl show -p ActiveState tradeastra@api.service tradeastra@worker.service
+```
+
+## First rollout and recovery (B19-A-CD-R1)
+
+Leave TA_CD_ENABLED absent or false until the owner approves setup. No bootstrap of existing databases. Install the reviewed receiver, activator and systemd unit above **before** the first approved attempt. Keep ingress mutations blocked through independent operator acceptance. Confirm the existing processor and database manifests match on both databases. Retain the previous root-controlled release under /opt/tradeastra.
+
+* With history through 027, the old service always fetches under its refresh lock. After backups, migration 028 adds the shared request budget and restricted operator functions. With 028 already installed, the staged reader uses the active store, authorization, venue locks, quotas, backoff and generation checks. It bypasses the snapshot age shortcut only. Every connected account requires observed fresh GETs for orders and margined positions. Cooldown, non-flat exposure, unresolved intents or uncertain reads block activation.
+* Confirm numeric instance ID and asia-south2-a via Compute description. Both workflow and receiver enforce that zone. Verify instance-level enable-oslogin=TRUE, independent emergency access, IAP-only firewall, deploy account IAM and exact WIF attributes above. Pin the public Ed25519 key from the trusted console without a comment. Verify its fingerprint independently. Do not trust an initial network scan.
+* Before enabling, verify the environment exists, requires an authorized user reviewer, prohibits bypass and permits testing only. The job checks approval history before requesting cloud access. Verify the repository variable directly under Actions settings. An inaccessible setting is unverified. A PR run cannot dispatch this workflow. Until the file exists on the default branch, use the first reviewed testing push with deployment disabled to validate packaging. Manual dispatch requires registration on main and execution on testing. Never change the trusted ref to main to work around dispatch. Review the package and all five validations before approving a subsequent run.
+
+### Operator recovery while held
+
+Keep the maintenance window open. Inspect the failed stage, root-owned .recovery record (previous, attempt, backup directory and both history hashes), both database histories, protected environment and keys, current symlink, release ownership and venue state. Check backup sums where created. Do not proceed if any execution evidence is missing or uncertain.
+
+```bash
+sudo journalctl -t tradeastra-cd -n 25
+sudo cat /opt/tradeastra/.recovery
+sudo systemctl is-active tradeastra@api tradeastra@worker  # both must be inactive
+sudo test -f /opt/tradeastra/maintenance.hold
+```
+
+Run **one** command locally as the approving administrator. Never delegate recovery sudo access to the deploy identity.
+
+* Both histories exactly match the previous release and its recorded digest, including an unchanged 028 → 028 upgrade or 027 before migration. Use `sudo /usr/local/libexec/tradeastra-activate --recover previous`.
+* Both histories match the attempted release after migration, verified backup present and root cause repaired. Use `sudo /usr/local/libexec/tradeastra-activate --recover target`. After 027 → 028 the 027 binary is ineligible. Split histories require reviewed forward repair before retrying. No recovery command runs migrations or restores dumps.
+
+The same VM lock serializes recovery. A failed doctor, execution check or startup keeps or reinstates the hold. For markerless previous workers, successful process checks prove only a stable invocation over 15 seconds, service paths, API health and post-start reconciliation. Independently confirm worker scans and broker freshness before reopening ingress. If inconclusive, reapply the hold and stop both units. Escalate to manual incident recovery if the record is missing. Never discard newer journals or execution evidence.
+
+### Disposable rehearsal
+
+Implementation 3c5d835 passed 11 Python deployment tests and 30 focused Node tests. With Node 24, installed dependencies, compiled current dist and disposable PostgreSQL 16 binaries, run the following from the repository. The historical sources require full Git history. Use a temporary location outside version control with access to the matching installed modules.
+
+```bash
+python3 -B tests/gcp_deploy.py
+node --import tsx --test tests/{testnet-service,sync-hints,standard-runtime,containment}.test.mjs
+export F03_PG_NATIVE=/path/to/postgres16-native
+for ref in 60d3a79 3b8dd05; do
+  prior=$(mktemp -d)
+  git archive "$ref" src db contracts deploy tsconfig.json package.json package-lock.json | tar -x -C "$prior"
+  ln -s "$PWD/node_modules" "$prior/node_modules"
+  (cd "$prior" && node_modules/.bin/tsc) || exit 1
+  TA_PRE_CD_FIXTURE="$prior" bash integration/gcp.sh || exit 1
+done
+bash integration/gcp.sh
+```
+
+Both archived releases and current passed disposable startup, mocked GET checks, migration replay and four storage tests per run. The warm 3b8dd05 ordinary refresh performed zero GETs. The deployment check read both endpoints. Systemd failures and recovery were simulated. No VM, exchange or cloud deployment acceptance is implied.
+
+## B19-A-CD-R3 — one historical closed observation with missing attribution
+
+This procedure is **only** for a single TESTNET unknown with a matching earlier closed observation, no recorded fill for that intent, and latest unknown event HTTP 400. The owner must independently verify that the historical order cannot execute and that no other process can trade on this venue account. An HTTP 400 and a flat account do not establish a fill or cancellation. If in doubt, keep the hold and obtain exchange evidence.
+
+### Prepare the approved recovery release
+
+1. Keep ingress mutations blocked and both units stopped. Keep the original keys, roles, runtime configuration, TESTNET arming, symlink and databases. Never run bootstrap. The active migration histories must match the current release exactly, through 027 or 028 on both databases.
+2. Use the authorized OS Login owner's interactive shell on the India VM. Confirm the hold before approving any staging attempt. Do not grant these local commands to CI or the application account.
+
+```bash
+set -eu
+sudo touch /opt/tradeastra/maintenance.hold
+for role in api worker; do
+  unit="tradeastra@$role.service"
+  test "$(sudo systemctl show -p ActiveState --value "$unit")" = inactive
+  sudo systemctl cat "$unit" | grep -Fx 'ConditionPathExists=!/opt/tradeastra/maintenance.hold'
+done
+sudo readlink -f /opt/tradeastra/current
+sudo journalctl -t tradeastra-cd -n 20 --no-pager
+```
+
+3. An older staged 028 bundle cannot perform this recovery. After review and CI, stage the approved **R3** release through the signed receiver described above, with the hold in place. The receiver verifies and unpacks the artifact before activation checks the hold. The activation job will fail closed at the hold. Verify the staging result and digest with the operator. Never edit the old artifact, clear the hold, run from a writable checkout or treat any other failed validation as successful staging.
+4. From the same shell select that exact approved SHA. Install the reviewed root helper from the verified root-controlled release. Stop if the path, ownership, unit guard or artifact provenance is uncertain.
+
+```bash
+read -rp 'Approved staged R3 commit SHA: ' SHA
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+R="/opt/tradeastra/$SHA"
+test "$(sudo realpath "$R")" = "$R"
+test "$(sudo cat "$R/RELEASE")" = "$SHA"
+sudo test -f "$R/db/derivative-migrations/029-owner-quarantine.sql"
+test -z "$(sudo find "$R" \( ! -user root -o -perm /022 -o -type l \) -print -quit)"
+sudo install -o root -g root -m 0755 "$R/deploy/gcp/activate.py" /usr/local/libexec/tradeastra-activate
+id -u
+```
+
+### Verify the owner and exact intent privately
+
+Use the protected VM console only. Compare the tenant/member IDs with independently approved account records. The SQL below is read-only. Keep identifiers, database output and the full client ID out of logs, issue comments and AI prompts. Never source environment files into an interactive shell.
+
+```bash
+owner_sql() {
+  sudo sh -c 'set +x; export PGPASSWORD="$(cat /etc/tradeastra/deploy-password)"
+    exec psql -X -v ON_ERROR_STOP=1 -P pager=off -h 127.0.0.1 -p 5432 -U tradeastra_admin -d ta_paper'
+}
+owner_sql <<'SQL'
+BEGIN READ ONLY;
+SELECT max(version) FROM b03_admin.migrations;
+SELECT i.tenant_id,i.member_id,b.symbol,i.client_id,i.state,
+ (SELECT count(*) FROM ta_testnet.fill f WHERE f.client_id=i.client_id) AS fills,
+ (SELECT e.facts->>'status' FROM ta_testnet.event e WHERE e.client_id=i.client_id ORDER BY sequence DESC LIMIT 1) AS latest_status
+FROM ta_testnet.intent i JOIN ta_testnet.bot b ON b.id=i.bot_id
+WHERE i.state NOT IN ('observed_filled','observed_canceled');
+SELECT tenant_id,member_id,symbol,state,stop_pending FROM ta_testnet.bot
+WHERE state IN ('running','paused') OR stop_pending;
+COMMIT;
+SQL
+sudo sh -c 'umask 077; test -e /etc/tradeastra/recovery-owner || touch /etc/tradeastra/recovery-owner'
+sudoedit /etc/tradeastra/recovery-owner
+sudo chown root:root /etc/tradeastra/recovery-owner
+sudo chmod 0600 /etc/tradeastra/recovery-owner
+```
+
+The designated administrator must authorize exactly one whitespace-separated line in recovery-owner containing the nonzero numeric OS Login UID, tenant UUID and member UUID, in that order. Use the actual caller UID, never root or the deployment service account. The bound member must retain effective bot.manage and audit.read authority. A pending emergency stop, another running account, mismatched tenant or ambiguous history blocks this path.
+
+### Commit disposition while held
+
+```bash
+sudo /usr/local/libexec/tradeastra-activate --owner-resolve "$SHA"
+sudo test -f /opt/tradeastra/maintenance.hold
+owner_sql <<'SQL'
+SELECT disposition,verified_at,recorded_at,operator_uid,release_sha,
+       v.client_id IS NOT NULL AS valid
+FROM ta_testnet.owner_resolution r LEFT JOIN ta_testnet.valid_owner_resolution v USING(client_id);
+SELECT state,count(*) FROM ta_testnet.intent GROUP BY state;
+SELECT state,stop_pending,count(*) FROM ta_testnet.bot GROUP BY state,stop_pending;
+SQL
+```
+
+Check DOGEUSD, the displayed suffix and the total number of running/paused bots on that account. At the hidden prompt type `QUARANTINE <full-client-id> STOP <count>` with actual values. This confirms stopping **all running and paused TESTNET bots on that account**. The helper acquires the release lock, verifies backups and uses the restricted worker identity for fresh signed preferences, wallet, positions, open orders and fills GETs. A mismatch, incomplete pagination, nonzero position, open order or stale proof blocks the decision. Only the privileged offline transaction can install the additive 029 objects early and record the disposition. It never advances the migration ledger. It records each stop, preserves the UNKNOWN intent and existing evidence and permanently fences that bot. No reservation release, P&L correction or fabricated execution occurs.
+
+### Separately authorize resumption
+
+Only proceed after reviewing the valid disposition and matching SHA. This next command **migrates and starts services**. It reuses the approved staged release and all normal deployment checks.
+
+```bash
+sudo /usr/local/libexec/tradeastra-activate --resume-held "$SHA"
+sudo systemctl is-active tradeastra@api tradeastra@worker
+sudo journalctl -t tradeastra-cd -n 20 --no-pager
+sudo readlink -f /opt/tradeastra/current
+owner_sql <<'SQL'
+SELECT version,name FROM b03_admin.migrations WHERE version>=27 ORDER BY version;
+SELECT count(*) AS valid_quarantines FROM ta_testnet.valid_owner_resolution;
+SQL
+```
+
+Resume is scoped to the same UID, member, tenant and release. Migration 028 installs quotas where missing. Migration 029 adopts the existing evidence. Retain the extra protected owner backup and any previous recovery record. Recheck the worker readiness marker, TESTNET flatness, disabled LIVE and stopped bots before restoring ingress. Do not restart the quarantined bot. New events, fills or broker binding changes invalidate the exception. Escalate any inconsistent attribution to a separate financial review.
+
+On failure inspect the protected tradeastra-cd journal. PENDING_STOP and RUNNING_BOTS require operator review. IDENTITY_UNVERIFIED, AUTHORITY_DENIED and AUTHORITY_CHANGED require identity and grant checks. FLATNESS_UNVERIFIED, SNAPSHOT_UNSAFE and FRESH_READS_REQUIRED require fresh complete exchange evidence after any cooldown. UNRESOLVED_INTENT blocks activation until every exception is valid. CHECK_FAILED includes transport, service and storage failures. Never suppress a failed check. If an owner transaction committed, do not repeat it. If migrations advanced, use the forward recovery rules above and never downgrade history.

@@ -1,3 +1,5 @@
+import { rejectExternalTrading } from "../middlewares/externalTradingDisabled.js";
+import { externalTradingDisabled } from "../security/executionContainment.js";
 // import express from "express";
 // import { BotModel } from "../models/BotModel.js";
 // import { botManager } from "../Bot/botManager.js";
@@ -186,40 +188,7 @@ const router = express.Router();
 /* ==========================
    ✅ CREATE NEW BOT (JWT)
 ========================== */
-router.post("/", verifyAuth("Bitbot1"), async (req: AuthRequest, res) => {
-  try {
-    const authId = req.user?.authId;
-    if (!authId) {
-      return res.status(401).json({ error: "Unauthorized" });
-    }
-
-    const botDoc = await BotModel.create({
-      name: req.body.name,
-      authId, // 🔥 JWT based
-      configuration: req.body.configuration,
-      exchange: req.body.exchange,
-      symbol: req.body.symbol,
-      quantity: req.body.configuration.quantity,
-      brokerId: req.body.brokerId,
-      timeframe: req.body.timeframe,
-      rsiBuy: req.body.configuration.oversold,
-      rsiSell: req.body.configuration.overbought,
-      strategy_type: req.body.strategy_type,
-      status: "running",
-    });
-
-    await botManager.startBot(botDoc);
-    await incrementBotsCreated(1);
-
-    return res.json({
-      message: `Bot ${botDoc.name} created and started`,
-      bot: botDoc,
-    });
-  } catch (err: any) {
-    console.error("Error creating bot:", err);
-    return res.status(500).json({ error: err.message });
-  }
-});
+router.post("/", verifyAuth("Bitbot1"), rejectExternalTrading);
 
 /* ==========================
    ✅ STOP BOT (OWNER ONLY)
@@ -250,15 +219,12 @@ router.put("/:id/status", verifyAuth("Bitbot1"), async (req: AuthRequest, res) =
     const authId = req.user?.authId;
     const { id } = req.params;
     const { status } = req.body;
+    if (status !== "stopped") return res.status(403).json({ error: externalTradingDisabled });
 
     const botDoc = await BotModel.findOne({ _id: id, authId });
     if (!botDoc) return res.status(404).json({ error: "Bot not found" });
 
-    if (status === "running") {
-      await botManager.startBot(botDoc);
-    } else if (status === "stopped") {
-      await botManager.stopBot(id);
-    }
+    await botManager.stopBot(id);
 
     botDoc.status = status;
     await botDoc.save();

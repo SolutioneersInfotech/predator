@@ -1,0 +1,305 @@
+{
+  "designVersion": "D04.1",
+  "scope": "Examples for contract validation only. All affirmative capabilities resolve to the internal paper simulator.",
+  "examples": [
+    {
+      "instrument": {
+        "instrumentId": "00000000-0000-4000-8000-000000000101",
+        "specId": "00000000-0000-4000-8000-000000000201",
+        "label": "SIMULATED · Crypto pair",
+        "market": "crypto",
+        "kind": "spot",
+        "quantityUnit": "synthetic coin",
+        "lotStep": "1",
+        "tick": "0.01",
+        "multiplier": "1",
+        "settlementCurrency": "SIMUSD",
+        "calendarId": "00000000-0000-4000-8000-000000000301",
+        "allowNegativePrice": false
+      },
+      "capability": {
+        "capabilityId": "00000000-0000-4000-8000-000000000401",
+        "providerId": "fixture-paper-v1",
+        "instrumentId": "00000000-0000-4000-8000-000000000101",
+        "specId": "00000000-0000-4000-8000-000000000201",
+        "mode": "PAPER",
+        "revision": "1",
+        "dataEligible": true,
+        "executionEligible": true,
+        "evidence": "simulated",
+        "orderTypes": [
+          "market",
+          "limit"
+        ],
+        "positionModes": [
+          "netted"
+        ],
+        "timeframes": [
+          "1m",
+          "15m",
+          "1h"
+        ],
+        "reason": "Internal simulator only. No venue execution."
+      },
+      "mapping": {
+        "productKey": "fixture/crypto/v1",
+        "environment": "local-simulation",
+        "mappingRevision": "fixture-1",
+        "source": "generated-fixture-v1",
+        "origin": "simulated",
+        "calendar": "Synthetic UTC weekdays 09:00–16:00, no holidays; not an exchange schedule.",
+        "quoteCurrency": "SIMUSD",
+        "lotConvention": "one whole synthetic unit",
+        "expiry": null,
+        "settlement": "synthetic cash and units"
+      }
+    },
+    {
+      "instrument": {
+        "instrumentId": "00000000-0000-4000-8000-000000000102",
+        "specId": "00000000-0000-4000-8000-000000000202",
+        "label": "SIMULATED · Metals contract",
+        "market": "metals",
+        "kind": "future",
+        "quantityUnit": "synthetic contract",
+        "lotStep": "1",
+        "tick": "0.05",
+        "multiplier": "10",
+        "settlementCurrency": "SIMUSD",
+        "calendarId": "00000000-0000-4000-8000-000000000302",
+        "allowNegativePrice": false
+      },
+      "capability": {
+        "capabilityId": "00000000-0000-4000-8000-000000000402",
+        "providerId": "fixture-paper-v1",
+        "instrumentId": "00000000-0000-4000-8000-000000000102",
+        "specId": "00000000-0000-4000-8000-000000000202",
+        "mode": "PAPER",
+        "revision": "1",
+        "dataEligible": true,
+        "executionEligible": true,
+        "evidence": "simulated",
+        "orderTypes": [
+          "market",
+          "limit"
+        ],
+        "positionModes": [
+          "netted"
+        ],
+        "timeframes": [
+          "1m",
+          "15m",
+          "1h"
+        ],
+        "reason": "Internal simulator only. No venue execution."
+      },
+      "mapping": {
+        "productKey": "fixture/metals/v1",
+        "environment": "local-simulation",
+        "mappingRevision": "fixture-1",
+        "source": "generated-fixture-v1",
+        "origin": "simulated",
+        "calendar": "Synthetic UTC weekdays 09:00–16:00, no holidays; not an exchange schedule.",
+        "quoteCurrency": "SIMUSD",
+        "lotConvention": "one whole synthetic unit",
+        "expiry": "2030-06-28T16:00:00Z",
+        "settlement": "synthetic cash variation at close"
+      }
+    },
+    {
+      "instrument": {
+        "instrumentId": "00000000-0000-4000-8000-000000000103",
+        "specId": "00000000-0000-4000-8000-000000000203",
+        "label": "SIMULATED · Oil contract",
+        "market": "oil",
+        "kind": "future",
+        "quantityUnit": "synthetic contract",
+        "lotStep": "1",
+        "tick": "0.01",
+        "multiplier": "100",
+        "settlementCurrency": "SIMUSD",
+        "calendarId": "00000000-0000-4000-8000-000000000303",
+        "allowNegativePrice": true
+      },
+      "capability": {
+        "capabilityId": "00000000-0000-4000-8000-000000000403",
+        "providerId": "fixture-paper-v1",
+        "instrumentId": "00000000-0000-4000-8000-000000000103",
+        "specId": "00000000-0000-4000-8000-000000000203",
+        "mode": "PAPER",
+        "revision": "1",
+        "dataEligible": true,
+        "executionEligible": true,
+        "evidence": "simulated",
+        "orderTypes": [
+          "market",
+          "limit"
+        ],
+        "positionModes": [
+          "netted"
+        ],
+        "timeframes": [
+          "1m",
+          "15m",
+          "1h"
+        ],
+        "reason": "Internal simulator only. No venue execution."
+      },
+      "mapping": {
+        "productKey": "fixture/oil/v1",
+        "environment": "local-simulation",
+        "mappingRevision": "fixture-1",
+        "source": "generated-fixture-v1",
+        "origin": "simulated",
+        "calendar": "Synthetic UTC weekdays 09:00–16:00, no holidays; not an exchange schedule.",
+        "quoteCurrency": "SIMUSD",
+        "lotConvention": "one whole synthetic unit",
+        "expiry": "2030-06-28T16:00:00Z",
+        "settlement": "synthetic cash variation at close"
+      }
+    },
+    {
+      "instrument": {
+        "instrumentId": "00000000-0000-4000-8000-000000000104",
+        "specId": "00000000-0000-4000-8000-000000000204",
+        "label": "SIMULATED · US benchmark-tracking fund scenario",
+        "market": "sp500",
+        "kind": "equity",
+        "quantityUnit": "synthetic share",
+        "lotStep": "1",
+        "tick": "0.01",
+        "multiplier": "1",
+        "settlementCurrency": "SIMUSD",
+        "calendarId": "00000000-0000-4000-8000-000000000304",
+        "allowNegativePrice": false
+      },
+      "capability": {
+        "capabilityId": "00000000-0000-4000-8000-000000000404",
+        "providerId": "fixture-paper-v1",
+        "instrumentId": "00000000-0000-4000-8000-000000000104",
+        "specId": "00000000-0000-4000-8000-000000000204",
+        "mode": "PAPER",
+        "revision": "1",
+        "dataEligible": true,
+        "executionEligible": true,
+        "evidence": "simulated",
+        "orderTypes": [
+          "market",
+          "limit"
+        ],
+        "positionModes": [
+          "netted"
+        ],
+        "timeframes": [
+          "1m",
+          "15m",
+          "1h"
+        ],
+        "reason": "Internal simulator only. No venue execution."
+      },
+      "mapping": {
+        "productKey": "fixture/sp500/v1",
+        "environment": "local-simulation",
+        "mappingRevision": "fixture-1",
+        "source": "generated-fixture-v1",
+        "origin": "simulated",
+        "calendar": "Synthetic UTC weekdays 09:00–16:00, no holidays; not an exchange schedule.",
+        "quoteCurrency": "SIMUSD",
+        "lotConvention": "one whole synthetic unit",
+        "expiry": null,
+        "settlement": "synthetic cash and units"
+      }
+    },
+    {
+      "instrument": {
+        "instrumentId": "00000000-0000-4000-8000-000000000105",
+        "specId": "00000000-0000-4000-8000-000000000205",
+        "label": "SIMULATED · Indian benchmark-tracking fund scenario",
+        "market": "sensex",
+        "kind": "equity",
+        "quantityUnit": "synthetic unit",
+        "lotStep": "1",
+        "tick": "0.05",
+        "multiplier": "1",
+        "settlementCurrency": "SIMINR",
+        "calendarId": "00000000-0000-4000-8000-000000000305",
+        "allowNegativePrice": false
+      },
+      "capability": {
+        "capabilityId": "00000000-0000-4000-8000-000000000405",
+        "providerId": "fixture-paper-v1",
+        "instrumentId": "00000000-0000-4000-8000-000000000105",
+        "specId": "00000000-0000-4000-8000-000000000205",
+        "mode": "PAPER",
+        "revision": "1",
+        "dataEligible": true,
+        "executionEligible": true,
+        "evidence": "simulated",
+        "orderTypes": [
+          "market",
+          "limit"
+        ],
+        "positionModes": [
+          "netted"
+        ],
+        "timeframes": [
+          "1m",
+          "15m",
+          "1h"
+        ],
+        "reason": "Internal simulator only. No venue execution."
+      },
+      "mapping": {
+        "productKey": "fixture/sensex/v1",
+        "environment": "local-simulation",
+        "mappingRevision": "fixture-1",
+        "source": "generated-fixture-v1",
+        "origin": "simulated",
+        "calendar": "Synthetic UTC weekdays 09:00–16:00, no holidays; not an exchange schedule.",
+        "quoteCurrency": "SIMINR",
+        "lotConvention": "one whole synthetic unit",
+        "expiry": null,
+        "settlement": "synthetic cash and units"
+      }
+    }
+  ],
+  "blockedDiscovery": [
+    {
+      "provider": "Delta Exchange India",
+      "symbolHint": "BTCUSD",
+      "scope": "India derivatives",
+      "classification": "documented family; exact spec unverified",
+      "dataEligible": false,
+      "executionEligible": false,
+      "missing": [
+        "immutable current India product record",
+        "settlement and FX convention",
+        "applicable rights",
+        "account and sandbox reconciliation proof"
+      ]
+    },
+    {
+      "provider": "Cboe CGIF",
+      "symbolHint": "SPX",
+      "scope": "licensed reference index",
+      "classification": "reference_only",
+      "dataEligible": false,
+      "executionEligible": false,
+      "missing": [
+        "tenant display and non-display grants",
+        "reference-spec representation"
+      ]
+    },
+    {
+      "provider": "EIA",
+      "seriesHint": "WCESTUS1",
+      "scope": "weekly inventory",
+      "classification": "documented data product",
+      "executionEligible": false,
+      "missing": [
+        "approved series-specific manifest and actual release/vintage coverage",
+        "independent pre-release consensus for surprise strategy"
+      ]
+    }
+  ]
+}

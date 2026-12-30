@@ -1,0 +1,564 @@
+{
+  "matrixVersion": "D05.1",
+  "asOf": "2026-12-03",
+  "purpose": "Server-side research registry seed. Each external profile is documentary and unqualified. Endpoint strings describe published routes and confer zero runtime egress permissions.",
+  "liveReleaseApproved": false,
+  "externalTradingAllowlist": [],
+  "requiredQualificationAxes": [
+    "restBindings",
+    "wsBindings",
+    "authAndRotation",
+    "entityRegionAndAccount",
+    "productCatalogueAndSpecRevision",
+    "historicalAndStreamingDataRights",
+    "quotasAndPriorityReserve",
+    "orderTypes",
+    "conditionalsAndTriggerBasis",
+    "positionModeAndHedgeLegs",
+    "marginLeverageCollateral",
+    "feeAndTaxSchedule",
+    "reconciliationQueriesAndRetention",
+    "errorMapping",
+    "idempotencyAndFinality",
+    "nativeProtectionCoverage"
+  ],
+  "unknownSemantics": "Null means no usable binding confirmed in this record. A missing operation, axis, spec, region, evidence revision or current grant denies dependent use. Documented operations are candidates for conformance only.",
+  "qualificationKey": [
+    "providerId",
+    "profileId",
+    "mode",
+    "adapterRevision",
+    "region",
+    "accountType",
+    "instrumentSpecRevision",
+    "operation",
+    "entitlementRevision"
+  ],
+  "internalModePolicy": [
+    {
+      "mode": "BACKTEST",
+      "routing": "INTERNAL_SIMULATOR",
+      "executionCredentialAccess": false,
+      "externalExecutionEgress": false,
+      "brokerSandboxRequired": false,
+      "clock": "replay"
+    },
+    {
+      "mode": "PAPER",
+      "routing": "INTERNAL_SIMULATOR",
+      "executionCredentialAccess": false,
+      "externalExecutionEgress": false,
+      "brokerSandboxRequired": false,
+      "clock": "forward observations or labelled scenario"
+    }
+  ],
+  "profiles": [
+    {
+      "profileId": "delta-india-india-demo-v2",
+      "providerId": "delta-india",
+      "mode": "SANDBOX",
+      "environmentKind": "TESTNET",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://cdn-ind.testnet.deltaex.org",
+        "privateWs": "wss://socket-ind.testnet.deltaex.org",
+        "requiredSelector": null
+      },
+      "authentication": "demo account and separately issued signed key",
+      "productScopeForAssessment": [
+        "india-demo-product-id"
+      ],
+      "operationsDocumented": [],
+      "explicitLimitations": [],
+      "reconciliationForAssessment": [
+        "order lookup",
+        "fills",
+        "positions"
+      ],
+      "sources": [
+        "https://docs.delta.exchange/"
+      ],
+      "notes": "Read demo catalogue, quota and fill visibility before admitting any operation. Demo public feed uses socket-ind-pub.testnet.deltaex.org."
+    },
+    {
+      "profileId": "delta-india-india-v2",
+      "providerId": "delta-india",
+      "mode": "LIVE",
+      "environmentKind": "PRODUCTION",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://api.india.delta.exchange",
+        "privateWs": "wss://socket.india.delta.exchange",
+        "requiredSelector": null
+      },
+      "authentication": "India production signed key; restricted scopes/IP",
+      "productScopeForAssessment": [
+        "India crypto derivatives",
+        "India spot where listed"
+      ],
+      "operationsDocumented": [
+        "market",
+        "limit",
+        "stop",
+        "bracket"
+      ],
+      "explicitLimitations": [],
+      "reconciliationForAssessment": [
+        "client_order_id",
+        "fills",
+        "positions"
+      ],
+      "sources": [
+        "https://docs.delta.exchange/"
+      ],
+      "notes": "Pin India-specific product_id, contract value and currency. Global Delta catalogue is incompatible."
+    },
+    {
+      "profileId": "binance-global-spot-test",
+      "providerId": "binance",
+      "mode": "SANDBOX",
+      "environmentKind": "TESTNET",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://testnet.binance.vision/api",
+        "privateWs": "wss://ws-api.testnet.binance.vision/ws-api/v3",
+        "requiredSelector": null
+      },
+      "authentication": "separate Spot Test Network key",
+      "productScopeForAssessment": [
+        "spot test symbols"
+      ],
+      "operationsDocumented": [
+        "spot API order operations subject to symbol filters"
+      ],
+      "explicitLimitations": [
+        "sapi services"
+      ],
+      "reconciliationForAssessment": [
+        "client order ID",
+        "myTrades",
+        "execution reports"
+      ],
+      "sources": [
+        "https://github.com/binance/binance-spot-api-docs/blob/master/testnet/general-info.md",
+        "https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md"
+      ],
+      "notes": "Test balances and state periodically reset. Record reset epoch and freeze until reconciled."
+    },
+    {
+      "profileId": "binance-global-spot",
+      "providerId": "binance",
+      "mode": "LIVE",
+      "environmentKind": "PRODUCTION",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://api.binance.com/api",
+        "privateWs": "wss://ws-api.binance.com/ws-api/v3",
+        "requiredSelector": null
+      },
+      "authentication": "region-scoped signed trading key",
+      "productScopeForAssessment": [
+        "global spot"
+      ],
+      "operationsDocumented": [
+        "market",
+        "limit",
+        "conditional subject to symbol filters"
+      ],
+      "explicitLimitations": [],
+      "reconciliationForAssessment": [
+        "order ID",
+        "myTrades",
+        "execution reports"
+      ],
+      "sources": [
+        "https://github.com/binance/binance-spot-api-docs/blob/master/testnet/general-info.md",
+        "https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md"
+      ],
+      "notes": "Spot quantity in base or quote as declared. Derivatives require a separate product registration."
+    },
+    {
+      "profileId": "bybit-v5-testnet",
+      "providerId": "bybit",
+      "mode": "SANDBOX",
+      "environmentKind": "TESTNET",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://api-testnet.bybit.com",
+        "privateWs": null,
+        "requiredSelector": null
+      },
+      "authentication": "testnet key bound to testnet UID",
+      "productScopeForAssessment": [
+        "testnet category and symbol"
+      ],
+      "operationsDocumented": [],
+      "explicitLimitations": [],
+      "reconciliationForAssessment": [
+        "order status",
+        "executions"
+      ],
+      "sources": [
+        "https://bybit-exchange.github.io/docs/v5/guide",
+        "https://bybit-exchange.github.io/docs/v5/demo",
+        "https://bybit-exchange.github.io/docs/v5/order/create-order"
+      ],
+      "notes": "Verify regional host and WS profile separately. Testnet and demo are distinct registrations."
+    },
+    {
+      "profileId": "bybit-v5-demo",
+      "providerId": "bybit",
+      "mode": "SANDBOX",
+      "environmentKind": "DEMO",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://api-demo.bybit.com",
+        "privateWs": "wss://stream-demo.bybit.com/v5/private",
+        "requiredSelector": null
+      },
+      "authentication": "dedicated demo UID and key",
+      "productScopeForAssessment": [
+        "demo-enabled categories"
+      ],
+      "operationsDocumented": [
+        "documented demo-supported V5 trade subset"
+      ],
+      "explicitLimitations": [
+        "WS Trade"
+      ],
+      "reconciliationForAssessment": [
+        "private order stream",
+        "execution records"
+      ],
+      "sources": [
+        "https://bybit-exchange.github.io/docs/v5/guide",
+        "https://bybit-exchange.github.io/docs/v5/demo",
+        "https://bybit-exchange.github.io/docs/v5/order/create-order"
+      ],
+      "notes": "Public quotes can use a mainnet data-only feed through independently entitled ingestion. No production trading identity in sandbox."
+    },
+    {
+      "profileId": "bybit-v5",
+      "providerId": "bybit",
+      "mode": "LIVE",
+      "environmentKind": "PRODUCTION",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://api.bybit.com",
+        "privateWs": null,
+        "requiredSelector": null
+      },
+      "authentication": "regional UID-scoped signed key",
+      "productScopeForAssessment": [
+        "spot",
+        "linear",
+        "inverse",
+        "options"
+      ],
+      "operationsDocumented": [
+        "market",
+        "limit",
+        "conditional by category"
+      ],
+      "explicitLimitations": [],
+      "reconciliationForAssessment": [
+        "orderLinkId",
+        "execId",
+        "positions"
+      ],
+      "sources": [
+        "https://bybit-exchange.github.io/docs/v5/guide",
+        "https://bybit-exchange.github.io/docs/v5/demo",
+        "https://bybit-exchange.github.io/docs/v5/order/create-order"
+      ],
+      "notes": "Regional domain and account generation constrain category and positionIdx. Acknowledgement is asynchronous."
+    },
+    {
+      "profileId": "okx-v5-demo",
+      "providerId": "okx",
+      "mode": "SANDBOX",
+      "environmentKind": "DEMO",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://openapi.okx.com",
+        "privateWs": "wss://wspap.okx.com/ws/v5/private",
+        "requiredSelector": {
+          "header": "x-simulated-trading",
+          "requiredValue": "1"
+        }
+      },
+      "authentication": "environment-specific signed key and passphrase",
+      "productScopeForAssessment": [
+        "region-specific eligible V5 instrument"
+      ],
+      "operationsDocumented": [
+        "market",
+        "limit",
+        "conditional subject to account/instrument"
+      ],
+      "explicitLimitations": [],
+      "reconciliationForAssessment": [
+        "open orders",
+        "algo orders",
+        "fills",
+        "positions"
+      ],
+      "sources": [
+        "https://www.okx.com/docs-v5/en/"
+      ],
+      "notes": "Shared REST origin. Require independently verified environment-enforcing gateway before any SANDBOX REST, enforced request selector, demo key and absence of direct egress. Region must match agreement."
+    },
+    {
+      "profileId": "okx-v5",
+      "providerId": "okx",
+      "mode": "LIVE",
+      "environmentKind": "PRODUCTION",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://openapi.okx.com",
+        "privateWs": "wss://ws.okx.com/ws/v5/private",
+        "requiredSelector": null
+      },
+      "authentication": "environment-specific signed key and passphrase",
+      "productScopeForAssessment": [
+        "region-specific eligible V5 instrument"
+      ],
+      "operationsDocumented": [
+        "market",
+        "limit",
+        "conditional subject to account/instrument"
+      ],
+      "explicitLimitations": [],
+      "reconciliationForAssessment": [
+        "open orders",
+        "algo orders",
+        "fills",
+        "positions"
+      ],
+      "sources": [
+        "https://www.okx.com/docs-v5/en/"
+      ],
+      "notes": "Shared REST origin. Require independently verified environment-enforcing gateway before any SANDBOX REST, enforced request selector, demo key and absence of direct egress. Region must match agreement."
+    },
+    {
+      "profileId": "upstox-limited-v3",
+      "providerId": "upstox",
+      "mode": "SANDBOX",
+      "environmentKind": "LIMITED_SANDBOX",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": null,
+        "privateWs": null,
+        "requiredSelector": null
+      },
+      "authentication": "separate sandbox app; generated token documented as valid for 30 days",
+      "productScopeForAssessment": [
+        "sandbox-enabled endpoints for eligible instruments"
+      ],
+      "operationsDocumented": [
+        "place order V3 marked sandbox-enabled"
+      ],
+      "explicitLimitations": [],
+      "reconciliationForAssessment": [],
+      "sources": [
+        "https://upstox.com/developer/api-documentation/sandbox/",
+        "https://upstox.com/developer/api-documentation/v3/place-order/"
+      ],
+      "notes": "Reconfirm precise host, supported verbs, private updates, simulated book and final-state recovery. Production URL examples cannot supply missing sandbox route."
+    },
+    {
+      "profileId": "upstox-india-v3",
+      "providerId": "upstox",
+      "mode": "LIVE",
+      "environmentKind": "PRODUCTION",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://api-hft.upstox.com/v3/order/place",
+        "privateWs": null,
+        "requiredSelector": null
+      },
+      "authentication": "hosted authorization code grant and expiring bearer token",
+      "productScopeForAssessment": [
+        "enabled Indian segment and instrument_key"
+      ],
+      "operationsDocumented": [
+        "market",
+        "limit",
+        "SL",
+        "SL-M by segment"
+      ],
+      "explicitLimitations": [],
+      "reconciliationForAssessment": [
+        "order details",
+        "per-order trades",
+        "child IDs after slicing"
+      ],
+      "sources": [
+        "https://upstox.com/developer/api-documentation/sandbox/",
+        "https://upstox.com/developer/api-documentation/v3/place-order/",
+        "https://upstox.com/developer/api-documentation/get-trades-by-order/"
+      ],
+      "notes": "REST field is the placement route only. GTT and other families require separate per-operation bindings."
+    },
+    {
+      "profileId": "zerodha-kite-limited",
+      "providerId": "zerodha",
+      "mode": "SANDBOX",
+      "environmentKind": "LIMITED_SANDBOX",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://sandbox.kite.trade",
+        "privateWs": null,
+        "requiredSelector": null
+      },
+      "authentication": "shared demo application; requires sandbox user login and session exchange",
+      "productScopeForAssessment": [
+        "sandbox instrument dump and per-user enabled market data"
+      ],
+      "operationsDocumented": [
+        "limit",
+        "order history",
+        "open order modify",
+        "open order cancel",
+        "trades",
+        "positions",
+        "holdings",
+        "account margins"
+      ],
+      "explicitLimitations": [
+        "market",
+        "GTT",
+        "order margin calculation",
+        "basket margin calculation",
+        "virtual contract note"
+      ],
+      "reconciliationForAssessment": [
+        "order history",
+        "trades",
+        "positions"
+      ],
+      "sources": [
+        "https://kite.trade/docs/connect/v3/sandbox/",
+        "https://support.zerodha.com/category/trading-and-markets/general-kite/kite-api/articles/kite-connect-api-faqs"
+      ],
+      "notes": "Conflicting official FAQ and developer guide. End-user access, specific instruments and history availability unqualified. SDK private data routes use /oms; instrument dump separate. Live substitution forbidden."
+    },
+    {
+      "profileId": "zerodha-kite-v3",
+      "providerId": "zerodha",
+      "mode": "LIVE",
+      "environmentKind": "PRODUCTION",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://api.kite.trade",
+        "privateWs": null,
+        "requiredSelector": null
+      },
+      "authentication": "registered app; hosted login and short-lived session",
+      "productScopeForAssessment": [
+        "enabled Indian exchange segments"
+      ],
+      "operationsDocumented": [
+        "market subject to protection restrictions",
+        "limit",
+        "SL",
+        "SL-M",
+        "GTT by eligibility"
+      ],
+      "explicitLimitations": [],
+      "reconciliationForAssessment": [
+        "day order book",
+        "order history",
+        "per-order trades"
+      ],
+      "sources": [
+        "https://support.zerodha.com/category/trading-and-markets/general-kite/kite-api/articles/kite-connect-api-faqs",
+        "https://kite.trade/docs/connect/v3/orders/"
+      ],
+      "notes": "Exchange plus tradingsymbol mapped to dated instrument master. Reused tokens and day-scoped order history require proof of recovery."
+    },
+    {
+      "profileId": "alpaca-paper-v2",
+      "providerId": "alpaca",
+      "mode": "SANDBOX",
+      "environmentKind": "BROKER_HOSTED_PAPER",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://paper-api.alpaca.markets",
+        "privateWs": "wss://paper-api.alpaca.markets/stream",
+        "requiredSelector": null
+      },
+      "authentication": "separately issued paper account key pair",
+      "productScopeForAssessment": [
+        "eligible stocks/ETFs",
+        "product-specific options or spot crypto"
+      ],
+      "operationsDocumented": [
+        "market",
+        "limit",
+        "product-specific conditional classes"
+      ],
+      "explicitLimitations": [],
+      "reconciliationForAssessment": [
+        "trade_updates",
+        "client order lookup",
+        "FILL account activities"
+      ],
+      "sources": [
+        "https://docs.alpaca.markets/us/docs/paper-trading",
+        "https://docs.alpaca.markets/us/docs/websocket-streaming",
+        "https://docs.alpaca.markets/us/docs/orders-at-alpaca"
+      ],
+      "notes": "Hosted paper has simulated fills and liquidity. Data entitlement, fractional units and options contracts are separate. No derivative leverage or index execution inferred."
+    },
+    {
+      "profileId": "alpaca-trade-v2",
+      "providerId": "alpaca",
+      "mode": "LIVE",
+      "environmentKind": "PRODUCTION",
+      "qualification": "unverified",
+      "executionEligible": false,
+      "endpointsDocumented": {
+        "rest": "https://api.alpaca.markets",
+        "privateWs": "wss://api.alpaca.markets/stream",
+        "requiredSelector": null
+      },
+      "authentication": "separately issued production account key pair",
+      "productScopeForAssessment": [
+        "eligible stocks/ETFs",
+        "product-specific options or spot crypto"
+      ],
+      "operationsDocumented": [
+        "market",
+        "limit",
+        "product-specific conditional classes"
+      ],
+      "explicitLimitations": [],
+      "reconciliationForAssessment": [
+        "trade_updates",
+        "client order lookup",
+        "FILL account activities"
+      ],
+      "sources": [
+        "https://docs.alpaca.markets/us/docs/paper-trading",
+        "https://docs.alpaca.markets/us/docs/websocket-streaming",
+        "https://docs.alpaca.markets/us/docs/orders-at-alpaca"
+      ],
+      "notes": "Hosted paper has simulated fills and liquidity. Data entitlement, fractional units and options contracts are separate. No derivative leverage or index execution inferred."
+    }
+  ]
+}

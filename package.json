@@ -4,10 +4,17 @@
   "main": "index.js",
   "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --import tsx --test tests/*.test.mjs",
     "start": "node dist/index.js",
-    "dev": "nodemon --exec tsx src/index.ts",
-    "build": "npx tsc -p tsconfig.json"
+    "dev": "node scripts/dev.mjs",
+    "doctor": "node --import tsx scripts/doctor.mjs",
+    "setup:local": "node --import tsx scripts/setup-local.mjs",
+    "build": "npx tsc -p tsconfig.json",
+    "dev:api": "nodemon --exec tsx src/index.ts",
+    "dev:worker": "tsx src/runtime/worker.ts",
+    "start:worker": "node dist/runtime/worker.js",
+    "start:legacy": "node dist/legacy.js",
+    "approve:local-policy": "node scripts/approve-local-policy.mjs"
   },
   "keywords": [],
   "author": "",
@@ -17,24 +24,29 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/mongoose": "^5.11.96",
     "@types/pino": "^7.0.4",
+    "ajv": "8.17.1",
+    "ajv-formats": "3.0.1",
     "axios": "^1.11.0",
     "bcrypt": "^6.0.0",
     "binance-api-node": "^0.12.9",
     "bottleneck": "^2.19.5",
     "ccxt": "^4.5.10",
     "cors": "^2.8.5",
+    "dayjs": "^1.11.10",
     "dotenv": "^17.2.1",
     "express": "^5.1.0",
+    "ioredis": "5.10.0",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.17.1",
     "node-fetch": "^3.3.2",
     "openai": "^4.104.0",
+    "openid-client": "6.8.1",
+    "pg": "8.16.3",
     "pino": "^10.0.0",
     "technicalindicators": "^3.1.0",
     "typescript": "^5.9.2",
     "ws": "^8.17.0",
-    "yahoo-finance2": "^2.12.0",
-    "dayjs": "^1.11.10"
+    "yahoo-finance2": "^2.12.0"
   },
   "devDependencies": {
     "@types/bcrypt": "^6.0.0",
@@ -43,9 +55,12 @@
     "@types/express": "^5.0.3",
     "@types/node": "^24.2.1",
     "@types/node-fetch": "^2.6.13",
+    "@types/pg": "8.15.5",
     "nodemon": "^3.1.10",
+    "openapi-typescript": "7.10.1",
     "ts-node": "^10.9.2",
     "tsconfig-paths": "^4.2.0",
-    "tsx": "^4.20.4"
+    "tsx": "^4.20.4",
+    "yaml": "2.8.2"
   }
 }

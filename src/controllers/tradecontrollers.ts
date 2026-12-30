@@ -1,3 +1,4 @@
+import { denyExternalExecution } from "../security/executionContainment.js";
 
 
 // import type { Request, Response } from "express";
@@ -97,6 +98,7 @@ import type { AuthRequest } from "../middlewares/authMiddleware.js";
  * Fetch active/open positions for LOGGED-IN USER (JWT based)
  */
 export const getActiveTrades = async (req: AuthRequest, res: Response) => {
+    denyExternalExecution();
     try {
         // 🔥 USER FROM JWT
         const authId = req.user?.authId;
@@ -105,7 +107,7 @@ export const getActiveTrades = async (req: AuthRequest, res: Response) => {
             return res.status(401).json({ message: "Unauthorized user" });
         }
 
-        console.log("🔍 Fetching Delta credentials for authId:", authId);
+        console.log("🔍 Fetching Delta credentials for authId");
 
         // 🔥 FIND CREDENTIALS USING authId (NOT ObjectId)
         const creds = await ExchangeCredential.findOne({
@@ -114,7 +116,7 @@ export const getActiveTrades = async (req: AuthRequest, res: Response) => {
         });
 
         if (!creds) {
-            console.log("❌ No credentials found for authId:", authId);
+            console.log("❌ No credentials found for authId");
             return res
                 .status(404)
                 .json({ message: "No Delta API credentials found" });
@@ -145,7 +147,7 @@ export const getActiveTrades = async (req: AuthRequest, res: Response) => {
             (pos: any) => pos.contractSize && pos.contractSize > 0
         );
 
-        console.log(`✅ Found ${activePositions.length} active positions`);
+        console.log("tradecontrollers diagnostic");
 
         // ✅ Format response
         const formatted = activePositions.map((pos: any) => ({
@@ -162,7 +164,7 @@ export const getActiveTrades = async (req: AuthRequest, res: Response) => {
 
         return res.status(200).json(formatted);
     } catch (error: any) {
-        console.error("🔥 Error fetching active trades:", error);
+        console.error("🔥 Error fetching active trades");
         return res.status(500).json({
             message: "Failed to fetch active trades",
             error: error.message,

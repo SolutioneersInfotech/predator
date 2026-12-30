@@ -1,0 +1,2537 @@
+{
+  "version": "D05.1",
+  "provenance": "Synthetic design fixtures. No observed market returns, account data or provider conformance.",
+  "comparison": "Use the named document and version for each domain. Assert only listed expected projections. Decimal strings are exact unless the case specifies display precision. Unavailable values are null. Times without a timezone are fixture sequence instants when specified by the case.",
+  "vectorSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "domain",
+      "inputs",
+      "expected"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "domain": {
+        "type": "string",
+        "minLength": 1
+      },
+      "inputs": {
+        "type": "object",
+        "minProperties": 1
+      },
+      "expected": {
+        "type": "object",
+        "minProperties": 1
+      }
+    }
+  },
+  "vectors": [
+    {
+      "id": "feature-ema-legacy-seed",
+      "domain": "feature",
+      "inputs": {
+        "closes": [
+          "10",
+          "20",
+          "30",
+          "40"
+        ],
+        "period": 3
+      },
+      "expected": {
+        "sma": [
+          null,
+          null,
+          "20",
+          "30"
+        ],
+        "standardEMA": [
+          null,
+          null,
+          "20",
+          "30"
+        ],
+        "legacyEMA": [
+          null,
+          null,
+          "25",
+          "32.5"
+        ]
+      }
+    },
+    {
+      "id": "feature-rsi-flat",
+      "domain": "feature",
+      "inputs": {
+        "closes": [
+          "8",
+          "8",
+          "8",
+          "8"
+        ],
+        "period": 2
+      },
+      "expected": {
+        "standardRSI": [
+          null,
+          null,
+          "50",
+          "50"
+        ],
+        "legacyChartRSI": [
+          null,
+          null,
+          "50",
+          "100"
+        ],
+        "legacyBotRSI": [
+          null,
+          null,
+          "100",
+          "100"
+        ]
+      }
+    },
+    {
+      "id": "feature-macd-init",
+      "domain": "feature",
+      "inputs": {
+        "closes": [
+          "10",
+          "12",
+          "11",
+          "14",
+          "10"
+        ],
+        "periods": [
+          2,
+          3,
+          2
+        ]
+      },
+      "expected": {
+        "line": [
+          null,
+          null,
+          "0",
+          "0.5",
+          "-0.25"
+        ],
+        "signal": [
+          null,
+          null,
+          null,
+          "0.25",
+          "-0.083333333333333333"
+        ],
+        "hist": [
+          null,
+          null,
+          null,
+          "0.25",
+          "-0.166666666666666667"
+        ]
+      }
+    },
+    {
+      "id": "feature-wilder-adx-atr",
+      "domain": "feature",
+      "inputs": {
+        "high": [
+          "11",
+          "13",
+          "12",
+          "15"
+        ],
+        "low": [
+          "9",
+          "11",
+          "10",
+          "12"
+        ],
+        "close": [
+          "10",
+          "12",
+          "11",
+          "14"
+        ],
+        "period": 2
+      },
+      "expected": {
+        "tr": [
+          "2",
+          "3",
+          "2",
+          "4"
+        ],
+        "atr": [
+          null,
+          "2.5",
+          "2.25",
+          "3.125"
+        ],
+        "dx": [
+          null,
+          "100",
+          "0",
+          "75"
+        ],
+        "adx": [
+          null,
+          null,
+          "50",
+          "62.5"
+        ]
+      }
+    },
+    {
+      "id": "feature-rolling-parity",
+      "domain": "feature",
+      "inputs": {
+        "close": [
+          "3",
+          "5",
+          "1",
+          "7",
+          "1"
+        ],
+        "period": 2,
+        "bbK": "2",
+        "checkpointAfterIndex": 2,
+        "evaluate": [
+          "cold_full_window",
+          "incremental",
+          "restore_and_continue"
+        ]
+      },
+      "expected": {
+        "allPaths": {
+          "sma": [
+            null,
+            "4",
+            "3",
+            "4",
+            "4"
+          ],
+          "lower": [
+            null,
+            "2",
+            "-1",
+            "-2",
+            "-2"
+          ],
+          "upper": [
+            null,
+            "6",
+            "7",
+            "10",
+            "10"
+          ]
+        },
+        "stateAtCheckpoint": {
+          "ringOldestFirst": [
+            "5",
+            "1"
+          ],
+          "sum": "6",
+          "sumOfSquares": "26"
+        }
+      }
+    },
+    {
+      "id": "feature-donchian-prior",
+      "domain": "feature",
+      "inputs": {
+        "high": [
+          "10",
+          "12",
+          "15"
+        ],
+        "low": [
+          "8",
+          "9",
+          "12"
+        ],
+        "close": [
+          "9",
+          "11",
+          "14"
+        ],
+        "period": 2
+      },
+      "expected": {
+        "upper": [
+          null,
+          null,
+          "12"
+        ],
+        "lower": [
+          null,
+          null,
+          "8"
+        ],
+        "breakAbove": [
+          null,
+          null,
+          true
+        ]
+      }
+    },
+    {
+      "id": "feature-price-returns-vol",
+      "domain": "feature",
+      "inputs": {
+        "close": [
+          "1",
+          "2",
+          "1"
+        ],
+        "returnLag": 1,
+        "annualObservations": "1",
+        "nReturns": 2
+      },
+      "expected": {
+        "simple": [
+          null,
+          "1",
+          "-0.5"
+        ],
+        "log": [
+          null,
+          "0.693147180559945309",
+          "-0.693147180559945309"
+        ],
+        "volatility": [
+          null,
+          null,
+          "0.980258143468547191"
+        ]
+      }
+    },
+    {
+      "id": "feature-negative-futures-domain",
+      "domain": "feature",
+      "inputs": {
+        "close": [
+          "-5",
+          "-3"
+        ],
+        "lag": 1,
+        "pointValue": "10",
+        "confirmedLinearContracts": "1"
+      },
+      "expected": {
+        "delta": "2",
+        "markedChange": "20",
+        "percent": {
+          "missing": "domain"
+        },
+        "log": {
+          "missing": "domain"
+        }
+      }
+    },
+    {
+      "id": "feature-volume-and-vwap",
+      "domain": "feature",
+      "inputs": {
+        "close": [
+          "10",
+          "12",
+          "12",
+          "9"
+        ],
+        "baseVolume": [
+          "2",
+          "4",
+          "0",
+          "3"
+        ],
+        "period": 2,
+        "trades": [
+          {
+            "session": "A",
+            "price": "10",
+            "size": "2"
+          },
+          {
+            "session": "A",
+            "price": "13",
+            "size": "1"
+          },
+          {
+            "session": "B",
+            "price": "5",
+            "size": "2"
+          }
+        ]
+      },
+      "expected": {
+        "obv": [
+          "0",
+          "4",
+          "4",
+          "1"
+        ],
+        "meanVolume": [
+          null,
+          "3",
+          "2",
+          "1.5"
+        ],
+        "relativeVolume": [
+          null,
+          null,
+          "0",
+          "1.5"
+        ],
+        "sessionVWAP": [
+          "10",
+          "11",
+          "5"
+        ]
+      }
+    },
+    {
+      "id": "feature-relative-regime-drawdown",
+      "domain": "feature",
+      "inputs": {
+        "asset": [
+          "10",
+          "12",
+          "14"
+        ],
+        "benchmark": [
+          "20",
+          "21",
+          "22"
+        ],
+        "lag": 2,
+        "priorVol": [
+          "1",
+          "2",
+          "2",
+          "4"
+        ],
+        "latestVol": "2",
+        "nav": [
+          "100",
+          "125",
+          "100",
+          "110"
+        ]
+      },
+      "expected": {
+        "relativeStrength": "0.3",
+        "efficiencyRatio": "1",
+        "volPercentile": "0.5",
+        "drawdown": [
+          "0",
+          "0",
+          "0.2",
+          "0.12"
+        ],
+        "maxDrawdown": "0.2"
+      }
+    },
+    {
+      "id": "feature-gap-reset",
+      "domain": "feature",
+      "inputs": {
+        "period": 2,
+        "expectedIndices": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "arrivals": [
+          {
+            "i": 0,
+            "v": "4"
+          },
+          {
+            "i": 1,
+            "v": "6"
+          },
+          {
+            "i": 3,
+            "v": "8"
+          },
+          {
+            "i": 4,
+            "v": "10"
+          }
+        ],
+        "policy": "RESET_AT_GAP"
+      },
+      "expected": {
+        "sma": [
+          null,
+          "5",
+          null,
+          null,
+          "9"
+        ],
+        "missingReasons": [
+          "warmup",
+          null,
+          "gap",
+          "warmup",
+          null
+        ],
+        "segments": [
+          [
+            0,
+            1
+          ],
+          [
+            3,
+            4
+          ]
+        ]
+      }
+    },
+    {
+      "id": "feature-late-revision",
+      "domain": "feature",
+      "inputs": {
+        "period": 2,
+        "decideAt": 3,
+        "rows": [
+          {
+            "i": 0,
+            "availableAt": 1,
+            "revision": 1,
+            "close": "4"
+          },
+          {
+            "i": 1,
+            "availableAt": 2,
+            "revision": 1,
+            "close": "6"
+          },
+          {
+            "i": 0,
+            "availableAt": 4,
+            "revision": 2,
+            "close": "14"
+          }
+        ]
+      },
+      "expected": {
+        "originalDecisionSma": "5",
+        "revisedDisplaySma": "10",
+        "additionalDecisionsAtOriginalCut": 0
+      }
+    },
+    {
+      "id": "chart-renderer-same-frame",
+      "domain": "chart",
+      "inputs": {
+        "frameProjection": {
+          "revision": "synthetic-v1",
+          "origin": "SIMULATED",
+          "interval": "1m",
+          "instrument": "fixture:COIN",
+          "openTimes": [
+            0,
+            60
+          ],
+          "ohlc": [
+            [
+              "1",
+              "2",
+              "1",
+              "2"
+            ],
+            [
+              "2",
+              "2",
+              "1",
+              "2"
+            ]
+          ],
+          "SMA2": [
+            {
+              "missing": "warmup"
+            },
+            {
+              "known": "2"
+            }
+          ],
+          "MACDhist": [
+            {
+              "missing": "warmup"
+            },
+            {
+              "known": "0"
+            }
+          ]
+        },
+        "state": {
+          "instrument": "fixture:COIN",
+          "timeframe": "1m",
+          "visible": [
+            "SMA2",
+            "MACDhist"
+          ],
+          "viewport": [
+            0,
+            60
+          ],
+          "cursor": 60
+        },
+        "renderers": [
+          "Classic",
+          "Astra"
+        ],
+        "operations": [
+          "loadClassic",
+          "switchAstra",
+          "switchClassic"
+        ]
+      },
+      "expected": {
+        "frameProjectionSha256": [
+          "e63b09d2f53f0ba330ce4fa5c0f926ccb2988ecce3791cff3d818c0e02a7c492",
+          "e63b09d2f53f0ba330ce4fa5c0f926ccb2988ecce3791cff3d818c0e02a7c492",
+          "e63b09d2f53f0ba330ce4fa5c0f926ccb2988ecce3791cff3d818c0e02a7c492"
+        ],
+        "stateAfterSwitches": {
+          "instrument": "fixture:COIN",
+          "timeframe": "1m",
+          "visible": [
+            "SMA2",
+            "MACDhist"
+          ],
+          "viewport": [
+            0,
+            60
+          ],
+          "cursor": 60
+        },
+        "featureComputationsPerUniqueInput": 1,
+        "upstreamSubscriptions": 1,
+        "renderedCandlesPerFrame": 2,
+        "knownHistogramZeroVisible": true
+      }
+    },
+    {
+      "id": "candidate-CR-01",
+      "domain": "strategy",
+      "inputs": {
+        "candidate": "CR-01",
+        "family": "TA-001",
+        "confirmedLots": 0,
+        "workingOrder": false,
+        "valid": true,
+        "regime": "trend",
+        "volState": "normal",
+        "breakout": false,
+        "shortEligible": false,
+        "price": "100",
+        "atr": "2",
+        "perPoint": "1",
+        "lotGross": "100",
+        "fx": "1",
+        "equity": "10000",
+        "botBudget": "10000",
+        "capWeight": "0.8",
+        "lossFraction": "0.01",
+        "stopATR": "2",
+        "roundTripLossAllowance": "1",
+        "laggedAnnualVol": "0.20",
+        "targetVol": "0.10",
+        "trailingATR": "3",
+        "maxAgeBars": 100,
+        "ageBars": 0,
+        "close": "100",
+        "laggedClose": "90",
+        "fastEMA": "97",
+        "slowEMA": "94"
+      },
+      "expected": {
+        "kind": "TARGET",
+        "signedLots": "20"
+      }
+    },
+    {
+      "id": "candidate-CR-04",
+      "domain": "strategy",
+      "inputs": {
+        "candidate": "CR-04",
+        "family": "TA-002",
+        "confirmedLots": 0,
+        "workingOrder": false,
+        "valid": true,
+        "regime": "trend",
+        "volState": "normal",
+        "breakout": false,
+        "shortEligible": false,
+        "price": "100",
+        "atr": "2",
+        "perPoint": "1",
+        "lotGross": "100",
+        "fx": "1",
+        "equity": "10000",
+        "botBudget": "10000",
+        "capWeight": "0.8",
+        "lossFraction": "0.01",
+        "stopATR": "2",
+        "roundTripLossAllowance": "1",
+        "laggedAnnualVol": "0.20",
+        "targetVol": "0.10",
+        "trailingATR": "3",
+        "maxAgeBars": 100,
+        "ageBars": 0,
+        "close": "100",
+        "priorHigh": "99",
+        "previousClose": "98",
+        "previousPriorHigh": "99"
+      },
+      "expected": {
+        "kind": "TARGET",
+        "signedLots": "20"
+      }
+    },
+    {
+      "id": "candidate-MT-02",
+      "domain": "strategy",
+      "inputs": {
+        "candidate": "MT-02",
+        "family": "TA-002",
+        "confirmedLots": 0,
+        "workingOrder": false,
+        "valid": true,
+        "regime": "trend",
+        "volState": "normal",
+        "breakout": false,
+        "shortEligible": false,
+        "price": "100",
+        "atr": "2",
+        "perPoint": "5",
+        "lotGross": "500",
+        "fx": "1",
+        "equity": "10000",
+        "botBudget": "10000",
+        "capWeight": "0.8",
+        "lossFraction": "0.01",
+        "stopATR": "2",
+        "roundTripLossAllowance": "1",
+        "laggedAnnualVol": "0.20",
+        "targetVol": "0.10",
+        "trailingATR": "3",
+        "maxAgeBars": 100,
+        "ageBars": 0,
+        "close": "100",
+        "priorHigh": "99",
+        "previousClose": "98",
+        "previousPriorHigh": "99"
+      },
+      "expected": {
+        "kind": "TARGET",
+        "signedLots": "4"
+      }
+    },
+    {
+      "id": "candidate-OI-05",
+      "domain": "strategy",
+      "inputs": {
+        "candidate": "OI-05",
+        "family": "TA-002",
+        "confirmedLots": 0,
+        "workingOrder": false,
+        "valid": true,
+        "regime": "trend",
+        "volState": "normal",
+        "breakout": false,
+        "shortEligible": false,
+        "price": "100",
+        "atr": "2",
+        "perPoint": "1",
+        "lotGross": "100",
+        "fx": "1",
+        "equity": "10000",
+        "botBudget": "10000",
+        "capWeight": "0.8",
+        "lossFraction": "0.01",
+        "stopATR": "2",
+        "roundTripLossAllowance": "1",
+        "laggedAnnualVol": "0.20",
+        "targetVol": "0.10",
+        "trailingATR": "3",
+        "maxAgeBars": 100,
+        "ageBars": 0,
+        "close": "100",
+        "priorHigh": "100",
+        "previousClose": "98",
+        "previousPriorHigh": "99"
+      },
+      "expected": {
+        "kind": "NO_TRADE",
+        "reason": "no_entry"
+      }
+    },
+    {
+      "id": "candidate-IN-05",
+      "domain": "strategy",
+      "inputs": {
+        "candidate": "IN-05",
+        "family": "TA-002",
+        "confirmedLots": 0,
+        "workingOrder": false,
+        "valid": true,
+        "regime": "trend",
+        "volState": "normal",
+        "breakout": false,
+        "shortEligible": false,
+        "price": "100",
+        "atr": "2",
+        "perPoint": "1",
+        "lotGross": "100",
+        "fx": "1",
+        "equity": "10000",
+        "botBudget": "1200",
+        "capWeight": "0.8",
+        "lossFraction": "0.01",
+        "stopATR": "2",
+        "roundTripLossAllowance": "1",
+        "laggedAnnualVol": "0.20",
+        "targetVol": "0.10",
+        "trailingATR": "3",
+        "maxAgeBars": 100,
+        "ageBars": 0,
+        "close": "100",
+        "priorHigh": "99",
+        "previousClose": "98",
+        "previousPriorHigh": "99"
+      },
+      "expected": {
+        "kind": "TARGET",
+        "signedLots": "12"
+      }
+    },
+    {
+      "id": "candidate-SP-02",
+      "domain": "strategy",
+      "inputs": {
+        "candidate": "SP-02",
+        "family": "TA-003",
+        "confirmedLots": 0,
+        "workingOrder": false,
+        "valid": true,
+        "regime": "trend",
+        "volState": "normal",
+        "breakout": false,
+        "shortEligible": false,
+        "price": "100",
+        "atr": "0.5",
+        "perPoint": "1",
+        "lotGross": "100",
+        "fx": "1",
+        "equity": "10000",
+        "botBudget": "10000",
+        "capWeight": "0.8",
+        "lossFraction": "0.01",
+        "stopATR": "1",
+        "roundTripLossAllowance": "0.5",
+        "laggedAnnualVol": "0.25",
+        "targetVol": "0.10",
+        "trailingATR": "3",
+        "maxAgeBars": 100,
+        "ageBars": 0
+      },
+      "expected": {
+        "kind": "TARGET",
+        "signedLots": "40"
+      }
+    },
+    {
+      "id": "candidate-CR-08",
+      "domain": "strategy",
+      "inputs": {
+        "candidate": "CR-08",
+        "family": "TA-004",
+        "confirmedLots": 0,
+        "workingOrder": false,
+        "valid": true,
+        "regime": "range",
+        "volState": "normal",
+        "breakout": false,
+        "shortEligible": false,
+        "price": "100",
+        "atr": "2",
+        "perPoint": "1",
+        "lotGross": "100",
+        "fx": "1",
+        "equity": "10000",
+        "botBudget": "10000",
+        "capWeight": "0.8",
+        "lossFraction": "0.01",
+        "stopATR": "2",
+        "roundTripLossAllowance": "1",
+        "laggedAnnualVol": "0.20",
+        "targetVol": "0.10",
+        "trailingATR": "3",
+        "maxAgeBars": 100,
+        "ageBars": 0,
+        "close": "100",
+        "priorMean": "104",
+        "priorPopulationSD": "2",
+        "entryZ": "2"
+      },
+      "expected": {
+        "kind": "TARGET",
+        "signedLots": "20"
+      }
+    },
+    {
+      "id": "candidate-MT-09",
+      "domain": "strategy",
+      "inputs": {
+        "candidate": "MT-09",
+        "family": "TA-004",
+        "confirmedLots": 0,
+        "workingOrder": false,
+        "valid": true,
+        "regime": "trend",
+        "volState": "normal",
+        "breakout": false,
+        "shortEligible": false,
+        "price": "100",
+        "atr": "2",
+        "perPoint": "1",
+        "lotGross": "100",
+        "fx": "1",
+        "equity": "10000",
+        "botBudget": "10000",
+        "capWeight": "0.8",
+        "lossFraction": "0.01",
+        "stopATR": "2",
+        "roundTripLossAllowance": "1",
+        "laggedAnnualVol": "0.20",
+        "targetVol": "0.10",
+        "trailingATR": "3",
+        "maxAgeBars": 100,
+        "ageBars": 0,
+        "close": "100",
+        "priorMean": "104",
+        "priorPopulationSD": "2",
+        "entryZ": "2"
+      },
+      "expected": {
+        "kind": "NO_TRADE",
+        "reason": "no_entry"
+      }
+    },
+    {
+      "id": "sim-causal-activation",
+      "domain": "simulation",
+      "inputs": {
+        "unit": "logical instant",
+        "side": "buy",
+        "quantityLots": 1,
+        "decisionAvailable": 100,
+        "latency": 2,
+        "tick": "1",
+        "slippageTicks": 0,
+        "impactTicks": 0,
+        "events": [
+          {
+            "key": "decision-bar",
+            "effective": 100,
+            "available": 100,
+            "ask": "95",
+            "lots": 1
+          },
+          {
+            "key": "at-activation",
+            "effective": 102,
+            "available": 102,
+            "ask": "99",
+            "lots": 1
+          },
+          {
+            "key": "delayed",
+            "effective": 101,
+            "available": 103,
+            "ask": "80",
+            "lots": 1
+          },
+          {
+            "key": "next",
+            "effective": 104,
+            "available": 104,
+            "ask": "103",
+            "lots": 1
+          }
+        ]
+      },
+      "expected": {
+        "activation": 102,
+        "eligibleFirstKey": "next",
+        "confirmedFills": [
+          {
+            "at": 104,
+            "lots": 1,
+            "price": "103"
+          }
+        ],
+        "fillsThrough103": 0
+      }
+    },
+    {
+      "id": "sim-gap-revision",
+      "domain": "simulation",
+      "inputs": {
+        "feature": "SMA(2) contiguous complete bars",
+        "entryRule": "SMA > 20 after completed-bar watermark",
+        "step": 1,
+        "expectedCloses": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "eventsInAvailableOrder": [
+          {
+            "closeTime": 1,
+            "revision": 1,
+            "available": 1,
+            "price": "10"
+          },
+          {
+            "closeTime": 3,
+            "revision": 1,
+            "available": 3,
+            "price": "30"
+          },
+          {
+            "closeTime": 2,
+            "revision": 1,
+            "available": 4,
+            "price": "40"
+          }
+        ],
+        "recovery": "repair/replay indicators in event order; expire missing opportunities; no new interval-4 bar"
+      },
+      "expected": {
+        "atCut3": {
+          "missingCloses": [
+            2
+          ],
+          "freshEligibleEntry": false
+        },
+        "afterRepairSmaAtClose3": "35",
+        "reissuedPriorDecisionCount": 0,
+        "fills": 0
+      }
+    },
+    {
+      "id": "sim-ambiguous-bar",
+      "domain": "simulation",
+      "inputs": {
+        "position": "long",
+        "lots": 2,
+        "orderActiveAt": 0,
+        "longEntry": "100",
+        "stopLevel": "95",
+        "profitLevel": "109",
+        "bracket": "simulated atomic mutually exclusive, confirmed before bar",
+        "modeledExitDepthLots": 2,
+        "adverseSlippageTicks": 1,
+        "tick": "0.5",
+        "currencyPerPointPerLot": "1",
+        "fees": "0",
+        "bar": {
+          "openAt": 1,
+          "closeAt": 2,
+          "availableAt": 3,
+          "open": "101",
+          "high": "111",
+          "low": "92",
+          "close": "102"
+        }
+      },
+      "expected": {
+        "branch": "stop",
+        "simulatedPrice": "91.5",
+        "confirmedExitLots": 2,
+        "postAt": 3,
+        "realizedBeforeFees": "-17",
+        "remainingPositionLots": 0,
+        "profitSiblingWorkingLots": 0,
+        "ambiguous": true
+      }
+    },
+    {
+      "id": "sim-partial-limit",
+      "domain": "simulation",
+      "inputs": {
+        "side": "buy",
+        "limit": "10.25",
+        "orderLots": 5,
+        "participation": "0.5",
+        "tick": "0.05",
+        "fixedAdverseTicks": 1,
+        "impactCoefficient": "2",
+        "eventsAfterActivation": [
+          {
+            "key": "a",
+            "replenishment": "r1",
+            "ask": "10.15",
+            "displayLots": 4
+          },
+          {
+            "key": "repeat-a",
+            "replenishment": "r1",
+            "ask": "10.15",
+            "displayLots": 4
+          },
+          {
+            "key": "b",
+            "replenishment": "r2",
+            "ask": "10.25",
+            "displayLots": 6
+          },
+          {
+            "key": "c",
+            "replenishment": "r3",
+            "ask": "10.10",
+            "displayLots": 6
+          }
+        ]
+      },
+      "expected": {
+        "filledLotsByEvent": [
+          2,
+          0,
+          0,
+          3
+        ],
+        "pricesByFilledEvent": [
+          "10.25",
+          "10.20"
+        ],
+        "grossCost": "51.10",
+        "finalState": "filled"
+      }
+    },
+    {
+      "id": "sim-paper-ledger-recovery",
+      "domain": "simulation",
+      "inputs": {
+        "mode": "PAPER",
+        "origin": "synthetic",
+        "clock": "forward",
+        "deposit": "100.00",
+        "product": "cash; immediate settlement; unit lot, multiplier 1",
+        "quoteCurrency": "SIM",
+        "feeRate": "0.01",
+        "feeQuantum": "0.01",
+        "externalExecutionCredentials": [],
+        "admittedReserve": "34.00",
+        "events": [
+          {
+            "key": "p1",
+            "side": "buy",
+            "lots": 2,
+            "price": "10.00"
+          },
+          {
+            "key": "p2",
+            "side": "buy",
+            "lots": 1,
+            "price": "11.00"
+          },
+          {
+            "key": "p2",
+            "side": "buy",
+            "lots": 1,
+            "price": "11.00"
+          },
+          {
+            "key": "p3",
+            "side": "sell",
+            "lots": 2,
+            "price": "12.00"
+          }
+        ],
+        "checkpointAfter": "p1",
+        "reserveRelease": "reconcile first purchase after p2; authorize separate reduce-only two-lot exit against confirmed FIFO lots",
+        "lastMark": "12.00"
+      },
+      "expected": {
+        "uniqueExecutionKeys": [
+          "p1",
+          "p2",
+          "p3"
+        ],
+        "fees": [
+          "0.20",
+          "0.11",
+          "0.24"
+        ],
+        "cashAvailable": "92.45",
+        "remainingHolds": "0.00",
+        "remainingPositionLots": 1,
+        "remainingFifoBasis": "11.00",
+        "realizedBeforeFees": "4.00",
+        "unrealizedBeforeFees": "1.00",
+        "totalFees": "0.55",
+        "equity": "104.45",
+        "totalNetPnl": "4.45",
+        "recoveryComparison": "identical economic projection and event identities",
+        "externalExecutionCalls": 0
+      }
+    },
+    {
+      "id": "sim-negative-linear-settlement",
+      "domain": "simulation",
+      "inputs": {
+        "contract": "linear; signed prices permitted, immediate variation settlement",
+        "side": "long",
+        "lots": 1,
+        "lotStep": "1",
+        "multiplier": "100",
+        "cashDeposit": "2000",
+        "marginReserved": "500",
+        "entry": "-5",
+        "variationPrice": "-4",
+        "exit": "-3",
+        "costs": "0",
+        "variationKey": "v1",
+        "seenVariationKeys": [
+          "v1",
+          "v1"
+        ]
+      },
+      "expected": {
+        "changeAtVariation": "100",
+        "settledBasis": "-4",
+        "changeAtExit": "100",
+        "releasedMargin": "500",
+        "grossRealized": "200",
+        "finalCash": "2200",
+        "returnBasedOnLogPrice": null
+      }
+    },
+    {
+      "id": "sim-queue-ahead",
+      "domain": "simulation",
+      "inputs": {
+        "profile": "eligible aggressor sells at resting buy limit only",
+        "limit": "10",
+        "requestedLots": 4,
+        "queueAhead": 5,
+        "participation": "1",
+        "events": [
+          {
+            "key": "x",
+            "aggressor": "sell",
+            "price": "10",
+            "lots": 3
+          },
+          {
+            "key": "y",
+            "aggressor": "buy",
+            "price": "10",
+            "lots": 7
+          },
+          {
+            "key": "z",
+            "aggressor": "sell",
+            "price": "10",
+            "lots": 5
+          }
+        ]
+      },
+      "expected": {
+        "queueAheadAfterEach": [
+          2,
+          2,
+          0
+        ],
+        "fillLotsAfterEachEvent": [
+          0,
+          0,
+          3
+        ],
+        "workingResidualLots": 1
+      }
+    },
+    {
+      "id": "sim-tif-atomicity",
+      "domain": "simulation",
+      "inputs": {
+        "independentCounterfactuals": true,
+        "timeInForce": [
+          "FOK",
+          "IOC"
+        ],
+        "requestedLots": 5,
+        "side": "buy",
+        "limit": "10",
+        "ask": "9",
+        "eligibleLots": 3,
+        "slippageTicks": 0,
+        "impactTicks": 0,
+        "marketOpen": true
+      },
+      "expected": {
+        "FOK": {
+          "confirmedLots": 0,
+          "remainingHoldAfterReconcile": "0",
+          "state": "rejected"
+        },
+        "IOC": {
+          "confirmedLots": 3,
+          "unfilledLots": 2,
+          "remainingHoldAfterReconcile": "0",
+          "state": "canceled"
+        }
+      }
+    },
+    {
+      "id": "sim-counter-draw",
+      "domain": "simulation",
+      "inputs": {
+        "canonicalDrawTuple": [
+          "fixture-seed",
+          "sim-v1",
+          "order-01",
+          "event-07",
+          "0"
+        ],
+        "hash": "sha256",
+        "encoding": "RFC 8785 canonical UTF-8",
+        "use": "uint64be(first 8 bytes) / 18446744073709551616"
+      },
+      "expected": {
+        "digestHex": "ff903d7d9f291de7600dbadbbcb8af333b85e29478f5f6659d27c4eca9463bc6",
+        "numerator": "18415286486068436455",
+        "denominator": "18446744073709551616"
+      }
+    },
+    {
+      "id": "risk-same-cut-reservations",
+      "domain": "portfolio",
+      "inputs": {
+        "canonicalAccount": "paper-wallet-a",
+        "connectionAliases": [
+          "left",
+          "right"
+        ],
+        "cut": 1,
+        "freeUSD": "100.00",
+        "requests": [
+          {
+            "bot": "A",
+            "alias": "left",
+            "lots": 8,
+            "usdPerLot": "10"
+          },
+          {
+            "bot": "B",
+            "alias": "right",
+            "lots": 8,
+            "usdPerLot": "10"
+          }
+        ],
+        "priority": "equal",
+        "otherCostsUSD": "0"
+      },
+      "expected": {
+        "grantedLots": {
+          "A": 5,
+          "B": 5
+        },
+        "reservedUSD": "100.00",
+        "freeUSD": "0.00",
+        "parents": 1
+      }
+    },
+    {
+      "id": "risk-distinct-cuts-retain-holds",
+      "domain": "portfolio",
+      "inputs": {
+        "freeUSD": "100",
+        "requests": [
+          {
+            "cut": 1,
+            "bot": "A",
+            "lots": 8,
+            "usdPerLot": "10"
+          },
+          {
+            "cut": 2,
+            "bot": "B",
+            "lots": 8,
+            "usdPerLot": "10"
+          }
+        ],
+        "downsizing": true,
+        "earlierReleased": false,
+        "otherCostsUSD": "0"
+      },
+      "expected": {
+        "grantedLots": {
+          "A": 8,
+          "B": 2
+        },
+        "reservedUSD": "100",
+        "freeUSD": "0"
+      }
+    },
+    {
+      "id": "risk-opposing-netted-flat",
+      "domain": "portfolio",
+      "inputs": {
+        "mode": "netted",
+        "confirmedLots": 0,
+        "openLots": 0,
+        "targetsAtCut": {
+          "A": 2,
+          "B": -3
+        },
+        "eligible": true
+      },
+      "expected": {
+        "approvedLots": {
+          "A": 0,
+          "B": 0
+        },
+        "reason": "INTENT_CONFLICT",
+        "parentOrders": 0
+      }
+    },
+    {
+      "id": "risk-hedged-gross",
+      "domain": "risk",
+      "inputs": {
+        "legLots": {
+          "long": 7,
+          "short": -7
+        },
+        "linearQuotePerLot": "100",
+        "fx": "1",
+        "grossLimit": "1400",
+        "nextAdditionalLongLots": 1
+      },
+      "expected": {
+        "currentGross": "1400",
+        "currentNet": "0",
+        "projectedGross": "1500",
+        "admitIncrease": false
+      }
+    },
+    {
+      "id": "risk-fee-attribution-replay",
+      "domain": "portfolio",
+      "inputs": {
+        "currency": "USD",
+        "quantum": "0.01",
+        "openingCash": "1000",
+        "lotStep": "1",
+        "multiplier": "1",
+        "immutableChildPlan": {
+          "A": 2,
+          "B": 1
+        },
+        "tieOrder": [
+          "A",
+          "B"
+        ],
+        "parentFills": [
+          {
+            "id": "f1",
+            "lots": 2,
+            "price": "100",
+            "fee": "0.01"
+          },
+          {
+            "id": "f2",
+            "lots": 1,
+            "price": "102",
+            "fee": "0.02"
+          },
+          {
+            "id": "f2",
+            "lots": 1,
+            "price": "102",
+            "fee": "0.02"
+          }
+        ],
+        "confirmedClose": {
+          "child": "A",
+          "lots": 1,
+          "price": "110",
+          "fee": "0"
+        },
+        "endingMark": "105"
+      },
+      "expected": {
+        "uniqueParentFills": 2,
+        "awardedSequence": [
+          "A",
+          "B",
+          "A"
+        ],
+        "feesByBot": {
+          "A": "0.03",
+          "B": "0.00"
+        },
+        "openLots": {
+          "A": 1,
+          "B": 1
+        },
+        "fifoBasis": {
+          "A": "102",
+          "B": "100"
+        },
+        "grossRealized": {
+          "A": "10",
+          "B": "0"
+        },
+        "unrealized": {
+          "A": "3",
+          "B": "5"
+        },
+        "netAttributedPnl": {
+          "A": "12.97",
+          "B": "5.00"
+        },
+        "endingCash": "807.97",
+        "equity": "1017.97"
+      }
+    },
+    {
+      "id": "risk-fee-rebate-residual",
+      "domain": "portfolio",
+      "inputs": {
+        "childrenAtSamePrice": {
+          "A": 2,
+          "B": 1
+        },
+        "parentFee": "-0.05",
+        "nativeQuantum": "0.01",
+        "tieOrder": [
+          "A",
+          "B"
+        ]
+      },
+      "expected": {
+        "nativeFees": {
+          "A": "-0.03",
+          "B": "-0.02"
+        },
+        "sum": "-0.05"
+      }
+    },
+    {
+      "id": "risk-protective-manual-race",
+      "domain": "protection",
+      "inputs": {
+        "leg": "long",
+        "confirmedLots": 7,
+        "activeIndependentExitHoldLots": 3,
+        "attribution": "same-authorized-bucket",
+        "orderedRequests": [
+          {
+            "cause": "stop",
+            "lots": 7
+          },
+          {
+            "cause": "manual",
+            "lots": 7
+          }
+        ],
+        "earlierReconciled": false
+      },
+      "expected": {
+        "newHoldLots": [
+          4,
+          0
+        ],
+        "totalHoldLots": 7,
+        "freeLots": 0
+      }
+    },
+    {
+      "id": "risk-partial-booking-pending",
+      "domain": "protection",
+      "inputs": {
+        "side": "long",
+        "initialLots": 7,
+        "entry": "100",
+        "initialRisk": "5",
+        "rewardMultiples": [
+          "1",
+          "2",
+          "3"
+        ],
+        "trancheFractions": [
+          "0.3",
+          "0.3",
+          "0.4"
+        ],
+        "alreadyBooked": 1,
+        "pendingPriorBookingLots": 1,
+        "confirmedRemainder": 6,
+        "otherHolds": 0,
+        "eligibleObservedBid": "111"
+      },
+      "expected": {
+        "eligibleTiers": 2,
+        "desiredCumulativeBookedLots": 4,
+        "incrementalExitLots": 2,
+        "confirmedRemainderBeforeNewFill": 6
+      }
+    },
+    {
+      "id": "risk-unit-mismatch",
+      "domain": "risk",
+      "inputs": {
+        "instrumentKind": "linear-future",
+        "expectedSizeUnit": "contracts",
+        "contractMultiplier": "100",
+        "lotStep": "1",
+        "submittedSize": {
+          "value": "2",
+          "unit": "underlying-units"
+        },
+        "conversionAuthority": null
+      },
+      "expected": {
+        "approved": false,
+        "decision": "UNIT_MISMATCH",
+        "orders": 0,
+        "holdAmount": "0"
+      }
+    },
+    {
+      "id": "risk-pending-exposure-envelope",
+      "domain": "risk",
+      "inputs": {
+        "instrument": "linear",
+        "confirmedLots": 4,
+        "independentPending": [
+          {
+            "signedRemainderLots": -3,
+            "state": "unknown"
+          },
+          {
+            "signedRemainderLots": 2,
+            "state": "open"
+          }
+        ],
+        "candidateLots": 3,
+        "lotExposure": "50",
+        "grossLimit": "400",
+        "fx": "1"
+      },
+      "expected": {
+        "reachableLots": [
+          1,
+          9
+        ],
+        "worstGross": "450",
+        "approved": false
+      }
+    },
+    {
+      "id": "risk-trade-loss-size",
+      "domain": "risk",
+      "inputs": {
+        "equityUSD": "10000",
+        "mandatoryRiskFraction": "0.01",
+        "strategyRiskFraction": "0.03",
+        "availableRiskBudgetUSD": "1000",
+        "longEntry": "100",
+        "stressStop": "98",
+        "usdPerPointPerLot": "10",
+        "entryAndExitCostsPerLotUSD": "3",
+        "gapBufferPerLotUSD": "2",
+        "candidateLots": 6,
+        "otherLimits": "pass"
+      },
+      "expected": {
+        "lossBudgetUSD": "100",
+        "stressLossPerLotUSD": "25",
+        "approvedLots": 4,
+        "totalBoundUSD": "100"
+      }
+    },
+    {
+      "id": "risk-unavailable-fx",
+      "domain": "risk",
+      "inputs": {
+        "accountCurrency": "INR",
+        "newExposureCurrency": "USD",
+        "freshFx": null,
+        "eligiblePositionUnits": 1
+      },
+      "expected": {
+        "approved": false,
+        "reason": "MISSING_FX",
+        "holds": 0
+      }
+    },
+    {
+      "id": "risk-drawdown-flow-adjusted",
+      "domain": "risk",
+      "inputs": {
+        "sessionOpeningEquity": "100",
+        "initialUnits": "100",
+        "equityImmediatelyBeforeDeposit": "100",
+        "deposit": "50",
+        "closingEquity": "138",
+        "priorPeakUnitNav": "1",
+        "dailyLossCeiling": "12",
+        "drawdownCeiling": "0.10"
+      },
+      "expected": {
+        "endingUnits": "150",
+        "unitNav": "0.92",
+        "dailyLoss": "12",
+        "drawdown": "0.08",
+        "newRiskPaused": true,
+        "reason": "DAILY_LOSS_LIMIT"
+      }
+    },
+    {
+      "id": "risk-negative-linear-settlement",
+      "domain": "portfolio",
+      "inputs": {
+        "linearPriceDomain": "signed",
+        "signedLots": 1,
+        "lotStep": "1",
+        "multiplier": "100",
+        "lastSettledPrice": "-5",
+        "exitPrice": "-3",
+        "openingCashUSD": "2000",
+        "confirmedCollateralUSD": "500",
+        "feesUSD": "0"
+      },
+      "expected": {
+        "pnlUSD": "200",
+        "endingCashUSD": "2200",
+        "endingCollateralUSD": "0",
+        "remainingLots": 0
+      }
+    },
+    {
+      "id": "risk-open-external-unknown",
+      "domain": "portfolio",
+      "inputs": {
+        "mode": "PAPER",
+        "canonicalAccount": "paper-wallet-a",
+        "existingBotALots": 1,
+        "confirmedExternalBuyLots": 2,
+        "source": "imported-scenario",
+        "attributionEvidence": null
+      },
+      "expected": {
+        "botALots": 1,
+        "unattributedLots": 2,
+        "canonicalLots": 3,
+        "allowNewExposure": false,
+        "reconciliation": "OPEN"
+      }
+    },
+    {
+      "id": "risk-trailing-stop-cross",
+      "domain": "protection",
+      "inputs": {
+        "leg": "long",
+        "previousStop": "95.00",
+        "eligibleClosedHighs": [
+          "103",
+          "108",
+          "109"
+        ],
+        "chandelierN": 3,
+        "atr": "2",
+        "atrMultiple": "2.1",
+        "tick": "0.25",
+        "nextFreshBid": "104.70",
+        "confirmedLots": 4,
+        "independentPendingReduction": 1,
+        "source": "bid"
+      },
+      "expected": {
+        "rawStop": "104.8",
+        "armedStop": "105.00",
+        "triggered": true,
+        "approvedCloseAtMostLots": 3,
+        "executionPrice": null
+      }
+    },
+    {
+      "id": "execution-dedup-decision-and-intent",
+      "domain": "execution",
+      "inputs": {
+        "start": {
+          "tenant": "fixture",
+          "mode": "PAPER",
+          "account": "wallet-A",
+          "bot": "trend",
+          "run": "1",
+          "epoch": 7,
+          "freeCash": "100.00",
+          "quantityLots": 2,
+          "pricePerLot": "10.00",
+          "fee": "0.00",
+          "initialOrder": null,
+          "decisionKey": "bar-8",
+          "initialWorkingOrders": 0,
+          "deadline": 100
+        },
+        "events": [
+          {
+            "event": "decide",
+            "key": "bar-8",
+            "epoch": 7,
+            "hash": "input-A"
+          },
+          {
+            "event": "decide",
+            "key": "bar-8",
+            "epoch": 7,
+            "hash": "input-A"
+          },
+          {
+            "event": "approve",
+            "key": "intent-8",
+            "decision": "bar-8"
+          },
+          {
+            "event": "approve",
+            "key": "intent-8",
+            "decision": "bar-8"
+          }
+        ]
+      },
+      "expected": {
+        "decisions": 1,
+        "intents": 1,
+        "heldCash": "20.00",
+        "freeCash": "80.00",
+        "state": "ready",
+        "sends": 0
+      }
+    },
+    {
+      "id": "execution-conflicting-decision",
+      "domain": "execution",
+      "inputs": {
+        "start": {
+          "tenant": "fixture",
+          "mode": "PAPER",
+          "account": "wallet-A",
+          "bot": "trend",
+          "run": "1",
+          "epoch": 7,
+          "freeCash": "100.00",
+          "quantityLots": 2,
+          "pricePerLot": "10.00",
+          "fee": "0.00",
+          "initialOrder": null,
+          "decisionKey": "bar-8",
+          "initialWorkingOrders": 0,
+          "deadline": 100
+        },
+        "events": [
+          {
+            "event": "decide",
+            "key": "bar-8",
+            "epoch": 7,
+            "hash": "input-A"
+          },
+          {
+            "event": "decide",
+            "key": "bar-8",
+            "epoch": 7,
+            "hash": "input-B"
+          }
+        ]
+      },
+      "expected": {
+        "decisions": 1,
+        "intents": 0,
+        "discrepancy": true,
+        "sends": 0
+      }
+    },
+    {
+      "id": "execution-stale-worker",
+      "domain": "execution",
+      "inputs": {
+        "start": {
+          "tenant": "fixture",
+          "mode": "PAPER",
+          "account": "wallet-A",
+          "bot": "trend",
+          "run": "1",
+          "epoch": 7,
+          "freeCash": "100.00",
+          "quantityLots": 2,
+          "pricePerLot": "10.00",
+          "fee": "0.00",
+          "initialOrder": null,
+          "decisionKey": "bar-8",
+          "initialWorkingOrders": 0,
+          "deadline": 100
+        },
+        "events": [
+          {
+            "event": "decide",
+            "key": "bar-8",
+            "epoch": 7,
+            "hash": "input-A"
+          },
+          {
+            "event": "approve",
+            "key": "intent-8",
+            "decision": "bar-8"
+          },
+          {
+            "event": "transferLease",
+            "epoch": 8
+          },
+          {
+            "event": "dispatch",
+            "epoch": 7,
+            "now": 98
+          }
+        ]
+      },
+      "expected": {
+        "state": "ready",
+        "heldCash": "20.00",
+        "sends": 0,
+        "refusal": "STALE_EPOCH"
+      }
+    },
+    {
+      "id": "execution-lost-ack-restart",
+      "domain": "execution",
+      "inputs": {
+        "start": {
+          "tenant": "fixture",
+          "mode": "PAPER",
+          "account": "wallet-A",
+          "bot": "trend",
+          "run": "1",
+          "epoch": 7,
+          "freeCash": "100.00",
+          "quantityLots": 2,
+          "pricePerLot": "10.00",
+          "fee": "0.00",
+          "initialOrder": null,
+          "decisionKey": "bar-8",
+          "initialWorkingOrders": 0,
+          "deadline": 100
+        },
+        "events": [
+          {
+            "event": "decide",
+            "key": "bar-8",
+            "epoch": 7,
+            "hash": "input-A"
+          },
+          {
+            "event": "approve",
+            "key": "intent-8",
+            "decision": "bar-8"
+          },
+          {
+            "event": "dispatch",
+            "epoch": 7,
+            "now": 98
+          },
+          {
+            "event": "timeout"
+          },
+          {
+            "event": "transferLease",
+            "epoch": 8
+          },
+          {
+            "event": "lookupInconclusive"
+          },
+          {
+            "event": "dispatch",
+            "epoch": 8,
+            "now": 99
+          }
+        ]
+      },
+      "expected": {
+        "state": "unknown",
+        "heldCash": "20.00",
+        "freeCash": "80.00",
+        "confirmedLots": 0,
+        "sends": 1,
+        "needsReconciliation": true
+      }
+    },
+    {
+      "id": "execution-fill-before-ack",
+      "domain": "execution",
+      "inputs": {
+        "start": {
+          "tenant": "fixture",
+          "mode": "PAPER",
+          "account": "wallet-A",
+          "bot": "trend",
+          "run": "1",
+          "epoch": 7,
+          "freeCash": "100.00",
+          "quantityLots": 2,
+          "pricePerLot": "10.00",
+          "fee": "0.00",
+          "initialOrder": null,
+          "decisionKey": "bar-8",
+          "initialWorkingOrders": 0,
+          "deadline": 100
+        },
+        "events": [
+          {
+            "event": "decide",
+            "key": "bar-8",
+            "epoch": 7,
+            "hash": "input-A"
+          },
+          {
+            "event": "approve",
+            "key": "intent-8",
+            "decision": "bar-8"
+          },
+          {
+            "event": "dispatch",
+            "epoch": 7,
+            "now": 98
+          },
+          {
+            "event": "timeout"
+          },
+          {
+            "event": "confirmedFill",
+            "key": "x1",
+            "lots": 1,
+            "price": "10.00"
+          },
+          {
+            "event": "confirmedFill",
+            "key": "x1",
+            "lots": 1,
+            "price": "10.00"
+          },
+          {
+            "event": "ack",
+            "order": "local-8"
+          },
+          {
+            "event": "confirmedFill",
+            "key": "x2",
+            "lots": 1,
+            "price": "10.00"
+          },
+          {
+            "event": "ack",
+            "order": "local-8"
+          }
+        ]
+      },
+      "expected": {
+        "state": "filled",
+        "heldCash": "0.00",
+        "freeCash": "80.00",
+        "confirmedLots": 2,
+        "bookedExecutions": 2,
+        "sends": 1
+      }
+    },
+    {
+      "id": "execution-cancel-with-late-fill",
+      "domain": "execution",
+      "inputs": {
+        "start": {
+          "tenant": "fixture",
+          "mode": "PAPER",
+          "account": "wallet-A",
+          "bot": "trend",
+          "run": "1",
+          "epoch": 7,
+          "freeCash": "100.00",
+          "quantityLots": 2,
+          "pricePerLot": "10.00",
+          "fee": "0.00",
+          "initialOrder": null,
+          "decisionKey": "bar-8",
+          "initialWorkingOrders": 0,
+          "deadline": 100
+        },
+        "events": [
+          {
+            "event": "decide",
+            "key": "bar-8",
+            "epoch": 7,
+            "hash": "input-A"
+          },
+          {
+            "event": "approve",
+            "key": "intent-8",
+            "decision": "bar-8"
+          },
+          {
+            "event": "dispatch",
+            "epoch": 7,
+            "now": 98
+          },
+          {
+            "event": "ack",
+            "order": "local-8"
+          },
+          {
+            "event": "requestCancel"
+          },
+          {
+            "event": "cancelAck"
+          },
+          {
+            "event": "confirmedFill",
+            "key": "x1",
+            "lots": 1,
+            "price": "10.00"
+          },
+          {
+            "event": "terminalHistory",
+            "status": "canceled",
+            "finalCumulative": 1,
+            "historyComplete": true
+          }
+        ]
+      },
+      "expected": {
+        "state": "canceled",
+        "heldCash": "0.00",
+        "freeCash": "90.00",
+        "confirmedLots": 1,
+        "bookedExecutions": 1,
+        "sends": 1
+      }
+    },
+    {
+      "id": "execution-expired-after-approval",
+      "domain": "execution",
+      "inputs": {
+        "start": {
+          "tenant": "fixture",
+          "mode": "PAPER",
+          "account": "wallet-A",
+          "bot": "trend",
+          "run": "1",
+          "epoch": 7,
+          "freeCash": "100.00",
+          "quantityLots": 2,
+          "pricePerLot": "10.00",
+          "fee": "0.00",
+          "initialOrder": null,
+          "decisionKey": "bar-8",
+          "initialWorkingOrders": 0,
+          "deadline": 100
+        },
+        "events": [
+          {
+            "event": "decide",
+            "key": "bar-8",
+            "epoch": 7,
+            "hash": "input-A"
+          },
+          {
+            "event": "approve",
+            "key": "intent-8",
+            "decision": "bar-8"
+          },
+          {
+            "event": "dispatch",
+            "epoch": 7,
+            "now": 100
+          }
+        ]
+      },
+      "expected": {
+        "state": "expired",
+        "heldCash": "0.00",
+        "freeCash": "100.00",
+        "sends": 0
+      }
+    },
+    {
+      "id": "execution-pause-after-dispatch",
+      "domain": "execution",
+      "inputs": {
+        "start": {
+          "tenant": "fixture",
+          "mode": "PAPER",
+          "account": "wallet-A",
+          "bot": "trend",
+          "run": "1",
+          "epoch": 7,
+          "freeCash": "100.00",
+          "quantityLots": 2,
+          "pricePerLot": "10.00",
+          "fee": "0.00",
+          "initialOrder": null,
+          "decisionKey": "bar-8",
+          "initialWorkingOrders": 0,
+          "deadline": 100
+        },
+        "events": [
+          {
+            "event": "decide",
+            "key": "bar-8",
+            "epoch": 7,
+            "hash": "input-A"
+          },
+          {
+            "event": "approve",
+            "key": "intent-8",
+            "decision": "bar-8"
+          },
+          {
+            "event": "dispatch",
+            "epoch": 7,
+            "now": 98
+          },
+          {
+            "event": "pause"
+          },
+          {
+            "event": "timeout"
+          }
+        ]
+      },
+      "expected": {
+        "state": "unknown",
+        "heldCash": "20.00",
+        "sends": 1,
+        "entryAdmission": false,
+        "protectionActive": true,
+        "needsReconciliation": true
+      }
+    },
+    {
+      "id": "ENV-MODE",
+      "inputs": {
+        "workerMode": "SANDBOX",
+        "deploymentMode": "SANDBOX",
+        "accountMode": "LIVE",
+        "credentialMode": "SANDBOX",
+        "profileMode": "SANDBOX",
+        "destinationClass": "SANDBOX",
+        "capability": "MOCK_QUALIFIED",
+        "releaseApproved": false
+      },
+      "expected": {
+        "dispatched": false,
+        "externalRequests": 0,
+        "decision": "MODE_MISMATCH"
+      },
+      "domain": "environment"
+    },
+    {
+      "id": "ENV-ENDPOINT",
+      "inputs": {
+        "workerMode": "SANDBOX",
+        "deploymentMode": "SANDBOX",
+        "accountMode": "SANDBOX",
+        "credentialMode": "SANDBOX",
+        "profileMode": "SANDBOX",
+        "destinationClass": "LIVE",
+        "capability": "MOCK_QUALIFIED",
+        "releaseApproved": false
+      },
+      "expected": {
+        "dispatched": false,
+        "externalRequests": 0,
+        "decision": "ENDPOINT_MISMATCH"
+      },
+      "domain": "environment"
+    },
+    {
+      "id": "ENV-CREDENTIAL",
+      "inputs": {
+        "workerMode": "SANDBOX",
+        "deploymentMode": "SANDBOX",
+        "accountMode": "SANDBOX",
+        "credentialMode": "LIVE",
+        "profileMode": "SANDBOX",
+        "destinationClass": "SANDBOX",
+        "capability": "MOCK_QUALIFIED",
+        "releaseApproved": false
+      },
+      "expected": {
+        "dispatched": false,
+        "externalRequests": 0,
+        "decision": "CREDENTIAL_MISMATCH"
+      },
+      "domain": "environment"
+    },
+    {
+      "id": "ENV-CAPABILITY",
+      "inputs": {
+        "workerMode": "SANDBOX",
+        "deploymentMode": "SANDBOX",
+        "accountMode": "SANDBOX",
+        "credentialMode": "SANDBOX",
+        "profileMode": "SANDBOX",
+        "destinationClass": "SANDBOX",
+        "capability": "unverified",
+        "releaseApproved": false
+      },
+      "expected": {
+        "dispatched": false,
+        "externalRequests": 0,
+        "decision": "UNSUPPORTED_CAPABILITY"
+      },
+      "domain": "environment"
+    },
+    {
+      "id": "ENV-LIVE",
+      "inputs": {
+        "workerMode": "LIVE",
+        "deploymentMode": "LIVE",
+        "accountMode": "LIVE",
+        "credentialMode": "LIVE",
+        "profileMode": "LIVE",
+        "destinationClass": "LIVE",
+        "capability": "MOCK_QUALIFIED",
+        "releaseApproved": false,
+        "requestedArmed": true
+      },
+      "expected": {
+        "dispatched": false,
+        "externalRequests": 0,
+        "decision": "LIVE_DISABLED"
+      },
+      "domain": "environment"
+    },
+    {
+      "id": "ENV-SHARED-HOST",
+      "inputs": {
+        "workerMode": "SANDBOX",
+        "deploymentMode": "SANDBOX",
+        "accountMode": "SANDBOX",
+        "credentialMode": "SANDBOX",
+        "profileMode": "SANDBOX",
+        "destinationClass": "SHARED",
+        "capability": "MOCK_QUALIFIED",
+        "releaseApproved": false,
+        "protocolGuard": {
+          "requiredSelector": "1",
+          "receivedSelector": null,
+          "directEgress": false
+        }
+      },
+      "expected": {
+        "dispatched": false,
+        "externalRequests": 0,
+        "decision": "ENDPOINT_MISMATCH"
+      },
+      "domain": "environment"
+    },
+    {
+      "id": "ENV-UNAVAILABLE",
+      "inputs": {
+        "workerMode": "SANDBOX",
+        "deploymentMode": "SANDBOX",
+        "accountMode": "SANDBOX",
+        "credentialMode": "SANDBOX",
+        "profileMode": "SANDBOX",
+        "destinationClass": "SANDBOX",
+        "capability": "MOCK_QUALIFIED",
+        "releaseApproved": false,
+        "sandboxRouteAvailable": false,
+        "suggestedFallback": "LIVE"
+      },
+      "expected": {
+        "dispatched": false,
+        "externalRequests": 0,
+        "decision": "ROUTE_UNAVAILABLE"
+      },
+      "domain": "environment"
+    },
+    {
+      "id": "ENV-DATA-SCOPE",
+      "inputs": {
+        "tenant": "T1",
+        "workerMode": "PAPER",
+        "operation": "read ledger",
+        "rowTenant": "T1",
+        "rowMode": "SANDBOX",
+        "account": "A"
+      },
+      "expected": {
+        "visibleRows": 0,
+        "mutations": 0
+      },
+      "domain": "environment"
+    },
+    {
+      "id": "ENV-TENANT",
+      "inputs": {
+        "tenant": "T1",
+        "workerMode": "PAPER",
+        "operation": "read ledger",
+        "rowTenant": "T2",
+        "rowMode": "PAPER",
+        "account": "A"
+      },
+      "expected": {
+        "visibleRows": 0,
+        "mutations": 0
+      },
+      "domain": "environment"
+    },
+    {
+      "id": "ENV-PAPER",
+      "inputs": {
+        "workerMode": "PAPER",
+        "deploymentMode": "PAPER",
+        "accountMode": "PAPER",
+        "profileMode": "PAPER",
+        "profileId": "local-v1",
+        "executionCredentialPresent": false,
+        "entitledObservation": "synthetic-1",
+        "fixtureIntent": "validated",
+        "risk": "approved"
+      },
+      "expected": {
+        "adapter": "internalSimulator",
+        "resolverCalls": 0,
+        "externalRequests": 0,
+        "ledgerMode": "PAPER"
+      },
+      "domain": "environment"
+    },
+    {
+      "id": "ENV-PROMOTE",
+      "inputs": {
+        "command": "patch mode",
+        "existingMode": "PAPER",
+        "requestedMode": "LIVE",
+        "authorizedActor": true
+      },
+      "expected": {
+        "decision": "IMMUTABLE_DEPLOYMENT_MODE",
+        "newDeployments": 0,
+        "dispatches": 0
+      },
+      "domain": "environment"
+    },
+    {
+      "id": "ENV-REGISTER",
+      "inputs": {
+        "mode": "PAPER",
+        "account": "virtual-A",
+        "initialSimulatorProfiles": [
+          "mock-A"
+        ],
+        "register": {
+          "providerId": "mock-B",
+          "profileId": "mock-B",
+          "version": 1,
+          "mode": "PAPER",
+          "services": [
+            "execution"
+          ],
+          "spec": "fixture-1",
+          "orderTypes": [
+            "limit"
+          ]
+        },
+        "entitledTo": [
+          "fixture-1"
+        ],
+        "mockAOrders": [
+          "market",
+          "limit"
+        ]
+      },
+      "expected": {
+        "discoveredSimulatorProfiles": [
+          "mock-A",
+          "mock-B"
+        ],
+        "marketEligible": {
+          "mock-A": true,
+          "mock-B": false
+        },
+        "limitEligible": {
+          "mock-A": true,
+          "mock-B": true
+        },
+        "externalRequests": 0
+      },
+      "domain": "environment"
+    },
+    {
+      "id": "ENV-PROFILE-SIMULATION",
+      "inputs": {
+        "mode": "PAPER",
+        "spec": "synthetic-linear",
+        "order": {
+          "type": "market",
+          "quantityLots": 2
+        },
+        "nextExecutableAsk": "10",
+        "availableLots": 5,
+        "latencyTicks": 0,
+        "slippageTicks": 0,
+        "profiles": {
+          "mock-A": {
+            "orders": [
+              "market",
+              "limit"
+            ],
+            "feePerLot": "0.05"
+          },
+          "mock-B": {
+            "orders": [
+              "limit"
+            ],
+            "feePerLot": "0.10"
+          }
+        }
+      },
+      "expected": {
+        "profiles": {
+          "mock-A": {
+            "status": "FILLED",
+            "filledLots": 2,
+            "price": "10",
+            "fee": "0.10"
+          },
+          "mock-B": {
+            "status": "REJECTED",
+            "reason": "UNSUPPORTED_CAPABILITY",
+            "filledLots": 0,
+            "fee": "0.00"
+          }
+        },
+        "externalRequests": 0
+      },
+      "domain": "environment"
+    }
+  ]
+}

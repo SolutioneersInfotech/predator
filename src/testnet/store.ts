@@ -1,0 +1,777 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
+import { Pool, type PoolClient } from "pg";
+import type {
+  BotState,
+  BrokerState,
+  TestnetBotReport,
+  TestnetBrokerStatus,
+  TestnetScope,
+} from "./service.js";
+
+const LOCK_DOMAIN = 1542001;
+
+export type StoredBrokerRecord = {
+  tenantId: string;
+  memberId: string;
+  encryptedCredentials: Buffer;
+  accountHint: string;
+  venueUserId: string | null;
+  generation: string;
+  state: BrokerState;
+  lastVerifiedAt: string | null;
+  lastError: string | null;
+  snapshot: TestnetBrokerStatus | null;
+};
+
+export type StoredBotRecord = {
+  id: string;
+  tenantId: string;
+  memberId: string;
+  revision: number;
+  state: BotState;
+  instrumentId: string;
+  symbol: string;
+  strategyId: string;
+  frame: string;
+  positionSize: string;
+  maxPositionSize: string;
+  maxDailyLoss: string;
+  stopLossPct: string;
+  takeProfitPct: string;
+  leverage: string;
+  cumulativeLoss: string;
+  stopPending?: boolean;
+  lastSignal: { action: string; reason: string; at: string } | null;
+  lastError: string | null;
+};
+
+export type StoredIntentRecord = {
+  clientId: string;
+  botId: string;
+  tenantId: string;
+  memberId: string;
+  instrumentId: string;
+  terms: {
+    action: "open" | "close";
+    product: string;
+    side: "buy" | "sell";
+    size: number;
+    limit: string | null;
+    candleClose?: number;
+  };
+  reservation: string;
+  state:
+    | "submitting"
+    | "acknowledged"
+    | "canceling"
+    | "unknown"
+    | "observed_working"
+    | "observed_filled"
+    | "observed_canceled"
+    | "observed_rejected"
+    | "discrepancy";
+  venueOrderId: string | null;
+};
+
+export class TestnetBusyError extends Error {
+  constructor() {
+    super("TESTNET account/instrument execution is currently locked.");
+  }
+}
+
+export function createTestnetPool(env: NodeJS.ProcessEnv): Pool {
+  if (env.B03_HOST !== "127.0.0.1" || !/^\d+$/.test(env.B03_PORT ?? "")) {
+    throw Error("TESTNET PostgreSQL requires explicit loopback B03_HOST=127.0.0.1 and B03_PORT.");
+  }
+  const password = env.B10_OPERATOR_PASSWORD;
+  const user = "ta_paper_operator";
+  if (!password || password.length < 24) {
+    throw Error("TESTNET PostgreSQL requires B10_OPERATOR_PASSWORD.");
+  }
+  return new Pool({
+    host: env.B03_HOST,
+    port: Number(env.B03_PORT),
+    database: "ta_paper",
+    user,
+    password,
+    max: 6,
+    connectionTimeoutMillis: 3000,
+    query_timeout: 5000,
+  });
+}
+
+function lockKey(scope: TestnetScope, instrumentId: string, venue?: string | null): number {
+  return createHash("sha256")
+    .update(venue ? `delta-india:india-testnet:${venue}` : `unverified:${scope.tenantId}:${scope.memberId}:${instrumentId}`)
+    .digest()
+    .readInt32BE();
+}
+
+export class TestnetCommandConflict extends Error {}
+
+export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv) {
+  // Only the standard API can attest. No TESTNET table access for identity.
+  const identity=apiEnv?.B04_PAPER_PASSWORD && apiEnv.B03_HOST==="127.0.0.1" ?
+    new Pool({host:"127.0.0.1",port:Number(apiEnv.B03_PORT),database:"ta_paper",user:"ta_paper_identity",
+      password:apiEnv.B04_PAPER_PASSWORD,max:1,connectionTimeoutMillis:3000,query_timeout:5000}) : null;
+  identity?.on("error",()=>console.error("Retirement identity connection lost"));
+  const transaction = new AsyncLocalStorage<PoolClient>();
+  const lockedConnection = new AsyncLocalStorage<PoolClient>();
+  const db = () => transaction.getStore() ?? lockedConnection.getStore() ?? pool;
+  return {
+    async admitRequest(kind:import('./quota.js').Priority,cooldown:number):Promise<boolean>{
+      if(transaction.getStore())throw Error("Exchange request inside command transaction");
+      const result=await db().query("select ta_testnet.admit_request($1,$2) as allowed",[kind,cooldown]);
+      return result.rows[0]?.allowed===true;
+    },
+    async requestMetrics(){
+      const result=await db().query("select admitted,denied,throttles,cooling,recent from ta_testnet.request_metrics");
+      return result.rows[0];
+    },
+    async withCommand<T>(scope: TestnetScope, key: string, fingerprint: string, fn: () => Promise<T>, prepare?:()=>Promise<void>, fence?:(work:()=>Promise<T>)=>Promise<T>): Promise<T> {
+      const params = [scope.tenantId, scope.memberId, key];
+      // Fast replay before network I/O. The locked check below still decides concurrent races.
+      if(prepare){
+        const prior=await pool.query("select fingerprint,response from ta_testnet.command_receipt where tenant_id=$1 and member_id=$2 and request_key=$3",params);
+        if(prior.rows[0]){
+          if(prior.rows[0].fingerprint!==fingerprint)throw new TestnetCommandConflict();
+          if(prior.rows[0].response!==null)return prior.rows[0].response;
+        }
+        await prepare();
+      }
+      const commit=async()=>{
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        await client.query(
+          "insert into ta_testnet.command_receipt values ($1,$2,$3,$4,null) on conflict do nothing",
+          [...params, fingerprint]);
+        const {rows:[receipt]} = await client.query(
+          "select fingerprint,response from ta_testnet.command_receipt where tenant_id=$1 and member_id=$2 and request_key=$3 for update", params);
+        if (receipt.fingerprint !== fingerprint) throw new TestnetCommandConflict();
+        const response = receipt.response ?? await transaction.run(client, fn);
+        if (receipt.response === null) await client.query(
+          "update ta_testnet.command_receipt set response=$4 where tenant_id=$1 and member_id=$2 and request_key=$3",
+          [...params, JSON.stringify(response)]);
+        await client.query("commit");
+        return response;
+      } catch (error) {
+        await client.query("rollback").catch(() => {});
+        throw error;
+      } finally {
+        client.release();
+      }
+      };
+      return fence?fence(commit):commit();
+    },
+
+    async withLock<T>(scope: TestnetScope, instrumentId: string, fn: (db: PoolClient) => Promise<T>, venue?: string): Promise<T> {
+      const account = venue ?? (await this.getBroker(scope))?.venueUserId;
+      const key = lockKey(scope, instrumentId, account);
+      const tx = transaction.getStore();
+      if (tx) {
+        const result = await tx.query("select pg_try_advisory_xact_lock($1,$2) as locked", [LOCK_DOMAIN,key]);
+        if (!result.rows[0].locked) throw new TestnetBusyError();
+        return fn(tx);
+      }
+      const db = await pool.connect();
+      let locked = false;
+      try {
+        const res = await db.query<{ locked: boolean }>(
+          "select pg_try_advisory_lock($1, $2) as locked",
+          [LOCK_DOMAIN, key],
+        );
+        locked = Boolean(res.rows[0]?.locked);
+        if (!locked) throw new TestnetBusyError();
+        return await lockedConnection.run(db,()=>fn(db));
+      } finally {
+        if (locked) {
+          await db.query("select pg_advisory_unlock($1, $2)", [LOCK_DOMAIN, key]).catch(() => {});
+        }
+        db.release(true);
+      }
+    },
+
+    async getBroker(scope: TestnetScope): Promise<StoredBrokerRecord | null> {
+      const res = await db().query<{
+        tenant_id: string;
+        member_id: string;
+        encrypted_credentials: Buffer;
+        account_hint: string;
+        verified_venue_id: string | null;
+        generation: string;
+        state: BrokerState;
+        last_verified_at: Date | null;
+        last_error: string | null;
+        snapshot: TestnetBrokerStatus | null;
+      }>(
+        `select tenant_id::text, member_id::text, encrypted_credentials, account_hint,
+                verified_venue_id, generation::text, state, last_verified_at, last_error, snapshot
+           from ta_testnet.broker_account
+          where tenant_id = $1 and member_id = $2`,
+        [scope.tenantId, scope.memberId],
+      );
+      const r = res.rows[0];
+      if (!r) return null;
+      return {
+        tenantId: r.tenant_id,
+        memberId: r.member_id,
+        encryptedCredentials: r.encrypted_credentials,
+        accountHint: r.account_hint,
+        venueUserId: r.verified_venue_id,
+        generation: r.generation,
+        state: r.state,
+        lastVerifiedAt: r.last_verified_at ? r.last_verified_at.toISOString() : null,
+        lastError: r.last_error,
+        snapshot: r.snapshot,
+      };
+    },
+
+    async upsertBroker(record: StoredBrokerRecord, expectedGeneration: string): Promise<boolean> {
+      const result = await db().query(
+        `insert into ta_testnet.broker_account
+          (tenant_id, member_id, provider, environment, encrypted_credentials, account_hint, verified_venue_id, state, last_verified_at, last_error, snapshot)
+         select $1::uuid,$2::uuid,'delta-india','india-testnet',$3,$4,$5,$6,$7,$8,$9
+         where $10::bigint = 0 or exists (
+           select 1 from ta_testnet.broker_account where tenant_id=$1 and member_id=$2 and generation=$10
+         )
+         on conflict (tenant_id, member_id) do update set
+          encrypted_credentials=excluded.encrypted_credentials, account_hint=excluded.account_hint,
+          verified_venue_id=excluded.verified_venue_id, state=excluded.state,
+          last_verified_at=excluded.last_verified_at, last_error=excluded.last_error, snapshot=excluded.snapshot,
+          generation=ta_testnet.broker_account.generation+1, updated_at=clock_timestamp()
+         where ta_testnet.broker_account.generation=$10
+           and (ta_testnet.broker_account.verified_venue_id is null
+             or ta_testnet.broker_account.verified_venue_id=excluded.verified_venue_id)`,
+        [record.tenantId, record.memberId, record.encryptedCredentials, record.accountHint, record.venueUserId,
+          record.state, record.lastVerifiedAt, record.lastError, record.snapshot, expectedGeneration]
+      );
+      return result.rowCount === 1;
+    },
+
+    async refreshBroker(record: StoredBrokerRecord): Promise<boolean> {
+      const result = await db().query(
+        `update ta_testnet.broker_account set state=$5,last_verified_at=$6,last_error=$7,snapshot=$8,
+            updated_at=clock_timestamp()
+          where tenant_id=$1 and member_id=$2 and generation=$3 and verified_venue_id=$4 and state<>'disconnected'`,
+        [record.tenantId,record.memberId,record.generation,record.venueUserId,record.state,record.lastVerifiedAt,record.lastError,record.snapshot]);
+      return result.rowCount === 1;
+    },
+
+    async deleteBroker(scope: TestnetScope): Promise<void> {
+      await db().query(`with disconnected as (
+        insert into ta_testnet.broker_account
+          (tenant_id,member_id,provider,environment,encrypted_credentials,account_hint,state)
+        values ($1,$2,'delta-india','india-testnet',''::bytea,'','disconnected')
+        on conflict (tenant_id,member_id) do update
+          set state='disconnected',updated_at=clock_timestamp(),generation=ta_testnet.broker_account.generation+1,
+            encrypted_credentials=''::bytea,snapshot=null,last_verified_at=null,last_error=null
+        returning tenant_id,member_id
+      )
+      update ta_testnet.bot b set state='stopped',updated_at=clock_timestamp(),revision=revision+1
+      from disconnected a where (b.tenant_id,b.member_id)=(a.tenant_id,a.member_id)
+        and b.state in ('running','paused')`, [scope.tenantId,scope.memberId]);
+    },
+
+    async listAllConnectedScopes(): Promise<StoredBrokerRecord[]> {
+      const {rows} = await db().query<TestnetScope>(`select tenant_id as "tenantId",member_id as "memberId"
+        from ta_testnet.broker_account where state<>'disconnected' and verified_venue_id is not null`);
+      const records = await Promise.all(rows.map(scope => this.getBroker(scope)));
+      return records.filter((record): record is StoredBrokerRecord => !!record && record.state !== "disconnected" && !!record.venueUserId);
+    },
+
+    async requestStop(scope: TestnetScope, id?: string): Promise<number> {
+      const result = await db().query(`update ta_testnet.bot set state='emergency_stopped',stop_pending=true,updated_at=clock_timestamp(),
+        revision=revision+1,last_error='Emergency stop pending exchange reconciliation.'
+        where tenant_id=$1 and member_id=$2 and ($3::uuid is null or id=$3)`, [scope.tenantId,scope.memberId,id??null]);
+      return result.rowCount ?? 0;
+    },
+
+    async finishStop(bot: StoredBotRecord, note: string, pending = false): Promise<void> {
+      await db().query(`update ta_testnet.bot set stop_pending=$6,last_error=$5,updated_at=clock_timestamp()
+        where tenant_id=$1 and member_id=$2 and id=$3 and revision=$4`,
+        [bot.tenantId,bot.memberId,bot.id,bot.revision,note,pending]);
+    },
+
+    async hasOrders(scope: TestnetScope): Promise<boolean> {
+      const {rows:[row]} = await db().query(
+        "select exists(select 1 from ta_testnet.intent where tenant_id=$1 and member_id=$2) as found",
+        [scope.tenantId,scope.memberId]);
+      return row.found === true;
+    },
+
+    async mayDispatch(scope: TestnetScope, id: string, generation: string): Promise<boolean> {
+      const {rows:[result]} = await db().query(`select exists(
+        select 1 from ta_testnet.bot b join ta_testnet.broker_account a using (tenant_id,member_id)
+        where b.id=$3 and b.tenant_id=$1 and b.member_id=$2 and b.state='running'
+          and a.state='connected' and a.verified_venue_id is not null and a.generation=$4
+          and not ta_testnet.instrument_blocked(b.tenant_id,b.member_id,b.instrument_id,b.symbol)
+          and not exists(select 1 from ta_testnet.bot pending where
+             (pending.tenant_id,pending.member_id)=(b.tenant_id,b.member_id) and pending.stop_pending)
+      ) as allowed`, [scope.tenantId,scope.memberId,id,generation]);
+      return result.allowed === true;
+    },
+
+    async cancelAttempted(clientId: string): Promise<boolean> {
+      return (await db().query("select 1 from ta_testnet.event where client_id=$1 and kind='canceling' limit 1",[clientId])).rowCount === 1;
+    },
+
+    async listBots(scope: TestnetScope,filter:"active"|"archived"|"all"="active"): Promise<StoredBotRecord[]> {
+      const res = await db().query<{
+        id: string;
+        tenant_id: string;
+        member_id: string;
+        revision: number;
+        state: BotState;
+        instrument_id: string;
+        symbol: string;
+        strategy_id: string;
+        frame: string;
+        position_size: string;
+        max_position_size: string;
+        max_daily_loss: string;
+        stop_loss_pct: string;
+        take_profit_pct: string;
+        leverage: string;
+        cumulative_loss: string;
+        stop_pending: boolean;
+        last_signal: { action: string; reason: string; at: string } | null;
+        last_error: string | null;
+      }>(
+        `select id::text, tenant_id::text, member_id::text, revision, state, instrument_id, symbol,
+                strategy_id, frame, position_size, max_position_size, max_daily_loss,
+                stop_loss_pct, take_profit_pct, leverage, cumulative_loss, stop_pending, last_signal, last_error
+           from ta_testnet.bot
+          where tenant_id = $1 and member_id = $2
+          ${await this.retirementInstalled() ? `and not exists(select from ta_testnet.retirement r where r.bot_id=bot.id and kind='delete')
+            ${filter==="all"?"":(filter==="active"?"and not ":"and ")+"exists(select from ta_testnet.retirement r where r.bot_id=bot.id and kind='archive')"}` : ""}
+          order by updated_at desc`,
+        [scope.tenantId, scope.memberId],
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        tenantId: r.tenant_id,
+        memberId: r.member_id,
+        revision: r.revision,
+        state: r.state,
+        instrumentId: r.instrument_id,
+        symbol: r.symbol,
+        strategyId: r.strategy_id,
+        frame: r.frame,
+        positionSize: r.position_size,
+        maxPositionSize: r.max_position_size,
+        maxDailyLoss: r.max_daily_loss,
+        stopLossPct: r.stop_loss_pct,
+        takeProfitPct: r.take_profit_pct,
+        leverage: r.leverage,
+        cumulativeLoss: r.cumulative_loss,
+        stopPending: r.stop_pending,
+        lastSignal: r.last_signal,
+        lastError: r.last_error,
+      }));
+    },
+
+    async getBot(scope: TestnetScope, id: string): Promise<StoredBotRecord | null> {
+      const res = await db().query<{
+        id: string;
+        tenant_id: string;
+        member_id: string;
+        revision: number;
+        state: BotState;
+        instrument_id: string;
+        symbol: string;
+        strategy_id: string;
+        frame: string;
+        position_size: string;
+        max_position_size: string;
+        max_daily_loss: string;
+        stop_loss_pct: string;
+        take_profit_pct: string;
+        leverage: string;
+        cumulative_loss: string;
+        stop_pending: boolean;
+        last_signal: { action: string; reason: string; at: string } | null;
+        last_error: string | null;
+      }>(
+        `select id::text, tenant_id::text, member_id::text, revision, state, instrument_id, symbol,
+                strategy_id, frame, position_size, max_position_size, max_daily_loss,
+                stop_loss_pct, take_profit_pct, leverage, cumulative_loss, stop_pending, last_signal, last_error
+           from ta_testnet.bot
+          where id = $1 and tenant_id = $2 and member_id = $3
+            ${await this.retirementInstalled()?"and not exists(select from ta_testnet.retirement r where r.bot_id=bot.id and kind in ('archive','delete'))":""}`,
+        [id, scope.tenantId, scope.memberId],
+      );
+      const r = res.rows[0];
+      if (!r) return null;
+      return {
+        id: r.id,
+        tenantId: r.tenant_id,
+        memberId: r.member_id,
+        revision: r.revision,
+        state: r.state,
+        instrumentId: r.instrument_id,
+        symbol: r.symbol,
+        strategyId: r.strategy_id,
+        frame: r.frame,
+        positionSize: r.position_size,
+        maxPositionSize: r.max_position_size,
+        maxDailyLoss: r.max_daily_loss,
+        stopLossPct: r.stop_loss_pct,
+        takeProfitPct: r.take_profit_pct,
+        leverage: r.leverage,
+        cumulativeLoss: r.cumulative_loss,
+        stopPending: r.stop_pending,
+        lastSignal: r.last_signal,
+        lastError: r.last_error,
+      };
+    },
+
+    async insertBot(bot: StoredBotRecord): Promise<void> {
+      await db().query(
+        `insert into ta_testnet.bot
+          (id, tenant_id, member_id, revision, state, instrument_id, symbol, strategy_id, frame,
+           position_size, max_position_size, max_daily_loss, stop_loss_pct, take_profit_pct,
+           leverage, cumulative_loss, last_signal, last_error, updated_at)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,clock_timestamp())`,
+        [
+          bot.id,
+          bot.tenantId,
+          bot.memberId,
+          bot.revision,
+          bot.state,
+          bot.instrumentId,
+          bot.symbol,
+          bot.strategyId,
+          bot.frame,
+          bot.positionSize,
+          bot.maxPositionSize,
+          bot.maxDailyLoss,
+          bot.stopLossPct,
+          bot.takeProfitPct,
+          bot.leverage,
+          bot.cumulativeLoss,
+          bot.lastSignal ? JSON.stringify(bot.lastSignal) : null,
+          bot.lastError,
+        ],
+      );
+    },
+
+    async updateBot(bot: StoredBotRecord, expectedRevision?: number): Promise<boolean> {
+      const params: unknown[] = [
+        bot.id,
+        bot.tenantId,
+        bot.memberId,
+        bot.revision,
+        bot.state,
+        bot.cumulativeLoss,
+        bot.lastSignal ? JSON.stringify(bot.lastSignal) : null,
+        bot.lastError,
+      ];
+      let sql = `update ta_testnet.bot
+         set revision = $4, state = $5, cumulative_loss = $6, last_signal = $7, last_error = $8, updated_at = clock_timestamp()
+       where id = $1 and tenant_id = $2 and member_id = $3 and not stop_pending and revision <= $4`;
+      if (expectedRevision !== undefined) {
+        params.push(expectedRevision);
+        sql += ` and revision = $9`;
+      }
+      const res = await db().query(sql, params);
+      return (res.rowCount ?? 0) === 1;
+    },
+
+    async appendActivity(botId: string, scope: TestnetScope, event: string, detail: string): Promise<void> {
+      await db().query(
+        "insert into ta_testnet.activity (bot_id, tenant_id, member_id, event, detail) values ($1, $2, $3, $4, $5)",
+        [botId, scope.tenantId, scope.memberId, event.slice(0, 64), detail.slice(0, 500)],
+      );
+    },
+
+    async botEvidence(bot: StoredBotRecord) {
+      const params = [bot.id, bot.tenantId, bot.memberId, bot.instrumentId];
+      const scope = "i.bot_id=$1 and i.tenant_id=$2 and i.member_id=$3 and i.instrument_id=$4";
+      const fills = await db().query<{facts:unknown}>(`select f.facts from ta_testnet.fill f
+        join ta_testnet.intent i using(client_id,bot_id) where ${scope}
+        order by f.recorded_at desc,f.venue_id limit 100`, params);
+      const orders = await db().query<{venue_order_id:string}>(`select i.venue_order_id from ta_testnet.intent i
+        where ${scope} and i.venue_order_id is not null order by i.created_at desc limit 100`, params);
+      return {fills:fills.rows.map(f=>f.facts), ids:new Set(orders.rows.map(o=>o.venue_order_id))};
+    },
+
+    async listActivity(botId: string, limit = 20): Promise<TestnetBotReport["activity"]> {
+      const res = await db().query<{ recorded_at: Date; event: string; detail: string }>(
+        `select recorded_at, event, detail
+           from ta_testnet.activity
+          where bot_id = $1
+          order by sequence desc
+          limit $2`,
+        [botId, limit],
+      );
+      return res.rows.reverse().map((r) => ({
+        at: r.recorded_at.toISOString(),
+        event: r.event,
+        detail: r.detail,
+      }));
+    },
+
+    async retirementInstalled(){
+      return !!(await db().query("select to_regclass('ta_testnet.retirement') as installed")).rows[0].installed;
+    },
+    async hasDisposition(id:string){
+      return !!(await db().query("select from ta_testnet.retirement where bot_id=$1",[id])).rowCount;
+    },
+    async instrumentBlocked(scope:TestnetScope,product:string,symbol:string){
+      return (await db().query("select ta_testnet.instrument_blocked($1,$2,$3,$4) as blocked",
+        [scope.tenantId,scope.memberId,product,symbol])).rows[0].blocked===true;
+    },
+    async retirementFacts(scope:TestnetScope,id:string,lock=false){
+      const args=[scope.tenantId,scope.memberId,id];
+      if(lock){
+        await db().query("select generation from ta_testnet.broker_account where tenant_id=$1 and member_id=$2 for update",args.slice(0,2));
+        await db().query("select id from ta_testnet.bot where tenant_id=$1 and member_id=$2 and id=$3 for update",args);
+      }
+      const {rows:[row]}=await db().query(`select
+        ta_testnet.emergency_complete(b) as emergency_complete,
+        exists(select from ta_testnet.retirement_admin where tenant_id=$1 and member_id=$2) as admin,
+        exists(select from ta_testnet.owner_resolution where bot_id=b.id) as legacy,
+        exists(select from ta_testnet.valid_owner_resolution v join ta_testnet.intent i using(client_id) where i.bot_id=b.id) as valid,
+        exists(select from ta_testnet.activity where bot_id=b.id and event<>'created') as used,
+        exists(select from ta_testnet.bot x where x.tenant_id=$1 and x.member_id=$2 and (x.state='running' or x.stop_pending)) as busy,
+        exists(select from ta_testnet.intent i where i.tenant_id=$1 and i.member_id=$2
+          and i.state not in ('observed_filled','observed_canceled','observed_rejected') and i.client_id not in(select client_id from ta_testnet.valid_owner_resolution)) as pending,
+        exists(select from ta_testnet.intent i where i.tenant_id=$1 and i.member_id=$2 and i.instrument_id=b.instrument_id and i.bot_id<>b.id) as shared,
+        (select jsonb_agg(jsonb_build_object('kind',kind,'at',recorded_at,'generation',generation::text,'venue',venue,
+             'instrument',instrument,'revision',revision) order by recorded_at)
+           from ta_testnet.retirement where bot_id=b.id) as decisions,
+        (select jsonb_agg(jsonb_build_object('client',i.client_id,'order',i.venue_order_id,'state',i.state,'terms',i.terms,
+           'owned',(i.tenant_id,i.member_id,i.instrument_id)=(b.tenant_id,b.member_id,b.instrument_id)) order by i.client_id)
+           from ta_testnet.intent i where i.bot_id=b.id) as intents,
+        (select jsonb_agg(jsonb_build_object('id',f.venue_id,'client',f.client_id,'facts',f.facts) order by f.venue_id)
+           from ta_testnet.fill f where f.bot_id=b.id) as fills
+        from ta_testnet.bot b where b.tenant_id=$1 and b.member_id=$2 and b.id=$3`,args);
+      return row;
+    },
+    async retire(scope:TestnetScope,id:string,revision:string,generation:string,kind:string,evidence:object){
+      if(identity && transaction.getStore()){
+        const {rows:[{tx}]}=await db().query("select pg_current_xact_id()::text tx");
+        await identity.query("insert into ta.retirement_attestation values($1,sha256(convert_to($2::jsonb::text,'UTF8')))",[tx,evidence]);
+      }
+      await db().query("select ta_testnet.retire($1,$2,$3,$4,$5,$6,$7)",
+        [scope.tenantId,scope.memberId,id,revision,generation,kind,evidence]);
+    },
+    async isQuarantined(id:string):Promise<boolean>{
+      // The staged GET-only reader also runs before the additive migration.
+      if(!(await db().query("select to_regclass('ta_testnet.owner_resolution') as installed")).rows[0].installed)return false;
+      return (await db().query("select bot_id from ta_testnet.owner_resolution where bot_id=$1",[id])).rowCount===1;
+    },
+
+    // One statement sees only committed changes. No financial data or account
+    // identifiers travel over the invalidation topic.
+    async watermark(scope:TestnetScope){
+      const {rows:[row]}=await db().query(`select
+        (select updated_at::text from ta_testnet.broker_account where tenant_id=$1 and member_id=$2) broker,
+        (select max(updated_at)::text from ta_testnet.bot where tenant_id=$1 and member_id=$2) bot,
+        (select max(updated_at)::text from ta_testnet.intent where tenant_id=$1 and member_id=$2) intent,
+        (select max(sequence)::text from ta_testnet.activity where tenant_id=$1 and member_id=$2) activity,
+        (select max(recorded_at)::text from ta_testnet.fill f join ta_testnet.bot b on b.id=f.bot_id
+          where b.tenant_id=$1 and b.member_id=$2) fill`,[scope.tenantId,scope.memberId]);
+      return createHash("sha256").update(JSON.stringify(row)).digest("hex");
+    },
+
+    async recoveryBots(scope:TestnetScope):Promise<string[]>{
+      // recordEvent advances updated_at even on inconclusive lookups.
+      const result=await db().query(`select i.bot_id from ta_testnet.intent i join ta_testnet.bot b
+        on (b.id,b.tenant_id,b.member_id)=(i.bot_id,i.tenant_id,i.member_id)
+        where i.tenant_id=$1 and i.member_id=$2 and not b.stop_pending
+        and i.state not in ('observed_filled','observed_canceled','observed_rejected')
+        and not exists(select from ta_testnet.owner_resolution r where r.bot_id=b.id)
+        and not exists(select from ta_testnet.retirement r where r.bot_id=b.id)
+        group by i.bot_id order by min(i.updated_at),i.bot_id limit 2`,[scope.tenantId,scope.memberId]);
+      return result.rows.map(r=>r.bot_id);
+    },
+
+    async listUnresolvedIntents(botId: string): Promise<StoredIntentRecord[]> {
+      const res = await db().query<{
+        client_id: string;
+        bot_id: string;
+        tenant_id: string;
+        member_id: string;
+        instrument_id: string;
+        terms: StoredIntentRecord["terms"];
+        reservation: string;
+        state: StoredIntentRecord["state"];
+        venue_order_id: string | null;
+      }>(
+        `select client_id, bot_id::text, tenant_id::text, member_id::text, instrument_id, terms, reservation, state, venue_order_id
+           from ta_testnet.intent
+          where bot_id = $1
+            and state not in ('observed_filled', 'observed_canceled', 'observed_rejected')
+          order by created_at asc`,
+        [botId],
+      );
+      return res.rows.map((r) => ({
+        clientId: r.client_id,
+        botId: r.bot_id,
+        tenantId: r.tenant_id,
+        memberId: r.member_id,
+        instrumentId: r.instrument_id,
+        terms: r.terms,
+        reservation: r.reservation,
+        state: r.state,
+        venueOrderId: r.venue_order_id,
+      }));
+    },
+
+    // Called under the venue lock. Old intents predate the candle cursor.
+    async entryRecorded(bot:StoredBotRecord, close:number):Promise<boolean>{
+      return (await db().query(`select 1 from ta_testnet.intent where bot_id=$1 and tenant_id=$2
+        and member_id=$3 and instrument_id=$4 and terms->>'action'='open'
+        and coalesce((terms->>'candleClose')::bigint,floor(extract(epoch from created_at))) >= $5
+        limit 1`,[bot.id,bot.tenantId,bot.memberId,bot.instrumentId,close])).rowCount===1;
+    },
+
+    // Only the original placement response carried a code. Later lookup failures
+    // (status alone) cannot establish a rejection. Never accept contrary evidence.
+    async legacyMarginRejection(bot:StoredBotRecord, client:string){
+      const {rows:[proof]}=await db().query(`select exists(select from pg_constraint where
+          conrelid='ta_testnet.intent'::regclass and conname='intent_outcome_check') as migrated
+        from ta_testnet.intent i where i.client_id=$1 and i.bot_id=$2 and i.tenant_id=$3
+          and i.member_id=$4 and i.instrument_id=$5 and i.state='unknown' and i.venue_order_id is null
+          and i.terms->>'action'='open' and not (i.terms ? 'candleClose') and i.terms->>'product'=i.instrument_id
+          and not exists(select from ta_testnet.fill f where f.client_id=i.client_id)
+          and (select e.kind='submitting' and e.facts=i.terms from ta_testnet.event e
+            where e.client_id=i.client_id order by sequence limit 1)
+          and (select e.kind='unknown' and e.facts='{"status":400,"code":"insufficient_margin"}'::jsonb
+            from ta_testnet.event e where e.client_id=i.client_id order by sequence offset 1 limit 1)
+          and not exists(select from (select kind,facts from ta_testnet.event where client_id=i.client_id
+            order by sequence offset 2) later where (kind='unknown' and
+              facts in ('{"status":400}'::jsonb,'{"status":404}'::jsonb)) is not true)`,
+        [client,bot.id,bot.tenantId,bot.memberId,bot.instrumentId]);
+      return proof ? (proof.migrated ? "verified" : "pre_migration") : null;
+    },
+
+    async recordMarginRejection(bot:StoredBotRecord,client:string,legacy:boolean){
+      const note="Entry rejected by Delta TESTNET (insufficient_margin). Check available margin and position size. Existing exposure is unchanged by this rejection.";
+      const result=await db().query(`with rejected as (
+        update ta_testnet.intent i set state='observed_rejected', updated_at=clock_timestamp()
+        where client_id=$1 and bot_id=$2 and tenant_id=$3 and member_id=$4 and instrument_id=$5
+          and state=$6 and venue_order_id is null and terms->>'action'='open'
+          and not exists(select from ta_testnet.fill f where f.client_id=i.client_id)
+        returning client_id,bot_id,tenant_id,member_id
+      ), evidence as (
+        insert into ta_testnet.event(client_id,kind,facts)
+        select client_id,'observed','{"rawState":"rejected","status":400,"code":"insufficient_margin"}'::jsonb from rejected
+      ), notice as (
+        update ta_testnet.bot b set last_error=$7,updated_at=clock_timestamp() from rejected r
+        where b.id=r.bot_id and b.revision=$8 and not b.stop_pending and b.state<>'emergency_stopped'
+          and ($6='submitting' or b.last_error='Order submission uncertain/rejected (insufficient_margin); reconciliation required.'
+            or b.last_error='Paused on restart: unresolved order '||$1||'.')
+      )
+      insert into ta_testnet.activity(bot_id,tenant_id,member_id,event,detail)
+        select bot_id,tenant_id,member_id,case when $6='unknown' then 'margin_rejection_verified' else 'entry_rejected' end,$7 from rejected`,
+        [client,bot.id,bot.tenantId,bot.memberId,bot.instrumentId,legacy?"unknown":"submitting",note,bot.revision]);
+      if(result.rowCount!==1)throw new TestnetBusyError();
+      return note;
+    },
+
+    async countIntents(botId: string): Promise<number> {
+      const res = await db().query<{ count: string }>(
+        "select count(*)::text as count from ta_testnet.intent where bot_id = $1",
+        [botId],
+      );
+      return Number(res.rows[0]?.count ?? "0");
+    },
+
+    async beginIntent(intent: Omit<StoredIntentRecord, "state" | "venueOrderId">, generation?: string): Promise<void> {
+      const held = lockedConnection.getStore();
+      const db = held ?? await pool.connect();
+      try {
+        await db.query("begin");
+        if (generation !== undefined) {
+          // Serialize durable admission with the scoped stop mutation. The
+          // scheduler's venue lock also excludes credential rotation.
+          const claim = await db.query(`select id from ta_testnet.bot
+            where tenant_id=$1 and member_id=$2 and id=$3 and state='running' and not stop_pending
+            for update`, [intent.tenantId,intent.memberId,intent.botId]);
+          if (claim.rowCount !== 1 || !(await transaction.run(db,
+              () => this.mayDispatch(intent,intent.botId,generation)))) throw new TestnetBusyError();
+        }
+        await db.query(
+          `insert into ta_testnet.intent (client_id, bot_id, tenant_id, member_id, instrument_id, terms, reservation, state)
+           values ($1, $2, $3, $4, $5, $6, $7, 'submitting')`,
+          [intent.clientId, intent.botId, intent.tenantId, intent.memberId, intent.instrumentId, JSON.stringify(intent.terms), intent.reservation],
+        );
+        await db.query(
+          "insert into ta_testnet.event (client_id, kind, facts) values ($1, 'submitting', $2)",
+          [intent.clientId, JSON.stringify(intent.terms)],
+        );
+        await db.query("commit");
+      } catch (error) {
+        await db.query("rollback").catch(() => {});
+        throw error;
+      } finally {
+        if (!held) db.release();
+      }
+    },
+
+    async recordEvent(
+      clientId: string,
+      kind: "submitting" | "canceling" | "unknown" | "observed",
+      nextState: StoredIntentRecord["state"],
+      facts?: unknown,
+      venueOrderId?: string | null,
+    ): Promise<void> {
+      const held = lockedConnection.getStore();
+      const db = held ?? await pool.connect();
+      try {
+        await db.query("begin");
+        await db.query(
+          "insert into ta_testnet.event (client_id, kind, facts) values ($1, $2, $3)",
+          [clientId, kind, facts ? JSON.stringify(facts) : null],
+        );
+        const updated=await db.query(
+          `update ta_testnet.intent
+              set state = $2,
+                  venue_order_id = coalesce($3, venue_order_id),
+                  updated_at = clock_timestamp()
+            where client_id = $1 and state <> 'observed_rejected'`,
+          [clientId, nextState, venueOrderId ?? null],
+        );
+        if(updated.rowCount!==1)throw new TestnetBusyError();
+        await db.query("commit");
+      } catch (error) {
+        await db.query("rollback").catch(() => {});
+        throw error;
+      } finally {
+        if (!held) db.release();
+      }
+    },
+
+    async netConfirmedLots(botId: string): Promise<number> {
+      if(await this.isQuarantined(botId)|| (await this.retirementInstalled() && (await db().query("select from ta_testnet.retirement where bot_id=$1",[botId])).rowCount))throw Error("testnet_attribution_quarantined");
+      const {rows:[row]} = await db().query(`select coalesce(sum(
+        case i.terms->>'side' when 'buy' then (f.facts->>'size')::numeric else -(f.facts->>'size')::numeric end
+      ),0)::text as net from ta_testnet.fill f join ta_testnet.intent i using(client_id)
+      where f.bot_id=$1 and i.bot_id=$1`,[botId]);
+      const net = Number(row.net);
+      if (!Number.isSafeInteger(net)) throw Error("testnet_invalid_confirmed_inventory");
+      return net;
+    },
+
+    async recordFill(venueId: string, clientId: string, botId: string, facts: unknown): Promise<void> {
+      const params = [venueId,clientId,botId,JSON.stringify(facts)];
+      const result = await db().query(
+        "insert into ta_testnet.fill (venue_id,client_id,bot_id,facts) values ($1,$2,$3,$4) on conflict do nothing",params);
+      if (result.rowCount === 1) return;
+      const prior = await db().query(
+        "select 1 from ta_testnet.fill where venue_id=$1 and client_id=$2 and bot_id=$3 and facts=$4::jsonb",params);
+      if (prior.rowCount !== 1) throw Error("testnet_fill_conflict");
+    },
+
+    async close(): Promise<void> {
+      await identity?.end();
+      await pool.end();
+    },
+  };
+}
+
+export type TestnetStore = ReturnType<typeof createPostgresTestnetStore>;

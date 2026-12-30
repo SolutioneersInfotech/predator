@@ -1,3 +1,4 @@
+import { denyExternalExecution } from "../security/executionContainment.js";
 // exchanges/bybit.ts
 import axios from "axios";
 import crypto from "crypto";
@@ -10,6 +11,7 @@ function bybitSign(secret: string, params: Record<string, any>) {
 }
 
 export async function placeBybitOrder(apiKey: string, apiSecret: string, symbol: string, side: "Buy" | "Sell", qty: number, price?: number) {
+    denyExternalExecution();
     const path = "/v2/private/order/create";
     const ts = Date.now();
     const params: any = {

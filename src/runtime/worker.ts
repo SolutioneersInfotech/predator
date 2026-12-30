@@ -1,0 +1,76 @@
+import {noticeProjector} from "../picks/notifications.js";
+import {marketScanner} from "../picks/scanner.js";
+import {validateRuntimeStorage} from './storage-readiness.js';
+import {identityDirectory} from './directory.js';
+import {pathToFileURL} from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
+import {configuration,mergeBindings} from './config.js';
+import {paperDispatcher} from "../derivatives/continuous/dispatch.js";
+import {continuousRuntime} from '../derivatives/continuous/runtime.js';
+import {listenDelta} from "../testnet/privateHints.js";
+import {createTestnetService,type AuthorizeScopeFn} from '../testnet/service.js';
+import {createPostgresTestnetStore,createTestnetPool} from '../testnet/store.js';
+import {diagnosticFor} from './diagnostics.js';
+export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
+ const config=configuration(env);
+ const {bindings}=config;
+ const directory=env.TA_IDENTITY_STORE==='database'?identityDirectory(env):undefined;
+ try{await validateRuntimeStorage(env,config,directory,false);}catch(error){await directory?.close();throw error;}
+ const runtime=continuousRuntime(env);
+ const notices=noticeProjector(env);
+ const testnetStore=env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32?createPostgresTestnetStore(createTestnetPool(env)):undefined;
+ const testnet=testnetStore?createTestnetService(env,testnetStore,fetch,Date.now,listenDelta):undefined;
+ const authorizeScope:AuthorizeScopeFn=async scope=>{
+  const active=mergeBindings(bindings,directory?await directory.list(undefined,undefined,scope.tenantId,scope.memberId):[]);
+  const match=active.find(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId);
+  return Boolean(match&&['bot.manage','audit.read'].every(p=>match.permissions.includes(p)));
+ };
+ // account.read is implicit in session authority, not a configurable binding permission.
+ const permitted=(b:typeof bindings[number])=>["bot.manage","audit.read"].every(p=>b.permissions.includes(p));
+ const dispatcher=paperDispatcher(runtime,async({scope})=>{
+  const active=mergeBindings(bindings,directory?await directory.list(undefined,undefined,scope.tenantId,scope.memberId):[]);
+  return active.some(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId&&b.accounts.PAPER===scope.accountId&&permitted(b));
+ },signal);
+ const quota=testnetStore??(env.TA_MARKET_PICKS==="1"?createPostgresTestnetStore(createTestnetPool(env)):undefined);
+ const scanner=env.TA_MARKET_PICKS==="1"&&quota?marketScanner(env,signal,async scope=>{
+  const current=mergeBindings(bindings,directory?await directory.list(undefined,undefined,scope.tenantId,scope.memberId):[]);
+  return current.some(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId&&
+   b.accounts.PAPER===scope.accountId&&b.permissions.includes("picks.read"));
+ },cooldown=>quota.admitRequest("poll",cooldown)):undefined;
+ let announced=false,scanned=!testnet;
+ let syncing:Promise<void>|undefined;
+ const stopSync=new AbortController();
+ async function synchronize(){
+  const shutdown=AbortSignal.any([signal,stopSync.signal]);
+  while(testnet&&!shutdown.aborted){
+   try{await testnet.tickAll(authorizeScope);scanned=true;}
+   catch{testnet.metrics.failures++;}
+   await delay(1000,undefined,{signal:shutdown}).catch(()=>{});
+  }
+ }
+ try{
+ if(testnet){
+  await testnet.reconcileOnStartup(authorizeScope);
+  syncing=synchronize();
+ }
+ while(!signal.aborted){
+  const discovered=[];
+  const scopes=[];
+  const members=mergeBindings(bindings,directory?await directory.list():[]);
+  for(const b of members){
+   if(scanner&&b.permissions.includes("picks.read"))scopes.push({tenantId:b.tenantId,memberId:b.memberId,accountId:b.accounts.PAPER});
+   if(signal.aborted)break;
+   if(!permitted(b))continue;
+   const scope={tenantId:b.tenantId,memberId:b.memberId,accountId:b.accounts.PAPER};
+   const jobs=await runtime.list(scope);
+   for(const job of jobs)if(job.started)discovered.push({scope,id:job.id,state:job.state});
+  }
+  await dispatcher.reconcile(discovered);
+  if(scanned)scanner?.poll(scopes);
+  if(!signal.aborted)notices.poll(members);
+
+  if(scanned&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");announced=true;}
+  if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
+ }}finally{stopSync.abort();await dispatcher.close();await syncing;await scanner?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();for(const s of ['SIGINT','SIGTERM'] as const)process.once(s,()=>c.abort());runWorker(process.env,c.signal).catch(error=>{const diagnostic=diagnosticFor(error,"worker");console.error('{"event":"runtime_worker_unavailable"}');process.stderr.write(JSON.stringify({code:diagnostic.code,action:diagnostic.action})+"\n");process.exitCode=1;});}

@@ -1,3 +1,4 @@
+import { denyExternalExecution } from "../security/executionContainment.js";
 import axios from "axios";
 import crypto from "crypto";
 
@@ -32,13 +33,6 @@ function getDeltaHeaders(
         .digest("hex");
 
     // 🔍 Debug (optional)
-    console.log("🔐 Delta Signature Debug", {
-        method,
-        path,
-        timestamp,
-        signatureData,
-        signature,
-    });
 
     return {
         "api-key": apiKey,
@@ -57,6 +51,7 @@ export async function placeDeltaOrder(
     size: number,
     price?: number
 ) {
+    denyExternalExecution();
     const path = "/v2/orders";
 
     // // 🧠 FIX HERE: send integer contract size
@@ -126,16 +121,13 @@ export async function placeDeltaOrder(
         "Content-Type": "application/json",
     };
 
-    console.log("🚀 Sending Order →", body);
-    console.log("🔐 Signature Debug:", { signatureData, signature, timestamp });
 
     try {
         const res = await axios.post(`${DELTA_BASE}${path}`, body, { headers });
-        console.log("✅ Order Response:", res.data);
         return res.data;
     } catch (err: any) {
         if (err.response) {
-            console.error("❌ Delta API Error:", err.response.data);
+            console.error("❌ Delta API Error");
             throw new Error(
                 `Delta API Error: ${JSON.stringify(err.response.data)}`
             );
@@ -164,7 +156,7 @@ export async function fetchDeltaProducts() {
         }
         throw new Error("Invalid response format from Delta");
     } catch (err: any) {
-        console.error("❌ Failed to fetch Delta products:", err.response?.data || err.message);
+        console.error("❌ Failed to fetch Delta products");
         throw new Error("Failed to load Delta products");
     }
 }
@@ -173,6 +165,7 @@ export async function fetchDeltaProducts() {
  * ✅ Check account balance (optional helper)
  */
 export async function fetchDeltaBalance(apiKey: string, apiSecret: string) {
+    denyExternalExecution();
     const path = "/v2/wallet/balances";
     try {
         const res = await axios.get(`${DELTA_BASE}${path}`, {
@@ -180,7 +173,7 @@ export async function fetchDeltaBalance(apiKey: string, apiSecret: string) {
         });
         return res.data;
     } catch (err: any) {
-        console.error("❌ Failed to fetch Delta balance:", err.response?.data || err.message);
+        console.error("❌ Failed to fetch Delta balance");
         throw new Error("Failed to get Delta balance");
     }
 }
@@ -189,6 +182,7 @@ export async function fetchDeltaBalance(apiKey: string, apiSecret: string) {
  * ✅ Cancel all open orders (optional helper)
  */
 export async function cancelAllDeltaOrders(apiKey: string, apiSecret: string) {
+    denyExternalExecution();
     const path = "/v2/orders/all";
     try {
         const res = await axios.delete(`${DELTA_BASE}${path}`, {
@@ -196,7 +190,7 @@ export async function cancelAllDeltaOrders(apiKey: string, apiSecret: string) {
         });
         return res.data;
     } catch (err: any) {
-        console.error("❌ Failed to cancel Delta orders:", err.response?.data || err.message);
+        console.error("❌ Failed to cancel Delta orders");
         throw new Error("Failed to cancel Delta orders");
     }
 }
@@ -205,6 +199,7 @@ export async function cancelAllDeltaOrders(apiKey: string, apiSecret: string) {
  * 🆕 ✅ Fetch order details by ID (for verification)
  */
 export async function fetchDeltaOrderById(apiKey: string, apiSecret: string, orderId: string | number) {
+    denyExternalExecution();
     const path = `/v2/orders/${orderId}`;
     try {
         const res = await axios.get(`${DELTA_BASE}${path}`, {
@@ -212,11 +207,12 @@ export async function fetchDeltaOrderById(apiKey: string, apiSecret: string, ord
         });
         return res.data;
     } catch (err: any) {
-        console.error("❌ Failed to fetch Delta order by ID:", err.response?.data || err.message);
+        console.error("❌ Failed to fetch Delta order by ID");
         throw new Error("Failed to verify Delta order");
     }
 }
 export async function fetchDeltaOrderHistory(apiKey: string, apiSecret: string) {
+    denyExternalExecution();
     const path = "/v2/orders/history";
 
     try {
@@ -226,11 +222,12 @@ export async function fetchDeltaOrderHistory(apiKey: string, apiSecret: string) 
 
         return res.data;
     } catch (err: any) {
-        console.error("❌ Failed to fetch Delta order history:", err.response?.data || err.message);
+        console.error("❌ Failed to fetch Delta order history");
         throw new Error("Failed to get Delta order history");
     }
 }
 export async function fetchDeltaFillsHistory(apiKey: string, apiSecret: string) {
+    denyExternalExecution();
     const path = "/v2/fills";
 
     try {
@@ -240,12 +237,13 @@ export async function fetchDeltaFillsHistory(apiKey: string, apiSecret: string) 
 
         return res.data;
     } catch (err: any) {
-        console.error("❌ Failed to fetch Delta fills:", err.response?.data || err.message);
+        console.error("❌ Failed to fetch Delta fills");
         throw new Error("Failed to get Delta trade fills");
     }
 }
 
 export async function fetchEquityChange(apiKey: string, apiSecret: string) {
+    denyExternalExecution();
     const path = `/v2/users/account_analytics/equity_change`;
     try {
         const res = await axios.get(`${DELTA_BASE}${path}`, {
@@ -253,7 +251,7 @@ export async function fetchEquityChange(apiKey: string, apiSecret: string) {
         });
         return res.data;
     } catch (err: any) {
-        console.error("❌ Failed to fetch Delta order by ID:", err.response?.data || err.message);
+        console.error("❌ Failed to fetch Delta order by ID");
         throw new Error("Failed to verify Delta order");
     }
 }

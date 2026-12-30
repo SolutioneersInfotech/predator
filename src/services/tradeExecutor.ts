@@ -1,3 +1,4 @@
+import { denyExternalExecution } from "../security/executionContainment.js";
 import TradeLog from "../models/TradeLog.js";
 import ExchangeCredential from "../models/ExchangeCredential.js";
 import { decryptText } from "../utils/crypto.js";
@@ -6,6 +7,7 @@ import * as binance from "../exchanges/binance.js";
 import * as bybit from "../exchanges/bybit.js";
 
 export async function executeOrderForUser(order) {
+    denyExternalExecution();
     const cred = await ExchangeCredential.findOne({
         // userId: order.userId,
         authId: order.authId,

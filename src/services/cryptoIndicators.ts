@@ -176,16 +176,13 @@ async function getPriceOnDate(id: string, date: string) {
   try {
     const url = `https://api.coingecko.com/api/v3/coins/${id}/history?date=${date}&localization=false`;
 
-    console.log("📅 Fetching historical price:", url);
 
     const res = await axios.get(url, { timeout: 15000 });
     const price = res.data?.market_data?.current_price?.usd;
 
-    console.log("📅 Jan 1 Price:", price);
 
     return price ?? null;
   } catch (err: any) {
-    console.log("❌ Error fetching historical price:", err.response?.data);
     return null;
   }
 }
@@ -194,13 +191,11 @@ export async function getCryptoMarketStats(symbol: string) {
   const raw = symbol;
   const sym = symbol.toLowerCase().replace("usdt", "").replace("usd", "");
 
-  console.log("🔍 RAW SYMBOL RECEIVED:", raw);
-  console.log("🔍 NORMALIZED SYMBOL:", sym);
 
   const id = COINGECKO_MAP[sym];
 
   if (!id) {
-    console.error("❌ No mapping found for:", sym);
+    console.error("❌ No mapping found for");
     return {
       marketCap: null,
       price: null,
@@ -213,28 +208,18 @@ export async function getCryptoMarketStats(symbol: string) {
 
   const url = `https://api.coingecko.com/api/v3/coins/${id}?localization=false&market_data=true`;
 
-  console.log("🌐 Calling CoinGecko URL:", url);
-  console.log("🪪 Using mapped ID:", id);
 
   try {
     const res = await axios.get(url, { timeout: 15000 });
 
-    console.log("✅ CoinGecko response received, status:", res.status);
 
     const d = res.data.market_data;
 
-    console.log("📊 Market data preview:", {
-      price: d.current_price?.usd,
-      marketCap: d.market_cap?.usd,
-      high24h: d.high_24h?.usd,
-      low24h: d.low_24h?.usd,
-    });
 
     // ---- YTD RETURN CALCULATION ----
     const currentYear = dayjs().year();
     const jan1Formatted = dayjs(`${currentYear}-01-01`).format("DD-MM-YYYY");
 
-    console.log("📅 Jan 1 Date String:", jan1Formatted);
 
     const jan1Price = await getPriceOnDate(id, jan1Formatted);
 
@@ -255,9 +240,9 @@ export async function getCryptoMarketStats(symbol: string) {
     };
   } catch (err: any) {
     console.error("❌ Error (coingecko) fetching crypto stats:");
-    console.error("▶ ERROR MESSAGE:", err.message);
-    console.error("▶ RESPONSE DATA:", err.response?.data);
-    console.error("▶ STATUS CODE:", err.response?.status);
+    console.error("▶ ERROR MESSAGE");
+    console.error("▶ RESPONSE DATA");
+    console.error("▶ STATUS CODE");
 
     return {
       marketCap: null,

@@ -1,0 +1,9 @@
+2026-12-16T06:24:26.4181983Z ✔ PostgreSQL CR-01 generates actual entry/protective exits and deterministic replay after rollback/restart (50525.498556ms)
+2026-12-16T06:24:56.8884522Z ✔ future perturbation preserves committed prefix; cancellation uses the last known cut; drift fails closed (30469.007167ms)
+2026-12-16T06:24:56.8886274Z ℹ {"operation":"resume-after-prefix","idleMs":14889,"maxCutMs":109,"cursor":570,"epoch":"1","same_holder":true,"remaining_seconds":"15.099922","lock_waiters":"0"}
+2026-12-16T06:24:59.1661931Z ✔ an expired fence within one open replay cut rolls back and requires a fresh claim (2288.073636ms)
+2026-12-16T06:30:41.1731849Z ✔ continuous dashboard binds PAPER grants, receipts, exact amounts and restart (3086.481753ms)
+2026-12-16T06:30:41.1921023Z ℹ tests 72
+2026-12-16T06:30:41.1921657Z ℹ pass 72
+2026-12-16T06:30:41.1921948Z ℹ fail 0
+2026-12-16T06:30:41.1922514Z ℹ skipped 0

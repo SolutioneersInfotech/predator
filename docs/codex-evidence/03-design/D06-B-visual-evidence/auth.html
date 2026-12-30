@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
+    />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Authentication · TradeAstra design review</title>
+    <link rel="stylesheet" href="terminal.css" />
+    <script defer src="review.js"></script>
+  </head>
+  <body class="guest">
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="content">
+      <header class="top">
+        <span class="brand"
+          ><svg class="emblem" viewBox="0 0 34 34" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M3 27 16 4h7l-5 9H15L7 27zm9 0 9-16 10 16h-7l-4-7-4 7z"
+            /></svg
+          >TradeAstra</span
+        ><span class="grow"></span><small>Onboarding preview</small>
+      </header>
+      <main id="main">
+        <section class="panel signin">
+          <div class="pad">
+            <span class="tag">Synthetic workspace</span>
+            <h1>Welcome to TradeAstra</h1>
+            <p class="muted">
+              Review a quantitative workspace with a private simulated account.
+            </p>
+            <div class="rule"></div>
+            <div class="fields">
+              <div>
+                <small>Workspace</small>
+                <div class="field">Design review</div>
+              </div>
+              <div>
+                <small>Account</small>
+                <div class="field">Paper wallet A · USD</div>
+              </div>
+            </div>
+            <div class="rule"></div>
+            <a class="action primary" href="index.html"
+              >Explore demo workspace ›</a
+            >
+            <p class="muted">No credentials are collected in this prototype.</p>
+          </div>
+        </section>
+        <footer class="foot">
+          <span>Synthetic fixture A · proposed visual design</span
+          ><span>Offline review · LIVE disabled</span>
+        </footer>
+      </main>
+    </div>
+  </body>
+</html>

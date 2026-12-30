@@ -264,7 +264,7 @@ export async function getKeyLevels(
       candles = await fetchYahooCandles(symbol, timeframe, limit);
     }
   } catch (error) {
-    console.error("Key levels candle fetch error:", error);
+    console.error("Key levels candle fetch error");
   }
 
   if (!candles.length) {
@@ -325,8 +325,7 @@ export async function getKeyLevels(
   const enableSearch = process.env.GEMINI_ENABLE_SEARCH?.toLowerCase() === "true";
 
   if (normalizedModel && !requestedModel) {
-    console.warn(
-      `Deprecated GEMINI_MODEL "${normalizedModel}" detected; falling back to ${defaultModel}.`
+    console.warn("keyLevelsService diagnostic"
     );
   }
 
@@ -363,8 +362,7 @@ export async function getKeyLevels(
     const key = `${apiVersion}:${model}`;
     if (warnOnce.has(key)) return;
     warnOnce.add(key);
-    console.warn(
-      `Gemini model "${model}" not found in ${apiVersion} model list; attempting anyway.`
+    console.warn("keyLevelsService diagnostic"
     );
   };
 
@@ -375,14 +373,7 @@ export async function getKeyLevels(
     model: string,
     withSearch: boolean
   ) => {
-    console.error("Gemini request failed", {
-      status: response.status,
-      statusText: response.statusText,
-      apiVersion,
-      model,
-      googleSearch: withSearch,
-      body: bodyText,
-    });
+    console.error("Gemini request failed");
   };
 
   const buildGeminiError = (
@@ -392,10 +383,9 @@ export async function getKeyLevels(
     model: string,
     withSearch: boolean
   ): Error => {
-    const excerpt = bodyText ? bodyText.slice(0, 300) : "No response body.";
     return new Error(
       `Gemini request failed with status ${response.status} ${response.statusText} ` +
-        `(apiVersion=${apiVersion}, model=${model}, googleSearch=${withSearch}): ${excerpt}`
+        `(apiVersion=${apiVersion}, model=${model}, googleSearch=${withSearch})`
     );
   };
 
@@ -512,8 +502,7 @@ export async function getKeyLevels(
 
           if ([400, 403, 404].includes(response.status)) {
             if (availableModels && isModelNotFound(response, errorBody)) {
-              console.warn(
-                `Gemini model "${model}" rejected by API; trying fallback model from list.`
+              console.warn("keyLevelsService diagnostic"
               );
             }
             response = null;
@@ -580,7 +569,7 @@ export async function getKeyLevels(
     setCacheValue(cacheKey, responseBody, CACHE_TTL_MS);
     return responseBody;
   } catch (error) {
-    console.error("Key levels Gemini error:", error);
+    console.error("Key levels Gemini error");
     const fallback = buildFallback(symbol, timeframe, candles, normalizedMarket, vwap);
     setCacheValue(cacheKey, fallback, CACHE_TTL_MS);
     return fallback;

@@ -1,3 +1,4 @@
+import { denyExternalExecution } from "../security/executionContainment.js";
 // exchanges/okx.ts
 import axios from "axios";
 import crypto from "crypto";
@@ -25,5 +26,6 @@ async function okxRequest(apiKey: string, apiSecret: string, passphrase: string,
 }
 
 export async function placeOKXOrder(apiKey: string, apiSecret: string, passphrase: string, instId: string, side: "buy" | "sell", sz: string, px?: string) {
+    denyExternalExecution();
     return okxRequest(apiKey, apiSecret, passphrase, "POST", "/api/v5/trade/order", { instId, tdMode: "cash", side, ordType: px ? "limit" : "market", sz, px });
 }

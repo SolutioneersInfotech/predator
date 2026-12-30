@@ -1,0 +1,86 @@
+{
+  "version": "D06-B.1",
+  "status": "proposed-owner-review",
+  "themes": {
+    "graphite": {
+      "bg": "#0b0f17",
+      "panel": "#141b26",
+      "raised": "#1c2533",
+      "nav": "#10151e",
+      "line": "#303b4c",
+      "grid": "#273141",
+      "ink": "#f1f5f9",
+      "muted": "#abb7c9",
+      "accent": "#ad9fff",
+      "brand": "#8b7cff",
+      "pos": "#2dd4a0",
+      "neg": "#f87171",
+      "warn": "#fbbf24",
+      "active": "#29253f",
+      "focus": "#c4b8ff",
+      "data": "#80bdff"
+    },
+    "light": {
+      "bg": "#f3f5f8",
+      "panel": "#ffffff",
+      "raised": "#e9edf4",
+      "nav": "#fafbfd",
+      "line": "#c4ccd8",
+      "grid": "#dce2ec",
+      "ink": "#152033",
+      "muted": "#48596e",
+      "accent": "#5743ab",
+      "brand": "#6653bc",
+      "pos": "#086b50",
+      "neg": "#ad303b",
+      "warn": "#875500",
+      "active": "#eae5ff",
+      "focus": "#5837b1",
+      "data": "#225f98"
+    }
+  },
+  "typography": {
+    "family": [
+      "Inter",
+      "Arial",
+      "sans-serif"
+    ],
+    "numerals": "tabular-nums",
+    "sizePx": {
+      "caption": 11,
+      "table": 12,
+      "navigation": 13,
+      "body": 14,
+      "section": 17,
+      "metric": 28,
+      "title": 32
+    }
+  },
+  "spacePx": [
+    4,
+    8,
+    12,
+    16,
+    20,
+    24,
+    32,
+    48
+  ],
+  "radiusPx": {
+    "control": 6,
+    "panel": 10
+  },
+  "density": {
+    "compactRowPx": 32,
+    "defaultRowPx": 40,
+    "touchTargetAimPx": 44
+  },
+  "focus": {
+    "widthPx": 3,
+    "offsetPx": 3
+  },
+  "motion": {
+    "transitionMs": 120,
+    "reducedMotionMs": 0
+  }
+}

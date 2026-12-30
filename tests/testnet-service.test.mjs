@@ -1,0 +1,953 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import express from "express";
+import { createTestnetService, TestnetError } from "../src/testnet/service.ts";
+import { TestnetBusyError } from "../src/testnet/store.ts";
+import { testnetRouter } from "../src/testnet/router.ts";
+import { futuresValid } from "../src/derivatives/api/validation.ts";
+
+const SECRET_ENV = { TA_TESTNET_ARMED: "1", TA_TESTNET_SECRET_KEY: "0123456789abcdef0123456789abcdef" };
+
+function createMemoryStore() {
+  const brokers = new Map();
+  const bots = new Map();
+  const intents = new Map();
+  const events = [];
+  const fills = new Map();
+  const activities = [];
+  const locks = new Set();
+
+  const store = {
+    async withLock(scope, instrumentId, fn) {
+      const k = `${scope.tenantId}:${scope.memberId}:${instrumentId}`;
+      if (locks.has(k)) throw new TestnetBusyError();
+      locks.add(k);
+      try {
+        return await fn({});
+      } finally {
+        locks.delete(k);
+      }
+    },
+    async getBroker(scope) {
+      return brokers.get(`${scope.tenantId}:${scope.memberId}`) ?? null;
+    },
+    async upsertBroker(record, generation) {
+      const key = `${record.tenantId}:${record.memberId}`;
+      const previous = brokers.get(key);
+      if ((previous?.generation??"0") !== generation) return false;
+      if ([...brokers].some(([other,row]) => other !== key && row.venueUserId === record.venueUserId))
+        throw Object.assign(Error("duplicate"),{code:"23505"});
+      brokers.set(key,structuredClone({...record,generation:String(Number(generation)+1)}));
+      return true;
+    },
+    async refreshBroker(record) {
+      const key = `${record.tenantId}:${record.memberId}`;
+      const row = brokers.get(key);
+      if (!row || row.generation !== record.generation || row.state === "disconnected") return false;
+      brokers.set(key,structuredClone(record));
+      return true;
+    },
+    async deleteBroker(scope) {
+      const row = await store.getBroker(scope);
+      brokers.set(`${scope.tenantId}:${scope.memberId}`,{...scope,...row,state:"disconnected",generation:String(Number(row?.generation??0)+1)});
+    },
+    async listAllConnectedScopes() {
+      return [...brokers.values()].filter(b => b.state === "connected").map(b => structuredClone(b));
+    },
+    async requestStop(scope,id) {
+      const targets = (await store.listBots(scope)).filter(bot=>id===undefined||bot.id===id);
+      for (const bot of targets) bots.set(bot.id,{...bot,revision:bot.revision+1,stopPending:true,state:"emergency_stopped",lastError:"Emergency stop pending exchange reconciliation."});
+      return targets.length;
+    },
+    async finishStop(bot,note,pending=false) {
+      if(bots.get(bot.id)?.revision===bot.revision)bots.set(bot.id,{...bot,stopPending:pending,lastError:note});
+    },
+    async mayDispatch(scope,id,generation) {
+      const account=await store.getBroker(scope);
+      return account?.generation===generation && account.state==="connected" &&
+        (await store.getBot(scope,id))?.state==="running" && !(await store.listBots(scope)).some(b=>b.stopPending);
+    },
+    async hasOrders(scope) {return [...intents.values()].some(i=>i.tenantId===scope.tenantId&&i.memberId===scope.memberId);},
+    async cancelAttempted(id) {return events.some(row=>row.clientId===id&&row.kind==="canceling");},
+    async withCommand(_scope,_key,_fingerprint,fn,prepare) {await prepare?.();return fn();},
+    async listBots(scope) {
+      return [...bots.values()]
+        .filter((b) => b.tenantId === scope.tenantId && b.memberId === scope.memberId)
+        .map((b) => structuredClone(b));
+    },
+    async getBot(scope, id) {
+      const b = bots.get(id);
+      if (!b || b.tenantId !== scope.tenantId || b.memberId !== scope.memberId) return null;
+      return structuredClone(b);
+    },
+    async insertBot(bot) {
+      bots.set(bot.id, structuredClone(bot));
+    },
+    async updateBot(bot, expectedRevision) {
+      const cur = bots.get(bot.id);
+      if (!cur || cur.tenantId !== bot.tenantId || cur.memberId !== bot.memberId) return false;
+      if (expectedRevision !== undefined && cur.revision !== expectedRevision) return false;
+      bots.set(bot.id, structuredClone(bot));
+      return true;
+    },
+    async appendActivity(botId, scope, event, detail) {
+      activities.push({ botId, tenantId: scope.tenantId, memberId: scope.memberId, event, detail, at: new Date().toISOString() });
+    },
+    async botEvidence(bot) {
+      return {fills:[...fills.values()].filter(f=>f.botId===bot.id).map(f=>f.facts),
+        ids:new Set([...intents.values()].filter(i=>i.botId===bot.id).map(i=>i.venueOrderId))};
+    },
+    async listActivity(botId, limit = 20) {
+      return activities.filter((a) => a.botId === botId).slice(-limit).map((a) => ({ at: a.at, event: a.event, detail: a.detail }));
+    },
+    async hasDisposition(){return false;},
+    async instrumentBlocked(){return false;},
+    async isQuarantined() { return false; },
+    async recoveryBots(){return [];},
+    async listUnresolvedIntents(botId) {
+      return [...intents.values()]
+        .filter((i) => i.botId === botId && !["observed_filled", "observed_canceled","observed_rejected"].includes(i.state))
+        .map((i) => structuredClone(i));
+    },
+    async entryRecorded(bot,close) {
+      return [...intents.values()].some(i=>i.botId===bot.id&&i.terms.action==="open"&&i.terms.candleClose>=close);
+    },
+    async legacyMarginRejection(){return null;},
+    async recordMarginRejection(bot,id){
+      await store.recordEvent(id,"observed","observed_rejected");
+      await store.appendActivity(bot.id,bot,"entry_rejected","insufficient_margin");
+    },
+    async countIntents(botId) {
+      return [...intents.values()].filter((i) => i.botId === botId).length;
+    },
+    async beginIntent(intent) {
+      intents.set(intent.clientId, { ...structuredClone(intent), state: "submitting", venueOrderId: null });
+      events.push({ clientId: intent.clientId, kind: "submitting", facts: intent.terms });
+    },
+    async recordEvent(clientId, kind, nextState, facts, venueOrderId) {
+      events.push({ clientId, kind, facts });
+      const cur = intents.get(clientId);
+      if (cur) {
+        cur.state = nextState;
+        if (venueOrderId) cur.venueOrderId = venueOrderId;
+      }
+    },
+    async netConfirmedLots(botId) {
+      return [...fills.values()].filter(f=>f.botId===botId)
+        .reduce((lots,f)=>lots+(f.facts.side==="buy"?1:-1)*Number(f.facts.size),0);
+    },
+    async recordFill(venueId, clientId, botId, facts) {
+      if (!fills.has(venueId)) fills.set(venueId, { venueId, clientId, botId, facts });
+    },
+    async close() {},
+    _debug: { intents, events, fills, locks },
+  };
+  return store;
+}
+
+function mockDeltaTransport(opts = {}) {
+  const calls = [];
+  const nowSec = opts.nowSec ?? 1_700_000_000;
+  const fn = async (url, init = {}) => {
+    const u = new URL(String(url));
+    const method = init.method ?? "GET";
+    const parsedBody = init.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ method, path: u.pathname, search: u.search, headers: init.headers, body: parsedBody });
+
+    if (u.pathname === "/v2/users/trading_preferences") return Response.json({success:true,result:{user_id:42,default_auto_topup:true}});
+    if (u.pathname === "/v2/products") {
+      return Response.json({
+        success: true,
+        result: [
+          {
+            id: 27,
+            symbol: "BTCUSD",
+            contract_type: "perpetual_futures",
+            state: "live",
+            tick_size: "0.5",
+            contract_value: "0.001",
+            settling_asset: { symbol: "USD" },
+            mark_price: "95000",
+            default_leverage: "10",
+          },
+        ],
+      });
+    }
+    if (u.pathname === "/v2/wallet/balances") {
+      if (opts.rejectAuth) return Response.json({ success: false, error: { code: "invalid_api_key" } }, { status: 401 });
+      return Response.json({
+        success: true,
+        result: [{ user_id: 42, asset_symbol: "USD", balance: "1000.0", available_balance: "950.0", blocked_margin: "50.0" }],
+      });
+    }
+    if (u.pathname === "/v2/positions/margined") {
+      if (opts.failPositions) return Response.json({ success: false }, { status: 503 });
+      const pos = typeof opts.position === "function" ? opts.position() : (opts.position ?? []);
+      return Response.json({ success: true, result: pos });
+    }
+    if (u.pathname === "/v2/orders" && method === "GET") {
+      const ords = typeof opts.openOrders === "function" ? opts.openOrders() : (opts.openOrders ?? []);
+      return Response.json({ success: true, result: ords, meta:{after:null} });
+    }
+    if (u.pathname.startsWith("/v2/orders/client_order_id/")) {
+      const cid = u.pathname.split("/").pop();
+      if (opts.lookupOrder) return Response.json({ success: true, result: opts.lookupOrder(cid) });
+      return Response.json({
+        success: true,
+        result: { id: "999", client_order_id: cid, product_id: 27, side: "buy", size: "1", unfilled_size: "0", state: "closed", reduce_only: false },
+      });
+    }
+    if (u.pathname === "/v2/fills") {
+      if (opts.fills) return Response.json({ success: true, result: opts.fills(), meta:{after:null} });
+      return Response.json({
+        success: true,
+        meta:{after:null}, result: [{ id: "f1", order_id: "999", product_id: 27, product_symbol: "BTCUSD", side: "buy", size: "1", price: "95000", commission: "0.05", created_at: "2026-12-23T12:00:00Z" }],
+      });
+    }
+    if (u.pathname === "/v2/history/candles") {
+      if (opts.staleCandles) {
+        return Response.json({
+          success: true,
+          result: [{ time: nowSec - 10000, close: 94000, high: 94100, low: 93900 }],
+        });
+      }
+      return Response.json({
+        success: true,
+        result: [
+          { time: nowSec - 1500, close: 94000, high: 94100, low: 93900 },
+          { time: nowSec - 1200, close: 94200, high: 94300, low: 94100 },
+          { time: nowSec - 900, close: 94400, high: 94500, low: 94300 },
+          { time: nowSec - 600, close: 94600, high: 94700, low: 94500 },
+          { time: nowSec - 300, close: 95100, high: 95200, low: 94900 },
+        ],
+      });
+    }
+    if (u.pathname === "/v2/orders" && method === "POST") {
+      if (opts.failOrderSubmit) throw Error("network_timeout");
+      return Response.json({
+        success: true,
+        result: {
+          id: "999",
+          client_order_id: parsedBody.client_order_id,
+          product_id: parsedBody.product_id,
+          side: parsedBody.side,
+          size: String(parsedBody.size),
+          unfilled_size: "0",
+          state: "closed",
+          reduce_only: parsedBody.reduce_only,
+        },
+      });
+    }
+    if (u.pathname === "/v2/orders" && method === "DELETE") {
+      return Response.json({ success: true, result: { id: parsedBody?.id ?? "501", state: "cancelled" } });
+    }
+    return Response.json({ success: false }, { status: 404 });
+  };
+  return { fn, calls };
+}
+
+test("fails closed without stable TA_TESTNET_SECRET_KEY", () => {
+  assert.throws(() => createTestnetService({}, createMemoryStore()));
+  assert.throws(() => createTestnetService({ TA_TESTNET_SECRET_KEY: "short" }, createMemoryStore()));
+});
+
+test("enrollment rejects invalid credentials, isolates scopes, and fails closed on positions error", async () => {
+  const store = createMemoryStore();
+  const rejected = createTestnetService(SECRET_ENV, store, mockDeltaTransport({ rejectAuth: true }).fn);
+  const scopeA = { tenantId: randomUUID(), memberId: randomUUID() };
+  const scopeB = { tenantId: randomUUID(), memberId: randomUUID() };
+
+  const bad = await rejected.enroll(scopeA, { apiKey: "badkey1234", apiSecret: "badsecret1234" });
+  assert.equal(bad.state, "unauthorized");
+  assert.equal(bad.enrolled, false);
+
+  const failPos = createTestnetService(SECRET_ENV, store, mockDeltaTransport({ failPositions: true }).fn);
+  const errPos = await failPos.enroll(scopeA, { apiKey: "testkey1234", apiSecret: "testsecret1234" });
+  assert.equal(errPos.state, "error");
+  assert.equal(errPos.enrolled, false);
+  assert.equal(errPos.lastError, "/v2/positions/margined HTTP 503 http_failure");
+
+  const okSvc = createTestnetService(SECRET_ENV, store, mockDeltaTransport().fn);
+  const good = await okSvc.enroll(scopeA, { apiKey: "testkey1234", apiSecret: "testsecret1234", accountId: "42" });
+  assert.equal(good.state, "connected");
+  assert.ok(!JSON.stringify(good).includes("testsecret1234"));
+  assert.ok(futuresValid("TestnetBrokerStatus", good));
+
+  assert.equal((await okSvc.enroll(scopeB,{apiKey:"testkey1234",apiSecret:"testsecret1234",accountId:"43"})).state,"unauthorized");
+  await assert.rejects(okSvc.enroll(scopeB,{apiKey:"testkey1234",apiSecret:"testsecret1234"}), error=>error.status===409);
+  const statusB = await okSvc.getStatus(scopeB);
+  assert.equal(statusB.state, "disconnected");
+});
+
+test("enforces single active bot per instrument, journaled client_order_id before I/O, and restart reconciliation", async () => {
+  const store = createMemoryStore();
+  const nowSec = 1_700_000_000;
+  let failOrderSubmit = true;
+  const mock = mockDeltaTransport({
+    nowSec,
+    get failOrderSubmit() { return failOrderSubmit; },
+  });
+  let historicalPages=0, missingMeta=true;
+  // Override POST /v2/orders dynamically
+  const transport = async (url, init) => {
+    if (url.pathname==="/v2/fills"&&url.searchParams.has("product_ids")){
+      assert.equal(url.searchParams.has("start_time"),false);
+      if(missingMeta)return Response.json({success:true,result:[
+        {id:"f1",order_id:"999",product_id:27,side:"buy",size:1,price:"95000",created_at:1700000000123456}
+      ]});
+      historicalPages++;
+      assert.equal(url.searchParams.get("page_size"),"50");
+      const page=Number(url.searchParams.get("after"));
+      if(page<11){
+        const result=Array.from({length:50},(_,i)=>({id:"old-"+(page*50+i),order_id:"888",product_id:27,
+          price:"95000",size:1,side:"buy",created_at:1700000000123456-page*50-i}));
+        return Response.json({success:true,result,meta:{after:String(page+1)}});
+      }
+      assert.equal(page,11);
+    }
+    if (new URL(String(url)).pathname === "/v2/orders" && init?.method === "POST" && failOrderSubmit) {
+      throw Error("simulated_crash_after_submit");
+    }
+    return mock.fn(url, init);
+  };
+
+  const svc = createTestnetService(SECRET_ENV, store, transport, () => nowSec * 1000);
+  const scope = { tenantId: randomUUID(), memberId: randomUUID() };
+  await svc.enroll(scope, { apiKey: "testkey1234", apiSecret: "testsecret1234" });
+
+  const b1 = await svc.command(scope, {
+    action: "create", instrumentId: "27", strategyId: "TA-001.futures@1", frame: "5m",
+    positionSize: "1", maxPositionSize: "2", maxDailyLoss: "100", stopLossPct: "2", takeProfitPct: "4", leverage: "2",
+  });
+  assert.deepEqual(b1.bot.fills, []);
+  assert.equal(b1.bot.pnl.realized, null);
+  const b2 = await svc.command(scope, {
+    action: "create", instrumentId: "27", strategyId: "TA-002.futures@1", frame: "5m",
+    positionSize: "1", maxPositionSize: "2", maxDailyLoss: "100", stopLossPct: "2", takeProfitPct: "4",
+  });
+
+  await svc.command(scope, { action: "start", id: b1.bot.id, revision: b1.bot.revision });
+  // Second active bot on same instrument rejected (409)
+  await assert.rejects(
+    () => svc.command(scope, { action: "start", id: b2.bot.id, revision: b2.bot.revision }),
+    (err) => err instanceof TestnetError && err.status === 409,
+  );
+
+  // Tick records intent BEFORE failed exchange call -> intent becomes unknown
+  await svc.tickAll(async()=>true);
+  const intents = [...store._debug.intents.values()];
+  assert.equal(intents.length, 1);
+  assert.equal(intents[0].state, "unknown");
+
+  // Restart reconciliation settles unknown intent via client_order_id lookup & fills
+  failOrderSubmit = false;
+  await svc.reconcileOnStartup(async()=>true);
+  assert.equal(store._debug.intents.get(intents[0].clientId).state,"unknown");
+  assert.equal(store._debug.fills.size,0);
+  missingMeta=false;
+  await svc.reconcileOnStartup(async()=>true);
+  assert.equal(store._debug.intents.get(intents[0].clientId).state, "observed_filled");
+  assert.equal(store._debug.fills.size, 1);
+  assert.equal(historicalPages,12);
+});
+
+test("halting on stale candles, authorization revocation, and emergency stop verification", async () => {
+  const store = createMemoryStore();
+  const nowSec = 1_700_000_000;
+  let openOrders = [{ id: "501", product_id: 27, product_symbol: "BTCUSD", side: "buy", size: "1", unfilled_size: "1", state: "open", reduce_only: false }];
+  let position = [{ product_id: 27, product_symbol: "BTCUSD", size: "1", entry_price: "94500", mark_price: "95000", margin: "50", unrealized_pnl: "5" }];
+  let stale = true;
+  const mock = mockDeltaTransport({
+    nowSec,
+    openOrders: () => openOrders,
+    position: () => position,
+    get staleCandles() { return stale; },
+  });
+  const transport = async (url, init) => {
+    const u = new URL(String(url));
+    if (u.pathname === "/v2/history/candles" && stale) {
+      return Response.json({ success: true, result: [{ time: nowSec - 10000, close: 94000, high: 94100, low: 93900 }] });
+    }
+    if (u.pathname === "/v2/orders" && init?.method === "DELETE") openOrders = [];
+    if (u.pathname === "/v2/orders" && init?.method === "POST") position = [];
+    return mock.fn(url, init);
+  };
+
+  const svc = createTestnetService(SECRET_ENV, store, transport, () => nowSec * 1000);
+  const scope = { tenantId: randomUUID(), memberId: randomUUID() };
+  await svc.enroll(scope, { apiKey: "testkey1234", apiSecret: "testsecret1234" });
+
+  const b = await svc.command(scope, {
+    action: "create", instrumentId: "27", strategyId: "TA-001.futures@1", frame: "5m",
+    positionSize: "1", maxPositionSize: "5", maxDailyLoss: "100", stopLossPct: "2", takeProfitPct: "4",
+  });
+  await svc.command(scope, { action: "start", id: b.bot.id, revision: b.bot.revision });
+
+  // Stale candles must not submit order
+  await svc.tickAll(async()=>true);
+  assert.equal(store._debug.intents.size, 0);
+
+  await store.withLock(scope,"27",async()=>{
+    const stopped = await svc.command(scope,{action:"emergency_stop",id:b.bot.id});
+    assert.equal(stopped.bot.state,"emergency_stopped");
+    assert.equal((await store.getBot(scope,b.bot.id)).stopPending,true);
+    assert.equal(store._debug.intents.size,0);
+  });
+  await createTestnetService(SECRET_ENV,store,transport,()=>nowSec*1000).tickAll(async()=>true);
+  const stopped = await store.getBot(scope,b.bot.id);
+  assert.equal(stopped.stopPending,true);
+  assert.match(stopped.lastError,/Residual account position/);
+  assert.equal(openOrders.length,1);
+  assert.equal(position.length,1);
+
+  position=[];
+  await createTestnetService(SECRET_ENV,store,transport,()=>nowSec*1000).tickAll(async()=>true);
+
+  // Revoked authorization halts running bot
+  const b2 = await svc.command(scope, {
+    action: "create", instrumentId: "27", strategyId: "TA-001.futures@1", frame: "5m",
+    positionSize: "1", maxPositionSize: "5", maxDailyLoss: "100", stopLossPct: "2", takeProfitPct: "4",
+  });
+  await svc.command(scope, { action: "start", id: b2.bot.id, revision: b2.bot.revision });
+  await svc.tickAll(async () => false);
+  const afterRevoke = await store.getBot(scope, b2.bot.id);
+  assert.equal(afterRevoke.state, "paused");
+  assert.match(afterRevoke.lastError ?? "", /authorization revoked/i);
+});
+
+test("router enforces CSRF, permissions, and 409 when per-instrument lock is busy", async (t) => {
+  const store = createMemoryStore();
+  const svc = createTestnetService(SECRET_ENV, store, mockDeltaTransport().fn);
+  const scope = { tenantId: randomUUID(), memberId: randomUUID() };
+  await svc.enroll(scope, { apiKey: "testkey1234", apiSecret: "testsecret1234" });
+  const created = await svc.command(scope, {
+    action: "create", instrumentId: "27", strategyId: "TA-001.futures@1", frame: "5m",
+    positionSize: "1", maxPositionSize: "5", maxDailyLoss: "100", stopLossPct: "2", takeProfitPct: "4",
+  });
+
+  let perms = ["bot.manage", "audit.read", "account.read"];
+  const csrf = randomUUID();
+  const app = express();
+  app.use(express.json());
+  app.use((_req, res, next) => {
+    res.locals.session = { tenantId: scope.tenantId, userId: scope.memberId, csrfToken: csrf, permissions: perms };
+    next();
+  });
+  app.use("/testnet", testnetRouter(svc));
+  const srv = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  t.after(() => new Promise((r) => srv.close(r)));
+  const base = `http://127.0.0.1:${srv.address().port}/testnet`;
+
+  store.requestMetrics=async()=>({recent:2,cooling:false});
+  const health=await fetch(base+"/sync-health");
+  assert.equal(health.headers.get("cache-control"),"no-store");
+  const payload=await health.json();
+  assert.equal(payload.provider,undefined);
+  assert.equal(payload.api,undefined);
+  assert.equal(payload.fresh,true);
+  for(const value of [scope.memberId,scope.tenantId,"testkey1234","testsecret1234"])
+    assert.equal(JSON.stringify(payload).includes(value),false);
+  // Simulate held advisory lock
+  store._debug.locks.add(`${scope.tenantId}:${scope.memberId}:27`);
+  const busyRes = await fetch(base + "/bots", {
+    method: "POST",
+    headers: { "content-type": "application/json", "X-CSRF-Token": csrf, "Idempotency-Key": randomUUID() },
+    body: JSON.stringify({ action: "start", id: created.bot.id, revision: created.bot.revision }),
+  });
+  assert.equal(busyRes.status, 409);
+  store._debug.locks.clear();
+
+  perms = ["account.read"];
+  assert.equal((await fetch(base+"/sync-health")).status,403);
+  assert.equal((await fetch(base + "/broker")).status, 403);
+});
+
+test("emergency worker cancels only reconciled bot order and recovers a lost cancel acknowledgement",async()=>{
+  const store=createMemoryStore();
+  const scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const nowSec=1_700_000_000;
+  const canceled=[];
+  let badRemainder=true;
+  const accountOrders=[{id:"501",product_id:27,side:"buy",size:"1",unfilled_size:"1",state:"open"},
+    {id:"502",product_id:27,side:"buy",size:"1",unfilled_size:"1",state:"open"}];
+  const mock=mockDeltaTransport({nowSec,openOrders:()=>accountOrders, fills:()=>[],
+    lookupOrder:id=>({id:"501",client_order_id:id,product_id:27,side:"buy",size:"1",unfilled_size:canceled.length&&badRemainder?"-1":"1",
+      state:canceled.length?"canceled":"open",reduce_only:false})});
+  const transport=async(url,init)=>{
+    if(init.method==="DELETE"){
+      const id=String(JSON.parse(String(init.body)).id);
+      canceled.push(id);
+      accountOrders.splice(accountOrders.findIndex(order=>order.id===id),1);
+      throw Error("lost cancel acknowledgement");
+    }
+    return mock.fn(url,init);
+  };
+  const make=()=>createTestnetService(SECRET_ENV,store,transport,()=>nowSec*1000);
+  const service=make();
+  await service.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await service.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",
+    frame:"5m",positionSize:"1",maxPositionSize:"1",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+  await store.beginIntent({...scope,botId:bot.id,clientId:randomUUID().replaceAll("-",""),instrumentId:"27",
+    terms:{action:"open",product:"27",side:"buy",size:1,limit:null},reservation:"1"});
+  await service.command(scope,{action:"emergency_stop",id:bot.id});
+  await make().tickAll(async()=>true);
+  assert.equal((await store.getBot(scope,bot.id)).stopPending,true);
+  badRemainder=false;
+  await make().tickAll(async()=>true);
+  assert.deepEqual(canceled,["501"]);
+  assert.deepEqual(accountOrders.map(order=>order.id),["502"]);
+  assert.equal((await store.getBot(scope,bot.id)).stopPending,false);
+  assert.equal(mock.calls.filter(call=>call.method==="POST").length,0);
+});
+
+test("disarmed enrollment signs TESTNET GETs, verifies both identities losslessly and reuses wallet snapshot", async () => {
+  const store = createMemoryStore();
+  const scope = {tenantId:randomUUID(), memberId:randomUUID()};
+  const input = {apiKey:randomUUID(), apiSecret:randomUUID(), accountId:"9007199254740993"};
+  const {createHmac} = await import("node:crypto");
+  const paths = [];
+  const fallback = mockDeltaTransport();
+  let valid = true;
+  const svc = createTestnetService({TA_TESTNET_SECRET_KEY:randomUUID()},store,async (url, init) => {
+    paths.push(url.pathname);
+    valid &&= url.origin === "https://cdn-ind.testnet.deltaex.org" && init.method === "GET" && init.redirect === "error";
+    if (paths.length <= 2) {
+      const expected = createHmac("sha256", input.apiSecret).update("GET1700000000"+url.pathname).digest("hex");
+      valid &&= init.headers.timestamp === "1700000000" && init.headers.signature === expected &&
+        init.headers["api-key"] === input.apiKey && !url.search && !init.body;
+      return new Response(paths.length === 1 ?
+        '{"success":true,"result":{"user_id":9007199254740993,"default_auto_topup":true}}' :
+        '{"success":true,"result":[{"user_id":"9007199254740993","asset_symbol":"USD","balance":"1","available_balance":"1"}]}');
+    }
+    return fallback.fn(url,init);
+  },()=>1700000000999);
+  const status = await svc.enroll(scope,input);
+  assert.equal(status.state,"connected");
+  assert.equal(valid,true);
+  assert.deepEqual(paths.slice(0,2),["/v2/users/trading_preferences","/v2/wallet/balances"]);
+  assert.equal(paths.filter(p=>p==="/v2/wallet/balances").length,1);
+  assert.equal(paths.includes("/v2/profile"),false);
+  assert.equal((await store.getBroker(scope)).venueUserId,input.accountId);
+});
+
+test("identity failures disclose only endpoint, HTTP status and safe reasons; no binding on ambiguity", async () => {
+  const sensitive = randomUUID();
+  const scope = {tenantId:randomUUID(), memberId:randomUUID()};
+  for (const [wallet, status, body, expected] of [
+    [false,403,{error:"UnauthorizedApiAccess",message:sensitive},/403 permission_denied code=UnauthorizedApiAccess/],
+    [false,401,{error:{code:"SignatureExpired",context:sensitive}},/401 clock_skew code=SignatureExpired/],
+    [false,401,{error:"Signature Mismatch"},/401 signature_mismatch/],
+    [false,200,{success:true,result:{id:42}},/missing_or_invalid result.user_id/],
+    [false,200,{success:true,result:{user_id:43}},/accountId mismatch/],
+    [true,401,{error:{code:sensitive}},/401 authentication_denied/],
+    [true,200,{success:true,result:[]},/missing_or_invalid/],
+    [true,200,{success:true,result:[{id:42}]},/missing_or_invalid/],
+    [true,200,{success:true,result:[{user_id:42},{user_id:43}]},/identity mismatch/],
+    [true,503,{error:{code:sensitive}},/503 http_failure/],
+    [true,0,null,/HTTP unavailable transport_failure/],
+  ]) {
+    const store = createMemoryStore();
+    const svc = createTestnetService({TA_TESTNET_SECRET_KEY:randomUUID()},store,async url=>{
+      if (wallet && url.pathname.endsWith("trading_preferences")) return Response.json({success:true,result:{user_id:42}});
+      if (!status) throw Error(sensitive);
+      return Response.json(body,{status});
+    });
+    const result = await svc.enroll(scope,{apiKey:sensitive,apiSecret:sensitive,accountId:"42"});
+    assert.equal(result.enrolled,false);
+    assert.equal(result.state, status === 0 || status === 503 ? "error" : "unauthorized");
+    assert.ok(result.lastError.startsWith(wallet?"/v2/wallet/balances HTTP":"/v2/users/trading_preferences HTTP"));
+    assert.match(result.lastError,expected);
+    assert.ok(!JSON.stringify(result).includes(sensitive));
+    assert.ok(!await store.getBroker(scope));
+    assert.ok(futuresValid("TestnetBrokerStatus",result));
+  }
+});
+
+
+test("public product pages deduplicate, sort and retain BTCUSD 84", async () => {
+  const store = createMemoryStore();
+  const base = mockDeltaTransport();
+  const scope = {tenantId:randomUUID(),memberId:randomUUID()};
+  const product = (id,symbol) => ({id,symbol,contract_type:"perpetual_futures",state:"live",tick_size:"0.5",contract_value:"0.001",settling_asset:{symbol:"USD"}});
+  const service = createTestnetService(SECRET_ENV,store,async (url,init) => {
+    if (url.pathname !== "/v2/products") return base.fn(url,init);
+    assert.equal(url.searchParams.get("contract_types"),"perpetual_futures");
+    assert.equal(url.searchParams.get("states"),"live");
+    if (!url.searchParams.has("after")) return Response.json({success:true,meta:{after:"next"},result:[product(85,"ETHUSD"),product(84,"BTCUSD")]});
+    return Response.json({success:true,meta:{after:null},result:[product(84,"BTCUSD"),product(86,"SOLUSD"),{...product(87,"BADUSD"),tick_size:null}]});
+  });
+  const status = await service.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  assert.equal(status.state,"connected");
+  assert.deepEqual(status.instruments.map(x=>x.id),["84","85","86"]);
+});
+
+test("empty and malformed product catalogues fail closed", async () => {
+  for (const result of [[],null]) {
+    const store = createMemoryStore(),base = mockDeltaTransport();
+    const service = createTestnetService(SECRET_ENV,store,(url,init)=>url.pathname === "/v2/products" ? Response.json({success:true,result,meta:{after:null}}) : base.fn(url,init));
+    const status = await service.enroll({tenantId:randomUUID(),memberId:randomUUID()},{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+    assert.equal(status.state,"error");
+    assert.match(status.lastError,/empty_eligible_catalogue|response_schema_failure/);
+  }
+});
+
+test("zero-bot enrolled broker repairs an empty stored catalogue without arming", async () => {
+  const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const base=mockDeltaTransport();
+  const svc=createTestnetService({TA_TESTNET_SECRET_KEY:SECRET_ENV.TA_TESTNET_SECRET_KEY},store,base.fn);
+  const enrolled=await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  assert.equal(enrolled.state,"connected");
+  const prior=await store.getBroker(scope);
+  await store.refreshBroker({...prior,snapshot:{...prior.snapshot,instruments:[]}});
+  assert.equal((await svc.board(scope)).items.length,0);
+  assert.equal((await svc.board(scope)).instruments.length,0);
+  const repaired=await svc.refresh(scope);
+  assert.equal(repaired.instruments.some(x=>x.symbol==="BTCUSD"),true);
+  assert.equal((await svc.board(scope)).instruments.some(x=>x.symbol==="BTCUSD"),true);
+  assert.equal((await store.getBroker(scope)).generation,prior.generation);
+});
+
+test("idle synchronization bounds reads, expires marks and honors revocation and disarmed stops",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ let now=1700000000000;
+ const mock=mockDeltaTransport();
+ const svc=createTestnetService({TA_TESTNET_SECRET_KEY:SECRET_ENV.TA_TESTNET_SECRET_KEY},store,mock.fn,()=>now);
+ await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+ mock.calls.length=0;
+ for(let i=0;i<60;i++){now+=1000;await svc.tickAll(async()=>true);}
+ assert.equal(mock.calls.length,24);
+ assert.equal((await svc.getStatus(scope)).instruments[0].markPrice,null);
+ now+=20000;
+ await svc.tickAll(async()=>false);
+ assert.equal(mock.calls.length,24);
+ assert.equal((await svc.board(scope)).brokerState,"error");
+ const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+  positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+ assert.equal(mock.calls.length,28);
+ await svc.command(scope,{action:"emergency_stop",id:bot.id});
+ now+=20000;
+ await svc.tickAll(async()=>true);
+ assert.equal(mock.calls.length,32);
+ assert.ok(mock.calls.every(c=>c.method==="GET"));
+});
+
+test("maintenance bypasses a warm refresh while retaining quota and persisted backoff",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ const opts={},mock=mockDeltaTransport(opts);
+ const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>1700000000000);
+ await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+ mock.calls.length=0;
+ await svc.refresh(scope);
+ assert.equal(mock.calls.length,0);
+ opts.failPositions=true;
+ assert.equal((await svc.maintenanceSnapshot(scope)).state,"error");
+ assert.equal(mock.calls.length,4);
+ await svc.maintenanceSnapshot(scope);
+ assert.equal(mock.calls.length,4);
+ assert.ok(mock.calls.every(c=>c.method==="GET"));
+});
+
+test("paged account snapshot overlaps fills, retains history and preserves enrollment on loop or rotation failure",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ const mock=mockDeltaTransport(),requests=[];
+ let now=1700000000000,phase="first";
+ const fill={id:"abc",product_id:27,price:"90000",size:"1",side:"buy",created_at:new Date(now).toISOString()};
+ const order={id:65,product_id:27,state:"open",size:"1",side:"buy"};
+ const transport=async(url,init)=>{
+  assert.equal(init.method,"GET");
+  if(!["/v2/orders","/v2/fills"].includes(url.pathname))return mock.fn(url,init);
+  requests.push(url);
+  const after=url.searchParams.get("after");
+  const isFill=url.pathname==="/v2/fills";
+  if(phase==="changed"&&isFill)return Response.json({success:true,meta:{after:null},result:[{...fill,price:"1"}]});
+  if(phase==="loop"&&isFill)return Response.json({success:true,result:[],meta:{after:"private-cursor"}});
+  if(phase==="delta"&&isFill)return Response.json({success:true,meta:{after:null},result:[{...fill,id:"new"}]});
+  const row=isFill?fill:order;
+  return Response.json({success:true,result:after?[row,{...row,id:isFill?"def":66}]:[row],meta:{after:after?null:"a+/="}});
+ };
+ const svc=createTestnetService(SECRET_ENV,store,transport,()=>now);
+ const initial=await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+ assert.equal(initial.state,"connected");
+ assert.deepEqual(initial.fills.map(f=>f.id),["abc","def"]);
+ assert.deepEqual(initial.orders.map(o=>o.id),["65","66"]);
+ assert.ok(requests.filter(u=>u.pathname==="/v2/orders").every(u=>u.searchParams.get("state")==="open,pending"));
+ assert.equal(requests.filter(u=>u.searchParams.get("after")==="a+/=").length,2);
+ const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+  positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+ now+=20000;phase="delta";
+ const delta=await svc.refresh(scope);
+ assert.equal(requests.filter(u=>u.pathname==="/v2/fills").at(-1).searchParams.get("start_time"),"1699999940000000");
+ assert.deepEqual(delta.fills.map(f=>f.id),["new","abc","def"]);
+ now+=20000;phase="changed";
+ const conflict=await svc.refresh(scope);
+ assert.equal(conflict.lastError,"/v2/fills conflicting_duplicate");
+ assert.deepEqual(conflict.fills,delta.fills);
+ now+=20000;phase="loop";
+ const failed=await svc.refresh(scope);
+ assert.equal(failed.state,"error");
+ assert.equal(failed.lastError,"/v2/fills pagination_invalid");
+ assert.equal(failed.enrolled,true);
+ assert.deepEqual(failed.fills,delta.fills);
+ const saved=structuredClone(await store.getBroker(scope));
+ const rotation=await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+ assert.equal(rotation.enrolled,true);
+ assert.equal(rotation.state,"error");
+ assert.ok(futuresValid("TestnetBrokerStatus",rotation));
+ assert.deepEqual(rotation.orders,delta.orders);
+ assert.deepEqual(structuredClone(await store.getBroker(scope)),saved);
+ const count=requests.length;
+ await svc.refresh(scope);
+ assert.equal(requests.length,count);
+ const board=await svc.board(scope);
+ assert.equal(board.brokerState,"error");
+ assert.equal(board.items[0].id,bot.id);
+ assert.deepEqual(board.instruments,[]);
+ assert.ok(futuresValid("TestnetBotBoard",board));
+ await assert.rejects(svc.command(scope,{action:"start",id:bot.id,revision:bot.revision}),/Fresh TESTNET/);
+ await svc.disconnect(scope);
+ assert.equal((await svc.board(scope)).items[0].id,bot.id);
+});
+
+test("open order pagination rejects conflicting rows, exhausted windows and throttled continuations",async()=>{
+ for(const [kind,count] of [["conflict",2],["limit",10],["quota",2]]){
+  let pages=0;
+  const mock=mockDeltaTransport();
+  const service=createTestnetService(SECRET_ENV,createMemoryStore(),async(url,init)=>{
+   if(url.pathname!=="/v2/orders")return mock.fn(url,init);
+   pages++;
+   if(kind==="quota"&&pages===2)return Response.json({success:false},{status:429,headers:{"Retry-After":"30"}});
+   return Response.json({success:true,result:[{id:1,product_id:27,size:kind==="conflict"?pages:1}],meta:{after:String(pages)}});
+  });
+  const status=await service.enroll({tenantId:randomUUID(),memberId:randomUUID()},{apiKey:randomUUID(),apiSecret:randomUUID()});
+  assert.equal(status.state,"error");
+  assert.equal(status.enrolled,false);
+  assert.equal(pages,count);
+  assert.match(status.lastError,/conflicting_duplicate|pagination_limit|HTTP 429/);
+ }
+});
+
+test("incremental fills preserve Delta epoch and zoned ISO microseconds across refresh",async()=>{
+ for(const timestamp of [1700000000123456,"1700000000123456","2023-11-14T22:13:20.123456Z","2023-11-15T03:43:20.123456+05:30"]){
+  const scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const starts=[];
+  let now=1700000001000;
+  const mock=mockDeltaTransport({fills:()=>[{id:"ab",product_id:27,price:"90000",size:"1",created_at:timestamp}]});
+  const svc=createTestnetService(SECRET_ENV,createMemoryStore(),(url,init)=>{
+   if(url.pathname==="/v2/fills"){
+    assert.equal(url.searchParams.get("page_size"),"50");
+    starts.push(url.searchParams.get("start_time"));
+   }
+   return mock.fn(url,init);
+  },()=>now);
+  assert.equal((await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()})).state,"connected");
+  now+=20000;
+  assert.equal((await svc.refresh(scope)).state,"connected");
+  assert.deepEqual(starts,[null,"1699999940123456"]);
+ }
+});
+
+test("invalid fill timestamps and unproven order or fill termination fail closed",async()=>{
+ const sample={id:"abc",product_id:27,price:"90000",size:1};
+ const check=async(path,meta,result,error)=>{
+  const mock=mockDeltaTransport();
+  const svc=createTestnetService(SECRET_ENV,createMemoryStore(),(url,init)=>url.pathname===path?
+    Response.json({success:true,result,meta}):mock.fn(url,init));
+  const status=await svc.enroll({tenantId:randomUUID(),memberId:randomUUID()},{apiKey:randomUUID(),apiSecret:randomUUID()});
+  assert.equal(status.state,"error");
+  assert.equal(status.enrolled,false);
+  assert.match(status.lastError,error);
+ };
+ for(const created_at of [1700000000,1700000000000,"9999999999999999","2024-02-31T12:00:00Z","2024-01-01","bad"])
+  await check("/v2/fills",{after:null},[{...sample,created_at}],/invalid_timestamp/);
+ for(const path of ["/v2/orders","/v2/fills"])
+  for(const meta of [undefined,null,{},[],{after:false},{after:0},{after:""},{after:" next"}])
+   await check(path,meta,[],/invalid_page|pagination_invalid/);
+ await check("/v2/fills",{after:null},Array(51).fill(sample),/invalid_page/);
+});
+
+test("quarantined historical attribution cannot restart or issue another lookup on startup",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ const mock=mockDeltaTransport();
+ const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>1700000000000);
+ await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+ const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+   positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+ store.isQuarantined=async id=>id===bot.id;
+ let lookups=0;
+ store.listUnresolvedIntents=async()=>{lookups++;return [];};
+ mock.calls.length=0;
+ await assert.rejects(svc.command(scope,{action:"start",id:bot.id,revision:bot.revision}),e=>e.status===409&&/quarantined/.test(e.message));
+ await svc.reconcileOnStartup(async()=>true);
+ assert.equal(lookups,0);
+ assert.equal(mock.calls.length,0);
+ assert.equal((await svc.board(scope)).items[0].state,"stopped");
+});
+
+test("TESTNET lifecycle router requires scoped permission, CSRF, strict payload and a final session fence",async t=>{
+ const id=randomUUID(),session={tenantId:randomUUID(),userId:randomUUID(),permissions:["account.read","audit.read","bot.manage"],csrfToken:randomUUID()};
+ let revoked=false,commits=0;
+ const app=express();
+ app.use(express.json());
+ app.use((req,res,next)=>{res.locals.session=session;res.locals.token="fixture";next();});
+ app.use(testnetRouter({retirement:{
+   async list(scope,filter){assert.equal(scope.memberId,session.userId);assert.equal(filter,"archived");return {mode:"TESTNET",items:[]};},
+   async apply(scope,kind,input,key,fence){
+    assert.equal(scope.tenantId,session.tenantId);
+    return fence(async()=>{commits++;return {id:input.id,disposition:kind};});
+   }
+ }},{withSession:async(token,s,work)=>{assert.equal(s,session);if(revoked)throw Error("unauthorized");return work();}}));
+ const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+ t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const root='http://127.0.0.1:'+server.address().port+'/bots/';
+ const base={id,revision:"1",generation:"1",confirmation:"archive"};
+ const post=(b,csrf=session.csrfToken)=>fetch(root+"archive",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf,"Idempotency-Key":randomUUID()},body:JSON.stringify(b)});
+ assert.equal((await fetch(root+"lifecycle?filter=archived")).status,200);
+ assert.equal((await fetch(root+"lifecycle?filter=invalid")).status,422);
+ assert.equal((await post(base,"invalid")).status,403);
+ assert.equal((await post({...base,memberId:randomUUID()})).status,422);
+ assert.equal((await post({...base,confirmation:"delete"})).status,422);
+ assert.equal((await post(base)).status,200);
+ revoked=true;
+ assert.equal((await post(base)).status,403);
+ session.permissions=["account.read"];
+ assert.equal((await fetch(root+"lifecycle")).status,403);
+ assert.equal(commits,1);
+});
+
+test("private hints coalesce, recover stopped partial fills and external cancellation without writes",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ let now=1700000000000,notify,closed=0,state="open";
+ const mock=mockDeltaTransport({
+  lookupOrder:cid=>({id:501,client_order_id:cid,product_id:27,side:"buy",size:2,unfilled_size:1,state,reduce_only:false}),
+  fills:()=>[{id:"hint1",order_id:501,product_id:27,size:1,side:"buy",price:"101",created_at:1699999999000000}]
+ });
+ const make=()=>createTestnetService({TA_TESTNET_SECRET_KEY:SECRET_ENV.TA_TESTNET_SECRET_KEY},store,mock.fn,()=>now,
+   (_,signal)=>{notify=signal;return ()=>closed++;});
+ const svc=make();
+ await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+ const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+  positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+ const id=randomUUID().replaceAll("-","");
+ await store.beginIntent({...scope,clientId:id,botId:bot.id,instrumentId:"27",terms:{product:"27",side:"buy",size:2,action:"open"}});
+ store.recoveryBots=async()=>[bot.id];
+ await svc.tickAll(async()=>true);
+ mock.calls.length=0;
+ notify();notify();now+=1000;await svc.tickAll(async()=>true);
+ assert.equal(mock.calls.length,0);
+ now+=1000;await svc.tickAll(async()=>true);
+ assert.equal(store._debug.intents.get(id).state,"observed_working");
+ assert.equal(store._debug.fills.size,1);
+ svc.close();
+ assert.equal(closed,1);
+ const restarted=make();
+ await restarted.reconcileOnStartup(async()=>true);
+ await restarted.tickAll(async()=>true);
+ state="unrecognized";notify();now+=2500;await restarted.tickAll(async()=>true);
+ assert.equal((await store.getBot(scope,bot.id)).state,"stopped");
+ assert.equal(store._debug.intents.get(id).state,"discrepancy");
+ state="cancelled";notify();now+=2500;await restarted.tickAll(async()=>true);
+ assert.equal(store._debug.intents.get(id).state,"observed_canceled");
+ assert.equal(store._debug.fills.size,1);
+ await restarted.tickAll(async()=>false);
+ assert.equal(closed,2);
+ assert.ok(mock.calls.every(c=>c.method==="GET"));
+ restarted.close();
+});
+
+test("closing candidates require complete local history and preserve ambiguity",async()=>{
+ const {closureCandidates}=await import("../src/testnet/retirement.ts");
+ const entry={id:"1",product_id:91,side:"sell",size:20,created_at:1};
+ const exit={...entry,id:"2",order_id:123,side:"buy",created_at:2};
+ const read=rows=>closureCandidates(rows,"91",-20n,[entry],Number);
+ assert.throws(()=>read([exit]),/incomplete close history/);
+ assert.deepEqual(read([entry,{...exit,size:19}]).candidates,[]);
+ assert.deepEqual(read([entry,exit]).candidates,["123"]);
+ assert.deepEqual(read([entry,exit,{...exit,id:"3",order_id:234}]).candidates,["123","234"]);
+});
+
+test("BTCUSD Channel Breaker consumes each closed 5m breakout once across restart; protection still runs",async()=>{
+  const store=createMemoryStore(), scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const base=1700000100;
+  let now=base+39, mark=48000, posts=0;
+  const mock=mockDeltaTransport({
+    position:()=>posts?[{product_id:27,size:-10,entry_price:48000,mark_price:mark}]:[],
+    lookupOrder:cid=>({id:999,client_order_id:cid,product_id:27,side:"sell",size:10,unfilled_size:0,state:"closed",reduce_only:false}),
+    fills:()=>posts?[{id:"abc123",order_id:999,product_id:27,side:"sell",size:10,price:"48000",created_at:base*1e6}]:[]
+  });
+  const transport=async(url,init)=>{
+    if(url.pathname==="/v2/history/candles"){
+      const close=now-now%300;
+      return Response.json({success:true,result:Array.from({length:5},(_,i)=>({
+        time:close-(5-i)*300,high:48200,low:i===4?47999:48050,close:i===4?48000:48100
+      }))});
+    }
+    if(init.method==="POST"){
+      posts++;
+      if(posts===2)return Response.json({success:false,error:{code:"insufficient_margin"}},{status:400});
+    }
+    return mock.fn(url,init);
+  };
+  const service=()=>createTestnetService(SECRET_ENV,store,transport,()=>now*1000);
+  let svc=service();
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-002.futures@1",frame:"5m",
+    positionSize:"10",maxPositionSize:"100",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  const tick=()=>svc.tickAll(async()=>true);
+  await tick();
+  assert.equal(posts,1);
+  now+=75;
+  await tick();
+  assert.equal(await store.netConfirmedLots(bot.id),-10);
+  assert.equal(posts,1);
+  svc.close();
+  svc=service();
+  now+=75;
+  await tick();
+  assert.equal(posts,1);
+  now=base+310;
+  await tick();
+  assert.equal(posts,2);
+  assert.deepEqual([...store._debug.intents.values()].map(i=>i.state),["observed_filled","observed_rejected"]);
+  assert.equal((await store.listUnresolvedIntents(bot.id)).length,0);
+  assert.equal((await store.listActivity(bot.id)).at(-1).event,"entry_rejected");
+  now+=75;
+  await tick();
+  assert.equal(posts,2);
+  assert.equal(await store.netConfirmedLots(bot.id),-10);
+  mark=49200;
+  now+=75;
+  await tick();
+  assert.equal(posts,3);
+  assert.equal(mock.calls.at(-1).body.reduce_only,true);
+  assert.equal(mock.calls.at(-1).body.side,"buy");
+  svc.close();
+});
+
+test("ambiguous margin responses remain unresolved, even after a missing lookup",async()=>{
+ for(const [status,body] of [[500,{success:false}],[400,{success:true,result:{id:123}}],[400,{success:false,result:{id:123}}]]){
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore(),mock=mockDeltaTransport();
+  let writes=0;
+  const svc=createTestnetService(SECRET_ENV,store,async(url,init)=>{
+    if(init.method==="POST"){
+      writes++;
+      return Response.json({...body,error:{code:"insufficient_margin"}},{status});
+    }
+    if(url.pathname.includes("/client_order_id/"))return Response.json({success:false,error:{code:"order_not_found"}},{status:400});
+    return mock.fn(url,init);
+  },()=>1700000000000);
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"1",maxPositionSize:"2",maxDailyLoss:"10",stopLossPct:"2",takeProfitPct:"4"});
+  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  await svc.tickAll(async()=>true);
+  await svc.reconcileOnStartup(async()=>true);
+  assert.equal(writes,1);
+  assert.equal((await store.listUnresolvedIntents(bot.id))[0].state,"unknown");
+  assert.equal(store._debug.fills.size,0);
+  svc.close();
+ }
+});

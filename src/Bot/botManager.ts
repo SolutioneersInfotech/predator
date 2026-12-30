@@ -1,3 +1,4 @@
+import { denyExternalExecution } from "../security/executionContainment.js";
 import { BotModel } from "../models/BotModel.js";
 import type { IBot } from "../models/BotModel.js";
 import { convertBotDocToBotConfig } from "./botMapper.js";
@@ -14,12 +15,13 @@ class BotManager {
   private activeBots = new Map<string, { stop: () => Promise<void> }>();
 
   async startBot(botDoc: IBot) {
+    denyExternalExecution();
     if (this.activeBots.has(botDoc.id)) {
-      logger.info(`Bot ${botDoc.id} already running`);
+      logger.info("botManager diagnostic");
       return;
     }
 
-    console.log(`[MANAGER] Bot ${botDoc.id} already running`);
+    console.log("botManager diagnostic");
 
 
     // persist DB status
@@ -32,39 +34,32 @@ class BotManager {
 
     this.activeBots.set(botDoc.id, { stop: stopFn });
 
-    console.log(`[MANAGER] Bot ${botDoc.id} already running`);
+    console.log("botManager diagnostic");
 
 
-    logger.info({ botId: botDoc.id }, "Started bot");
+    logger.info("Started bot");
   }
 
   async stopBot(botId: string) {
-    console.log(`[MANAGER] Stopping bot ${botId}`);
+    console.log("botManager diagnostic");
     const entry = this.activeBots.get(botId);
     if (entry) {
       try {
         await entry.stop();
       } catch (e) {
-        console.error(`[MANAGER] Error stopping:`, e);
-        logger.error(e);
+        console.error("botManager operation failed");
+        logger.error("botManager operation failed");
       }
       this.activeBots.delete(botId);
     }
     await BotModel.findByIdAndUpdate(botId, { status: "stopped" });
-    console.log(`[MANAGER] Bot ${botId} stopped`);
-    logger.info({ botId }, "Stopped bot");
+    console.log("botManager diagnostic");
+    logger.info("Stopped bot");
   }
 
   async resumeAllOnStartup() {
-    logger.info("Resuming bots from DB...");
-    const running = await BotModel.find({ status: "running" });
-    for (const b of running) {
-      try {
-        await this.startBot(b);
-      } catch (err) {
-        logger.error({ botId: b.id, err }, "Failed to resume bot");
-      }
-    }
+    // Existing records remain untouched pending owner reconciliation.
+    return;
   }
 
   getActiveBotIds() {

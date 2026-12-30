@@ -23,7 +23,7 @@ export async function getIndicators(req, res) {
       indicators: indicators,
     });
   } catch (err) {
-    console.error("Indicator fetch error:", err);
+    console.error("Indicator fetch error");
     res.status(500).json({ error: "Failed to fetch indicators" });
   }
 }
@@ -124,7 +124,7 @@ export async function getIndicatorSeriesHandler(req, res) {
     });
 
   } catch (err) {
-    console.error("getIndicatorSeriesHandler error:", err);
+    console.error("getIndicatorSeriesHandler error");
     return res.status(500).json({ error: "Failed to compute series" });
   }
 }

@@ -1,3 +1,4 @@
+import { denyExternalExecution } from "../security/executionContainment.js";
 // import type { BotConfig } from "../types/botTypes.js";
 // import { placeOrderAndAwaitFill } from "../services/orderExecutor.js";
 // import { fetchCandlesFromBinance } from "../services/fetchCandles.js";
@@ -433,7 +434,7 @@ function computeRSI(closes: number[], period = 14) {
   const rsiPeriod = period ? Number(period) : 14;
 
   if (!Number.isFinite(rsiPeriod) || rsiPeriod < 2) {
-    console.warn("Invalid RSI period received:", rsiPeriod);
+    console.warn("Invalid RSI period received");
   }
 
   if (closes.length < rsiPeriod + 1) return NaN;
@@ -459,6 +460,7 @@ function computeRSI(closes: number[], period = 14) {
 //  TRADING BOT IMPLEMENTATION
 // =========================================
 export async function startTradingBot(config: BotConfig, botDoc: any) {
+    denyExternalExecution();
   try {
     let stopped = false;
 
@@ -500,7 +502,6 @@ export async function startTradingBot(config: BotConfig, botDoc: any) {
             const fetchSymbol = apiSymbol.replace(/USD$/, "USDT");
             const candles = await fetchCandlesFromBinance(fetchSymbol, "1m", 1);
             const latest = Number(candles?.[candles.length - 1]?.close ?? 0);
-            console.log("debug latest =====> ", latest);
 
             if (latest > 0 && qty > 0) {
               computedPnl = (latest - Number(state.entryPrice)) * qty;
@@ -518,11 +519,9 @@ export async function startTradingBot(config: BotConfig, botDoc: any) {
       } catch { }
     }
 
-    console.log(`[BOT ${botDoc.id}] Started bot`);
 
     const stop = async () => {
       stopped = true;
-      console.log(`[BOT ${botDoc.id}] Stopped`);
     };
 
     (async function loop() {
@@ -530,11 +529,7 @@ export async function startTradingBot(config: BotConfig, botDoc: any) {
         try {
           const timeframe = config.timeframe ?? "1m";
 
-          console.log(
-            `[BOT ${botDoc.id}] Loop | TF=${timeframe} | inPosition=${state.inPosition} | lastAction=${state.lastActionAt}`
-          );
 
-          console.log(`[BOT ${botDoc.id}] Fetching candles...`);
 
           const candles = await fetchCandlesFromBinance(
             apiSymbol.replace(/USD$/, "USDT"),
@@ -545,9 +540,6 @@ export async function startTradingBot(config: BotConfig, botDoc: any) {
           const closes = candles.map((c) => c.close);
           const rsi = computeRSI(closes, rsiPeriod);
 
-          console.log(
-            `[BOT ${botDoc.id}] RSI=${rsi} | Buy<=${rsiBuy} | Sell>=${rsiSell}`
-          );
 
           const now = Date.now();
 
@@ -558,8 +550,6 @@ export async function startTradingBot(config: BotConfig, botDoc: any) {
             rsi <= rsiBuy &&
             now - state.lastActionAt > state.cooldownMs
           ) {
-            console.log(`[BOT ${botDoc.id}] BUY SIGNAL TRIGGERED`);
-            console.log("symbol in trading bot", apiSymbol);
 
             const order = await placeOrderAndAwaitFill({
               userId: authId,
@@ -570,7 +560,6 @@ export async function startTradingBot(config: BotConfig, botDoc: any) {
               type: "market",
             });
 
-            console.log("order to debug ======>", order);
 
             const filled = Number(order?.filled ?? order?.amount ?? 0);
             const price = Number(order?.average ?? closes[closes.length - 1]);
@@ -603,9 +592,6 @@ export async function startTradingBot(config: BotConfig, botDoc: any) {
               state.entryPrice = price;
               state.lastActionAt = now;
 
-              console.log(
-                `[BOT ${botDoc.id}] BUY FILLED | price=${state.entryPrice} | qty=${quantity}`
-              );
 
               await persistRuntime();
             }
@@ -618,7 +604,6 @@ export async function startTradingBot(config: BotConfig, botDoc: any) {
             rsi >= rsiSell &&
             now - state.lastActionAt > state.cooldownMs
           ) {
-            console.log(`[BOT ${botDoc.id}] SELL SIGNAL TRIGGERED`);
 
             const order = await placeOrderAndAwaitFill({
               userId: authId,
@@ -629,7 +614,6 @@ export async function startTradingBot(config: BotConfig, botDoc: any) {
               type: "market",
             });
 
-            console.log("order to debug ======>", order);
 
             const filled = Number(order?.filled ?? order?.amount ?? 0);
             const price = Number(order?.average);
@@ -665,9 +649,6 @@ export async function startTradingBot(config: BotConfig, botDoc: any) {
               state.entryPrice = null;
               state.lastActionAt = now;
 
-              console.log(
-                `[BOT ${botDoc.id}] SELL FILLED | price=${price} | qty=${quantity}`
-              );
 
               await persistRuntime();
             }
@@ -675,9 +656,7 @@ export async function startTradingBot(config: BotConfig, botDoc: any) {
 
           await sleep(4000);
         } catch (err: any) {
-          console.error(
-            `[BOT ${botDoc.id}] ERROR in loop:`,
-            err?.message || err
+          console.error("tradingBot operation failed"
           );
           await sleep(4000);
         }
@@ -686,7 +665,7 @@ export async function startTradingBot(config: BotConfig, botDoc: any) {
 
     return stop;
   } catch (err) {
-    console.error(`[BOT ${botDoc.id}] ERROR starting bot:`, err);
+    console.error("tradingBot operation failed");
     throw err;
   }
 }

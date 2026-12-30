@@ -1,0 +1,24 @@
+# Protected synthetic PAPER staging
+
+This is a private reviewer environment for one pre-enrolled identity and one synthetic tenant per stack. The original local reviewer launcher runs separately. There is no public domain or deployment workflow. Activation requires an owner-approved private identity gateway, dedicated database and verified network controls.
+
+Use a dedicated Railway project/environment with private services named web, api, worker and postgres. The web image listens on 8080 and proxies /api/ to api.railway.internal:8080. Set PORT=8080 on the API. Use BitbotUI railway.toml for web and the respective deploy/railway-{api,worker,migration}.toml as each backend service's configuration path. Never attach reviewer traffic to the migration role. Keep it a manually run, one-shot release job. Use the same retained backend image digest across roles. Record the UI image digest alongside it. Version tags in the Dockerfiles select the build inputs and can move upstream.
+
+The trusted TLS gateway authenticates the reviewer at TA_ORIGIN, strips inbound X-Reviewer-Assertion and injects a fresh RS256 JWT on every private API request. It must rate-limit the overall environment across replicas. Configure an enrolled subject, issuer, audience and pinned RSA public key. The browser exchanges the gateway assertion for an HttpOnly secure session via same-origin POST. The server binds this single subject to fixture one, rechecks the signature on subsequent requests, and uses existing session CSRF, scope and account-grant checks. Plan production issuer enrollment and key rotation separately. Never share this stack among different reviewer subjects.
+
+Give only web access to api, and only api/worker/migration access to the dedicated private PostgreSQL service. Deny outbound public network access for all simulator roles. Verify the provider supports these controls and private TLS certificates before activation. Private DNS alone does not establish an egress firewall. No service requires a broker credential. Runtime secret injection, private CA issuance, ingress, backups, restore and egress enforcement are operator prerequisites.
+
+| Role | Settings |
+| --- | --- |
+| All database clients | TA_PROFILE=protected-synthetic-paper, B03_HOST matching the private Railway database name, B03_PORT, TA_POSTGRES_CA as PEM with host validation |
+| API | TA_ORIGIN, TA_ISSUER, TA_AUDIENCE, TA_REVIEWER_SUB, TA_ISSUER_PUBLIC_KEY, B04_PAPER_PASSWORD, B12_LINEAR_PAPER_PASSWORD |
+| Worker | B12_LINEAR_PAPER_PASSWORD, optional PORT and writable private B14_OPS_DIR (defaults to /tmp/ta-worker) |
+| Migration | TA_MIGRATION_APPROVAL=dedicated-synthetic-cluster and distinct B03_ADMIN_PASSWORD, B03_PAPER_PASSWORD, B03_BACKTEST_PASSWORD, B04_PAPER_PASSWORD, B04_BACKTEST_PASSWORD, B12_LINEAR_PAPER_PASSWORD, B12_LINEAR_BACKTEST_PASSWORD |
+
+The provisioner checks for foreign databases. It expects an isolated cluster with administrative privileges, not a shared managed instance. Qualify the actual Railway database template, administrative permissions, certificate SAN and private hostname first. The schema foundation creates two separate simulator databases. Staging serves PAPER only. Persist provisioning secrets across retries. Never change role passwords during rollback.
+
+Run migrations once before connecting replacement services. The checksum-verified migrations serialize application of each database revision. Keep old workers and API images available. Drain ingress and send SIGTERM to workers before an incompatible change. Allow at least 30 seconds for graceful termination and fencing. Check database backups, schema compatibility and immutable image digests before promotion. Probe API /health and worker /health on their private ports, then authenticated session and /continuous. API /metrics requires the reviewer assertion and returns bounded request counts. Operational health and financial reconciliation are separate checks.
+
+On failure, remove replacement traffic, stop the replacement workers and restore the previous compatible image digests and role settings. Recheck the scoped wallet, cursor, fill receipts and pending obligations before admitting traffic. Preserve database volumes and journals. For an incompatible schema, suspend processing and rehearse a restore to a separate database before any cutover. The CI rehearsal uses disposable PostgreSQL and synthetic keys. Run bash deploy/check-containers.sh only on a dedicated Docker test runner with OpenSSL.
+
+Using the D06-A historical Railway assumptions, a combined average of 2 GB RAM, 0.25 vCPU, and 5 GB volume is approximately USD 25.75/month before egress, backups, ingress and replica overlap. The estimate includes database compute in those assumptions. The plan minimum applies against eligible usage. Current pricing and measured consumption remain unverified. No resources were purchased.
