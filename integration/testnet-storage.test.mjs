@@ -680,7 +680,7 @@ test("confirmed daily-loss journal preserves scoped immutable receipts and atomi
     assert.deepEqual(await rival.dailyLossJournal({...bot,id:randomUUID()}),{intents:[],fills:[]});
     // A wrong tenant must never read the correct bot's evidence.
     await assert.rejects(rival.dailyLossJournal({...bot,tenantId:randomUUID()}),/daily_loss_evidence_unavailable/);
-    const {evaluateDailyLoss}=await import("../src/testnet/dailyLoss.ts");
+    const {evaluateDailyLoss,replayProtectiveLosses}=await import("../src/testnet/dailyLoss.ts");
     const result=evaluateDailyLoss({journal,product:"17",venueUserId,terms:{currency:"USD",multiplier:"0.5"},
       currentSize:1,entryPrice:"100",mark:"98",maxLoss:"1",now:Date.now(),micros:Number});
     assert.equal(result.breached,true);
@@ -688,6 +688,21 @@ test("confirmed daily-loss journal preserves scoped immutable receipts and atomi
     assert.equal(await store.completeDailyRiskEvaluation(bot,today,true),true);
     await assert.rejects(store.beginIntent(make(),account.generation,today),TestnetBusyError);
     // Same verified authority permits reduce-only intent despite the entry halt.
-    await store.beginIntent(make("close"),account.generation);
+    const close=make("close");
+    close.terms.riskBasis.protectiveObservation={observedAt:close.terms.riskBasis.admittedAt,
+      positionSize:"1",entryPrice:"100",mark:"98",maxLoss:"1"};
+    await store.beginIntent(close,account.generation);
+    const favorable={...fill,id:randomUUID(),order_id:"124",side:"sell",price:"101",created_at:String(Date.now()*1000)};
+    await store.recordFill(favorable.id,close.clientId,bot.id,favorable);
+    await store.recordEvent(close.clientId,"observed","observed_filled",{venueId:"124",rawState:"closed",remaining:0,riskVenueUserId:venueUserId},"124");
+    // Independent pool sees the durable observation even after favorable
+    // terminal reconciliation; the ordinary current loss is below cap.
+    const restartedJournal=await rival.dailyLossJournal(bot);
+    assert.deepEqual(restartedJournal.intents[1].submitting.riskBasis.protectiveObservation,
+      close.terms.riskBasis.protectiveObservation);
+    const input={journal:restartedJournal,product:"17",venueUserId,terms:{currency:"USD",multiplier:"0.5"},
+      currentSize:0,entryPrice:null,mark:null,maxLoss:"1",now:Date.now(),micros:Number};
+    assert.equal(evaluateDailyLoss(input).breached,false);
+    assert.deepEqual(replayProtectiveLosses(input),{breached:true,unavailable:false});
   },venueUserId);
 });

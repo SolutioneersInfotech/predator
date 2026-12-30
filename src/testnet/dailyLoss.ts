@@ -5,6 +5,12 @@ import { abs, decimal, SCALE } from "../quantitative/decimal.js";
 export type ProductTerms = { currency: string; multiplier: string };
 export type AdmissionEvidence = ProductTerms & {
   venueUserId: string; generation: string; admittedAt: number; flatGenesis: boolean;
+  // An existing immutable close-submission receipt can preserve the
+  // pre-dispatch mark observation across a process crash, without delaying
+  // the protective order on a separate accounting write.
+  protectiveObservation?: {
+    observedAt: number; positionSize: string; entryPrice: string; mark: string; maxLoss: string;
+  };
 };
 type Row = Record<string, unknown>;
 export type JournalIntent = {
@@ -66,11 +72,12 @@ const monetary = (value: unknown) => rat(amount(value),SCALE);
 const sameTerms = (a: ProductTerms,b: ProductTerms) => a.currency===b.currency && amount(a.multiplier)===amount(b.multiplier);
 const min = (a: bigint,b: bigint) => a<b?a:b;
 
-export function evaluateDailyLoss(input: {
+type LossInput = {
   journal: Journal; product: string; venueUserId: string; terms: ProductTerms;
   currentSize: number; mark: string | null; entryPrice: string | null;
   maxLoss: string; now: number; micros: (value: unknown) => number | null;
-}): { breached: boolean; numerator: string; denominator: string; flatGenesis: boolean; historyStart: number | null } {
+};
+export function evaluateDailyLoss(input: LossInput): { breached: boolean; numerator: string; denominator: string; flatGenesis: boolean; historyStart: number | null } {
   const {journal,product,venueUserId,terms,currentSize,now,micros}=input;
   requireProof(Number.isSafeInteger(currentSize) && Number.isSafeInteger(now) && now>0);
   requireProof(journal.intents.length<=10000 && journal.fills.length<=10000);
@@ -160,4 +167,49 @@ export function evaluateDailyLoss(input: {
     if(unrealized.n<0n)loss=add(loss,neg(unrealized));
   }
   return {breached:loss.n*SCALE>=limit*loss.d,numerator:String(loss.n),denominator:String(loss.d),flatGenesis:!hasGenesis,historyStart};
+}
+
+// Reconstruct today's pre-close observations from their immutable submitting
+// events. A favorable fill after a stop must not erase an observed daily
+// breach, including after a crash before the independent day-latch write.
+export function replayProtectiveLosses(input: LossInput): {breached: boolean; unavailable: boolean} {
+  let breached=false,unavailable=false,checks=0;
+  const day=new Date(input.now).toISOString().slice(0,10);
+  const {journal}=input;
+  if(journal.intents.length>10000||journal.fills.length>10000)return {breached:false,unavailable:true};
+  for(let index=0;index<journal.intents.length;index++){
+    const intent=journal.intents[index]!;
+    try{
+      const first=row(intent.submitting);
+      if(first.action!=="close" || !first.riskBasis)continue;
+      const basis=row(first.riskBasis);
+      requireProof(typeof basis.admittedAt==="number" && Number.isSafeInteger(basis.admittedAt) &&
+        basis.admittedAt>0 && basis.admittedAt<=input.now);
+      // An admission not occurring today cannot refer to an observation
+      // today. An old day's latch has already expired.
+      if(new Date(basis.admittedAt).toISOString().slice(0,10)!==day)continue;
+      requireProof(++checks<=64);
+      const observation=row(basis.protectiveObservation);
+      requireProof(typeof observation.observedAt==="number" && Number.isSafeInteger(observation.observedAt) &&
+        observation.observedAt>0 && observation.observedAt<=basis.admittedAt);
+      if(new Date(observation.observedAt).toISOString().slice(0,10)!==day)continue;
+      requireProof(basis.venueUserId===input.venueUserId && typeof basis.generation==="string" &&
+        /^\d+$/.test(basis.generation) && basis.flatGenesis===false && first.product===input.product &&
+        sameTerms({currency:text(basis.currency),multiplier:text(basis.multiplier)},input.terms) &&
+        positive(observation.maxLoss)===positive(input.maxLoss));
+      const sizeText=text(observation.positionSize);
+      requireProof(/^-?[1-9]\d{0,14}$/.test(sizeText));
+      const size=Number(sizeText);
+      requireProof(Number.isSafeInteger(size)&&first.side===(size>0?"sell":"buy")&&lots(first.size)===abs(BigInt(size)));
+      const prefix=journal.intents.slice(0,index);
+      const clients=new Set(prefix.map(i=>i.clientId));
+      const proof=evaluateDailyLoss({...input,journal:{intents:prefix,fills:journal.fills.filter(f=>clients.has(f.clientId))},
+        now:observation.observedAt,currentSize:size,entryPrice:text(observation.entryPrice),mark:text(observation.mark)});
+      breached ||= proof.breached;
+    }catch{
+      unavailable=true;
+      if(checks>64)break; // bounded work, never treat an omitted observation as clear
+    }
+  }
+  return {breached,unavailable};
 }

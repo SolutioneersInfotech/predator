@@ -1,4 +1,4 @@
-import { evaluateDailyLoss, qualifiedProduct, type AdmissionEvidence, type ProductTerms, type Journal } from "./dailyLoss.js";
+import { evaluateDailyLoss, replayProtectiveLosses, qualifiedProduct, type AdmissionEvidence, type ProductTerms, type Journal } from "./dailyLoss.js";
 import {privateHints,type Listen} from "./privateHints.js";
 import {retirement,RetirementError} from "./retirement.js";
 import {localQuota,retrySeconds,type Priority} from './quota.js';
@@ -842,6 +842,7 @@ export function createTestnetService(
     candleClose?: number,
     riskBasis?: AdmissionEvidence,
     riskDay?: string,
+    onCandidate?: (clientId:string, terms:StoredIntentRecord["terms"])=>void,
   ): Promise<boolean> {
     const unresolved = await store.listUnresolvedIntents(bot.id);
     for (const u of unresolved) {
@@ -867,6 +868,7 @@ export function createTestnetService(
 
     const terms = { action, product: bot.instrumentId, side, size, limit: null, candleClose, riskBasis };
     if(!await admit(action==="close"?"emergency":"entry",0))return false;
+    onCandidate?.(clientId,terms);
     try{
       await store.beginIntent({
         clientId,
@@ -960,6 +962,9 @@ export function createTestnetService(
     const maxSize = Number(bot.maxPositionSize);
     const orderSize = Number(bot.positionSize);
     const productTerms=status.sync?.riskProducts?.[bot.instrumentId];
+    const observedAt=now();
+    let protective=false, protectiveFailed=false, protectiveError:unknown;
+    let closeCandidate:{clientId:string; terms:StoredIntentRecord["terms"]}|undefined;
     // Mark-based exits must not depend on the strategy candle endpoint.
     if (pos && pos.entryPrice && pos.markPrice && currentSize !== 0) {
       const entry = Number(pos.entryPrice);
@@ -971,17 +976,29 @@ export function createTestnetService(
         if (movePct <= sl || movePct >= tp) {
           const closeSide = currentSize > 0 ? "sell" : "buy";
           const reason = movePct <= sl ? `Stop-loss triggered (${movePct.toFixed(2)}%)` : `Take-profit triggered (${movePct.toFixed(2)}%)`;
-          bot.lastSignal = { action: closeSide, reason, at: new Date(now()).toISOString() };
-          await submitJournaledOrder(scope, bot, cred, "close", closeSide, Math.abs(currentSize), reason, authorizeScope,generation,undefined,
-            productTerms&&venueUserId?{...productTerms,venueUserId,generation,admittedAt:now(),flatGenesis:false}:undefined);
-          return;
+          protective=true;
+          bot.lastSignal = { action: closeSide, reason, at: new Date(observedAt).toISOString() };
+          // Dispatch first. The existing intent journal carries the exact
+          // observation for crash recovery without a new pre-exit DB write.
+          try{
+            await submitJournaledOrder(scope, bot, cred, "close", closeSide, Math.abs(currentSize), reason, authorizeScope,generation,undefined,
+              productTerms&&venueUserId&&status.sync?.riskVenueUserId===venueUserId&&
+                status.positions.filter(p=>p.productId===bot.instrumentId).length===1&&/^-?[1-9]\d{0,14}$/.test(pos.size)?
+                {...productTerms,venueUserId,generation,admittedAt:now(),flatGenesis:false,
+                protectiveObservation:{observedAt,positionSize:pos.size,entryPrice:pos.entryPrice,mark:pos.markPrice,maxLoss:bot.maxDailyLoss}}:undefined,
+              undefined,(clientId,terms)=>{closeCandidate={clientId,terms};});
+          }catch(error){
+            protectiveFailed=true;
+            protectiveError=error;
+          }
         }
       }
     }
 
-    // Only entry decisions depend on complete confirmed-fill accounting. The
-    // scope lock remains held, and a fresh UTC fence is checked at journaling.
-    const day = new Date(now()).toISOString().slice(0,10);
+    // Protective dispatch is never gated by accounting. After the attempt,
+    // replay the observation that triggered it, not a possibly recovered mark.
+    // The scope lock remains held and a fresh UTC fence is checked at entry.
+    const day = new Date(observedAt).toISOString().slice(0,10);
     for(const [id,prior] of pendingRiskHalts)if(prior<day)pendingRiskHalts.delete(id);
     let lossBreached=false;
     let entryHalted=pendingRiskHalts.get(bot.id)===day;
@@ -999,13 +1016,37 @@ export function createTestnetService(
          status.orders.some(o=>o.productId===bot.instrumentId))
         throw Error("daily_loss_evidence_unavailable");
       journal=await store.dailyLossJournal(bot);
-      const result=evaluateDailyLoss({journal,
-        product:bot.instrumentId,venueUserId,terms:productTerms,currentSize,
-        mark:pos?.markPrice??null,entryPrice:pos?.entryPrice??null,maxLoss:bot.maxDailyLoss,now:now(),micros:fillMicros});
-      historyStart=result.historyStart;
-      riskBasis={...productTerms,venueUserId,generation,admittedAt:now(),flatGenesis:result.flatGenesis};
-      lossBreached=result.breached;
+      if(closeCandidate){
+        // Only this just-admitted protective intent may be omitted from the
+        // pre-dispatch prefix, and never any recorded fill. The venue lock
+        // serializes admission and no reconciliation happens after POST.
+        const candidate=closeCandidate;
+        const recorded=journal.intents.find(i=>i.clientId===candidate.clientId);
+        if(recorded){
+          if(journal.intents.at(-1)!==recorded||journal.fills.some(f=>f.clientId===candidate.clientId)||
+            canonical(recorded.submitting)!==canonical(candidate.terms)||canonical(recorded.terms)!==canonical(candidate.terms))
+            throw Error("daily_loss_evidence_unavailable");
+          journal={intents:journal.intents.slice(0,-1),fills:journal.fills};
+        }
+      }
+      const input={journal,product:bot.instrumentId,venueUserId,terms:productTerms,currentSize,
+        mark:pos?.markPrice??null,entryPrice:pos?.entryPrice??null,maxLoss:bot.maxDailyLoss,now:observedAt,micros:fillMicros};
+      const recovered=replayProtectiveLosses(input);
+      lossBreached=recovered.breached;
+      haltEvidenceUnavailable=recovered.unavailable;
+      try{
+        const result=evaluateDailyLoss(input);
+        historyStart=result.historyStart;
+        riskBasis={...productTerms,venueUserId,generation,admittedAt:now(),flatGenesis:result.flatGenesis};
+        lossBreached ||= result.breached;
+      }catch{
+        haltEvidenceUnavailable=true;
+      }
       if(lossBreached){pendingRiskHalts.set(bot.id,day);entryHalted=true;}
+      // Incomplete proof with no known breach must not create a speculative
+      // halted day or a clear authorization. Proven historical breaches are
+      // persisted even if another part of the current evidence is unavailable.
+      if(haltEvidenceUnavailable&&!entryHalted)throw Error("daily_loss_evidence_unavailable");
       const state=await store.beginDailyRiskEvaluation(bot,day);
       if(!state)throw Error("daily_risk_fence_unavailable");
       if(state==="halted")entryHalted=true;
@@ -1022,6 +1063,13 @@ export function createTestnetService(
     if(recordAudit){
       await store.appendActivity(bot.id,scope,"daily_entry_halt",day).catch(()=>{});
       await store.appendActivity(bot.id,scope,"risk_halt",`Confirmed-fill daily loss limit (${bot.maxDailyLoss} ${productTerms?.currency??""}) breached.`).catch(()=>{});
+    }
+
+    if(protective){
+      // Do not overwrite the order-specific protective failure or bot state.
+      // The durable day latch is independent of that outcome.
+      if(protectiveFailed)throw protectiveError;
+      return;
     }
 
     if (entryHalted || haltEvidenceUnavailable) {

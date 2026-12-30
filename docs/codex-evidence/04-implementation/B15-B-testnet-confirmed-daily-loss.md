@@ -109,3 +109,28 @@ losslessly and compares equivalent decimal price text exactly, neither
 rounding a difference away nor rejecting insignificant trailing zeros.
 Retirement state transitions, authorization, quarantine and archival rules
 are unchanged.
+
+### Protective-exit observation durability (independent review finding)
+
+A mark may breach both the protective exit and daily loss cap. The protective
+order is attempted first, before any new loss-journal dependency. A qualified
+close's existing immutable submitting event carries its exact pre-dispatch
+observation (UTC time, marked price, entry basis, attributed inventory and
+threshold). After the attempt, compute the cap against that observation:
+only the newly attempted close intent may be removed from the pre-exit prefix,
+and only if its immutable facts match and no fill belongs to it. Do not omit
+any earlier or confirmed fill. Even disarmed/denied close attempts therefore
+persist a provable breach before returning.
+
+Following a process restart, previously admitted qualified same-day close
+observations are replayed against their immutable preceding journal prefix.
+A favorable terminal close does not erase the earlier measured breach. At
+most 64 qualifying observations are replayed; over-limit or unproved
+observations prohibit new entries rather than being treated as clear.
+No extra exchange operation, dependency before protective dispatch, or
+different order authorization is introduced. If a process disappears before
+any close intent or daily-loss observation is durably recorded (e.g. before
+admission when disarmed), an unrecorded market observation cannot be
+recovered; this PR does not claim survival of an event that never reached
+durable storage. Admitted protective observations and persisted daily-risk
+evaluations survive restart.

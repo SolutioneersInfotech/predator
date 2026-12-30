@@ -185,7 +185,7 @@ function createMemoryStore() {
       if (!fills.has(venueId)) fills.set(venueId, { venueId, clientId, botId, facts });
     },
     async close() {},
-    _debug: { intents, events, fills, locks, setDrain(value){drain=value;} },
+    _debug: { intents, events, fills, locks, riskDays, setDrain(value){drain=value;} },
   };
   return store;
 }
@@ -1269,7 +1269,8 @@ test("confirmed realized-only losses remain entry-fenced on a flat bot after res
   await seedQualifiedEntry(store,scope,bot,now-5000,1);
   const close={...scope,clientId:"closed",botId:bot.id,instrumentId:"27",reservation:"0",
     terms:{action:"close",product:"27",side:"sell",size:1,limit:null,riskBasis:{
-      currency:"USD",multiplier:"0.001",venueUserId:"42",generation:"1",admittedAt:now-2000,flatGenesis:false}}};
+      currency:"USD",multiplier:"0.001",venueUserId:"42",generation:"1",admittedAt:now-2000,flatGenesis:false,
+      protectiveObservation:{observedAt:now-2001,positionSize:"1",entryPrice:"95000",mark:"95000",maxLoss:"1"}}}};
   await store.beginIntent(close);
   await store.recordFill("closed-fill","closed",bot.id,qualifiedFill({id:"closed-fill",order_id:"778",product_id:"27",
     price:"93900",size:"1",side:"sell",created_at:String((now-1000)*1000)}));
@@ -1350,4 +1351,80 @@ test("manual close retirement preserves legacy proof and accepts exact equivalen
   const exact={...facts,intents:[{client:"entry",terms:{riskBasis:{currency:"USD"}}}]};
   assert.deepEqual(check(exact,"12.34"),{orderId:"124",fillIds:["closed"],lots:"1",side:"sell"});
   assert.throws(()=>check(exact,"12.340000000000000001"),/history conflict/);
+});
+
+test("qualified stop and daily-loss breach persists across disarmed or quota-denied protection and restart",async()=>{
+ for(const disarmed of [true,false]){
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+  let now=1700000100000,mark="92000";
+  const mock=mockDeltaTransport({position:()=>[{product_id:27,size:2,entry_price:"95000",mark_price:mark}]});
+  const service=armed=>createTestnetService(armed?SECRET_ENV:{TA_TESTNET_SECRET_KEY:SECRET_ENV.TA_TESTNET_SECRET_KEY},store,mock.fn,()=>now);
+  let denyQuota=!disarmed;
+  if(!disarmed)store.admitRequest=async priority=>priority!=="emergency"||!denyQuota;
+  let svc=service(!disarmed);
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"1",maxPositionSize:"3",maxDailyLoss:"1",stopLossPct:"2",takeProfitPct:"4"});
+  await seedQualifiedEntry(store,scope,bot,now-5000);
+  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  await svc.tickAll(async()=>true);
+  assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+  const key=bot.id+":"+new Date(now).toISOString().slice(0,10);
+  assert.equal(store._debug.riskDays.get(key),"halted");
+  assert.equal((await store.getBot(scope,bot.id)).state,"running");
+  await svc.close();svc=service(true);denyQuota=false;now+=75000;mark="95000";
+  await svc.tickAll(async()=>true);
+  assert.equal(store._debug.riskDays.get(key),"halted");
+  assert.match((await store.getBot(scope,bot.id)).lastError,/new entries halted/);
+  assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+  await svc.close();
+ }
+});
+
+test("durable pre-close observation preserves the loss halt after favorable fill, even if latch write never ran",async()=>{
+  for(const crash of [false,true]){
+    const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+    let now=1700000100000,flat=false;
+    const mock=mockDeltaTransport({position:()=>flat?[]:[{product_id:27,size:2,entry_price:"95000",mark_price:"92000"}],
+      lookupOrder:cid=>({id:999,client_order_id:cid,product_id:27,side:"sell",size:2,unfilled_size:0,state:"closed",reduce_only:true}),
+      fills:()=>flat?[qualifiedFill({id:"favorable-close",order_id:"999",product_id:"27",side:"sell",size:"2",price:"95100",created_at:String(now*1000)})]:[]});
+    const service=()=>createTestnetService(SECRET_ENV,store,mock.fn,()=>now);
+    let svc=service();
+    await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+    const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+      positionSize:"1",maxPositionSize:"3",maxDailyLoss:"1",stopLossPct:"2",takeProfitPct:"4"});
+    await seedQualifiedEntry(store,scope,bot,now-5000);
+    await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+    const originalJournal=store.dailyLossJournal.bind(store);
+    let proofQueries=0;
+    store.dailyLossJournal=async(...args)=>{
+      proofQueries++;
+      // The authorized reduce-only POST must already have happened before
+      // touching new daily-loss evidence (even a failed proof cannot delay it).
+      assert.equal(mock.calls.filter(c=>c.method==="POST").length,1);
+      if(crash)throw Error("simulated process loss after close admission and before latch");
+      return originalJournal(...args);
+    };
+    await svc.tickAll(async()=>true);
+    assert.equal(proofQueries,1);
+    const posts=mock.calls.filter(c=>c.method==="POST");
+    assert.equal(posts.length,1);assert.equal(posts[0].body.reduce_only,true);
+    const closed=[...store._debug.intents.values()].find(i=>i.terms.action==="close");
+    const durable=store._debug.events.find(e=>e.clientId===closed.clientId&&e.kind==="submitting");
+    assert.deepEqual(durable.facts.riskBasis.protectiveObservation,{
+      observedAt:now,positionSize:"2",entryPrice:"95000",mark:"92000",maxLoss:"1"});
+    const key=bot.id+":"+new Date(now).toISOString().slice(0,10);
+    assert.equal(store._debug.riskDays.get(key),crash?undefined:"halted");
+    // Restart after the close was admitted; the venue now confirms a
+    // favorable close. Realized loss + fees alone is below the cap.
+    await svc.close();store.dailyLossJournal=originalJournal;svc=service();
+    now+=75000;flat=true;
+    await svc.reconcileOnStartup(async()=>true);
+    await svc.tickAll(async()=>true);
+    assert.equal(await store.netConfirmedLots(bot.id),0);
+    assert.equal(store._debug.riskDays.get(key),"halted",`crash=${crash}`);
+    assert.equal((await store.getBot(scope,bot.id)).state,"paused",`crash=${crash}`);
+    assert.equal(mock.calls.filter(c=>c.method==="POST").length,1);
+    await svc.close();
+  }
 });
