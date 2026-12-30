@@ -3426,6 +3426,56 @@
           }
         }
       }
+    },
+    "/expert-picks/lab": {
+      "get": {
+        "operationId": "labReplayPicks",
+        "summary": "Read the current finite hypothetical LAB replay or its history; never real market data",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "current",
+                "history"
+              ]
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{1,3}:\\d{1,3}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped synthetic replay checkpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabReplayBoard"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable, denied or replay cursor changed"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -12919,6 +12969,100 @@
           "changed",
           "dryRun"
         ],
+        "additionalProperties": false
+      },
+      "LabReplayBoard": {
+        "type": "object",
+        "required": [
+          "featureEnabled",
+          "source",
+          "origin",
+          "environment",
+          "health",
+          "cut",
+          "dataAsOf",
+          "lastAttempt",
+          "lastSuccess",
+          "checkedAt",
+          "count",
+          "items",
+          "nextCursor"
+        ],
+        "properties": {
+          "featureEnabled": {
+            "type": "boolean"
+          },
+          "source": {
+            "const": "synthetic-fixture.1"
+          },
+          "origin": {
+            "const": "SIMULATED"
+          },
+          "environment": {
+            "const": "LAB"
+          },
+          "health": {
+            "enum": [
+              "disabled",
+              "warming",
+              "running",
+              "ready",
+              "degraded",
+              "complete"
+            ]
+          },
+          "cut": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 61,
+            "maximum": 230
+          },
+          "dataAsOf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "lastAttempt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "lastSuccess": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 500
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/ExpertPick"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "additionalProperties": false
       }
     },

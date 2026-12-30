@@ -198,6 +198,14 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
             if(mode!=="PAPER")throw Error("PAPER required");
             return transact<T>(scope,1,client=>query<T>(client,"select ta.market_scan_settings($1,$2) as value",[action,JSON.stringify(payload)]),true);
         },
+        labReplay<T>(scope:AccountScope,op:"claim"|"commit"|"fail"|"read",payload:object={}){
+            if(mode!=="PAPER")throw Error("PAPER required");
+            return transact<T>(scope,1,async client=>{
+                await client.query("set local lock_timeout='200ms'");
+                await client.query("set local statement_timeout='4s'");
+                return query<T>(client,"select ta.lab_pick_scan($1,$2) as value",[op,JSON.stringify(payload)]);
+            },true);
+        },
         marketPicks<T>(scope:AccountScope,op:"claim"|"commit"|"valid"|"read",payload:object={}){
             if(mode!=="PAPER")throw Error("PAPER required");
             return transact<T>(scope,1,client=>query<T>(client,"select ta.market_picks($1,$2) as value",[op,JSON.stringify(payload)]),true);
