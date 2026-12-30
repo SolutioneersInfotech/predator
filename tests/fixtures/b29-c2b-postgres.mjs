@@ -122,7 +122,8 @@ async function scopedFillRehearsal(db,client,role,bot,scope,other,account,observ
         join ta_testnet.broker_account a on (a.tenant_id,a.member_id)=(i.tenant_id,i.member_id)
         where (i.client_id,i.bot_id,i.tenant_id,i.member_id,i.instrument_id)=(c,bid,t,m,product)
         for share of i,b,a;
-      if not found or r.account_state is distinct from 'connected' or r.generation::text is distinct from gen
+      if not found or r.state not in ('acknowledged','observed_working','unknown','canceling','observed_filled','observed_canceled')
+        or r.account_state is distinct from 'connected' or r.generation::text is distinct from gen
         or r.verified_venue_id is null or r.verified_venue_id !~ '^[1-9][0-9]{0,19}$'
         or r.venue_order_id is null or r.venue_order_id !~ '^[1-9][0-9]{0,19}$'
         or jsonb_typeof(r.terms#>'{riskBasis,generation}') is distinct from 'string'
@@ -241,6 +242,10 @@ async function scopedFillRehearsal(db,client,role,bot,scope,other,account,observ
   assert.equal(await count(),start+3);
   // A same-ID retry of already recorded evidence is harmless after terminal
   // observation; new late evidence is held pending independent recovery.
+  // Discrepancy is not idempotent evidence, even for a previously stored ID.
+  await store.recordEvent(observed.clientId,"unknown","discrepancy",{venueId:"777",reason:"fixture"},"777");
+  await hold({});
+  // Synthetic recovery to a proven terminal state permits exact replay only.
   await store.recordEvent(observed.clientId,"observed","observed_filled",{venueId:"777"},"777");
   assert.equal(await call({}),false);
   const late=randomUUID();await hold({fid:late,facts:make(late)});
