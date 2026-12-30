@@ -2110,11 +2110,18 @@ test("scoped fill precheck prevents foreign lookup/event and typed write mismatc
 });
 
 test("pending emergency stop never cancels mismatched initial/reloaded intent or typed scoped fill/cancel race",async()=>{
- for(const mode of ["initial","fill-race","reload","cancel-race"]){
+ for(const mode of ["initial","fill-race","reload","cancel-race","get-error","changed-order","valid"]){
   const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
   const mock=mockDeltaTransport({lookupOrder:cid=>({id:"999",client_order_id:cid,product_id:27,side:"buy",
     size:"2",unfilled_size:"1",state:"open",reduce_only:false})});
-  const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>1700000000000);
+  const transport=async(url,init)=>{
+   if(mode==="get-error"&&new URL(url).pathname.includes("/client_order_id/")){
+     mock.calls.push({method:init.method,path:new URL(url).pathname});
+     return Response.json({success:false},{status:503});
+   }
+   return mock.fn(url,init);
+  };
+  const svc=createTestnetService(SECRET_ENV,store,transport,()=>1700000000000);
   try{
    await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
    const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
@@ -2130,12 +2137,46 @@ test("pending emergency stop never cancels mismatched initial/reloaded intent or
      const original=store.recordEvent;store.recordEvent=async(...args)=>{await original(...args);if(args[0]===clientId)durable.memberId=randomUUID();};
    }
    if(mode==="cancel-race")store.recordScopedCancelAttempt=async()=>false;
+   if(mode==="get-error"){
+     // Failed journal persistence leaves the old observed_working row.
+     store.recordEvent=async()=>{throw Error("fixture journal failure");};
+   }
+   if(mode==="changed-order"){
+     const original=store.recordEvent;store.recordEvent=async(...args)=>{await original(...args);if(args[0]===clientId)durable.venueOrderId="1000";};
+   }
    mock.calls.length=0;await svc.tickAll(async()=>true);
-   assert.ok(mock.calls.every(c=>c.method==="GET"),mode);
+   assert.ok(mock.calls.every(c=>c.method==="GET"||mode==="valid"&&c.method==="DELETE"),mode);
+   assert.equal(mock.calls.filter(c=>c.method==="DELETE").length,mode==="valid"?1:0,mode);
    assert.equal((await store.getBot(scope,bot.id)).stopPending,true,mode);
-   assert.equal(store._debug.events.filter(e=>e.kind==="canceling").length,0,mode);
+   assert.equal(store._debug.events.filter(e=>e.kind==="canceling").length,mode==="valid"?1:0,mode);
    if(mode==="initial"||mode==="fill-race")assert.equal(store._debug.events.length,before,mode);
    if(mode==="initial")assert.ok(!mock.calls.some(c=>c.path.includes("/client_order_id/")));
   }finally{svc.close();}
  }
+});
+
+test("submission preflight recheck redacts a newly surfaced mismatched intent and never submits",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()},mock=mockDeltaTransport();
+ const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>1700000000000);
+ try{
+  await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+   positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4",leverage:"2"});
+  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  const foreign="foreign-fixture-client";let checks=0;
+  const original=store.listUnresolvedIntents;
+  store.listUnresolvedIntents=async id=>{
+   if(id===bot.id&&++checks===2)return [{...scope,memberId:randomUUID(),botId:bot.id,clientId:foreign,
+      instrumentId:"27",terms:{action:"open",product:"27",side:"buy",size:1,limit:null},reservation:"1",state:"unknown",venueOrderId:null}];
+   return original(id);
+  };
+  mock.calls.length=0;const before=store._debug.events.length;
+  await svc.tickAll(async()=>true);
+  assert.equal(checks,2);assert.ok(mock.calls.every(c=>c.method==="GET"));
+  assert.ok(!mock.calls.some(c=>c.path.includes("/client_order_id/")));
+  assert.equal(store._debug.events.length,before);assert.equal(store._debug.intents.size,0);
+  const current=await store.getBot(scope,bot.id);
+  assert.match(current.lastError,/scope mismatch/);assert.ok(!current.lastError.includes(foreign));
+  assert.ok((await store.listActivity(bot.id)).every(a=>!a.detail.includes(foreign)));
+ }finally{svc.close();}
 });

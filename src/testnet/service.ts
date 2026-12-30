@@ -854,10 +854,10 @@ function buildTestnetService(
     cred: { apiKey: string; apiSecret: string },
     priority:Priority="reconcile",
     deferred?:string[],
-  ): Promise<"settled"|"unsettled"|"scope_mismatch"> {
+  ): Promise<{kind:"settled"|"unsettled"|"scope_mismatch"}|{kind:"verified_working";venueOrderId:string}> {
     // A bot-id-only journal lookup may expose inconsistent historical rows.
     // Never look up or mutate another scope on the current account.
-    if(!intentMatchesScope(scope,bot,intent))return "scope_mismatch";
+    if(!intentMatchesScope(scope,bot,intent))return {kind:"scope_mismatch"};
     try {
       const evidenceStarted=now();
       const ordRes = await deltaRequest("GET", `/v2/orders/client_order_id/${intent.clientId}`, {}, cred,undefined,undefined,priority,!!intent.terms.riskBasis);
@@ -873,15 +873,15 @@ function buildTestnetService(
             if(bot.lastError==="Order submission uncertain/rejected (insufficient_margin); reconciliation required." ||
                bot.lastError===`Paused on restart: unresolved order ${intent.clientId}.`)
               bot.lastError=marginRejectionNotice;
-            return "settled";
+            return {kind:"settled"};
           }
           if(proof==="pre_migration" && deferred && env.TA_TESTNET_ARMED!=="1"){
             deferred.push(intent.clientId);
-            return "settled";
+            return {kind:"settled"};
           }
         }
         await store.recordEvent(intent.clientId, "unknown", "unknown", { status: ordRes.status });
-        return "unsettled";
+        return {kind:"unsettled"};
       }
       const row = ordRes.json.result as Record<string, unknown>;
       const venueId = strOrNull(row.id);
@@ -911,13 +911,13 @@ function buildTestnetService(
         bot.lastError = `Order reconciliation mismatch for ${intent.clientId}.`;
         await store.updateBot(bot);
         await store.appendActivity(bot.id, scope, "reconcile_discrepancy", bot.lastError);
-        return "unsettled";
+        return {kind:"unsettled"};
       }
 
       const fillsRes = await accountPages("/v2/fills",{product_ids:intent.instrumentId},cred,priority,AbortSignal.timeout(12000),!!intent.terms.riskBasis);
       if (fillsRes.status !== 200 || !fillsRes.json || fillsRes.json.success !== true || !Array.isArray(fillsRes.json.result)) {
         await store.recordEvent(intent.clientId, "unknown", "unknown", { reason: "fills_unavailable" }, venueId);
-        return "unsettled";
+        return {kind:"unsettled"};
       }
 
       const evidenceEnded=now();
@@ -936,7 +936,7 @@ function buildTestnetService(
         bot.lastError = `Fill quantity discrepancy on order ${venueId}.`;
         await store.updateBot(bot);
         await store.appendActivity(bot.id, scope, "fill_discrepancy", bot.lastError);
-        return "unsettled";
+        return {kind:"unsettled"};
       }
 
       for (const f of matchedFills) {
@@ -968,11 +968,14 @@ function buildTestnetService(
           {started:evidenceStarted,ended:evidenceEnded},row,matchedFills):undefined;}catch{/* Optional evidence never changes reconciliation outcome. */}
       await store.recordEvent(intent.clientId, "observed", nextState, { venueId, rawState, remaining,
         riskVenueUserId:binding?.venueUserId??undefined,...(orderEvidence?{orderEvidence}:{}) }, venueId);
-      return nextState === "observed_filled" || nextState === "observed_canceled" ? "settled" : "unsettled";
+      if(nextState==="observed_filled"||nextState==="observed_canceled")return {kind:"settled"};
+      // Cancellation admission requires this call's successfully verified
+      // working order, not a previously persisted observed_working state.
+      return ordRes.json?.success===true&&(rawState==="open"||rawState==="pending") ? {kind:"verified_working",venueOrderId:venueId} : {kind:"unsettled"};
     } catch (error) {
-      if(error instanceof TestnetFillScopeError)return "scope_mismatch";
+      if(error instanceof TestnetFillScopeError)return {kind:"scope_mismatch"};
       await store.recordEvent(intent.clientId, "unknown", "unknown").catch(() => {});
-      return "unsettled";
+      return {kind:"unsettled"};
     }
   }
 
@@ -995,8 +998,8 @@ function buildTestnetService(
     const unresolved = await store.listUnresolvedIntents(bot.id);
     for (const u of unresolved) {
       const settled = await reconcileIntent(scope, bot, u, cred);
-      if (settled!=="settled") {
-        bot.lastError = settled==="scope_mismatch"?"Unresolved intent scope mismatch blocks new order submission.":`Unresolved order intent ${u.clientId} blocks new order submission.`;
+      if (settled.kind!=="settled") {
+        bot.lastError = settled.kind==="scope_mismatch"?"Unresolved intent scope mismatch blocks new order submission.":`Unresolved order intent ${u.clientId} blocks new order submission.`;
         await store.updateBot(bot);
         await store.appendActivity(bot.id, scope, "intent_blocked", bot.lastError);
         return false;
@@ -1109,7 +1112,7 @@ function buildTestnetService(
     const unresolved = await store.listUnresolvedIntents(bot.id);
     for (const u of unresolved) {
       const settled = await reconcileIntent(scope, bot, u, cred);
-      if (settled!=="settled") return;
+      if (settled.kind!=="settled") return;
     }
 
     const pos = status.positions.find((p) => p.productId === bot.instrumentId);
@@ -1408,11 +1411,11 @@ function buildTestnetService(
       const result=await reconcileIntent(scope,bot,intent,credential,"emergency");
       // Unsettled scope is not ownership evidence permitting cancellation.
       // Keep stop_pending and never use a foreign client/order identifier.
-      if(result==="scope_mismatch")return;
-      if(result==="settled")continue;
+      if(result.kind==="scope_mismatch")return;
+      if(result.kind!=="verified_working")continue;
       const observed = (await store.listUnresolvedIntents(bot.id)).find(row => row.clientId === intent.clientId);
       if(observed&&!intentMatchesScope(scope,bot,observed))return;
-      if (observed?.state !== "observed_working" || !observed.venueOrderId) continue;
+      if (observed?.state !== "observed_working" || observed.venueOrderId!==result.venueOrderId) continue;
       if (await store.cancelAttempted(intent.clientId) || !(await authorizeScope(scope))) continue;
       if(!await admit("emergency",0))return;
       // A crash after journaling leaves a reconciliation obligation, never a blind cancel replay.
@@ -1423,7 +1426,7 @@ function buildTestnetService(
           id:Number(observed.venueOrderId),product_id:Number(observed.instrumentId),
         });
       } catch { /* Exchange observation determines the outcome. */ }
-      if(await reconcileIntent(scope,bot,observed,credential,"emergency")==="scope_mismatch")return;
+      if((await reconcileIntent(scope,bot,observed,credential,"emergency")).kind==="scope_mismatch")return;
     }
     if ((await store.listUnresolvedIntents(bot.id)).length) return;
     const snapshot = await fetchLiveSnapshot(credential,account.accountHint,account.snapshot,undefined,"emergency",false,account);
@@ -1850,14 +1853,14 @@ function buildTestnetService(
             const cred = unseal(scope, account.encryptedCredentials);
             for (const u of unresolved) {
               const settled = await reconcileIntent(scope, freshBot, u, cred,"reconcile",deferred);
-              if (settled!=="settled" && freshBot.state === "running") {
+              if (settled.kind!=="settled" && freshBot.state === "running") {
                 freshBot.state = "paused";
                 freshBot.revision += 1;
-                freshBot.lastError = settled==="scope_mismatch"?"Paused on restart: unresolved intent scope mismatch.":`Paused on restart: unresolved order ${u.clientId}.`;
+                freshBot.lastError = settled.kind==="scope_mismatch"?"Paused on restart: unresolved intent scope mismatch.":`Paused on restart: unresolved order ${u.clientId}.`;
                 await store.updateBot(freshBot);
                 await store.appendActivity(freshBot.id, scope, "restart_reconcile_paused", freshBot.lastError);
               }
-              if(settled==="scope_mismatch")return;
+              if(settled.kind==="scope_mismatch")return;
             }
           }).catch(() => {});
         }
