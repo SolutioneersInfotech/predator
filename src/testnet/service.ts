@@ -8,7 +8,7 @@ import {localQuota,retrySeconds,type Priority} from './quota.js';
 import {syncHints} from './hints.js';
 import { verifyTestnetIdentity } from "./identity.js";
 import {TestnetDeploymentDrainError,type StoredBrokerRecord} from "./store.js";
-import {evaluateResume,validResumeIdentity,type ResumeIdentity} from "./resume.js";
+import {evaluateResume,validResumeIdentity,rawResumeIdentityComplete,sealResumeSnapshot,verifiedResumeSnapshot,type ResumeIdentity,type ResumeSnapshotProof} from "./resume.js";
 import { canonical } from "../backtest/manifest.js";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { boundedDeltaResponse, deltaFailure, deltaTestnetRest } from "../brokers/deltaRead.js";
@@ -74,7 +74,7 @@ export type TestnetFill = {
 };
 
 export type TestnetBrokerStatus = {
-  sync?: {metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; positionPnlProducts?: Record<string,ProductTerms>; riskVenueUserId?: string; performance?: ReturnType<typeof snapshotPerformance>["account"]; positionPnlProof?: {revision:typeof positionPnlRevision;observedAt:string;facts:PositionPnlFact[]}};
+  sync?: {resumeProof?:ResumeSnapshotProof;metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; positionPnlProducts?: Record<string,ProductTerms>; riskVenueUserId?: string; performance?: ReturnType<typeof snapshotPerformance>["account"]; positionPnlProof?: {revision:typeof positionPnlRevision;observedAt:string;facts:PositionPnlFact[]}};
   provider: "delta-india";
   environment: "india-testnet";
   mode: "TESTNET";
@@ -627,11 +627,15 @@ export function createTestnetService(
       return time>max&&time<=cutoff?time:max;
     },0);
     const fillQuery:Record<string,string>={};
-    if(latest>60000000)fillQuery.start_time=String(latest-60000000);
+    const priorResume=verifiedResumeSnapshot(priorStatus,priorStatus?.sync?.riskVenueUserId);
+    // One complete bounded history read when upgrading a legacy projection.
+    // Thereafter retain the existing incremental polling; incomplete old
+    // retained history never magically becomes verified on later refreshes.
+    if(priorResume&&latest>60000000)fillQuery.start_time=String(latest-60000000);
     const [posRes, ordRes, fillRes] = await Promise.all([
       snapshotRead("/v2/positions/margined", {}, cred),
-      accountPages("/v2/orders",{state:"open,pending"},cred,priority,deadline),
-      accountPages("/v2/fills",fillQuery,cred,priority,deadline),
+      accountPages("/v2/orders",{state:"open,pending"},cred,priority,deadline,true),
+      accountPages("/v2/fills",fillQuery,cred,priority,deadline,true),
     ]);
 
     // Fail closed: never interpret failed position, order, or fill calls as empty.
@@ -670,11 +674,31 @@ export function createTestnetService(
     const orders = mapOrders(ordRes.json!.result, symbolById);
     const incoming=mapFills(fillRes.json!.result,symbolById);
     const priorById=new Map(previous.map(f=>[f.id,f]));
+    const sameAmount=(a:string|null,b:string|null)=>{
+      if(a===b)return true;
+      if(a===null||b===null)return false;
+      try{return numeric(a)===numeric(b);}catch{return false;}
+    };
+    let receiptTimeConsistent=true;
     for(const fill of incoming){
       const old=priorById.get(fill.id);
-      if(priorStatus&&old&&(old.productId!==fill.productId||old.side!==fill.side||old.size!==fill.size||
-          old.price!==fill.price||old.fee!==fill.fee)){
-        return {...priorStatus,state:"error",lastError:"/v2/fills conflicting_duplicate"};
+      if(priorStatus&&old){
+        if(old.productId!==fill.productId||old.side!==fill.side||!sameAmount(old.size,fill.size)||
+           !sameAmount(old.price,fill.price)||!sameAmount(old.fee,fill.fee)){
+          return {...priorStatus,state:"error",lastError:"/v2/fills conflicting_duplicate"};
+        }
+        if(old.createdAt!==fill.createdAt&&fillMicros(old.createdAt)!==fillMicros(fill.createdAt)){
+          receiptTimeConsistent=false;
+          // Do not replace a known immutable receipt time with conflicting
+          // evidence and then bless that replacement on the next full read.
+          // A previously unavailable time may be repaired by a complete
+          // subsequent observation, never by inventing one here.
+          if(fillMicros(old.createdAt)!==null)fill.createdAt=old.createdAt;
+        }
+        // Preserve the established display representation of numerically
+        // identical overlapping receipts even when lossless JSON includes
+        // trailing decimal zeros. Ownership compares exact values, not text.
+        fill.size=old.size;fill.price=old.price;fill.fee=old.fee;
       }
     }
     const seen=new Set(incoming.map(f=>f.id));
@@ -688,6 +712,14 @@ export function createTestnetService(
     const single=performance.unknownCurrency||performance.byCurrency.length!==1?null:performance.byCurrency[0]!;
 
     const snapshotAt=now(),observedAt=new Date(snapshotAt).toISOString();
+    const rawComplete=!!riskVenueUserId&&receiptTimeConsistent&&
+      rawResumeIdentityComplete(posRes.json!.result as unknown[],"position",riskVenueUserId,symbolById)&&
+      rawResumeIdentityComplete(ordRes.json!.result as unknown[],"order",riskVenueUserId,symbolById)&&
+      rawResumeIdentityComplete(fillRes.json!.result as unknown[],"fill",riskVenueUserId,symbolById);
+    const historyComplete=fills.length<1000&&
+      (fillQuery.start_time?priorResume?.fillHistoryComplete===true&&priorResume.venueUserId===riskVenueUserId:
+        previous.every(f=>seen.has(f.id)));
+    const resumeProof=rawComplete?sealResumeSnapshot({positions,orders,fills},observedAt,riskVenueUserId!,historyComplete):undefined;
     return {
       provider: "delta-india",
       environment: "india-testnet",
@@ -696,7 +728,7 @@ export function createTestnetService(
       enrolled: true,
       accountHint,
       lastVerifiedAt: observedAt,
-      sync:{metadataAt:renew?snapshotAt:metadataAt,retryAt:0,failures:0,attemptedAt:snapshotAt,riskProducts,positionPnlProducts,riskVenueUserId,performance,
+      sync:{metadataAt:renew?snapshotAt:metadataAt,retryAt:0,failures:0,attemptedAt:snapshotAt,riskProducts,positionPnlProducts,riskVenueUserId,performance,resumeProof,
         positionPnlProof:{revision:positionPnlRevision,observedAt,facts:[...positionPnlFacts.values()]}},
       lastError: null,
       balances,

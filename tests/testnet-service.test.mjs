@@ -1062,11 +1062,11 @@ test("attributed TESTNET protection is independent of unavailable, stale or dupl
 
 test("daily loss halt survives restart and recovery, protects open inventory and pauses only when flat",async()=>{
   const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
-  let now=1700000100000, mark=94000, pnl="-120", flat=false;
+  let now=1700000100000, mark=94000, pnl="-120", flat=false, closeAt=0;
   const mock=mockDeltaTransport({
     position:()=>flat?[]:[{product_id:27,size:2,entry_price:95000,mark_price:mark,unrealized_pnl:pnl}],
     lookupOrder:cid=>({id:999,client_order_id:cid,product_id:27,side:"sell",size:2,unfilled_size:0,state:"closed",reduce_only:true}),
-    fills:()=>flat?[{id:"close-fill",order_id:999,product_id:27,side:"sell",size:2,price:String(mark),created_at:now*1000}].map(qualifiedFill):[],
+    fills:()=>flat?[{id:"close-fill",order_id:999,product_id:27,side:"sell",size:2,price:String(mark),created_at:closeAt*1000}].map(qualifiedFill):[],
   });
   const transport=async(url,init)=>{
     if(url.pathname==="/v2/history/candles")return Response.json({success:false},{status:503});
@@ -1104,7 +1104,7 @@ test("daily loss halt survives restart and recovery, protects open inventory and
   assert.equal(writes().length,1);
   assert.equal(writes()[0].body.reduce_only,true);
   assert.equal(writes()[0].body.side,"sell");
-  now+=75000;flat=true;
+  now+=75000;flat=true;closeAt=now;
   await tick();
   assert.equal(await store.netConfirmedLots(bot.id),0);
   const paused=await store.getBot(scope,bot.id);
@@ -1830,7 +1830,7 @@ test("resume preview and confirmation bind active session, revision and exact sn
 
 test("resume only allows fully attributed open inventory; manual partial/full close and unknown intents remain blocked",async(t)=>{
   const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
-  const now=1700000100000;
+  let now=1700000100000;
   let size=2;
   const historical=qualifiedFill({id:"historical-fill",order_id:"777",side:"buy",size:"2",product_id:"27",price:"95000",created_at:String((now-500)*1000)});
   const mock=mockDeltaTransport({position:()=>size?[{product_id:27,size,entry_price:"95000",mark_price:"95000"}]:[],fills:()=>[historical],nowSec:now/1000});
@@ -1842,20 +1842,75 @@ test("resume only allows fully attributed open inventory; manual partial/full cl
   const exact=await svc.resumePreview(scope,bot.id,resumeIdentity);
   assert.equal(exact.eligibility,"attributed_open",JSON.stringify(exact));assert.equal(exact.action,"resume");
   assert.equal(exact.positionLots,"2");assert.equal(exact.recordedLots,"2");
-  const account=await store.getBroker(scope);
   for(const residual of ["1","0"]){
-    const changed=structuredClone(account);
-    changed.snapshot.positions=residual==="0"?[]:changed.snapshot.positions.map(p=>({...p,size:residual}));
-    await store.refreshBroker(changed);
+    size=Number(residual);now+=16000;
+    await svc.refresh(scope);
     const p=await svc.resumePreview(scope,bot.id,resumeIdentity);
     assert.equal(p.positionLots,residual);assert.equal(p.recordedLots,"2");
     assert.ok(p.blockers.includes("position_mismatch"));assert.equal(p.proof,null);
     await assert.rejects(svc.command(scope,{action:"resume",id:bot.id,revision:exact.revision,reconciliationProof:exact.proof},undefined,resumeIdentity),/Reconciliation required/);
   }
-  await store.refreshBroker(account);
+  size=2;now+=16000;await svc.refresh(scope);
   await store.beginIntent({...scope,clientId:"uncertain",botId:bot.id,instrumentId:"27",
     terms:{action:"open",product:"27",side:"buy",size:1,limit:null},reservation:"0"});
   const unknown=await svc.resumePreview(scope,bot.id,resumeIdentity);
   assert.ok(unknown.blockers.includes("unknown_intent"));assert.equal(unknown.proof,null);
   assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+});
+
+test("resume authority requires lossless raw product and account identities, not display-only legacy projections",async(t)=>{
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+  let now=1700000100000,orders=[],fills=[],positions=[];
+  const mock=mockDeltaTransport({openOrders:()=>orders,fills:()=>fills,position:()=>positions,nowSec:now/1000});
+  const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>now);t.after(()=>svc.close());
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"2",maxPositionSize:"6",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+  const running=await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  await svc.command(scope,{action:"stop",id:bot.id,revision:running.bot.revision});
+  const prior=await store.getBroker(scope);
+  assert.equal((await svc.resumePreview(scope,bot.id,resumeIdentity)).action,"resume");
+  // Old projected snapshots must explicitly refresh before confirmation.
+  delete prior.snapshot.sync.resumeProof;
+  await store.refreshBroker(prior);
+  const count=mock.calls.length;
+  const legacy=await svc.resumePreview(scope,bot.id,resumeIdentity);
+  assert.equal(legacy.action,null);assert.ok(legacy.blockers.includes("broker_refresh_required"));
+  assert.equal(mock.calls.length,count);
+  const check=async()=>{
+    now+=75000;await svc.refresh(scope);
+    const before=mock.calls.length,p=await svc.resumePreview(scope,bot.id,resumeIdentity);
+    assert.equal(mock.calls.length,before);
+    return p;
+  };
+  const goodOrder={id:"123",product_id:"27",product_symbol:"BTCUSD",side:"buy",size:"1",unfilled_size:"1",state:"open"};
+  for(const raw of [{...goodOrder,product_id:"027"},{...goodOrder,product_id:"unknown"},
+    {...goodOrder,user_id:"999"},{...goodOrder,product_id:"84",product_symbol:"BTCUSD"}]){
+    orders=[raw];const p=await check();
+    assert.equal(p.proof,null);assert.equal(p.eligibility,"unavailable");
+    assert.ok(p.blockers.includes("broker_refresh_required"));
+  }
+  // Canonical but not currently catalogued unrelated products remain valid.
+  orders=[{...goodOrder,product_id:"987654",product_symbol:"EXPIREDUSD"}];
+  assert.equal((await check()).action,"resume");
+  orders=[goodOrder];const ownWorking=await check();
+  assert.equal(ownWorking.proof,null);assert.ok(ownWorking.blockers.includes("working_orders"));
+  orders=[];
+  const goodFill={id:"fill-a",order_id:"123",product_id:"27",product_symbol:"BTCUSD",side:"buy",size:"1",price:"95000",created_at:String((now-1000)*1000)};
+  fills=[{...goodFill,product_id:"027"}];assert.equal((await check()).action,null);
+  fills=[{...goodFill,id:"fill-b",user_id:"999"}];assert.equal((await check()).action,null);
+  fills=[];positions=[{product_id:"027",product_symbol:"BTCUSD",size:"1",entry_price:"95000",mark_price:"95000"}];
+  assert.equal((await check()).action,null);
+  positions=[];assert.equal((await check()).action,"resume");
+  const validReceipt={...goodFill,id:"valid-time",created_at:String((now-1000)*1000)};
+  fills=[validReceipt];assert.equal((await check()).action,"resume");
+  fills=[{...validReceipt,created_at:String((now-2000)*1000)}];
+  assert.equal((await check()).action,null);
+  assert.equal((await check()).action,null); // repeating a contradictory receipt cannot bless it
+  assert.equal((await store.getBroker(scope)).snapshot.fills.find(f=>f.id==="valid-time").createdAt,validReceipt.created_at);
+  fills=[validReceipt];assert.equal((await check()).action,"resume");
+  const tampered=await store.getBroker(scope);tampered.snapshot.positions=[{productId:"27",symbol:"BTCUSD",size:"9"}];
+  await store.refreshBroker(tampered);
+  assert.equal((await svc.resumePreview(scope,bot.id,resumeIdentity)).action,null);
+  assert.equal(mock.calls.filter(x=>x.method==="POST").length,0);
 });

@@ -27,6 +27,47 @@ const integer=(s:string)=>/^-?(?:0(?:\.0+)?|[1-9]\d{0,14})$/.test(s)&&Number.isS
 const hash=(x:unknown)=>createHash("sha256").update(canonical(x)).digest("hex");
 export const validResumeIdentity=(i?:ResumeIdentity)=>!!i&&/^[1-9]\d{0,19}$/.test(i.sessionRevision)&&/^[a-f0-9]{64}$/.test(i.sessionKey);
 
+// Resume authority must originate from the complete, losslessly parsed
+// private account pages, not from a lossy display mapper or a legacy cached
+// projection. Unknown catalogue products are valid if their provider IDs are
+// canonical; explicit contradictory aliases or user IDs are not.
+export type ResumeSnapshotProof={revision:"testnet-resume-snapshot.1";observedAt:string;venueUserId:string;
+ digest:string;fillHistoryComplete:boolean};
+const exactId=(v:unknown)=>typeof v==="string"?v:typeof v==="number"&&Number.isSafeInteger(v)?String(v):null;
+const productId=(v:unknown)=>{const id=exactId(v);return id&&/^[1-9]\d{0,19}$/.test(id)?id:null;};
+const receiptId=(v:unknown)=>{const id=exactId(v);return !!id&&/^[A-Za-z0-9_.:-]{1,128}$/.test(id);};
+const obj=(v:unknown)=>v&&typeof v==="object"&&!Array.isArray(v)?v as Record<string,unknown>:null;
+export function rawResumeIdentityComplete(rows:unknown[],kind:"position"|"order"|"fill",owner:string,
+ symbols:ReadonlyMap<string,string>):boolean{
+ if(!productId(owner))return false;
+ const productsBySymbol=new Map([...symbols].map(([id,symbol])=>[symbol,id]));
+ return rows.every(value=>{
+   const r=obj(value);if(!r)return false;
+   const id=productId(r.product_id);if(!id)return false;
+   if(kind!=="position"&&!receiptId(r.id))return false;
+   if(r.user_id!=null&&productId(r.user_id)!==owner)return false;
+   const nested=r.product==null?null:obj(r.product);
+   if(r.product!=null&&!nested)return false;
+   if(nested?.id!=null&&productId(nested.id)!==id)return false;
+   const aliases=[r.product_symbol,nested?.symbol].filter(v=>v!=null);
+   if(aliases.some(v=>typeof v!=="string"||!v||symbols.has(id)&&symbols.get(id)!==v||
+      productsBySymbol.has(String(v))&&productsBySymbol.get(String(v))!==id))return false;
+   if(aliases.length>1&&aliases.some(v=>v!==aliases[0]))return false;
+   return true;
+ });
+}
+type SnapshotRows=Pick<TestnetBrokerStatus,"positions"|"orders"|"fills">;
+const snapshotDigest=(rows:SnapshotRows)=>hash({positions:rows.positions,orders:rows.orders,fills:rows.fills});
+export const sealResumeSnapshot=(rows:SnapshotRows,observedAt:string,venueUserId:string,fillHistoryComplete:boolean):ResumeSnapshotProof=>
+ ({revision:"testnet-resume-snapshot.1",observedAt,venueUserId,digest:snapshotDigest(rows),fillHistoryComplete});
+export function verifiedResumeSnapshot(snapshot:TestnetBrokerStatus|null|undefined,owner?:string|null):ResumeSnapshotProof|null{
+ const proof=snapshot?.sync?.resumeProof;
+ if(!snapshot||!owner||proof?.revision!=="testnet-resume-snapshot.1"||proof.venueUserId!==owner||
+    proof.observedAt!==snapshot.lastVerifiedAt||typeof proof.fillHistoryComplete!=="boolean"||
+    proof.digest!==snapshotDigest(snapshot))return null;
+ return proof;
+}
+
 function journalInput(journal:Journal, bot:StoredBotRecord,venueUserId:string,terms:ProductTerms,
  currentSize:number,asOf:number,micros:Options["micros"],mark:string|null=null,entryPrice:string|null=null){
  return {journal,product:bot.instrumentId,venueUserId,terms,currentSize,mark,entryPrice,maxLoss:bot.maxDailyLoss,now:asOf,micros};
@@ -42,7 +83,7 @@ export async function evaluateResume(o:Options):Promise<ResumePreview>{
  const snapshot=account?.snapshot;
  const validSnapshot=!!(account?.venueUserId&&account.state==="connected"&&!account.lastError&&snapshot&&fresh(snapshot)&&
    account.lastVerifiedAt===snapshot.lastVerifiedAt&&!snapshot.lastError&&snapshot.sync?.riskVenueUserId===account.venueUserId&&
-   snapshot.mode==="TESTNET"&&snapshot.provider==="delta-india"&&snapshot.environment==="india-testnet"&&
+   verifiedResumeSnapshot(snapshot,account.venueUserId)&&snapshot.mode==="TESTNET"&&snapshot.provider==="delta-india"&&snapshot.environment==="india-testnet"&&
    snapshot.instruments.some(i=>i.id===bot.instrumentId&&i.symbol===bot.symbol));
  let previouslyRun=bot.revision!==1||bot.state!=="stopped"||!!bot.lastSignal||!!bot.lastError;
  let positionLots:string|null=null,recordedLots:string|null=null,workingOrders:number|null=null;
@@ -110,7 +151,7 @@ export async function evaluateResume(o:Options):Promise<ResumePreview>{
              const input=journalInput(journal,bot,account.venueUserId,terms,size,asOf,micros,position?.markPrice??null,position?.entryPrice??null);
              const loss=evaluateDailyLoss(input),replay=replayProtectiveLosses(input);
              if(replay.unavailable)throw Error("risk history");
-             if(!loss.flatGenesis&&!verifyBotHistory(journal,bot.instrumentId,snapshot.fills,micros,asOf))throw Error("venue history");
+             if(!loss.flatGenesis&&(!verifiedResumeSnapshot(snapshot,account.venueUserId)?.fillHistoryComplete||!verifyBotHistory(journal,bot.instrumentId,snapshot.fills,micros,asOf)))throw Error("venue history");
              if(loss.breached||replay.breached)blocked.add("daily_risk_halted");
              if(size!==0&&(!(Math.abs(size)<=Number(bot.maxPositionSize))||
                 !(move(Number(position?.entryPrice),Number(position?.markPrice),size)>-Number(bot.stopLossPct)&&

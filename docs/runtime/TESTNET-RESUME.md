@@ -9,6 +9,18 @@ TESTNET account, never LIVE.
 - **Start** is a never-used stopped configuration, with no open inventory,
   working order, unresolved intent, pending stop, same-product active peer,
   quarantine, deployment hold, halted daily risk or unverified account.
+- **Raw snapshot prerequisite.** The existing private GET refresh must record
+  the new internal, versioned observation marker, bound to the verified wallet
+  owner, exact timestamp, complete paged raw order/fill identities, position
+  identities and digest of the mapped rows. Noncanonical product IDs (including
+  leading-zero aliases), contradictory product symbols/nested IDs, explicit
+  mismatched user IDs or an unmarked legacy projection are not ownership proof.
+  Canonical inactive/unknown-catalogue product IDs remain valid, rather than
+  being confused with the selected bot. The first valid refresh of a legacy
+  projection reads the ordinary bounded full fill window; later polls stay
+  incremental. Retained legacy display fills not confirmed in that window
+  cannot establish historical ownership. No extra broker request is launched
+  by lifecycle preview or confirmation.
 - **Resume** is an explicit decision for a previously-used stopped or paused
   bot. Get `/api/v1/testnet/bots/resume-preview?id=<bot UUID>` with a valid
   current session and CSRF header. The result includes exact revision, account
