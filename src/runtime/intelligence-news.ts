@@ -1,4 +1,4 @@
-import {groundingFailureReasons,type GroundedDisplay} from "./grounded-news.js";
+import type {GroundedDisplay} from "./grounded-news.js";
 import {scopedCache} from "../infrastructure/scopedCache.js";
 import {aiAdapter,categories,groundedSearch,newsAPI,NewsUpstreamError,type Assessment,type Identity,type NewsDiscoveryProvider,type RecordItem,type NativeGroundingFailureReason} from "./news-providers.js";
 
@@ -70,17 +70,41 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
         };
         messages[reason]();
     }
-    const nativeFailureReasons=new Set<NativeGroundingFailureReason>([
-        ...groundingFailureReasons,"search_not_run","publication_time_invalid","verification_unspecified"
-    ]);
+    // Literal-only logging is also enforced by the repository containment scan.
+    const groundingMessages:Record<NativeGroundingFailureReason,()=>void>={
+        candidate_incomplete:()=>console.warn("news_grounding_rejected candidate_incomplete"),
+        candidate_parts:()=>console.warn("news_grounding_rejected candidate_parts"),
+        answer_invalid:()=>console.warn("news_grounding_rejected answer_invalid"),
+        answer_scope_mismatch:()=>console.warn("news_grounding_rejected answer_scope_mismatch"),
+        suggestions_missing:()=>console.warn("news_grounding_rejected suggestions_missing"),
+        suggestions_unsupported:()=>console.warn("news_grounding_rejected suggestions_unsupported"),
+        search_queries_missing:()=>console.warn("news_grounding_rejected search_queries_missing"),
+        chunks_missing:()=>console.warn("news_grounding_rejected chunks_missing"),
+        chunks_limit:()=>console.warn("news_grounding_rejected chunks_limit"),
+        supports_missing:()=>console.warn("news_grounding_rejected supports_missing"),
+        supports_limit:()=>console.warn("news_grounding_rejected supports_limit"),
+        support_shape:()=>console.warn("news_grounding_rejected support_shape"),
+        segment_mismatch:()=>console.warn("news_grounding_rejected segment_mismatch"),
+        support_index:()=>console.warn("news_grounding_rejected support_index"),
+        coverage_incomplete:()=>console.warn("news_grounding_rejected coverage_incomplete"),
+        unreferenced_chunk:()=>console.warn("news_grounding_rejected unreferenced_chunk"),
+        citation_metadata:()=>console.warn("news_grounding_rejected citation_metadata"),
+        citation_url:()=>console.warn("news_grounding_rejected citation_url"),
+        citation_redirect:()=>console.warn("news_grounding_rejected citation_redirect"),
+        publication_evidence:()=>console.warn("news_grounding_rejected publication_evidence"),
+        citation_title_mismatch:()=>console.warn("news_grounding_rejected citation_title_mismatch"),
+        search_not_run:()=>console.warn("news_grounding_rejected search_not_run"),
+        publication_time_invalid:()=>console.warn("news_grounding_rejected publication_time_invalid"),
+        verification_unspecified:()=>console.warn("news_grounding_rejected verification_unspecified")
+    };
     function groundingDiagnostic(reason:NativeGroundingFailureReason){
         // Never log candidate, provider message, URLs, queries, asset, tenant,
         // user, grant, or environment. Bound these fixed codes per process.
-        if(!nativeFailureReasons.has(reason))return;
+        if(!Object.hasOwn(groundingMessages,reason))return;
         const key="grounding:"+reason;
         if((nextDiagnostic.get(key)??0)>now())return;
         nextDiagnostic.set(key,now()+60000);
-        console.warn("news_grounding_rejected "+reason);
+        groundingMessages[reason]();
     }
     const budget=Number(env.TA_INTELLIGENCE_AI_PER_HOUR??0);
     const traditional=newsAPI(env,request);
