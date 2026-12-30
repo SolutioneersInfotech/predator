@@ -1,3 +1,4 @@
+import {strategyDailyRouter} from "../strategyDaily/router.js";
 import {selfProfile} from "./selfProfile.js";
 import {pendingInvitation,workspaceAccess} from "./workspaceAccess.js";
 import {brokerConnections} from "../brokers/upstox/router.js";
@@ -39,6 +40,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  const futures=futuresRouter(env,auth);disposers.push(()=>futures.close());
  const bots=botRouter(env,auth);disposers.push(()=>bots.close());
  const picks=picksRouter(env,auth,directory);disposers.push(()=>picks.close());
+ const strategyDaily=strategyDailyRouter(env,auth);disposers.push(()=>strategyDaily.close());
  let testnetClose:(()=>Promise<void>)|undefined;
  const extension=express.Router();
  extension.use(async(req,res,next)=>{const s=res.locals.session;const b=(await bindings(undefined,undefined,s.tenantId,s.userId)).find(b=>b.tenantId===s.tenantId&&b.memberId===s.userId);if(!b){
@@ -70,6 +72,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
   delivery});
 
  extension.use('/notifications',picks.notifications.router);
+ extension.use('/strategy-backtests',strategyDaily.router);
  extension.use('/futures',futures.router);extension.use('/continuous',bots.router);extension.use('/expert-picks',picks.router);
  if(env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32){
   const testnetStore=createPostgresTestnetStore(createTestnetPool(env),env);
@@ -106,7 +109,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  app.use((_:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(503).json({code:'runtime_request_unavailable'}));
  const server=createServer(app);streams.attach(server);server.requestTimeout=30000;server.headersTimeout=10000;
  let closed:Promise<void>|undefined;
- const close=()=>closed??=(async()=>{connections.close();tickers.close();streams.close();await new Promise<void>(r=>server.close(()=>r()));await Promise.all([auth.close(),scoped.close(),futures.close(),bots.close(),picks.close(),Promise.resolve().then(()=>intelligence.close()),testnetClose?.(),directory?.close()]);})();
+ const close=()=>closed??=(async()=>{connections.close();tickers.close();streams.close();await new Promise<void>(r=>server.close(()=>r()));await Promise.all([auth.close(),scoped.close(),futures.close(),bots.close(),picks.close(),strategyDaily.close(),Promise.resolve().then(()=>intelligence.close()),testnetClose?.(),directory?.close()]);})();
  try{await new Promise<void>((r,j)=>{server.once('error',j);server.listen(config.port,'127.0.0.1',r);});}catch(e){await close();throw e;}
  return {origin:config.origin,close};
  }catch(error){await Promise.allSettled(disposers.map(f=>f()));throw error;}
