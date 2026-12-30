@@ -9,6 +9,7 @@ import {syncHints} from './hints.js';
 import { verifyTestnetIdentity } from "./identity.js";
 import {TestnetDeploymentDrainError,type StoredBrokerRecord} from "./store.js";
 import {evaluateResume,validResumeIdentity,rawResumeIdentityComplete,sealResumeSnapshot,verifiedResumeSnapshot,type ResumeIdentity,type ResumeSnapshotProof} from "./resume.js";
+import {captureOpenOrders,captureReconciliation,completeProductFillIdentities,type OpenOrderCapture} from "./orderEvidenceCapture.js";
 import { canonical } from "../backtest/manifest.js";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { boundedDeltaResponse, deltaFailure, deltaTestnetRest } from "../brokers/deltaRead.js";
@@ -74,7 +75,7 @@ export type TestnetFill = {
 };
 
 export type TestnetBrokerStatus = {
-  sync?: {resumeProof?:ResumeSnapshotProof;metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; positionPnlProducts?: Record<string,ProductTerms>; riskVenueUserId?: string; performance?: ReturnType<typeof snapshotPerformance>["account"]; positionPnlProof?: {revision:typeof positionPnlRevision;observedAt:string;facts:PositionPnlFact[]}};
+  sync?: {orderEvidence?:OpenOrderCapture;resumeProof?:ResumeSnapshotProof;metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; positionPnlProducts?: Record<string,ProductTerms>; riskVenueUserId?: string; performance?: ReturnType<typeof snapshotPerformance>["account"]; positionPnlProof?: {revision:typeof positionPnlRevision;observedAt:string;facts:PositionPnlFact[]}};
   provider: "delta-india";
   environment: "india-testnet";
   mode: "TESTNET";
@@ -547,6 +548,7 @@ export function createTestnetService(
     verifiedBalances?: {status: number; json: Record<string, unknown>},
     priority:Priority="poll",
     recoverResumeHistory=false,
+    evidenceBinding?:StoredBrokerRecord,
   ): Promise<TestnetBrokerStatus> {
     const deadline=AbortSignal.timeout(12000);
     async function snapshotRead(path: string, query: Record<string, string>, auth?: typeof cred) {
@@ -633,6 +635,7 @@ export function createTestnetService(
     // An explicit refresh may attempt bounded additional history only after
     // the normal snapshot succeeds; routine workers never make that request.
     if(latest>60000000)fillQuery.start_time=String(latest-60000000);
+    const orderStarted=now();
     const [posRes, ordRes, fillRes] = await Promise.all([
       snapshotRead("/v2/positions/margined", {}, cred),
       accountPages("/v2/orders",{state:"open,pending"},cred,priority,deadline,true),
@@ -747,6 +750,12 @@ export function createTestnetService(
       }catch{/* Optional history unavailable; normal snapshot remains valid. */}
     }
     const resumeProof=rawComplete?sealResumeSnapshot({positions,orders,fills},observedAt,riskVenueUserId!,historyComplete):undefined;
+    // Optional internal evidence only, existing complete lossless order GET.
+    // Enrollment has no persisted generation yet; don't capture on that path.
+    const orderEvidence=rawComplete&&evidenceBinding?.venueUserId&&riskVenueUserId===evidenceBinding.venueUserId?
+      captureOpenOrders({tenantId:evidenceBinding.tenantId,memberId:evidenceBinding.memberId,
+        venueUserId:evidenceBinding.venueUserId,generation:evidenceBinding.generation},
+        {started:orderStarted,ended:snapshotAt},observedAt,ordRes.json!.result as unknown[],{positions,orders,fills}):undefined;
     return {
       provider: "delta-india",
       environment: "india-testnet",
@@ -755,7 +764,7 @@ export function createTestnetService(
       enrolled: true,
       accountHint,
       lastVerifiedAt: observedAt,
-      sync:{metadataAt:renew?snapshotAt:metadataAt,retryAt:0,failures:0,attemptedAt:snapshotAt,riskProducts,positionPnlProducts,riskVenueUserId,performance,resumeProof,
+      sync:{metadataAt:renew?snapshotAt:metadataAt,retryAt:0,failures:0,attemptedAt:snapshotAt,riskProducts,positionPnlProducts,riskVenueUserId,performance,resumeProof,orderEvidence,
         positionPnlProof:{revision:positionPnlRevision,observedAt,facts:[...positionPnlFacts.values()]}},
       lastError: null,
       balances,
@@ -827,6 +836,7 @@ export function createTestnetService(
     deferred?:string[],
   ): Promise<boolean> {
     try {
+      const evidenceStarted=now();
       const ordRes = await deltaRequest("GET", `/v2/orders/client_order_id/${intent.clientId}`, {}, cred,undefined,undefined,priority,!!intent.terms.riskBasis);
       if (ordRes.status !== 200 || !ordRes.json || ordRes.json.success === false || !ordRes.json.result) {
         // A missing lookup alone proves nothing. Require the original POST rejection,
@@ -887,6 +897,7 @@ export function createTestnetService(
         return false;
       }
 
+      const evidenceEnded=now();
       const matchedFills = (fillsRes.json.result as Array<Record<string, unknown>>).filter(
         (f) => strOrNull(f.order_id) === venueId,
       );
@@ -921,8 +932,19 @@ export function createTestnetService(
       // durable binding forward with the terminal fill receipt; old receipts
       // without it cannot authorize new entries.
       const binding=await store.getBroker(scope).catch(()=>null);
+      const basis=intent.terms.riskBasis;
+      let orderEvidence;
+      try{orderEvidence=ordRes.json?.success===true&&binding?.venueUserId&&binding.state==="connected"&&!binding.lastError&&basis?.venueUserId===binding.venueUserId&&basis.generation===binding.generation&&
+        binding.tenantId===scope.tenantId&&binding.memberId===scope.memberId&&
+        intent.tenantId===scope.tenantId&&intent.memberId===scope.memberId&&intent.botId===bot.id&&bot.tenantId===scope.tenantId&&bot.memberId===scope.memberId&&intent.instrumentId===bot.instrumentId&&
+        rawResumeIdentityComplete([row],"order",binding.venueUserId,new Map([[bot.instrumentId,bot.symbol]]))&&
+        rawResumeIdentityComplete(fillsRes.json.result as unknown[],"fill",binding.venueUserId,new Map([[bot.instrumentId,bot.symbol]]))&&
+        completeProductFillIdentities(fillsRes.json.result as unknown[],intent.instrumentId,binding.venueUserId,bot.symbol)?
+        captureReconciliation({tenantId:scope.tenantId,memberId:scope.memberId,venueUserId:binding.venueUserId,
+          generation:binding.generation,botId:bot.id,product:intent.instrumentId,clientId:intent.clientId},
+          {started:evidenceStarted,ended:evidenceEnded},row,matchedFills):undefined;}catch{/* Optional evidence never changes reconciliation outcome. */}
       await store.recordEvent(intent.clientId, "observed", nextState, { venueId, rawState, remaining,
-        riskVenueUserId:binding?.venueUserId??undefined }, venueId);
+        riskVenueUserId:binding?.venueUserId??undefined,...(orderEvidence?{orderEvidence}:{}) }, venueId);
       return nextState === "observed_filled" || nextState === "observed_canceled";
     } catch {
       await store.recordEvent(intent.clientId, "unknown", "unknown").catch(() => {});
@@ -1373,7 +1395,7 @@ export function createTestnetService(
       await reconcileIntent(scope,bot,observed,credential,"emergency");
     }
     if ((await store.listUnresolvedIntents(bot.id)).length) return;
-    const snapshot = await fetchLiveSnapshot(credential,account.accountHint,account.snapshot,undefined,"emergency");
+    const snapshot = await fetchLiveSnapshot(credential,account.accountHint,account.snapshot,undefined,"emergency",false,account);
     if (snapshot.state !== "connected") return;
     const residual = snapshot.positions.find(p => p.productId === bot.instrumentId && Number(p.size) !== 0);
     const note = residual
@@ -1398,7 +1420,7 @@ export function createTestnetService(
         (!maintenance&&snapshotFresh(prior)&&started-Date.parse(prior.lastVerifiedAt!)<(urgent?2000:10000))))return project(prior,acct.venueUserId,acct.state==="connected"&&!acct.lastError&&acct.lastVerifiedAt===prior.lastVerifiedAt&&acct.tenantId===scope.tenantId&&acct.memberId===scope.memberId);
       let next:TestnetBrokerStatus;
       try{
-        next=await fetchLiveSnapshot(unseal(scope,acct.encryptedCredentials),acct.accountHint,prior,undefined,"poll",recoverResumeHistory);
+        next=await fetchLiveSnapshot(unseal(scope,acct.encryptedCredentials),acct.accountHint,prior,undefined,"poll",recoverResumeHistory,acct);
       }catch{
         next={...(prior??emptyStatus()),state:"error",enrolled:true,lastError:"TESTNET transport unavailable"};
       }
