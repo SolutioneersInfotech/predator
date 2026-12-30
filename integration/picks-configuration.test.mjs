@@ -28,7 +28,7 @@ test("approved profiles, operator preview, no self grant, session refresh and sc
  const a=await directory.enroll(issuer,randomUUID()),other=await directory.enroll(issuer,randomUUID());
  const session=await authority.issue(a.issuer,a.subject,a.tenantId);
  const foreignSession=await authority.issue(other.issuer,other.subject,other.tenantId);
- const origin="https://picks.invalid",app=express(),extension=express.Router(),picks=picksRouter({...env,TA_MARKET_PICKS:"0"},authority,directory);
+ const origin="https://picks.invalid",app=express(),extension=express.Router(),picks=picksRouter({...env,TA_MARKET_PICKS:"0",TA_SYNTHETIC_PICKS:"0"},authority,directory);
  extension.use(async(_req,res,next)=>{const q=res.locals.session;const b=[...await directory.list(),...await directory.memberships()].find(x=>x.memberId===q.userId&&x.tenantId===q.tenantId);if(!b)return res.sendStatus(403);bindSessionAccounts(q,b.accounts);next();});
  extension.use("/expert-picks",picks.router);
  app.use("/api/v1",sessionRouter(origin,authority,{revoke(){}},undefined,extension));
@@ -39,6 +39,24 @@ test("approved profiles, operator preview, no self grant, session refresh and sc
  assert.equal((await request(session,"/settings")).status,403);
 
  assert.ok(session.session.permissions.includes("bot.manage"));assert.ok(!session.session.permissions.includes("picks.read"));
+ // Default shared discovery needs neither permission onboarding, private
+ // scanner flag nor broker setup. Two active identities get identical
+ // immutable synthetic data and cannot target another workspace.
+ const discovery=async who=>{const res=await request(who,"/discovery");assert.equal(res.status,200);return res.json();};
+ const counts=async()=>Promise.all(["pick_fact","pick_notice","lab_pick_replay","market_scan","outbox","posting"].map(async table=>
+  (await paper.query("select count(*)::int n from ta."+table+" where tenant_id=$1",[a.tenantId])).rows[0].n));
+ const initialFacts=await counts();
+ const shared=await discovery(session);
+ assert.equal(shared.origin,"SIMULATED");assert.equal(shared.environment,"LAB");assert.equal(shared.evaluation,"COMPLETE");
+ assert.ok(shared.items.length&&shared.items.every(p=>p.previewAuthority==="NONE"));
+ assert.deepEqual(await discovery(foreignSession),shared);
+ assert.equal((await request(session,"/discovery?tenantId="+other.tenantId)).status,422);
+ assert.equal((await request(session,"/discovery",undefined,"bad-csrf")).status,403);
+ assert.equal((await request(session,"/discovery",{action:"publish"})).status,405);
+ const anonymous=await fetch("http://127.0.0.1:"+server.address().port+"/api/v1/expert-picks/discovery");
+ assert.equal(anonymous.status,401);
+ for(const path of ["","/lab","/market-data","/settings"])assert.equal((await request(session,path)).status,403);
+ assert.deepEqual(await counts(),initialFacts);
  await paper.query("insert into ta.workspace_permission_profile values($1,array['picks.read','research.read','strategy.read','notifications.manageOwn','research.run'],true)",[profile]);
  const scope={tenantId:a.tenantId,memberId:a.memberId,accountId:a.accounts.PAPER};
  const foreign={tenantId:other.tenantId,memberId:other.memberId,accountId:other.accounts.PAPER};
@@ -108,6 +126,7 @@ test("approved profiles, operator preview, no self grant, session refresh and sc
  assert.equal(guestSession.session.permissions.includes("research.run"),false);
  assert.equal(guestSession.session.permissions.includes("bot.manage"),false);
  assert.ok(guestSession.session.permissions.includes("research.read"));
+ assert.deepEqual(await discovery(guestSession),shared);
  assert.deepEqual(await directory.profileGrants(a.tenantId,guest.memberId),[]);
  writeFileSync(manifest,JSON.stringify({action:"assign",tenantId:a.tenantId,memberId:guest.memberId,profileId:cliProfile,permissions:["research.read"]}));
  assert.throws(()=>cli());
@@ -115,8 +134,13 @@ test("approved profiles, operator preview, no self grant, session refresh and sc
  await assert.rejects(store.marketSettings({tenantId:a.tenantId,memberId:guest.memberId,accountId:guest.accounts.PAPER},"list"));
  await directory.control(a.tenantId,a.memberId,"role",{id:guest.memberId,role:"viewer"});
  assert.equal((await authority.read(guestSession.token)).permissions.includes("research.read"),false);
+ assert.deepEqual(await discovery(guestSession),shared);
  await directory.control(a.tenantId,a.memberId,"role",{id:guest.memberId,role:"analyst"});
  assert.equal((await authority.read(guestSession.token)).permissions.includes("picks.read"),false);
+ assert.deepEqual(await discovery(guestSession),shared);
+ await directory.control(a.tenantId,a.memberId,"remove",{id:guest.memberId});
+ assert.ok([401,403].includes((await request(guestSession,"/discovery")).status));
+ assert.deepEqual(await discovery(foreignSession),shared);
  const scan=randomUUID();
  await paper.query("insert into ta.market_scan(id,tenant_id,member_id,account_id,terms,valid_from,valid_until) values($1,$2,$3,$4,$5,now()-interval '1 minute',now()+interval '1 hour')",[scan,a.tenantId,a.memberId,a.accounts.PAPER,job.terms]);
  assert.equal((await store.marketSettings(scope,"list"))[0].state,"disabled");
@@ -138,6 +162,8 @@ test("approved profiles, operator preview, no self grant, session refresh and sc
  assert.equal((await op("revoke")).changed,true);
  await assert.rejects(store.marketPicks(scope,"valid",{id:scan,lease:again.lease}));
  assert.equal((await authority.read(session.token)).permissions.includes("picks.read"),false);
+ assert.deepEqual(await discovery(session),shared);
+ assert.equal((await request(session,"/lab")).status,403);
  await assert.rejects(authority.withSession(session.token,refreshed,async()=>true));
  // Explicit issuer policy is only for new enrollment after its valid_from.
  writeFileSync(manifest,JSON.stringify({action:"onboarding",issuer,profileId:cliProfile,permissions:["research.read"],expiresAt}));
@@ -147,4 +173,11 @@ test("approved profiles, operator preview, no self grant, session refresh and sc
  const onboarded=await directory.enroll(issuer,randomUUID());
  assert.equal((await directory.profileGrants(onboarded.tenantId,onboarded.memberId))[0].permissions.includes("picks.read"),true);
  assert.deepEqual(await directory.profileGrants(other.tenantId,other.memberId),[]);
+ // An expired session cannot read even the shared discovery endpoint; no
+ // unrelated user is affected and no session grant was changed.
+ const expiring=await authority.issue(other.issuer,other.subject,other.tenantId);
+ const {createHash}=await import("node:crypto");
+ await paper.query("update ta.web_session set idle_until=clock_timestamp()-interval '1 second' where token_hash=$1",[createHash("sha256").update(expiring.token).digest()]);
+ assert.equal((await request(expiring,"/discovery")).status,401);
+ assert.deepEqual(await discovery(foreignSession),shared);
 });
