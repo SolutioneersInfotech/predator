@@ -4040,6 +4040,134 @@
           }
         ]
       }
+    },
+    "/expert-picks/intelligence/history": {
+      "get": {
+        "operationId": "getTradeAstraIntelligenceHistory",
+        "summary": "Read shared licensed bounded prospective directional-outcome history",
+        "description": "7/30/90 UTC calendar-day windows, max 30 days per page, page 0 starts new snapshot; later pages require asOf and scopeToken from page 0 within five minutes. Optional exact source selector requires all five fields together. Active grant rights checked at read time. Aggregates only; no historical prices, returns, TP/SL hit counts, archived votes or execution evidence.",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "7d",
+                "30d",
+                "90d"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2
+            }
+          },
+          {
+            "name": "asOf",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999999999999
+            }
+          },
+          {
+            "name": "scopeToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          {
+            "name": "provider",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]{1,40}$"
+            }
+          },
+          {
+            "name": "environment",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]{1,40}$"
+            }
+          },
+          {
+            "name": "instrumentKey",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          {
+            "name": "productRevision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          {
+            "name": "timeframe",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "5m",
+                "15m",
+                "30m",
+                "1h",
+                "1d"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded licensed directional-outcome history or explicit unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TradeAstraIntelligenceHistory"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Invalid, denied or unavailable request"
+          },
+          "503": {
+            "description": "Temporarily unavailable or bounded history admission busy. Busy responses include Retry-After and code intelligence_history_busy; retry only after delay."
+          }
+        }
+      }
     }
   },
   "components": {
@@ -15314,6 +15442,233 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "TradeAstraIntelligenceHistoryCounts": {
+        "type": "object",
+        "required": [
+          "success",
+          "failure",
+          "missing"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "success": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2000
+          },
+          "failure": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2000
+          },
+          "missing": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2000
+          }
+        }
+      },
+      "TradeAstraIntelligenceHistoryDay": {
+        "type": "object",
+        "required": [
+          "dateUtc",
+          "partial",
+          "buy",
+          "sell"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "dateUtc": {
+            "type": "string",
+            "format": "date"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "buy": {
+            "$ref": "#/components/schemas/TradeAstraIntelligenceHistoryCounts"
+          },
+          "sell": {
+            "$ref": "#/components/schemas/TradeAstraIntelligenceHistoryCounts"
+          }
+        }
+      },
+      "TradeAstraIntelligenceHistorySeries": {
+        "type": "object",
+        "required": [
+          "provider",
+          "environment",
+          "instrumentKey",
+          "productRevision",
+          "timeframe",
+          "model",
+          "horizonBars",
+          "days"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{1,40}$"
+          },
+          "environment": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{1,40}$"
+          },
+          "instrumentKey": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "productRevision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "timeframe": {
+            "type": "string",
+            "enum": [
+              "5m",
+              "15m",
+              "30m",
+              "1h",
+              "1d"
+            ]
+          },
+          "model": {
+            "type": "string",
+            "enum": [
+              "tradeastra-consensus.1"
+            ]
+          },
+          "horizonBars": {
+            "type": "integer",
+            "enum": [
+              5
+            ]
+          },
+          "days": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TradeAstraIntelligenceHistoryDay"
+            },
+            "minItems": 0,
+            "maxItems": 30
+          }
+        }
+      },
+      "TradeAstraIntelligenceHistory": {
+        "type": "object",
+        "required": [
+          "source",
+          "status",
+          "reason",
+          "period",
+          "page",
+          "asOf",
+          "windowStart",
+          "windowEnd",
+          "nextPage",
+          "scopeToken",
+          "sourceCount",
+          "series"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "tradeastra"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "unavailable"
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "licensed_source_required",
+                  "scanner_disabled",
+                  "history_scope_changed",
+                  "history_capacity_exceeded",
+                  "capacity_configuration_invalid"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "7d",
+              "30d",
+              "90d"
+            ]
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "asOf": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999999999
+          },
+          "windowStart": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999999999
+          },
+          "windowEnd": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999999999
+          },
+          "nextPage": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scopeToken": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sourceCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TradeAstraIntelligenceHistorySeries"
+            },
+            "minItems": 0,
+            "maxItems": 4
           }
         }
       }
