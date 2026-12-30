@@ -46,3 +46,12 @@ test('GCP arming needs persistent secrets and leaves PAPER mode unchanged',()=>{
  assert.equal(configuration({...c,TA_TESTNET_SECRET_KEY:'x'.repeat(64)}).origin,c.TA_ORIGIN);
  for(const patch of [{TA_TESTNET_SECRET_KEY:'short'},{B10_OPERATOR_PASSWORD:undefined},{TA_TESTNET_ARMED:'true'},{TA_EXECUTION_MODE:'LIVE'}])assert.throws(()=>configuration({...c,TA_TESTNET_SECRET_KEY:'x'.repeat(64),...patch}));
 });
+
+test("invitation cannot override or conflict with the original imported identity",async()=>{
+ const {mergeBindings}=await import("../src/runtime/config.ts");
+ const primary={...binding,state:"ready"};
+ const guest={...primary,tenantId:"other",memberId:"other-member",permissions:[]};
+ assert.deepEqual(mergeBindings([binding],[primary],[guest]),[binding,guest]);
+ assert.deepEqual(mergeBindings([binding],[{...primary,state:"revoked"}],[guest]),[]);
+ assert.throws(()=>mergeBindings([binding],[primary],[primary]));
+});

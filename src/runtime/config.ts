@@ -65,7 +65,7 @@ export function parseBindings(raw:string|undefined){
 }
 
 export type StoredBinding=Binding & {state:'ready'|'revoked'};
-export function mergeBindings(legacy:Binding[],stored:StoredBinding[]):Binding[]{
+export function mergeBindings(legacy:Binding[],stored:StoredBinding[],guests:StoredBinding[]=[]):Binding[]{
  const result=new Map<string,Binding>();
  const storedByIdentity=new Map(stored.map(b=>[JSON.stringify([b.issuer,b.subject]),b]));
  for(const b of legacy){const found=storedByIdentity.get(JSON.stringify([b.issuer,b.subject]));if(found&&(found.tenantId!==b.tenantId||found.memberId!==b.memberId))throw Error('Conflicting runtime identity');}
@@ -77,6 +77,13 @@ export function mergeBindings(legacy:Binding[],stored:StoredBinding[]):Binding[]
   if(old){
    if(old.issuer!==b.issuer||old.subject!==b.subject||old.accounts.PAPER!==b.accounts.PAPER||old.accounts.BACKTEST!==b.accounts.BACKTEST||JSON.stringify([...old.permissions].sort())!==JSON.stringify([...b.permissions].sort()))throw Error('Conflicting runtime identity');
   }else result.set(key,b);
+ }
+ // Invitation memberships are additional scopes, never replacements for a primary mapping.
+ for(const b of guests){
+  if(b.state!=="ready"||revoked.has(JSON.stringify([b.issuer,b.subject])))continue;
+  const key=JSON.stringify([b.tenantId,b.memberId]);
+  if(result.has(key))throw Error("Conflicting workspace membership");
+  result.set(key,b);
  }
  return [...result.values()];
 }

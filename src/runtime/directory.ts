@@ -15,6 +15,16 @@ export function identityDirectory(env:NodeJS.ProcessEnv){
  }
  async function list(issuer?:string,subject?:string,tenantId?:string,memberId?:string){const r=await pool('PAPER').query<Row>('select * from ta.runtime_bindings($1,$2,$3,$4)',[issuer??null,subject??null,tenantId??null,memberId??null]);return r.rows.map(binding);}
  return {list,
+  async memberships(issuer?:string,subject?:string,t?:string,u?:string){
+   const r=await pool("PAPER").query<Row>("select * from ta.workspace_memberships($1,$2,$3,$4)",[issuer??null,subject??null,t??null,u??null]);
+   return r.rows.map(binding);
+  },
+  async control(t:string,u:string,action:string,input:object){
+   return (await pool("PAPER",true).query("select ta.workspace_control($1,$2,$3,$4) as result",[t,u,action,input])).rows[0].result;
+  },
+  async activate(guest:object){
+   for(const mode of ["BACKTEST","PAPER"] as const)await pool(mode,true).query("select ta.workspace_activate($1)",[guest]);
+  },
   async health(enrollment=false){await list();if(enrollment)for(const mode of ['PAPER','BACKTEST'] as const)await pool(mode,true).query('select 1');},
   async enroll(issuer:string,subject:string){
    const call=async(mode:'PAPER'|'BACKTEST',mirror:Row|null,activate:boolean)=>(await pool(mode,true).query<Row>('select * from ta.onboard_identity($1,$2,$3,$4)',[issuer,subject,mirror,activate])).rows[0]!;
