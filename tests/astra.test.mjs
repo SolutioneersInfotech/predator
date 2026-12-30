@@ -126,3 +126,18 @@ test("optional Gemini matches only approved words with permission and enforced b
     assert.equal(calls,1);assert.match(body,/money tied/);assert.doesNotMatch(body,/PRIVATE_TEXT|999|tenant/);
     output="place_order";assert.equal((await routeQuestion(q,"tenant",env,yes,adapter)).topic,"help");
 });
+
+test("in-memory admission rejects concurrent same-member work and releases slots after errors",async t=>{
+    const {scopedCache}=await import("../src/infrastructure/scopedCache.ts");
+    const limits=scopedCache({},"astra");
+    t.after(()=>limits.close());
+    const {promise,resolve}=Promise.withResolvers();
+    const first=limits.admitted(["one"],2,()=>promise);
+    await assert.rejects(limits.admitted(["one"],2,async()=>assert.fail()),{status:429});
+    const second=limits.admitted(["two"],2,()=>promise);
+    await assert.rejects(limits.admitted(["three"],2,async()=>assert.fail()),{status:429});
+    resolve();
+    await Promise.all([first,second]);
+    await assert.rejects(limits.admitted(["one"],2,async()=>{throw Error("read failed");}),/read failed/);
+    assert.equal(await limits.admitted(["one"],2,async()=>true),true);
+});

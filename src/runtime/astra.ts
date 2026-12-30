@@ -135,10 +135,9 @@ export async function testnetAnswer(reads:TestnetReads,scope:TestnetScope,q:Ques
 
 export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof createSessionAuthority>,"authorize"|"withSession">,
     paper:Paper,testnet?:TestnetReads,request:typeof fetch=fetch,now=Date.now){
-    const router=Router(),limits=scopedCache({},"astra",now);
+    const router=Router(),limits=scopedCache(env,"astra",now);
     const provider=env.CACHE_PROVIDER==="redis"?gemini(env,request):undefined;
     const budgets=provider?scopedCache(env,"astra-ai",now):undefined;
-    const active=new Set<string>();
     router.post("/ask",async(req,res)=>{
         res.set("Cache-Control","private, no-store");
         if(!req.is("application/json")||Object.keys(req.query).length||!futuresValid("AstraQuestion",req.body))throw Error("invalid_schema");
@@ -147,14 +146,11 @@ export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof cr
             (q.mode==="paper"?(!q.accountId||!q.provider):!!(q.accountId||q.provider)))throw Error("invalid_schema");
         const s:Session=res.locals.session,token:string=res.locals.token;
         const scope={tenantId:s.tenantId,memberId:s.userId};
-        const key=JSON.stringify(scope);
         const accountId=q.mode==="paper"?anchor(s,"PAPER"):undefined;
         if(accountId&&accountId!==q.accountId)throw Error("forbidden");
         const canRead=["account.read","bot.manage","audit.read"].every(p=>s.permissions.includes(p));
         if(q.mode!=="guide"&&!canRead)throw Error("forbidden");
-        if(active.has(key)||active.size>=2)throw Object.assign(Error("busy"),{status:429});
-        active.add(key);
-        try{
+        const payload=await limits.admitted(scope,2,async()=>{
             if(!await limits.allow(["ask",s.tenantId,s.userId],15,60000))throw Object.assign(Error("rate"),{status:429});
             const route=await routeQuestion(q,s.tenantId,env,budgets?.allow??(async()=>false),q.mode==="guide"?undefined:provider);
             if(res.destroyed)return;
@@ -179,8 +175,9 @@ export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof cr
                 return {...route,mode:q.mode,source,...result};
             },accountId);
             if(!futuresValid("AstraAnswer",payload))throw Error("invalid_projection");
-            if(!res.destroyed)res.json(payload);
-        }finally{active.delete(key);}
+            return payload;
+        });
+        if(!res.destroyed&&payload)res.json(payload);
     });
     return {router,close(){limits.close();budgets?.close();}};
 }

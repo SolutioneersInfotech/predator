@@ -23,7 +23,7 @@ The guide covers broker setup. Account answers require account.read, audit.read 
 | What happened since my last login? | Latest recognized events in the recent TESTNET journal only. There is no previous-login baseline. |
 | How do I connect a broker? | Navigation to Integrations. |
 
-Check that stale snapshots, revoked sessions, mismatched PAPER accounts and attempts to submit orders never produce a trade or a fresh-looking account answer. No investment recommendations or order actions are exposed. Results are capped at 12 rows. TESTNET bot and performance reviews support up to 32 active bots. The per-process limit is 15 asks per tenant member per minute, one in flight per member, two total. Restrict untrusted traffic at ingress as usual.
+Check that stale snapshots, revoked sessions, mismatched PAPER accounts and attempts to submit orders never produce a trade or a fresh-looking account answer. No investment recommendations or order actions are exposed. Results are capped at 12 rows. TESTNET bot and performance reviews support up to 32 active bots. Admission permits 15 asks per tenant member per minute, one in flight per member and two total. Memory mode is for one API process only. Before scaling out, configure every replica with CACHE_PROVIDER=redis and the same protected REDIS_URL even if Gemini is off. Redis coordinates both limits. Owner-checked slots expire after 30 seconds without renewal. Busy requests return 429. If coordination fails the assistant returns 503 and never falls back to local limits. Restrict untrusted traffic at ingress as usual.
 
 ## Optional AI topic matching
 
@@ -38,6 +38,6 @@ Common questions work locally with the existing memory cache and no API key. For
 | TA_ASTRA_AI_TENANTS | Comma-separated tenant UUIDs without spaces |
 | TA_ASTRA_AI_PER_HOUR | Integer 1–60 applied separately per tenant and globally for Astra, default 0 |
 
-With user opt-in, only unclear account questions with matching words may invoke the provider. Only words from a fixed dictionary in dictionary order leave the service. No transcript, amounts, symbols, user identifiers or workspace evidence are included. Matching transmits topic information and can incur costs. Provider output must match a permitted topic. Redis errors, budget exhaustion, timeouts and invalid outputs return local help. No AI request runs under a session transaction. Disable by removing the key or setting the budget to zero and restarting the API through normal maintenance.
+With user opt-in, only unclear account questions with matching words may invoke the provider. Only words from a fixed dictionary in dictionary order leave the service. No transcript, amounts, symbols, user identifiers or workspace evidence are included. Matching transmits topic information and can incur costs. Provider output must match a permitted topic. When admission is healthy, AI budget failures, model timeouts and invalid outputs return local help. No AI request runs under a session transaction. Disable by removing the key or setting the budget to zero and restarting the API through normal maintenance.
 
 Verify provider availability and quota policy separately before enabling. Automated checks use mock responses. No model call is required for normal operation.

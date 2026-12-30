@@ -6,6 +6,21 @@ const quota=`
 local n=redis.call('INCR',KEYS[1])
 if n==1 then redis.call('PEXPIRE',KEYS[1],ARGV[1]) end
 return n`;
+// One slot per scope, up to a fixed capacity across replicas. All keys share
+// a Redis Cluster hash tag. Never put a member ID or a request body in Redis.
+const reserveSlot=`
+local free=0
+for i,k in ipairs(KEYS) do
+  local held=redis.call('GET',k)
+  if not held then free=i
+  elseif string.sub(held,1,string.len(ARGV[1]))==ARGV[1] then return 0 end
+end
+if free>0 then redis.call('SET',KEYS[free],ARGV[2],'PX',ARGV[3]) end
+return free`;
+const maintainSlot=`
+if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
+if ARGV[2]=='0' then return redis.call('DEL',KEYS[1]) end
+return redis.call('PEXPIRE',KEYS[1],ARGV[2])`;
 const acquire=`
 local v=redis.call('GET',KEYS[1])
 if v then return v end
@@ -75,6 +90,36 @@ export function scopedCache(env:NodeJS.ProcessEnv,namespace:string,now=Date.now)
         if(!ok)metrics.denied++;
         return ok;
     }
+    const active=new Set<string>();
+    async function admitted<T>(parts:unknown,capacity:number,work:()=>Promise<T>):Promise<T>{
+        if(!Number.isInteger(capacity)||capacity<1||capacity>32)throw Error("Invalid admission capacity");
+        const scope=key("member",parts)+":";
+        const busy=()=>Object.assign(Error("busy"),{status:429});
+        if(active.has(scope)||active.size>=capacity)throw busy();
+        active.add(scope);
+        try{
+            if(!client)return await work();
+            const prefix=key("slots",[]),owner=scope+randomUUID(),ttl=30000;
+            const slots=Array.from({length:capacity},(_,i)=>prefix+":"+i);
+            const index=await run(reserveSlot,slots,scope,owner,ttl);
+            if(index===0)throw busy();
+            if(typeof index!=="number"||!Number.isInteger(index)||!slots[index-1])throw Error("Admission unavailable");
+            const slot=slots[index-1]!;
+            let lost=false;
+            const timer=setInterval(async()=>{
+                try{if(await run(maintainSlot,[slot],owner,ttl)!==1)lost=true;}
+                catch{lost=true;}
+                if(lost)clearInterval(timer);
+            },ttl/3);
+            timer.unref();
+            try{return await work();}
+            finally{
+                clearInterval(timer);
+                // A failed renewal or superseded owner cannot return private evidence.
+                if(await run(maintainSlot,[slot],owner,0)!==1||lost)throw Error("Admission lost");
+            }
+        }finally{active.delete(scope);}
+    }
     function remove(id:string){
         clearTimeout(values.get(id)?.timer);
         values.delete(id);
@@ -134,6 +179,6 @@ export function scopedCache(env:NodeJS.ProcessEnv,namespace:string,now=Date.now)
         pending.set(id,work);
         return work;
     }
-    return {allow,get,health:()=>({provider,healthy:!client||(client.status==="ready"&&!degraded),...metrics}),
+    return {allow,admitted,get,health:()=>({provider,healthy:!client||(client.status==="ready"&&!degraded),...metrics}),
         close(){client?.disconnect();for(const id of values.keys())remove(id);counters.clear();}};
 }
