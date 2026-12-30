@@ -13,6 +13,8 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, 
 import { boundedDeltaResponse, deltaFailure, deltaTestnetRest } from "../brokers/deltaRead.js";
 import type { StoredBotRecord, StoredIntentRecord, TestnetStore } from "./store.js";
 
+export const drainNotice="Deployment maintenance: new TESTNET entries temporarily held.";
+export const protectionMove=(entry:number,mark:number,currentSize:number)=>((mark-entry)/entry)*100*(currentSize>0?1:-1);
 export type TestnetScope = { tenantId: string; memberId: string };
 export type BrokerState = "disconnected" | "connected" | "error" | "unauthorized";
 export type BotState = "stopped" | "running" | "paused" | "emergency_stopped";
@@ -166,7 +168,7 @@ function strOrNull(v: unknown): string | null {
 
 // Both the venue and persisted snapshots may encode epoch micros as text.
 // Parse only zoned ISO timestamps and keep sub-millisecond precision.
-function fillMicros(value:unknown):number|null {
+export function fillMicros(value:unknown):number|null {
   const text=strOrNull(value);
   if(!text)return null;
   if(/^[1-9]\d{15}$/.test(text)){
@@ -891,7 +893,7 @@ export function createTestnetService(
       },generation,riskDay);
     }catch(error){
       if(protective||!(error instanceof TestnetDeploymentDrainError))throw error;
-      bot.lastError="Deployment maintenance: new TESTNET entries temporarily held.";
+      bot.lastError=drainNotice;
       await store.updateBot(bot);
       return false;
     }
@@ -987,7 +989,7 @@ export function createTestnetService(
       const entry = Number(pos.entryPrice);
       const mark = Number(pos.markPrice);
       if (entry > 0 && mark > 0) {
-        const movePct = ((mark - entry) / entry) * 100 * (currentSize > 0 ? 1 : -1);
+        const movePct = protectionMove(entry,mark,currentSize);
         const sl = -Number(bot.stopLossPct);
         const tp = Number(bot.takeProfitPct);
         if (movePct <= sl || movePct >= tp) {
@@ -1108,7 +1110,7 @@ export function createTestnetService(
     // evaluation is held. beginIntent performs the atomic final gate check.
     const admission=await store.entryAdmissionOpen().catch(()=>false);
     if(!admission){
-      bot.lastError="Deployment maintenance: new TESTNET entries temporarily held.";
+      bot.lastError=drainNotice;
       await store.updateBot(bot);
       return;
     }

@@ -18,6 +18,20 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  const {bindings}=config;
  const directory=env.TA_IDENTITY_STORE==='database'?identityDirectory(env):undefined;
  try{await validateRuntimeStorage(env,config,directory,false);}catch(error){await directory?.close();throw error;}
+ // A standby may validate its storage but cannot construct dispatchers,
+ // start streams, reconcile or schedule until the predecessor has exited.
+ const supervised=env.TA_WORKER_HOST==="1";
+ if(supervised){
+  try{
+   if(env.TA_PROFILE!=="gcp-loopback"||!process.send||!process.connected)throw Error("Worker host required");
+   await new Promise<void>((resolve,reject)=>{
+    process.once("message",message=>message==="acquire"?resolve():reject(Error("Invalid worker handover")));
+    signal.addEventListener("abort",()=>reject(Error("Worker stopped")),{once:true});
+    process.send!("prepared");
+   });
+   if(signal.aborted||!process.connected)throw Error("Worker stopped");
+  }catch(error){await directory?.close();throw error;}
+ }
  const runtime=continuousRuntime(env);
  const notices=noticeProjector(env);
  const testnetStore=env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32?createPostgresTestnetStore(createTestnetPool(env)):undefined;
@@ -99,8 +113,10 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
   if(scanned&&strategyDaily&&!strategySync&&!signal.aborted)strategySync=strategyDaily.run();
   if(!signal.aborted)notices.poll(members);
 
-  if(scanned&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");announced=true;}
+  if(scanned&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");if(supervised)process.send!("ready");announced=true;}
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
  }}finally{labStop.abort();stopSync.abort();strategyStop.abort();await strategySync;await strategyDaily?.close();await labSync;await lab?.close();await dispatcher.close();await syncing;await scanner?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();for(const s of ['SIGINT','SIGTERM'] as const)process.once(s,()=>c.abort());runWorker(process.env,c.signal).catch(error=>{const diagnostic=diagnosticFor(error,"worker");console.error('{"event":"runtime_worker_unavailable"}');process.stderr.write(JSON.stringify({code:diagnostic.code,action:diagnostic.action})+"\n");process.exitCode=1;});}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();
+if(process.env.TA_WORKER_HOST==="1")process.once("disconnect",()=>c.abort());
+for(const s of ['SIGINT','SIGTERM'] as const)process.on(s,()=>c.abort());runWorker(process.env,c.signal).catch(error=>{const diagnostic=diagnosticFor(error,"worker");console.error('{"event":"runtime_worker_unavailable"}');process.stderr.write(JSON.stringify({code:diagnostic.code,action:diagnostic.action})+"\n");process.exitCode=1;}).finally(()=>{if(process.env.TA_WORKER_HOST==="1"&&process.connected)process.disconnect();});}

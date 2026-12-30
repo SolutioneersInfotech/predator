@@ -52,6 +52,10 @@ const {createTestnetPool,createPostgresTestnetStore}=await import((previous||roo
 const store=createPostgresTestnetStore(createTestnetPool(env));
 const {createTestnetService}=await import((previous||root)+'/dist/testnet/service.js');
 const deny=globalThis.fetch;
+const product={id:'84',symbol:'BTCUSD',contract_type:'perpetual_futures',state:'live',tick_size:'0.5',
+ contract_value:'0.001',settling_asset:{symbol:'USD'},quoting_asset:{symbol:'USD'},underlying_asset:{symbol:'BTC'},
+ notional_type:'vanilla',contract_unit_currency:'BTC'};
+let venueFill;
 const reads=[];
 let paginate=false,nonflat=false;
 globalThis.fetch=async(url,options)=>{
@@ -64,9 +68,9 @@ globalThis.fetch=async(url,options)=>{
  }
  const result=p.endsWith('balances')?[{user_id:834110,asset_symbol:'USD',balance:'1'}]:
   p.endsWith('trading_preferences')?{user_id:834110}:p.endsWith('/margined')&&nonflat?
-  [{product_id:27,size:'1',entry_price:'95000',mark_price:'94900',margin:'1',unrealized_pnl:'-0.1'}]:
+  [{product_id:84,size:'1',entry_price:'95000',mark_price:'94900',margin:'1',unrealized_pnl:'-0.1'}]:
   p.endsWith('products')?
-  [{id:27,symbol:'BTCUSD',contract_type:'perpetual_futures',state:'live',tick_size:'0.5',contract_value:'0.001',settling_asset:{symbol:'USD'}}]:[];
+  [product]:p.endsWith('/fills')&&venueFill?[venueFill]:[];
  return Response.json({success:true,result,meta:{after:null}});
 };
 const service=createTestnetService(env,store,globalThis.fetch);
@@ -131,6 +135,50 @@ try{
   assert.equal(await state(),'running');
   const {rows:[snapshot]}=await drainDb.query("select state,snapshot from ta_testnet.broker_account where tenant_id=$1 and member_id=$2",[scope.tenantId,scope.memberId]);
   assert.equal(snapshot.state,'connected');assert.equal(snapshot.snapshot.positions[0].size,'1');
+  const handover=()=>maintenance(env,null,drainSha,true);
+  await new Promise(resolve=>setTimeout(resolve,1100));
+  await assert.rejects(handover(),/EXPOSURE_UNVERIFIED/);
+  const openBot=crypto.randomUUID(),client=crypto.randomUUID().replaceAll('-','');
+  const generation=(await store.getBroker(scope)).generation;
+  const terms={action:'open',product:'84',side:'buy',size:1,limit:null,riskBasis:{
+   currency:'USD',multiplier:'0.001',venueUserId:'834110',generation,admittedAt:Date.now()-2000,flatGenesis:true}};
+  venueFill={id:'800',order_id:'801',product_id:'84',side:'buy',size:'1',price:'95000',
+    created_at:String((Date.now()-500)*1000),product,settling_asset_symbol:'USD',meta_data:{total_commission_in_settling_asset:'0.01'}};
+  await drainDb.query(`insert into ta_testnet.bot(id,tenant_id,member_id,revision,state,instrument_id,symbol,strategy_id,
+    frame,position_size,max_position_size,max_daily_loss,stop_loss_pct,take_profit_pct,leverage)
+    values($1,$2,$3,1,'running','84','BTCUSD','TA-001.futures@1','5m','1','2','100','2','4','1')`,
+    [openBot,scope.tenantId,scope.memberId]);
+  await drainDb.query(`insert into ta_testnet.intent(client_id,bot_id,tenant_id,member_id,instrument_id,terms,reservation,state,venue_order_id)
+    values($1,$2,$3,$4,'84',$5,'1','observed_filled','801')`,[client,openBot,scope.tenantId,scope.memberId,terms]);
+  await drainDb.query(`insert into ta_testnet.event(client_id,kind,facts) values ($1,'submitting',$2),($1,'observed',$3)`,
+    [client,terms,{venueId:'801',riskVenueUserId:'834110',remaining:'0',rawState:'closed'}]);
+  await drainDb.query(`insert into ta_testnet.fill(venue_id,client_id,bot_id,facts) values('800',$1,$2,$3)`,[client,openBot,venueFill]);
+  await new Promise(resolve=>setTimeout(resolve,1100));
+  await handover();
+  const staged=await import('../../dist/testnet/service.js');
+  const storage=await import('../../dist/testnet/store.js');
+  const active=storage.createPostgresTestnetStore(storage.createTestnetPool(env));
+  const running=staged.createTestnetService(env,active,globalThis.fetch);
+  try{
+   await new Promise(resolve=>setTimeout(resolve,2100));
+   await running.tickAll(async()=>true);
+   assert.equal((await active.getBot(scope,openBot)).lastError,staged.drainNotice);
+   const account=await active.getBroker(scope);
+   const badSnapshot=changes=>probe.verifyExposure({...active,getBroker:async()=>({
+     ...account,snapshot:{...account.snapshot,...changes}})},account);
+   await assert.rejects(badSnapshot({positions:[
+     {...account.snapshot.positions[0],size:'0'},...account.snapshot.positions]}),/EXPOSURE_UNVERIFIED/);
+   await assert.rejects(badSnapshot({lastVerifiedAt:new Date(Date.now()-16000).toISOString()}),/FRESH_READS_REQUIRED/);
+   const confirm=await probe.verifyExposure(active,account);
+   await confirm();
+   await drainDb.query("update ta_testnet.bot set state='paused',updated_at=clock_timestamp() where id=$1",[openBot]);
+   await assert.rejects(confirm(),/STATE_CHANGED/);
+  }finally{await running.close();await active.close();}
+
+  await new Promise(resolve=>setTimeout(resolve,1100));
+  await assert.rejects(handover(),/EXPOSURE_UNVERIFIED/);
+  await drainDb.query("update ta_testnet.bot set state='stopped' where id=$1",[openBot]);
+  venueFill=undefined;
  }finally{
   nonflat=false;
   await drainDb.query("update ta_testnet.release_admission set attempt_sha=null,requested_at=null where singleton and attempt_sha=$1",[drainSha]);
@@ -139,6 +187,23 @@ try{
  }
  await service.disconnect(scope);
 }finally{process.chdir(root);globalThis.fetch=deny;service.close?.();await store.close();}
+// No connected accounts. An actual compiled standby must stay inert until grant.
+const {fork}=await import('node:child_process');
+const {once}=await import('node:events');
+const child=fork('dist/runtime/worker.js',[],{env:{...env,TA_WORKER_HOST:'1'},execArgv:[]});
+const signal=AbortSignal.timeout(30000);
+try{
+ assert.equal((await once(child,'message',{signal}))[0],'prepared');
+ let early=false;
+ const next=once(child,'message',{signal}).then(value=>{early=true;return value;});
+ await new Promise(resolve=>setTimeout(resolve,500));
+ assert.equal(early,false);
+ child.send('acquire');
+ assert.equal((await next)[0],'ready');
+ const exit=once(child,'exit',{signal});
+ child.kill('SIGTERM');
+ assert.deepEqual(await exit,[0,null]);
+}finally{if(child.exitCode===null)child.kill('SIGKILL');}
 const api=await startRuntime({...env,...parseEnv(readFileSync(path+'.onboarding','utf8'))},{clientId:'test',authorizationEndpoint:env.TA_OIDC_ISSUER+'/authorize'});
 const controller=new AbortController();
 const worker=runWorker(env,controller.signal);
@@ -153,4 +218,19 @@ try{
 }finally{controller.abort();await worker;await api.close();}
 const checks=spawnSync(process.execPath,['--import','tsx','--test','integration/testnet-storage.test.mjs'],{stdio:'inherit'});
 assert.equal(checks.status,0);
+// Disposable stores only. A busy table must abort an online expansion
+// without advancing its ledger, then accept one forward-only replay.
+const files=await migrations();
+const next=String(files.length+1).padStart(3,'0');
+files.push({name:next+'-online-add-label.sql',sql:'ALTER TABLE ta.provider ADD COLUMN rehearsal_label text NULL;'});
+const blocker=await admin('ta_paper');
+process.env.B03_ONLINE_EXPANSION='1';
+try{
+ await blocker.query('BEGIN');
+ await blocker.query('LOCK TABLE ta.provider IN ACCESS SHARE MODE');
+ await assert.rejects(migrate('PAPER',files),error=>error.code==='55P03');
+ await blocker.query('ROLLBACK');
+ for(const mode of modes)await migrate(mode,files);
+ await migrate('PAPER',files);
+}finally{delete process.env.B03_ONLINE_EXPANSION;await blocker.end();}
 console.log('GCP provisioning, migration replay, worker and ingress checks passed');

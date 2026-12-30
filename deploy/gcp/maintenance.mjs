@@ -5,16 +5,69 @@ import {pathToFileURL} from 'node:url';
 const compiled=path=>import(pathToFileURL(process.cwd()+'/dist/'+path+'.js'));
 const {createTestnetPool,createPostgresTestnetStore}=await compiled('testnet/store');
 // Use staged pagination even when the active service predates cursor support.
-import {createTestnetService as stagedService} from '../../dist/testnet/service.js';
+import {drainNotice,protectionMove,fillMicros,createTestnetService as stagedService} from '../../dist/testnet/service.js';
 import {createPostgresTestnetStore as stagedStore,TestnetBusyError} from '../../dist/testnet/store.js';
 import {retryRefreshLock} from './lock-retry.mjs';
 import {localQuota} from '../../dist/testnet/quota.js';
 const {configuration,mergeBindings}=await compiled('runtime/config');
 const {identityDirectory}=await compiled('runtime/directory');
 const {deltaTestnetRest}=await compiled('brokers/deltaRead');
+import {evaluateDailyLoss,replayProtectiveLosses} from '../../dist/testnet/dailyLoss.js';
+import {verifyBotHistory} from '../../dist/testnet/performance.js';
 class Blocked extends Error {}
 function check(ok,code){if(!ok)throw new Blocked(code);}
-export async function maintenance(env,ownerScope=null,drainSha=null){
+// Carry only independently attributable inventory. Never infer ownership from
+// the symbol or net quantity alone, or from an absence of working orders.
+export async function verifyExposure(store,account){
+ const before=await store.watermark(account);
+ const current=await store.getBroker(account);
+ check(current?.state==='connected'&&current.venueUserId===account.venueUserId&&current.generation===account.generation&&
+   current.lastVerifiedAt===account.lastVerifiedAt&&!current.snapshot?.orders.length,'STATE_CHANGED');
+ const snapshot=current.snapshot;
+ const asOf=Date.parse(snapshot.lastVerifiedAt);
+ const fresh=()=>check(Date.now()>=asOf&&Date.now()-asOf<15000&&snapshot.state==='connected'&&snapshot.instruments.length>0,'FRESH_READS_REQUIRED');
+ fresh();
+ const bots=await store.listBots(account);
+ const positions=snapshot.positions.filter(p=>!/^0(?:\.0+)?$/.test(p.size));
+ const valid=ok=>check(ok,'EXPOSURE_UNVERIFIED');
+ valid(new Set(snapshot.positions.map(p=>p.productId)).size===snapshot.positions.length);
+ valid(bots.length<=100 && positions.length<=bots.length);
+ for(const bot of bots){
+  const rows=positions.filter(p=>p.productId===bot.instrumentId);
+  if(!rows.length){
+   if(bot.state==='running')valid(await store.netConfirmedLots(bot.id)===0);
+   continue;
+  }
+  const pos=rows[0];
+  valid(rows.length===1 && bot.state==='running' && !bot.stopPending && (!bot.lastError||bot.lastError===drainNotice) &&
+   await store.mayDispatch(account,bot.id,account.generation) &&
+   bot.symbol===pos.symbol && Number(bot.stopLossPct)>0 && Number(bot.takeProfitPct)>0 &&
+   !await store.hasDisposition(bot.id) && !await store.isQuarantined(bot.id));
+  const size=Number(pos.size);
+  valid(Number.isSafeInteger(size)&&size!==0&&Math.abs(size)<=Number(bot.maxPositionSize)&&
+   await store.netConfirmedLots(bot.id)===size&&snapshot.sync?.riskVenueUserId===account.venueUserId);
+  const journal=await store.dailyLossJournal(bot);
+  try{
+   valid(journal.intents.every(i=>!i.venueOrderId||i.submitting?.riskBasis?.generation===account.generation));
+   valid(verifyBotHistory(journal,bot.instrumentId,snapshot.fills,fillMicros,asOf));
+   const input={journal,product:bot.instrumentId,venueUserId:account.venueUserId,
+    terms:snapshot.sync.riskProducts[bot.instrumentId],currentSize:size,mark:pos.markPrice,
+    entryPrice:pos.entryPrice,maxLoss:bot.maxDailyLoss,now:asOf,micros:fillMicros};
+   const replay=replayProtectiveLosses(input);
+   valid(!replay.unavailable&&!replay.breached&&!evaluateDailyLoss(input).breached);
+   const move=protectionMove(Number(pos.entryPrice),Number(pos.markPrice),size);
+   valid(move > -Number(bot.stopLossPct) && move < Number(bot.takeProfitPct));
+  }catch{throw new Blocked('EXPOSURE_UNVERIFIED');}
+ }
+ valid(positions.every(p=>bots.filter(b=>b.instrumentId===p.productId).length===1));
+ return async()=>{
+  check(before===await store.watermark(account),'STATE_CHANGED');
+  fresh();
+ };
+}
+export async function maintenance(env,ownerScope=null,drainSha=null,handover=false){
+check(!handover||!!drainSha&&!ownerScope,'PROFILE_INVALID');
+let rawOpen=0;
 const observed=new Set();
 const config=configuration(env);
 if(env.TA_PROFILE!=='gcp-loopback'||env.TA_TESTNET_ARMED!=='1')throw new Blocked('PROFILE_INVALID');
@@ -35,8 +88,12 @@ const service=stagedService({...env,TA_TESTNET_ARMED:'0'},store,async(input,init
  const response=await fetch(url,{...init,redirect:'error'});
  if(['/v2/orders','/v2/positions/margined'].includes(url.pathname)){
   const data=await response.clone().json();
+  if(handover&&url.pathname!=='/v2/orders'&&Array.isArray(data.result))
+   rawOpen=data.result.filter(row=>!/^0(?:\.0+)?$/.test(String(row?.size))).length;
   if(!response.ok||data.success!==true||!Array.isArray(data.result)||(url.pathname!=='/v2/orders'&&data.meta?.after)||
-    data.result.some(row=>url.pathname==='/v2/orders'||!/^0(?:\.0+)?$/.test(String(row?.size))))
+    data.result.some(row=>url.pathname==='/v2/orders'||handover&&
+     (!/^[1-9]\d*$/.test(String(row?.product_id))||! /^-?[1-9]\d{0,14}$|^0(?:\.0+)?$/.test(String(row?.size)))||
+     !handover&&!/^0(?:\.0+)?$/.test(String(row?.size))))
    {
     blocked='FLATNESS_UNVERIFIED';
     // During a drain the existing worker may still protect attributed open
@@ -58,7 +115,7 @@ try{
  check(installed===quota,'QUOTA_SCHEMA_MISMATCH');
  // Running bots may be carried across the release only under the matching,
  // persisted administrator admission fence. No otherwise-unsafe condition
- // is relaxed: pending stops, nonflat exposure and unknown intents still block.
+ // is relaxed: pending stops, unverified exposure and unknown intents still block.
  check(!drainSha||!ownerScope&&/^[a-f0-9]{40}$/.test(drainSha),'PROFILE_INVALID');
  const assertDrain=async()=>{
   if(drainSha)check((await pool.query("select attempt_sha from ta_testnet.release_admission where singleton")).rows[0]?.attempt_sha===drainSha,'STATE_CHANGED');
@@ -100,7 +157,9 @@ try{
   }
   check(!blocked,blocked);
   check(observed.size===2,'FRESH_READS_REQUIRED');
-  check(snapshot.state==='connected'&&!snapshot.orders.length&&!snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size)),'SNAPSHOT_UNSAFE');
+  check(snapshot.state==='connected'&&!snapshot.orders.length&&
+    (handover?rawOpen===snapshot.positions.filter(p=>!/^0(?:\.0+)?$/.test(p.size)).length:
+     !snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size))),'SNAPSHOT_UNSAFE');
   const current=await store.getBroker(scope);
   check(current?.state==='connected'&&current.generation===scope.generation&&current.venueUserId===scope.venueUserId&&
     await allowed(scope),'AUTHORITY_CHANGED');
@@ -126,12 +185,16 @@ try{
   const current=await store.listAllConnectedScopes();
   const key=s=>[s.tenantId,s.memberId,s.venueUserId,s.generation].join(':');
   check(JSON.stringify(current.map(key).sort())===JSON.stringify(scopes.map(key).sort()),'STATE_CHANGED');
+  const proofs=[];
   for(const account of current){
    check(account.snapshot?.state==='connected'&&!account.snapshot.orders.length&&
-     !account.snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size)),'SNAPSHOT_UNSAFE');
+     (handover||!account.snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size))),'SNAPSHOT_UNSAFE');
+   if(handover)proofs.push(await verifyExposure(store,account));
    check(await allowed(account),'AUTHORITY_CHANGED');
   }
+  for(const confirm of proofs)await confirm();
  }
+ if(handover)check(!await outstanding()&&!await unsafe(),'STATE_CHANGED');
  await assertDrain();
 }finally{
  service.close?.();
@@ -143,10 +206,11 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
   check(process.env.B03_PORT==='5432','DATABASE_PROFILE');
   const argument=process.argv[2];
-  const drain=argument?.startsWith('--drain=')?argument.slice(8):null;
+  const handover=argument?.startsWith('--handover=');
+  const drain=handover?argument.slice(11):argument?.startsWith('--drain=')?argument.slice(8):null;
   const owner=drain===null?argument:null;
   check(!argument||drain!==null&&/^[a-f0-9]{40}$/.test(drain)||owner&&/^[a-f0-9]{64}$/.test(owner),'INVALID_SCOPE');
-  const proof=await maintenance(process.env,owner,drain);
+  const proof=await maintenance(process.env,owner,drain,handover);
   if(owner)process.stdout.write(proof+'\n');
  }catch(error){
   process.stdout.write('MAINTENANCE_'+(error instanceof Blocked?error.message:'CHECK_FAILED')+'\n');

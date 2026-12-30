@@ -95,6 +95,10 @@ export async function migrations() {
 export async function migrate(mode, files) {
     const client = await admin(identifiers(mode).database);
     try {
+        if (process.env.B03_ONLINE_EXPANSION==="1") {
+            await client.query("SET lock_timeout = '1s'");
+            await client.query("SET statement_timeout = '5s'");
+        }
         await client.query("SELECT pg_advisory_lock(30302)");
         await client.query("CREATE SCHEMA IF NOT EXISTS b03_admin AUTHORIZATION CURRENT_USER");
         await client.query("CREATE TABLE IF NOT EXISTS b03_admin.migrations(version integer PRIMARY KEY, name text NOT NULL, digest text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())");

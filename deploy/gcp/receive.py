@@ -153,7 +153,7 @@ def activate(sha,lock):
         sys.exit('failed activation unconfirmed. Inspect the helper phase and tradeastra-cd journal.')
     require(result.stdout==('activated '+sha+'\n').encode() and (ROOT/'current').is_symlink()
             and (ROOT/'current').resolve(strict=True)==ROOT/sha and not (ROOT/'maintenance.hold').exists()
-            and not (ROOT/'.recovery').exists())
+            and not (ROOT/'.recovery').exists() and not (ROOT/'.rolling').exists())
     print('activated '+sha)
 
 if __name__=='__main__':
