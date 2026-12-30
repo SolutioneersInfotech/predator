@@ -1470,6 +1470,54 @@
         }
       }
     },
+    "/testnet/broker/reveal-key": {
+      "post": {
+        "operationId": "revealTestnetKeyIdentifier",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Empty"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized TESTNET response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetKeyIdentifier"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Explicit owner-only read of the Delta India TESTNET API key identifier. No signing secret. Never cache, log or persist the response.",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/testnet/broker/refresh": {
       "post": {
         "operationId": "refreshTestnetBroker",
@@ -7324,6 +7372,20 @@
           "brokers"
         ],
         "additionalProperties": false
+      },
+      "TestnetKeyIdentifier": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "apiKey"
+        ],
+        "properties": {
+          "apiKey": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 256
+          }
+        }
       },
       "TestnetEnrollRequest": {
         "type": "object",
