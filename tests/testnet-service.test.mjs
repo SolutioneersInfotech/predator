@@ -208,6 +208,13 @@ function createMemoryStore() {
       return [...fills.values()].filter(f=>f.botId===botId)
         .reduce((lots,f)=>lots+(f.facts.side==="buy"?1:-1)*Number(f.facts.size),0);
     },
+    async recordScopedCancelAttempt(scope,botId,product,clientId,venueOrderId){
+      const i=intents.get(clientId),b=bots.get(botId);
+      if(!i||!b||i.botId!==botId||i.tenantId!==scope.tenantId||i.memberId!==scope.memberId||
+        b.tenantId!==scope.tenantId||b.memberId!==scope.memberId||i.instrumentId!==product||b.instrumentId!==product||
+        i.terms.product!==product||i.state!=="observed_working"||i.venueOrderId!==venueOrderId||events.some(e=>e.clientId===clientId&&e.kind==="canceling"))return false;
+      await store.recordEvent(clientId,"canceling","canceling");return true;
+    },
     async recordScopedFill(scope,botId,product,clientId,venueId,facts){
       const i=intents.get(clientId),b=bots.get(botId);
       if(!i||!b||i.botId!==botId||i.tenantId!==scope.tenantId||i.memberId!==scope.memberId||
@@ -2077,6 +2084,7 @@ test("scoped fill precheck prevents foreign lookup/event and typed write mismatc
   await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
   const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
    positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+  await seedRunningFixture(store,scope,bot);
   const clientId="historical-lost-ack";
   await store.beginIntent({...scope,botId:bot.id,clientId,instrumentId:"27",
     terms:{action:"open",product:"27",side:"buy",size:1,limit:null},reservation:"1"});
@@ -2085,6 +2093,9 @@ test("scoped fill precheck prevents foreign lookup/event and typed write mismatc
   durable.memberId=randomUUID();
   mock.calls.length=0;await svc.reconcileOnStartup(async()=>true);
   assert.equal(mock.calls.length,0);assert.equal(store._debug.events.length,before);
+  const paused=await store.getBot(scope,bot.id);assert.equal(paused.state,"paused");
+  assert.match(paused.lastError,/scope mismatch/);assert.ok(!paused.lastError.includes(clientId));
+  assert.ok((await store.listActivity(bot.id)).every(a=>!a.detail.includes(clientId)));
   assert.equal(durable.state,"unknown");assert.equal(store._debug.fills.size,0);
   durable.memberId=scope.memberId;
   const write=store.recordScopedFill;store.recordScopedFill=async()=>{throw new TestnetFillScopeError();};
@@ -2096,4 +2107,35 @@ test("scoped fill precheck prevents foreign lookup/event and typed write mismatc
   assert.deepEqual(mock.calls.map(x=>[x.method,x.path]),[["GET","/v2/orders/client_order_id/"+clientId],["GET","/v2/fills"]]);
   assert.equal(durable.state,"observed_filled");assert.equal(durable.venueOrderId,"999");assert.equal(store._debug.fills.size,1);
  }finally{svc.close();}
+});
+
+test("pending emergency stop never cancels mismatched initial/reloaded intent or typed scoped fill/cancel race",async()=>{
+ for(const mode of ["initial","fill-race","reload","cancel-race"]){
+  const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const mock=mockDeltaTransport({lookupOrder:cid=>({id:"999",client_order_id:cid,product_id:27,side:"buy",
+    size:"2",unfilled_size:"1",state:"open",reduce_only:false})});
+  const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>1700000000000);
+  try{
+   await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+   const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+     positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+   const clientId="fixture-"+mode;
+   await store.beginIntent({...scope,botId:bot.id,clientId,instrumentId:"27",terms:{action:"open",product:"27",side:"buy",size:2,limit:null},reservation:"2"});
+   await store.recordEvent(clientId,"observed","observed_working",{venueId:"999"},"999");
+   await svc.command(scope,{action:"emergency_stop",id:bot.id});
+   const durable=store._debug.intents.get(clientId),before=store._debug.events.length;
+   if(mode==="initial")durable.memberId=randomUUID();
+   if(mode==="fill-race")store.recordScopedFill=async()=>{throw new TestnetFillScopeError();};
+   if(mode==="reload"){
+     const original=store.recordEvent;store.recordEvent=async(...args)=>{await original(...args);if(args[0]===clientId)durable.memberId=randomUUID();};
+   }
+   if(mode==="cancel-race")store.recordScopedCancelAttempt=async()=>false;
+   mock.calls.length=0;await svc.tickAll(async()=>true);
+   assert.ok(mock.calls.every(c=>c.method==="GET"),mode);
+   assert.equal((await store.getBot(scope,bot.id)).stopPending,true,mode);
+   assert.equal(store._debug.events.filter(e=>e.kind==="canceling").length,0,mode);
+   if(mode==="initial"||mode==="fill-race")assert.equal(store._debug.events.length,before,mode);
+   if(mode==="initial")assert.ok(!mock.calls.some(c=>c.path.includes("/client_order_id/")));
+  }finally{svc.close();}
+ }
 });

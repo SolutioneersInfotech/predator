@@ -67,4 +67,19 @@ test("scoped fill store preserves pre-observed legacy/late receipts, exact retry
  }
  assert.equal((await a.dailyLossJournal(bot)).fills.length,4);
  assert.equal((await db.query("select count(*)::int as n from ta_testnet.fill where client_id in ($1,$2)",[wrong.clientId,aborted.clientId])).rows[0].n,0);
+ // Cancellation journal only on exact current working identity/order;
+ // two sessions claim once, no stale or foreign cancel event.
+ const cancel=candidate();await a.beginIntent(cancel);
+ await a.recordEvent(cancel.clientId,"observed","observed_working",{venueId:"4321"},"4321");
+ const claim=(store,sc=scope,bid=bot.id,order="4321")=>store.recordScopedCancelAttempt(sc,bid,"17",cancel.clientId,order);
+ assert.equal(await claim(a,other),false);
+ assert.equal(await claim(a,scope,foreignBot.id),false);
+ assert.equal(await claim(a,scope,bot.id,"4322"),false);
+ await db.query("update ta_testnet.intent set member_id=$1 where client_id=$2",[other.memberId,cancel.clientId]);
+ assert.equal(await claim(a),false);
+ await db.query("update ta_testnet.intent set member_id=$1 where client_id=$2",[scope.memberId,cancel.clientId]);
+ const claims=await Promise.all([claim(a),claim(b)]);
+ assert.deepEqual(claims.sort(),[false,true]);assert.equal(await claim(a),false);
+ assert.deepEqual((await db.query("select state,venue_order_id from ta_testnet.intent where client_id=$1",[cancel.clientId])).rows,[{state:"canceling",venue_order_id:"4321"}]);
+ assert.deepEqual((await db.query("select kind,facts from ta_testnet.event where client_id=$1 and kind='canceling'",[cancel.clientId])).rows,[{kind:"canceling",facts:null}]);
 });

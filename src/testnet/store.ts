@@ -924,6 +924,26 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       return net;
     },
 
+    // Existing cancel journal transition, bound atomically to the reloaded
+    // working intent. A changed scope/state/order or previous attempt cannot
+    // authorize an exchange cancel; preserve the existing venue lock.
+    async recordScopedCancelAttempt(scope:TestnetScope,botId:string,product:string,clientId:string,venueOrderId:string):Promise<boolean>{
+      const result=await db().query(`with bound as materialized (
+        select i.client_id from ta_testnet.intent i join ta_testnet.bot b
+          on (b.id,b.tenant_id,b.member_id,b.instrument_id)=(i.bot_id,i.tenant_id,i.member_id,i.instrument_id)
+        where (i.client_id,i.bot_id,i.tenant_id,i.member_id,i.instrument_id)=($1,$2,$3,$4,$5)
+          and i.terms->>'product'=$5 and i.state='observed_working' and i.venue_order_id=$6
+          and not exists(select from ta_testnet.event e where e.client_id=i.client_id and e.kind='canceling')
+          for update of i for share of b
+      ), changed as (
+        update ta_testnet.intent i set state='canceling',updated_at=clock_timestamp()
+          from bound where i.client_id=bound.client_id returning i.client_id
+      ) insert into ta_testnet.event(client_id,kind,facts)
+        select client_id,'canceling',null from changed`,
+        [clientId,botId,scope.tenantId,scope.memberId,product,venueOrderId]);
+      return result.rowCount===1;
+    },
+
     // Runtime reconciliation binds the receipt to the durable bot/intent
     // relationship, not independent caller-supplied foreign keys. Keep raw
     // IDs/facts and the existing 043 trigger, including pre-observed fills.
