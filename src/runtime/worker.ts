@@ -1,3 +1,4 @@
+import {labScanner,type LabScope} from "../picks/labScanner.js";
 import {noticeProjector} from "../picks/notifications.js";
 import {marketScanner} from "../picks/scanner.js";
 import {validateRuntimeStorage} from './storage-readiness.js';
@@ -37,6 +38,26 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
   return current.some(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId&&
    b.accounts.PAPER===scope.accountId&&b.permissions.includes("picks.read"));
  },cooldown=>quota.admitRequest("poll",cooldown)):undefined;
+ // Dedicated deterministic LAB scheduling neither depends on TESTNET reconciliation
+ // nor uses its quota or public/private feed. Only primary persisted bindings.
+ const labStop=new AbortController();
+ const labSignal=AbortSignal.any([signal,labStop.signal]);
+ const labAuthorized=async(s:LabScope)=>{
+  if(!directory||labSignal.aborted)return false;
+  const bindings=applyProfiles(mergeBindings([],await directory.list(undefined,undefined,s.tenantId,s.memberId)),await directory.profileGrants(s.tenantId,s.memberId));
+  return bindings.some(b=>b.tenantId===s.tenantId&&b.memberId===s.memberId&&b.accounts.PAPER===s.accountId&&b.permissions.includes("picks.read"));
+ };
+ const lab=env.TA_SYNTHETIC_PICKS==="1"&&directory?labScanner(env,labSignal,labAuthorized):undefined;
+ async function synchronizeLab(){
+  while(lab&&!labSignal.aborted){
+   try{
+    const current=applyProfiles(mergeBindings([],await directory!.list()),await directory!.profileGrants());
+    await lab.poll(current.filter(b=>b.permissions.includes("picks.read")).map(b=>({tenantId:b.tenantId,memberId:b.memberId,accountId:b.accounts.PAPER})));
+   }catch{/* Later bounded pass retries; durable scanner leases protect the cut. */}
+   await delay(5000,undefined,{signal:labSignal}).catch(()=>{});
+  }
+ }
+ let labSync:Promise<void>|undefined;
  let announced=false,scanned=!testnet;
  let syncing:Promise<void>|undefined;
  const stopSync=new AbortController();
@@ -49,6 +70,7 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
   }
  }
  try{
+ if(lab)labSync=synchronizeLab();
  if(testnet){
   await testnet.reconcileOnStartup(authorizeScope);
   syncing=synchronize();
@@ -73,6 +95,6 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
 
   if(scanned&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");announced=true;}
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
- }}finally{stopSync.abort();await dispatcher.close();await syncing;await scanner?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
+ }}finally{labStop.abort();stopSync.abort();await labSync;await lab?.close();await dispatcher.close();await syncing;await scanner?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();for(const s of ['SIGINT','SIGTERM'] as const)process.once(s,()=>c.abort());runWorker(process.env,c.signal).catch(error=>{const diagnostic=diagnosticFor(error,"worker");console.error('{"event":"runtime_worker_unavailable"}');process.stderr.write(JSON.stringify({code:diagnostic.code,action:diagnostic.action})+"\n");process.exitCode=1;});}

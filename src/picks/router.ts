@@ -1,3 +1,4 @@
+import {labBoard,type LabCheckpoint} from "./labBoard.js";
 import type {identityDirectory} from "../runtime/directory.js";
 import {notificationRouter} from "./notifications.js";
 import {intervals,type Resolution} from "../marketData/public/provider.js";
@@ -21,6 +22,28 @@ export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createS
     const exact=(b:unknown,keys:string[])=>!!b&&typeof b==="object"&&!Array.isArray(b)&&Object.keys(b).sort().join(",")===[...keys].sort().join(",");
     const fail=(res:express.Response,status:number)=>res.status(status).json({code:"picks_unavailable"});
     const status=(error:unknown)=>{const code=(error as {code?:string})?.code;return code==="42501"?403:code==="22023"||code==="22P02"?422:code==="55P03"?409:503;};
+    router.all("/lab",async(req,res)=>{
+        const session=res.locals.session as Session,token=res.locals.token as string;
+        const scope={mode:"PAPER" as const,tenantId:session.tenantId,accountId:anchor(session,"PAPER")};
+        const actor={...scope,memberId:session.userId};
+        const proof=Buffer.from(req.get("X-CSRF-Token")??""),expected=Buffer.from(session.csrfToken);
+        if(!session.permissions.includes("picks.read")||proof.length!==expected.length||!timingSafeEqual(proof,expected)||!await auth.authorize(token,scope))return fail(res,403);
+        if(req.method!=="GET")return fail(res,405);
+        const {view="current",cursor}=req.query;
+        if(Object.keys(req.query).some(k=>!["view","cursor"].includes(k))||typeof view!=="string"||!['current','history'].includes(view)||
+           cursor!==undefined&&(typeof cursor!=="string"||!/^\d{1,3}:\d{1,3}$/.test(cursor)))return fail(res,422);
+        const enabled=env.TA_SYNTHETIC_PICKS==="1";
+        try{
+            const checkpoint=enabled?await auth.withSession(token,session,()=>store.labReplay<LabCheckpoint>(actor,"read"),scope.accountId):undefined;
+            const result=labBoard(enabled,checkpoint,view as "current"|"history",cursor as string|undefined);
+            return futuresValid("LabReplayBoard",result)?res.json(result):fail(res,503);
+        }catch(error){
+            if(error instanceof Error&&error.message==="lab_cursor_changed")return fail(res,410);
+            if(error instanceof Error&&error.message==="invalid_lab_cursor")return fail(res,422);
+            if((error as {code?:string}).code==="42501")return res.status(403).json({code:"lab_primary_workspace_required"});
+            return fail(res,status(error));
+        }
+    });
     router.all("/settings",async(req,res)=>{
         const session=res.locals.session as Session,token=res.locals.token as string;
         const scope={mode:"PAPER" as const,tenantId:session.tenantId,accountId:anchor(session,"PAPER")};
