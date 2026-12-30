@@ -1,11 +1,12 @@
-import {verifyDisplay,type GroundedDisplay} from "./grounded-news.js";
+import {verifyDisplay,type GroundedDisplay,type GroundingFailureReason} from "./grounded-news.js";
 import {boundedText} from "../marketData/public/http.js";
 
 export type AI="openai"|"gemini"|"anthropic"|"perplexity";
 export type Identity={name:string;kind:"crypto"|"equity"|"index"|"commodity"|"etf"|"forex";code:string};
 export type RecordItem={title:string;url:string;publishedAt:string;source:string;summary:string|null};
 export type Assessment={index?:number;url?:string;summary:string;theme:string;sentiment:string;impact:string;category?:string};
-type Discovery={display?:GroundedDisplay;searchNotRun?:boolean;items:RecordItem[];assessments:Assessment[]};
+export type NativeGroundingFailureReason=GroundingFailureReason|"search_not_run"|"publication_time_invalid"|"verification_unspecified";
+type Discovery={display?:GroundedDisplay;searchNotRun?:boolean;groundingFailure?:NativeGroundingFailureReason;items:RecordItem[];assessments:Assessment[]};
 export interface NewsDiscoveryProvider {
     id:AI|"newsapi";
     model?:string;
@@ -133,14 +134,16 @@ export function aiAdapter(env:NodeJS.ProcessEnv,request:typeof fetch,id:string,m
                 !!candidate.content.parts[0].text.trim()&&absent(meta?.webSearchQueries)&&
                 absent(meta?.groundingChunks)&&absent(meta?.groundingSupports)&&
                 (meta?.searchEntryPoint?.renderedContent===undefined||meta.searchEntryPoint.renderedContent==="");
-            if(searchNotRun)return {searchNotRun:true,items:[],assessments:[]};
+            if(searchNotRun)return {searchNotRun:true,groundingFailure:"search_not_run",items:[],assessments:[]};
             const records=await Promise.allSettled(feeds.map(async feed=>{
                 const data=await json(request,feed,{});
                 if(!Array.isArray(data.items)||!data.version?.startsWith("https://jsonfeed.org/version/"))return [];
                 return data.items.slice(0,80).filter((item:any)=>typeof item?.url==="string"&&item.url.startsWith(feed.origin+"/"));
             }));
-            const display=verifyDisplay(candidate,asset,records.flatMap(b=>b.status==="fulfilled"?b.value:[]),native);
-            return {display,items:[],assessments:[]};
+            let failure:GroundingFailureReason|undefined;
+            const display=verifyDisplay(candidate,asset,records.flatMap(b=>b.status==="fulfilled"?b.value:[]),native,
+                native?reason=>{failure=reason;}:undefined);
+            return {display,...(!display&&native?{groundingFailure:failure??"verification_unspecified"}:{}),items:[],assessments:[]};
         }};
     }
     return {analysis,interactive:id==="gemini"?interactive:undefined,search:(asset:Identity,domains:string[])=>run("Search the last 48 hours for "+asset.kind+

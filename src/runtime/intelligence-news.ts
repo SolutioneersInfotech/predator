@@ -1,6 +1,6 @@
-import type {GroundedDisplay} from "./grounded-news.js";
+import {groundingFailureReasons,type GroundedDisplay} from "./grounded-news.js";
 import {scopedCache} from "../infrastructure/scopedCache.js";
-import {aiAdapter,categories,groundedSearch,newsAPI,NewsUpstreamError,type Assessment,type Identity,type NewsDiscoveryProvider,type RecordItem} from "./news-providers.js";
+import {aiAdapter,categories,groundedSearch,newsAPI,NewsUpstreamError,type Assessment,type Identity,type NewsDiscoveryProvider,type RecordItem,type NativeGroundingFailureReason} from "./news-providers.js";
 
 const day=86400000;
 type Tone="positive"|"negative"|"neutral";
@@ -69,6 +69,18 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
             transport_or_response:()=>console.warn("news_upstream_failure transport_or_response")
         };
         messages[reason]();
+    }
+    const nativeFailureReasons=new Set<NativeGroundingFailureReason>([
+        ...groundingFailureReasons,"search_not_run","publication_time_invalid","verification_unspecified"
+    ]);
+    function groundingDiagnostic(reason:NativeGroundingFailureReason){
+        // Never log candidate, provider message, URLs, queries, asset, tenant,
+        // user, grant, or environment. Bound these fixed codes per process.
+        if(!nativeFailureReasons.has(reason))return;
+        const key="grounding:"+reason;
+        if((nextDiagnostic.get(key)??0)>now())return;
+        nextDiagnostic.set(key,now()+60000);
+        console.warn("news_grounding_rejected "+reason);
     }
     const budget=Number(env.TA_INTELLIGENCE_AI_PER_HOUR??0);
     const traditional=newsAPI(env,request);
@@ -188,11 +200,19 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
                         const grounding=batch.display;
                         const observedAt=now();
                         if(observedAt>=expiry)return unavailable("permission_denied");
-                        if(grounding&&grounding.citations.every(c=>c.publishedAt===null?native:validTime(c.publishedAt,observedAt))){
+                        let datesValid:boolean|undefined;
+                        try{
+                            datesValid=grounding&&grounding.citations.every(c=>c.publishedAt===null?native:validTime(c.publishedAt,observedAt));
+                        }catch(error){
+                            if(native)groundingDiagnostic("publication_time_invalid");
+                            throw error;
+                        }
+                        if(grounding&&datesValid){
                             const answer:News={source:"gemini",state:"available",observedAt,grounding,
                                 items:[],overallSentiment:null,keyThemes:[],analysis:null};
                             return answer;
                         }
+                        if(native)groundingDiagnostic(grounding?"publication_time_invalid":batch.groundingFailure??"verification_unspecified");
                         displayReason="grounding_evidence_missing";
                     }
                 }catch(error){diagnostic(error);displayReason="upstream_failure";}
