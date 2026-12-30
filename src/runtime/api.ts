@@ -2,6 +2,7 @@ import {strategyDailyRouter} from "../strategyDaily/router.js";
 import {selfProfile} from "./selfProfile.js";
 import {pendingInvitation,workspaceAccess} from "./workspaceAccess.js";
 import {brokerConnections} from "../brokers/upstox/router.js";
+import {retailReadFlags} from "../brokers/india/retail.js";
 import {intelligenceDiagnostics,intelligenceRouter} from "./intelligence.js";
 import {loginStage} from '../session/loginDiagnostics.js';
 import {testnetTickers} from "../marketData/delta/tickers.js";
@@ -47,7 +48,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
   if(req.path==="/market/intelligence")diagnose("binding_missing");
   return res.sendStatus(403);
  }bindSessionAccounts(s,b.accounts);next();});
- const access=directory&&config.origin.startsWith("https://")?workspaceAccess(directory,auth,env.TA_WORKSPACE_SECRET_KEY??env.TA_TESTNET_SECRET_KEY):undefined;
+ const access=directory&&config.origin.startsWith("https://")?workspaceAccess(directory,auth,env.TA_WORKSPACE_SECRET_KEY??env.TA_TESTNET_SECRET_KEY,env.TA_DELTA_INDIA_PRODUCTION_READ==="1",retailReadFlags(env)):undefined;
  if(access)extension.use("/workspace-access",access.router);
  if(directory)extension.use("/profile",selfProfile(directory,auth));
  const connections=brokerConnections(env,config.origin,auth,fetch,Date.now,undefined,access);disposers.push(async()=>connections.close());

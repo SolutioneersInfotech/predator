@@ -1,4 +1,6 @@
+import {retailProfiles,retailReads,breezeGet,retailReadFlags,retailReadAllowed} from "../india/retail.js";
 import type {Personal,WorkspaceAccess} from "../../runtime/workspaceAccess.js";
+import {deltaIndia,deltaIndiaReads} from "../crypto/deltaIndia.js";
 import {cryptoProfiles,venues,type Venue as CryptoVenue} from "../crypto/profiles.js";
 import {transport} from "../crypto/transport.js";
 import {privateReads} from "../crypto/read.js";
@@ -30,26 +32,32 @@ const profiles:BrokerOffering[]=[
         markets:[],instruments:[],access:"sandbox",authentication:"sandbox-token",documented:["place","modify","cancel"],enabled:[],
         restriction:"Order API testing only. No verified sandbox account, position or fill reconciliation. Execution blocked."}
 ];
-const registry=capabilityRegistry([...profiles,...additional,...cryptoProfiles]);
+const registry=capabilityRegistry([...profiles,...additional,...cryptoProfiles,deltaIndia,...retailProfiles]);
 type Grant={tenantId:string;memberId:string;accountId:string;expiresAt:number;display:boolean;retention:boolean};
 type Inventory=Awaited<ReturnType<ReturnType<ReturnType<typeof upstoxReads>["reader"]>["account"]>>;
 type CryptoAccount=ReturnType<ReturnType<typeof privateReads>["reader"]>["account"];
-type Slot={owner:string;publicData?:ReturnType<typeof market>;recent?:{key:string;until:number;read:ReturnType<CryptoAccount>};account:string;inventory?:{until:number;revision:number;read:Promise<{observedAt:number;data:Inventory}>};state?:string;until:number;sealed?:string;generation:string;market:ReturnType<typeof hints>;portfolio:ReturnType<typeof hints>};
+type RetailAccount=ReturnType<ReturnType<typeof retailReads>["account"]>;
+type DeltaAccount=ReturnType<ReturnType<typeof deltaIndiaReads>["account"]>;
+type Slot={owner:string;accountOnly?:{until:number;read:DeltaAccount|RetailAccount};publicData?:ReturnType<typeof market>;recent?:{key:string;until:number;read:ReturnType<CryptoAccount>};account:string;inventory?:{until:number;revision:number;read:Promise<{observedAt:number;data:Inventory}>};state?:string;until:number;sealed?:string;generation:string;market:ReturnType<typeof hints>;portfolio:ReturnType<typeof hints>};
 const digest=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const deny=():never=>{throw new Unavailable(403,"broker_grant_required");};
+function runtimeReadAllowed(env:NodeJS.ProcessEnv){
+    const retail=retailReadFlags(env),delta=env.TA_DELTA_INDIA_PRODUCTION_READ==="1";
+    return (environment:string)=>environment==="india-production"?delta:retailReadAllowed(environment,retail);
+}
 
 export function brokerConnections(env:NodeJS.ProcessEnv,origin:string,auth:ReturnType<typeof createSessionAuthority>,
-    request:typeof fetch=fetch,now=Date.now,connect?:Parameters<typeof hints>[0],access?:WorkspaceAccess){
-    const router=express.Router();
+    request:typeof fetch=fetch,now=Date.now,connect?:Parameters<typeof hints>[0],access?:WorkspaceAccess,sendBreeze=breezeGet){
+    const router=express.Router(),runtimeAllowed=runtimeReadAllowed(env);
     let cache:ReturnType<typeof scopedCache>|undefined;
     const seenTokens=new Set<string>();
     const adapters:ReturnType<typeof mount>[]=[];
-    try{for(const profile of [profiles[0]!,...additional,...cryptoProfiles])adapters.push(
-        mount(profile,env,origin,auth,request,now,connect,router,seenTokens,()=>cache??=scopedCache(env,"broker-read",now),access));}
+    try{for(const profile of [profiles[0]!,...additional,...cryptoProfiles,deltaIndia,...retailProfiles])adapters.push(
+        mount(profile,env,origin,auth,request,now,connect,router,seenTokens,()=>cache??=scopedCache(env,"broker-read",now),access,sendBreeze));}
     catch(error){for(const a of adapters)a.close();cache?.close();throw error;}
     router.get("/",async(_req,res)=>{
         if(!res.locals.session.permissions.includes("catalog.read"))return res.status(403).json({code:"broker_grant_required"});
-        const personal=await access?.load(res.locals.session);
+        const personal=await access?.load(res.locals.session,runtimeAllowed);
         const items=adapters.flatMap(a=>a.directory(res.locals.session,res.locals.token,personal));
         valid(futuresValid("BrokerDirectory",{items}));res.json({items});
     });
@@ -60,19 +68,28 @@ export function brokerConnections(env:NodeJS.ProcessEnv,origin:string,auth:Retur
 
 function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:ReturnType<typeof createSessionAuthority>,
     request:typeof fetch,now:()=>number,connect:Parameters<typeof hints>[0],router:express.Router,seenTokens:Set<string>,
-    sharedCache:()=>ReturnType<typeof scopedCache>,access?:WorkspaceAccess){
+    sharedCache:()=>ReturnType<typeof scopedCache>,access?:WorkspaceAccess,sendBreeze=breezeGet){
     const {provider,environment}=profile,upstox=provider==="upstox",dhan=provider==="dhan",sandbox=environment==="dhan-sandbox";
     const angel=provider==="angel",fyers=provider==="fyers";
     const crypto=Object.hasOwn(venues,environment)?environment as CryptoVenue:undefined;
-    const provisioned=dhan||angel||!!crypto;
+    const delta=profile===deltaIndia,retail=retailProfiles.includes(profile),accountOnly=delta||retail;
+    const runtimeAllowed=runtimeReadAllowed(env);
+    const deltaEnabled=delta&&runtimeAllowed(environment)&&access?.deltaProductionRead===true&&access.ready;
+    const retailEnabled=retail&&runtimeAllowed(environment)&&access?.ready===true&&retailReadAllowed(environment,access.retailProductionRead);
+    const dormant=(delta&&!deltaEnabled)||(retail&&!retailEnabled);
+    // Vault and router must agree; refuse save and decrypt too if either
+    // production activation boundary is missing/off. This method only denies.
+    if(dormant)access?.disableProductionProfile(environment);
+    const load=(session:Session)=>access?.load(session,runtimeAllowed);
+    const provisioned=accountOnly||dhan||angel||!!crypto;
     const route=crypto??(sandbox?"dhan-sandbox":provider);
     const prefix="TA_"+route.toUpperCase().replaceAll("-","_")+"_";
     const setting=(key:string)=>env[prefix+key];
-    const enabled=setting("READ")==="1";
-    const schema=crypto?venues[crypto].schema:angel?"Angel":fyers?"Fyers":upstox?"Broker":sandbox?"DhanSandbox":dhan?"Dhan":"Kite";
-    const personalEnabled=access?.ready===true;
+    const enabled=!accountOnly&&setting("READ")==="1";
+    const schema=retail?(provider==="groww"?"Groww":"Breeze"):delta?"DeltaIndia":crypto?venues[crypto].schema:angel?"Angel":fyers?"Fyers":upstox?"Broker":sandbox?"DhanSandbox":dhan?"Dhan":"Kite";
+    const personalEnabled=access?.ready===true&&!dormant;
     const unavailable=():never=>{throw new Unavailable(503,"security_master_expired");};
-    const catalogue=!upstox&&!crypto?(enabled||setting("MASTER")?master(environment as Venue,setting("MASTER")!,now):
+    const catalogue=!upstox&&!crypto&&!accountOnly?(enabled||setting("MASTER")?master(environment as Venue,setting("MASTER")!,now):
         {available:()=>false,current:unavailable,search:unavailable,calendar:unavailable,resolve:unavailable,history:unavailable}):undefined;
     let grants:Grant[]=[];
     try{if(enabled)grants=JSON.parse(setting("GRANTS")??"[]");}
@@ -122,14 +139,16 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
     access?.slots.add(invalidate);
     access?.conflicts.set(environment,(s,c)=>grants.some(g=>g.expiresAt>now()&&
         (g.accountId===c.accountId||g.tenantId===s.tenantId&&g.memberId===s.userId))||
-        [c.token,c.feedToken].some(v=>v&&seenTokens.has(digest(v))));
+        [c.token,c.feedToken,provider==="breeze"?c.secret:undefined].some(v=>v&&seenTokens.has(digest(v))));
     function dropExpired(){
         const at=now();
+        if(accountOnly)for(const [key,until] of blocked)if(until<=at)blocked.delete(key);
         for(const [id,slot] of slots)if(slot.until<=at)drop(id);
     }
     const prune=setInterval(dropExpired,5000);
     prune.unref();
     function context(session:Session,token:string,settings?:Map<string,Personal>){
+        if(dormant)return;
         // Expired grants disappear from lookup, so their slot IDs may no longer be derivable.
         dropExpired();
         const configured=grants.find(g=>g.expiresAt>now()&&g.tenantId===session.tenantId&&g.memberId===session.userId);
@@ -148,13 +167,24 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         const slot=slots.get(id);
         const current=()=>slots.get(id)===slot&&!!slot&&slot.until>now()&&grant.expiresAt>now()&&Date.parse(session.expiresAt)>now();
         const fresh=async()=>current()&&(!personal||await access!.current(session,environment,personal.revision))&&current();
+        // Production UID, app ID, token and credential revision are
+        // user-controlled until verification. Use the authenticated member's
+        // stable tenant-scoped identity for both attempts and cooldown, so
+        // rotating credentials or claiming a victim UID cannot bypass or
+        // transfer a member's limits. No credential material enters quota keys.
+        const member=owner(session);
+        const cooldown=accountOnly?member:grant.accountId;
         const budget={
             async take(category="account"){
                 if(!await fresh())deny();
                 const quotas=[ [1000,10,"all"],[60000,240,"all"],[1800000,950,"all"] ] as [number,number,string][];
-                if(crypto){
+                if(crypto||delta){
                     // Per environment across sessions and accounts. Conservative ceiling even for 20-weight reads.
                     quotas.splice(0,quotas.length,[1000,8,"all"],[60000,crypto==="bybit-testnet"?120:45,"all"]);
+                }
+                if(retail){
+                    quotas.splice(0,quotas.length,[1000,8,"all"],[60000,60,"all"]);
+                    if(provider==="breeze")quotas.push([86400000,4500,"daily"]);
                 }
                 if(angel||fyers){
                     quotas.push([86400000,angel?5000:20000,"daily"]);
@@ -164,31 +194,51 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
                 if(category==="history")quotas.unshift([1000,dhan?5:fyers?2:3,category]);
                 if(angel&&category==="history")quotas.push([60000,120,category],[3600000,450,category]);
                 if(dhan&&category==="history")quotas.push([86400000,100000,category]);
+                const limited=()=>new Unavailable(429,"broker_rate_limited");
+                if((blocked.get(cooldown)??0)>now())throw limited();
+                if(accountOnly){
+                    // Check member limits before using the aggregate provider
+                    // budget. Failed pre-verification attempts have a smaller
+                    // allowance, independent of saved keys, account claims,
+                    // reconnects and sessions. Preserve headroom for another
+                    // member's connect/read within the aggregate ceiling.
+                    const memberQuotas:[number,number,string][]=[
+                        [1000,6,"member"],[60000,20,"member"]
+                    ];
+                    if(!slot?.sealed)memberQuotas.unshift([1000,4,"verify"],[60000,10,"verify"]);
+                    for(const [ms,limit,group] of memberQuotas){
+                        if(!await cache!.allow([provider,environment,member,group,ms],limit,ms))throw limited();
+                    }
+                }
                 for(const [ms,limit,group] of quotas){
-                    if((blocked.get(grant.accountId)??0)>now()||!await cache!.allow(upstox?["upstox",grant.accountId,ms]:[provider,environment,app.clientId,group,ms],limit,ms))
-                        throw new Unavailable(429,"broker_rate_limited");
+                    const key=accountOnly?[provider,environment,"aggregate",group,ms]:
+                        upstox?["upstox",grant.accountId,ms]:[provider,environment,app.clientId,group,ms];
+                    if((blocked.get(cooldown)??0)>now()||!await cache!.allow(key,limit,ms))throw limited();
                 }
                 if(!await fresh())deny();
-            },block:(seconds:number)=>blocked.set(grant.accountId,now()+seconds*1000)
+            },block:(seconds:number)=>blocked.set(cooldown,now()+seconds*1000)
         };
-        const api=crypto?undefined:upstox?upstoxReads(request,now,budget):indiaReads(environment as Venue,app,grant.accountId,catalogue!,request,now,budget,headers);
+        const accountApi=retail?retailReads(provider,grant.accountId,app,request,now,budget,sendBreeze):
+            delta?deltaIndiaReads(grant.accountId,request,now,budget):undefined;
+        const api=crypto||accountOnly?undefined:upstox?upstoxReads(request,now,budget):indiaReads(environment as Venue,app,grant.accountId,catalogue!,request,now,budget,headers);
         const cryptoApi=crypto?privateReads(transport(crypto,request,now,budget),grant.accountId,now):undefined;
-        return {grant,id,slot,current,api,cryptoApi,budget,personal,app,fresh,owner:owner(session)};
+        return {grant,id,slot,current,api,cryptoApi,accountApi,budget,personal,app,fresh,owner:owner(session)};
     }
     const handler=(fn:(req:express.Request,res:express.Response)=>Promise<void>):express.RequestHandler=>async(req,res)=>{
-        try{await fn(req,res);}catch(e){
+        try{if(dormant)throw new Unavailable(403,"broker_profile_unavailable");await fn(req,res);}catch(e){
             if(e instanceof Unavailable)res.status(e.status).json({code:e.reason});
             else res.status(503).json({code:"broker_unavailable"});
         }
     };
     function directory(session:Session,token:string,personal?:Map<string,Personal>){
+        if(dormant)return [];
         const ctx=context(session,token,personal);
         return (upstox?profiles:[profile]).map(p=>{
             const allowed=p.environment===environment&&!!ctx;
             const available=!catalogue||catalogue.available();
-            const operations=crypto?[...profile.documented]:supported.filter(op=>(!sandbox||op!=="quotes")&&
+            const operations=crypto||accountOnly?[...profile.documented]:supported.filter(op=>(!sandbox||op!=="quotes")&&
                 (available||!["search","calendar","quotes","history"].includes(op)));
-            if(!sandbox&&!upstox&&!crypto){
+            if(!sandbox&&!upstox&&!crypto&&!accountOnly){
                 operations.push("portfolioStream");
                 if(available)operations.push("marketStream");
             }
@@ -198,7 +248,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         });
     }
     router.post("/"+route+"/connect",handler(async(req,res)=>{
-        const ctx=context(res.locals.session,res.locals.token,await access?.load(res.locals.session))??deny();
+        const ctx=context(res.locals.session,res.locals.token,await load(res.locals.session))??deny();
         if(!req.is("application/json")||!futuresValid(schema+"Connect",req.body))throw new Unavailable(422,"unsupported_profile");
 
         const state=randomBytes(32).toString("base64url");
@@ -209,8 +259,8 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
                 market:hints(connect,now),portfolio:hints(connect,now)});
         });
         if(provisioned){
-            const pending=context(res.locals.session,res.locals.token,await access?.load(res.locals.session))??deny();
-            const verifier=pending.cryptoApi??pending.api;
+            const pending=context(res.locals.session,res.locals.token,await load(res.locals.session))??deny();
+            const verifier=pending.accountApi??pending.cryptoApi??pending.api;
             if(pending.slot?.state!==state||!verifier||!("verify" in verifier))return deny();
             try{
                 const input=pending.personal?{token:pending.personal.token!,feedToken:pending.personal.feedToken,expires:pending.personal.expires}:JSON.parse(vault!.decryptText(tokens.get(pending.grant.accountId)!)) as Access;
@@ -233,14 +283,14 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         });
     }
     if(environment==="dhan-read")router.post("/dhan/renew",handler(async(req,res)=>{
-        const ctx=context(res.locals.session,res.locals.token,await access?.load(res.locals.session))??deny(),slot=ctx.slot;
+        const ctx=context(res.locals.session,res.locals.token,await load(res.locals.session))??deny(),slot=ctx.slot;
         if(ctx.personal||!slot?.sealed||!ctx.api||!("renew" in ctx.api)||setting("WEB_RENEWAL")!=="1")return deny();
         if(!req.is("application/json")||!futuresValid(schema+"Connect",req.body))throw new Unavailable(422,"unsupported_profile");
         const credential=JSON.parse(vault!.decryptText(slot.sealed));
         if(credential.id!==ctx.id||credential.expires<=now())return deny();
         slot.market.close();slot.portfolio.close();
         slots.set(ctx.id,{...slot,sealed:undefined,generation:randomUUID(),inventory:undefined,market:hints(connect,now),portfolio:hints(connect,now)});
-        const next=context(res.locals.session,res.locals.token,await access?.load(res.locals.session))??deny();
+        const next=context(res.locals.session,res.locals.token,await load(res.locals.session))??deny();
         try{
             if(!next.api||!("renew" in next.api))return deny();
             const refreshed=await next.api.renew(credential);
@@ -251,7 +301,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         res.sendStatus(204);
     }));
     router.post("/"+route+"/disconnect",handler(async(req,res)=>{
-        const ctx=context(res.locals.session,res.locals.token,await access?.load(res.locals.session))??deny();
+        const ctx=context(res.locals.session,res.locals.token,await load(res.locals.session))??deny();
         if(!req.is("application/json")||!futuresValid(schema+"Connect",req.body))throw new Unavailable(422,"unsupported_profile");
         drop(ctx.id);res.sendStatus(204);
     }));
@@ -261,7 +311,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         res.set({"Referrer-Policy":"no-referrer","Cache-Control":"private, no-store"});
         const token=cookie(req,"__Host-ta_session"),session=token&&await auth.readPassive(token);
         if(!session)return deny();
-        const ctx=context(session,token,await access?.load(session))??deny(),slot=ctx.slot;
+        const ctx=context(session,token,await load(session))??deny(),slot=ctx.slot;
         const {state}=req.query,code=fyers?req.query.auth_code:upstox?req.query.code:req.query.request_token;
         if(req.method!=="GET"||!slot?.state||slot.state!==state||typeof code!=="string"||!code||code.length>2048)return deny();
         slot.state=undefined;
@@ -279,13 +329,36 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         res.redirect(303,"/integrations");
     });
     router.get("/"+route+"/read",handler(async(req,res)=>{
-        const ctx=context(res.locals.session,res.locals.token,await access?.load(res.locals.session))??deny(),slot=ctx.slot;
+        const ctx=context(res.locals.session,res.locals.token,await load(res.locals.session))??deny(),slot=ctx.slot;
         if(!slot?.sealed)return deny();
         if(!futuresValid(crypto?"CryptoRead":schema+"Read",req.query))throw new Unavailable(422,"invalid_broker_query");
         const {resource,instrumentId,query,page="1",minutes="5",date=day(now())}=req.query as Record<string,string>;
         if(resource!=="account")catalogue?.current();
         const credential=JSON.parse(vault!.decryptText(slot.sealed));
         if(credential.id!==ctx.id||credential.expires<=now())deny();
+        if(ctx.accountApi){
+            res.set("Cache-Control","private, no-store");
+            const prior=slot.accountOnly;
+            const entry=prior&&prior.until>now()?prior:{until:Infinity,read:ctx.accountApi.account(credential)};
+            slot.accountOnly=entry;
+            try{
+                const result=await entry.read;
+                if(entry.until===Infinity)entry.until=now()+3000;
+                await auth.withSession(res.locals.token,res.locals.session,async()=>{
+                    if(!await ctx.fresh())deny();
+                    const age=now()-result.observedAt;
+                    const payload={...result,provider,environment,resource,stream:false,
+                        freshness:age>=0&&age<15000?"fresh":"stale"};
+                    valid(futuresValid(schema+"Observation",payload));
+                    res.json(payload);
+                });
+            }catch(error){
+                entry.until=0;
+                if(error instanceof Unavailable&&error.reason==="reauthorization_required"&&ctx.current())drop(ctx.id);
+                throw error;
+            }
+            return;
+        }
         if(crypto){
             const symbol=(resource==="search"?query:instrumentId)!;
             const scope=[provider,environment,ctx.id,slot.generation];

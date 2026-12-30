@@ -1,3 +1,4 @@
+import {dailyExpiry,retailReadAllowed,type RetailReadFlags} from "../brokers/india/retail.js";
 import {createHmac,hkdfSync,randomBytes,randomUUID,createHash} from "node:crypto";
 import {isIP} from "node:net";
 import express from "express";
@@ -26,6 +27,8 @@ export type Personal=Credentials & {revision:string};
 const fields:Record<string,string[]>={
  "upstox-read":["clientId","secret"],"kite-read":["clientId","secret"],"fyers-read":["clientId","secret"],
  "dhan-read":["token"],"dhan-sandbox":["token"],"angel-read":["clientId","token","feedToken","localIp","publicIp","mac"],
+ "groww-read":["token"],"breeze-read":["clientId","secret","token"],
+ "india-production":["token","feedToken"],
  "bybit-testnet":["token","feedToken"],"binance-spot-testnet":["token","feedToken"],"binance-usdm-demo":["token","feedToken"]
 };
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -37,15 +40,21 @@ function check(b:Record<string,unknown>,keys:string[]){
 function credentials(b:Record<string,unknown>,environment:string):Credentials{
  const names=fields[environment]!;
  check(b,["action","previous","environment","accountId","expires","consent",...names]);
- const crypto=environment.includes("testnet")||environment.endsWith("-demo");
+ const delta=environment==="india-production";
+ const crypto=delta||environment.includes("testnet")||environment.endsWith("-demo");
  const {expires,accountId}=b;
  if(b.consent!==true||typeof expires!=="number"||!Number.isSafeInteger(expires)||expires<=Date.now()||
     expires>Date.now()+90*86400000||typeof accountId!=="string"||!(crypto?/^[A-Za-z0-9_-]{1,48}$/:/^[A-Z0-9_-]{1,32}$/).test(accountId))return invalid();
- const data:Credentials={accountId,expires};
+ if(delta&&(!/^[1-9][0-9]{0,19}$/.test(accountId)||typeof b.feedToken!=="string"||
+     !/^[A-Za-z0-9_+=/-]{24,256}$/.test(b.feedToken)))return invalid();
+ const retail=environment==="groww-read"||environment==="breeze-read";
+ const data:Credentials={accountId,expires:retail?Math.min(expires,dailyExpiry(environment,Date.now())):expires};
  for(const name of names){
    const v=b[name];
    if(typeof v!=="string"||!v||v.length>(name==="token"||name==="feedToken"?6000:256))return invalid();
-   if(name==="localIp"||name==="publicIp"){if(!isIP(v))invalid();}
+   if(environment==="breeze-read"&&name==="clientId"){if(!/^[!-~]{8,256}$/.test(v))invalid();}
+   else if(environment==="breeze-read"&&name==="token"){if(!/^[!-~]{6,512}$/.test(v))invalid();}
+   else if(name==="localIp"||name==="publicIp"){if(!isIP(v))invalid();}
    else if(name==="mac"){if(!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(v))invalid();}
    else if(name==="clientId"){if(!/^[A-Za-z0-9._-]{3,128}$/.test(v))invalid();}
    else if(name==="secret"){if(!/^[!-~]{8,256}$/.test(v))invalid();}
@@ -55,7 +64,14 @@ function credentials(b:Record<string,unknown>,environment:string):Credentials{
  return data;
 }
 
-export function workspaceAccess(directory:Directory,auth:Auth,material:string|undefined){
+export function workspaceAccess(directory:Directory,auth:Auth,material:string|undefined,deltaProductionRead=false,retailFlags:RetailReadFlags={}){
+ const retailProductionRead=Object.freeze({groww:retailFlags.groww===true,breeze:retailFlags.breeze===true});
+ // A missing or mismatched runtime adapter is an additional deny-only fence.
+ // It cannot turn a flag on; enabling requires a new, consistently configured
+ // runtime. Register before serving the directory or accepting credentials.
+ const unavailableProduction=new Set<string>();
+ const productionReadAllowed=(environment:string)=>!unavailableProduction.has(environment)&&
+   (environment==="india-production"?deltaProductionRead===true:retailReadAllowed(environment,retailProductionRead));
  const router=express.Router();
  const derive=(context:string)=>{
    if(!material||material.length<32)throw new Unavailable(503,"protected_storage_required");
@@ -119,11 +135,12 @@ export function workspaceAccess(directory:Directory,auth:Auth,material:string|un
      if(typeof environment!=="string"||!Object.hasOwn(fields,environment)||
         !(previous===null||typeof previous==="string"&&uuid.test(previous)))return invalid();
      if(action==="save"){
+       if(!productionReadAllowed(environment))throw new Unavailable(403,"broker_profile_unavailable");
        const data=credentials(b,environment),revision=randomUUID();
        if(conflicts.get(environment)?.(s,data)!==false)throw new Unavailable(409,"workspace_conflict");
        const sealed=cipher(s,environment,revision).encryptText(JSON.stringify(data));
        await call(s,action,{environment,previous,revision,sealed,
-         fingerprint:fingerprint(data.token??data.secret!),secondary:data.feedToken?fingerprint(data.feedToken):null});
+         fingerprint:fingerprint(data.token??data.secret!),secondary:environment==="breeze-read"?fingerprint(data.secret!):data.feedToken?fingerprint(data.feedToken):null});
      }else if(action==="forget"){
        check(b,["action","previous","environment"]);
        await call(s,action,{environment,previous});
@@ -136,22 +153,30 @@ export function workspaceAccess(directory:Directory,auth:Auth,material:string|un
  router.use((e:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{
    const code=(e as {code?:string})?.code;
    const status=e instanceof Unavailable?e.status:code==="42501"||code==="P0002"?403:code==="40001"||code==="23505"||code==="55P03"?409:503;
-   res.status(status).json({code:status===403?"workspace_access_denied":status===409?"workspace_conflict":status===422?"invalid_workspace_request":"workspace_unavailable"});
+   res.status(status).json({code:e instanceof Unavailable&&e.reason==="broker_profile_unavailable"?"broker_profile_unavailable":status===403?"workspace_access_denied":status===409?"workspace_conflict":status===422?"invalid_workspace_request":"workspace_unavailable"});
  });
- return {router,ready,slots,conflicts,
+ return {router,ready,deltaProductionRead,retailProductionRead,slots,conflicts,
+   disableProductionProfile(environment:string){
+     if(["india-production","groww-read","breeze-read"].includes(environment))unavailableProduction.add(environment);
+   },
    sessionKey:()=>derive("session").toString("hex"),
-   async load(s:Session){
+   async load(s:Session,permitted:(environment:string)=>boolean=()=>true){
      const values=new Map<string,Personal>();
      if(ready&&canRead(s))for(const {environment,revision,sealed} of await records(s)){
+       // Opaque disabled records are still listed by metadata-only GET and
+       // removable via explicit forget, but are never decrypted for discovery.
+       if(!productionReadAllowed(environment)||!permitted(environment))continue;
        const data:Credentials=JSON.parse(cipher(s,environment,revision).decryptText(sealed));
        if(data.expires>Date.now())values.set(environment,{...data,revision});
      }
      return values;
    },
    async current(s:Session,environment:string,revision:string){
+     if(!productionReadAllowed(environment))return false;
      return (await records(s)).some(row=>row.environment===environment&&row.revision===revision);
    },
    async confirm(s:Session,environment:string,p:Personal){
+     if(!productionReadAllowed(environment))throw new Unavailable(403,"broker_profile_unavailable");
      await call(s,"confirm",{environment,previous:p.revision,account:fingerprint(JSON.stringify([environment,p.accountId]))});
    }
  };
