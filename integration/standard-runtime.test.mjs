@@ -56,6 +56,18 @@ test('standard runtime serves nonfixture scoped APIs, worker lifecycle and resta
   assert.equal((await call('/expert-picks')).status,200);
   const created=await call('/continuous?profile=broker-selection-v1',{body:{action:'create',instrument:'fixture.btc.paper.1',variant:'TA-001.futures@1',frame:'5m',scenario:'up',capital:'3200.01'}});assert.equal(created.status,200);
   const id=created.value.id;
+  const ask=(overrides={},extra={})=>call('/copilot/ask',{body:{mode:"paper",accountId:binding.accounts.PAPER,provider:"synthetic-primary",question:"Show my bots",...overrides},...extra});
+  const scoped=await ask();
+  assert.equal(scoped.status,200);
+  assert.equal(scoped.value.source,"paper");
+  assert.equal(scoped.value.rows.length,1);
+  assert.equal((await ask({accountId:randomUUID()})).status,403);
+  assert.equal((await ask({provider:"synthetic-secondary"})).value.rows.length,0);
+  assert.equal((await ask({},{csrf:"invalid"})).status,403);
+  const denied=await ask({question:"Buy BTCUSD"});
+  assert.equal(denied.value.topic,"blocked");
+  assert.equal(denied.value.rows.length,0);
+  assert.equal((await ask({question:"Show my portfolio"})).value.rows.length,1);
   const ticket=await call('/ws-tickets',{body:{}});
   assert.equal(ticket.status,200);
   socket=new WebSocket(runtime.origin.replace('http:', 'ws:')+'/ws/v1','tradeastra.v1',{
@@ -87,7 +99,7 @@ test('standard runtime serves nonfixture scoped APIs, worker lifecycle and resta
   controller=new AbortController();worker=runWorker(env,controller.signal);
   let flat;for(let i=0;i<100;i++){flat=(await call('/continuous')).value.items.find(x=>x.id===id);if(flat.cursor>=24)break;await new Promise(r=>setTimeout(r,150));}assert.equal(flat.lots,0);assert.equal(flat.fills.length,4);controller.abort();await worker;
   await assert.rejects(startRuntime({...env,B04_PAPER_PASSWORD:'invalid'},issuer));
-  // A Redis-mode intelligence router opens a real TCP connection eagerly.
+  // Redis-mode intelligence and assistant admission each open a TCP connection.
   // Use an isolated local sink (no external Redis, provider, data or credentials)
   // and require normal runtime shutdown to disconnect it.
   await runtime.close();
@@ -96,12 +108,14 @@ test('standard runtime serves nonfixture scoped APIs, worker lifecycle and resta
   redis.listen(0,'127.0.0.1');
   await once(redis,'listening');
   try{
-   const connection=once(redis,'connection',{signal:AbortSignal.timeout(5000)});
+   const connecting=AbortSignal.timeout(5000);
    runtime=await listen({...env,CACHE_PROVIDER:'redis',REDIS_URL:'redis://127.0.0.1:'+redis.address().port},issuer);
-   const [client]=await connection;
-   const disconnected=once(client,'close',{signal:AbortSignal.timeout(5000)});
+   while(sockets.size<2)await once(redis,"connection",{signal:connecting});
+   // Redis clients close independently. A single socket closing cannot establish
+   // that every client has disconnected, even after the runtime stops listening.
    await runtime.close();
-   await disconnected;
+   const signal=AbortSignal.timeout(5000);
+   await Promise.all([...sockets].map(client=>once(client,'close',{signal})));
    assert.equal(sockets.size,0);
   }finally{for(const s of sockets)s.destroy();await new Promise(r=>redis.close(r));}
  }finally{controller?.abort();socket?.terminate();await worker?.catch(()=>{});await runtime.close();}
