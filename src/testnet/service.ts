@@ -8,8 +8,9 @@ import {localQuota,retrySeconds,type Priority} from './quota.js';
 import {syncHints} from './hints.js';
 import { verifyTestnetIdentity } from "./identity.js";
 import {TestnetDeploymentDrainError,type StoredBrokerRecord} from "./store.js";
+import {evaluateResume,validResumeIdentity,rawResumeIdentityComplete,sealResumeSnapshot,verifiedResumeSnapshot,type ResumeIdentity,type ResumeSnapshotProof} from "./resume.js";
 import { canonical } from "../backtest/manifest.js";
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { boundedDeltaResponse, deltaFailure, deltaTestnetRest } from "../brokers/deltaRead.js";
 import type { StoredBotRecord, StoredIntentRecord, TestnetStore } from "./store.js";
 
@@ -73,7 +74,7 @@ export type TestnetFill = {
 };
 
 export type TestnetBrokerStatus = {
-  sync?: {metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; positionPnlProducts?: Record<string,ProductTerms>; riskVenueUserId?: string; performance?: ReturnType<typeof snapshotPerformance>["account"]; positionPnlProof?: {revision:typeof positionPnlRevision;observedAt:string;facts:PositionPnlFact[]}};
+  sync?: {resumeProof?:ResumeSnapshotProof;metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; positionPnlProducts?: Record<string,ProductTerms>; riskVenueUserId?: string; performance?: ReturnType<typeof snapshotPerformance>["account"]; positionPnlProof?: {revision:typeof positionPnlRevision;observedAt:string;facts:PositionPnlFact[]}};
   provider: "delta-india";
   environment: "india-testnet";
   mode: "TESTNET";
@@ -134,7 +135,8 @@ export type TestnetBotCommand =
       takeProfitPct: string;
       leverage?: string;
     }
-  | { action: "start" | "pause" | "resume" | "stop"; id: string; revision: string }
+  | { action: "start" | "pause" | "stop"; id: string; revision: string }
+  | { action: "resume"; id: string; revision: string; reconciliationProof?: string }
   | { action: "emergency_stop"; id?: string; revision?: string };
 
 const STRATEGIES = [
@@ -228,7 +230,7 @@ function emptyStatus(state: BrokerState = "disconnected", lastError: string | nu
 
 export class TestnetError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, readonly code="testnet_request_rejected") {
     super(message);
     this.status = status;
   }
@@ -544,6 +546,7 @@ export function createTestnetService(
     priorStatus?: TestnetBrokerStatus | null,
     verifiedBalances?: {status: number; json: Record<string, unknown>},
     priority:Priority="poll",
+    recoverResumeHistory=false,
   ): Promise<TestnetBrokerStatus> {
     const deadline=AbortSignal.timeout(12000);
     async function snapshotRead(path: string, query: Record<string, string>, auth?: typeof cred) {
@@ -625,11 +628,15 @@ export function createTestnetService(
       return time>max&&time<=cutoff?time:max;
     },0);
     const fillQuery:Record<string,string>={};
+    const priorResume=verifiedResumeSnapshot(priorStatus,priorStatus?.sync?.riskVenueUserId);
+    // Preserve ordinary incremental polling even during a legacy rollout.
+    // An explicit refresh may attempt bounded additional history only after
+    // the normal snapshot succeeds; routine workers never make that request.
     if(latest>60000000)fillQuery.start_time=String(latest-60000000);
     const [posRes, ordRes, fillRes] = await Promise.all([
       snapshotRead("/v2/positions/margined", {}, cred),
-      accountPages("/v2/orders",{state:"open,pending"},cred,priority,deadline),
-      accountPages("/v2/fills",fillQuery,cred,priority,deadline),
+      accountPages("/v2/orders",{state:"open,pending"},cred,priority,deadline,true),
+      accountPages("/v2/fills",fillQuery,cred,priority,deadline,true),
     ]);
 
     // Fail closed: never interpret failed position, order, or fill calls as empty.
@@ -668,16 +675,36 @@ export function createTestnetService(
     const orders = mapOrders(ordRes.json!.result, symbolById);
     const incoming=mapFills(fillRes.json!.result,symbolById);
     const priorById=new Map(previous.map(f=>[f.id,f]));
+    const sameAmount=(a:string|null,b:string|null)=>{
+      if(a===b)return true;
+      if(a===null||b===null)return false;
+      try{return numeric(a)===numeric(b);}catch{return false;}
+    };
+    let receiptTimeConsistent=true;
     for(const fill of incoming){
       const old=priorById.get(fill.id);
-      if(priorStatus&&old&&(old.productId!==fill.productId||old.side!==fill.side||old.size!==fill.size||
-          old.price!==fill.price||old.fee!==fill.fee)){
-        return {...priorStatus,state:"error",lastError:"/v2/fills conflicting_duplicate"};
+      if(priorStatus&&old){
+        if(old.productId!==fill.productId||old.side!==fill.side||!sameAmount(old.size,fill.size)||
+           !sameAmount(old.price,fill.price)||!sameAmount(old.fee,fill.fee)){
+          return {...priorStatus,state:"error",lastError:"/v2/fills conflicting_duplicate"};
+        }
+        if(old.createdAt!==fill.createdAt&&fillMicros(old.createdAt)!==fillMicros(fill.createdAt)){
+          receiptTimeConsistent=false;
+          // Do not replace a known immutable receipt time with conflicting
+          // evidence and then bless that replacement on the next full read.
+          // A previously unavailable time may be repaired by a complete
+          // subsequent observation, never by inventing one here.
+          if(fillMicros(old.createdAt)!==null)fill.createdAt=old.createdAt;
+        }
+        // Preserve the established display representation of numerically
+        // identical overlapping receipts even when lossless JSON includes
+        // trailing decimal zeros. Ownership compares exact values, not text.
+        fill.size=old.size;fill.price=old.price;fill.fee=old.fee;
       }
     }
     const seen=new Set(incoming.map(f=>f.id));
     // Bound only the display history. Execution evidence remains in PostgreSQL.
-    const fills=[...incoming,...previous.filter(f=>!seen.has(f.id))].slice(0,1000);
+    let fills=[...incoming,...previous.filter(f=>!seen.has(f.id))].slice(0,1000);
 
     const {account:performance,positionPnl,positionPnlFacts}=snapshotPerformance(posRes.json!.result as unknown[],instruments,riskProducts,riskVenueUserId,positionPnlProducts);
     const positions=mapPositions(posRes.json!.result,symbolById,positionPnl);
@@ -686,6 +713,40 @@ export function createTestnetService(
     const single=performance.unknownCurrency||performance.byCurrency.length!==1?null:performance.byCurrency[0]!;
 
     const snapshotAt=now(),observedAt=new Date(snapshotAt).toISOString();
+    const rawComplete=!!riskVenueUserId&&receiptTimeConsistent&&
+      rawResumeIdentityComplete(posRes.json!.result as unknown[],"position",riskVenueUserId,symbolById)&&
+      rawResumeIdentityComplete(ordRes.json!.result as unknown[],"order",riskVenueUserId,symbolById)&&
+      rawResumeIdentityComplete(fillRes.json!.result as unknown[],"fill",riskVenueUserId,symbolById);
+    let historyComplete=fills.length<1000&&
+      (fillQuery.start_time?priorResume?.fillHistoryComplete===true&&priorResume.venueUserId===riskVenueUserId:
+        previous.every(f=>seen.has(f.id)));
+    // On-demand historical proof is optional. A long-lived account can
+    // exceed the display cap; neither that nor a provider timeout/429 may
+    // poison the already successful ordinary observation or active bots.
+    // Keep its original timestamp instead of calling a slow historical
+    // lookup a fresh position observation.
+    if(recoverResumeHistory&&rawComplete&&!historyComplete&&fillQuery.start_time&&!deadline.aborted){
+      try{
+        const recovered=await accountPages("/v2/fills",{},cred,priority,deadline,true);
+        const raw=recovered.json?.result;
+        if(recovered.status===200&&recovered.json?.success===true&&Array.isArray(raw)&&
+           rawResumeIdentityComplete(raw,"fill",riskVenueUserId!,symbolById)){
+          const complete=mapFills(raw,symbolById),byId=new Map(complete.map(f=>[f.id,f]));
+          if(complete.length<1000&&fills.every(old=>{
+            const f=byId.get(old.id);return f&&f.productId===old.productId&&f.side===old.side&&
+              sameAmount(f.size,old.size)&&sameAmount(f.price,old.price)&&sameAmount(f.fee,old.fee)&&
+              fillMicros(f.createdAt)===fillMicros(old.createdAt);
+          })&&complete.every(f=>(fillMicros(f.createdAt)??0)<=snapshotAt*1000)){
+            const ordinary=new Map(fills.map(f=>[f.id,f]));
+            // Only use the complete reply when it corroborates every
+            // retained receipt. Preserve exact-equivalent display amounts.
+            fills=complete.map(f=>ordinary.get(f.id)??f);
+            historyComplete=true;
+          }
+        }
+      }catch{/* Optional history unavailable; normal snapshot remains valid. */}
+    }
+    const resumeProof=rawComplete?sealResumeSnapshot({positions,orders,fills},observedAt,riskVenueUserId!,historyComplete):undefined;
     return {
       provider: "delta-india",
       environment: "india-testnet",
@@ -694,7 +755,7 @@ export function createTestnetService(
       enrolled: true,
       accountHint,
       lastVerifiedAt: observedAt,
-      sync:{metadataAt:renew?snapshotAt:metadataAt,retryAt:0,failures:0,attemptedAt:snapshotAt,riskProducts,positionPnlProducts,riskVenueUserId,performance,
+      sync:{metadataAt:renew?snapshotAt:metadataAt,retryAt:0,failures:0,attemptedAt:snapshotAt,riskProducts,positionPnlProducts,riskVenueUserId,performance,resumeProof,
         positionPnlProof:{revision:positionPnlRevision,observedAt,facts:[...positionPnlFacts.values()]}},
       lastError: null,
       balances,
@@ -1325,7 +1386,8 @@ export function createTestnetService(
 
   // Project public reads against the same binding that supplied the snapshot,
   // including coalesced refreshes. Internal consumers still need the full sync state.
-  async function synchronize(scope:TestnetScope,urgent=false,maintenance=false,project:(s:TestnetBrokerStatus,venueId:string,bindingCurrent:boolean)=>TestnetBrokerStatus=s=>s){
+  async function synchronize(scope:TestnetScope,urgent=false,maintenance=false,project:(s:TestnetBrokerStatus,venueId:string,bindingCurrent:boolean)=>TestnetBrokerStatus=s=>s,
+      recoverResumeHistory=false){
     const expected=await store.getBroker(scope);
     if(!expected?.venueUserId||expected.state==="disconnected")return emptyStatus();
     return store.withLock(scope,"refresh",async()=>{
@@ -1336,7 +1398,7 @@ export function createTestnetService(
         (!maintenance&&snapshotFresh(prior)&&started-Date.parse(prior.lastVerifiedAt!)<(urgent?2000:10000))))return project(prior,acct.venueUserId,acct.state==="connected"&&!acct.lastError&&acct.lastVerifiedAt===prior.lastVerifiedAt&&acct.tenantId===scope.tenantId&&acct.memberId===scope.memberId);
       let next:TestnetBrokerStatus;
       try{
-        next=await fetchLiveSnapshot(unseal(scope,acct.encryptedCredentials),acct.accountHint,prior);
+        next=await fetchLiveSnapshot(unseal(scope,acct.encryptedCredentials),acct.accountHint,prior,undefined,"poll",recoverResumeHistory);
       }catch{
         next={...(prior??emptyStatus()),state:"error",enrolled:true,lastError:"TESTNET transport unavailable"};
       }
@@ -1470,7 +1532,7 @@ export function createTestnetService(
     },
 
     async refresh(scope: TestnetScope,includeProof=false): Promise<TestnetBrokerStatus> {
-      return synchronize(scope,true,false,(s,id,bindingCurrent)=>view(s,id,includeProof&&bindingCurrent));
+      return synchronize(scope,true,false,(s,id,bindingCurrent)=>view(s,id,includeProof&&bindingCurrent),true);
     },
 
     async disconnect(scope: TestnetScope): Promise<TestnetBrokerStatus> {
@@ -1542,12 +1604,35 @@ export function createTestnetService(
       return buildBoard(scope);
     },
 
-    async command(scope: TestnetScope, cmd: TestnetBotCommand, requestKey?: string): Promise<{ bot: TestnetBotReport | null; board: TestnetBotBoard }> {
+    async resumePreview(scope:TestnetScope,id:string,identity:ResumeIdentity){
+      if(!validResumeIdentity(identity))throw new TestnetError(403,"Session authority required.");
+      const existing=await store.getBot(scope,id);
+      if(!existing)throw new TestnetError(404,"Bot not found.");
+      const pinned=await store.getBroker(scope);
+      return store.withLock(scope,existing.instrumentId,async()=>{
+        const bot=await store.getBot(scope,id),account=await store.getBroker(scope);
+        if(!bot)throw new TestnetError(404,"Bot not found.");
+        if(account?.generation!==pinned?.generation||account?.venueUserId!==pinned?.venueUserId)
+          throw new TestnetError(409,"TESTNET account changed. Refresh before preview.");
+        return evaluateResume({store,scope,bot,account,identity,key:aesKey,now,fresh:snapshotFresh,micros:fillMicros,
+          armed:env.TA_TESTNET_ARMED==="1",move:protectionMove});
+      },pinned?.venueUserId??undefined);
+    },
+
+    async command(scope: TestnetScope, cmd: TestnetBotCommand, requestKey?: string, identity?:ResumeIdentity): Promise<{ bot: TestnetBotReport | null; board: TestnetBotBoard }> {
       let expected:StoredBrokerRecord|null|undefined;
       const prepare=async()=>{
         if(cmd.action==="create"||cmd.action==="start"||cmd.action==="resume"){
           expected=await store.getBroker(scope);
-          if(!expected?.venueUserId||!snapshotFresh(await synchronize(scope)))throw new TestnetError(422,"Fresh TESTNET snapshot required.");
+          if(cmd.action==="resume"){
+            const bot=await store.getBot(scope,cmd.id);
+            if(!bot)throw new TestnetError(404,"Bot not found.");
+            if(bot.stopPending||bot.state==="emergency_stopped")throw new TestnetError(409,"Emergency-stopped bots cannot be restarted.");
+            // A confirmation must consume the still-current preview, not
+            // silently refresh it into a different evidence set.
+            if(!expected?.venueUserId||!snapshotFresh(expected.snapshot))throw new TestnetError(409,"Refresh TESTNET and review a new reconciliation preview.","testnet_resume_refresh_required");
+            if(!validResumeIdentity(identity)||!cmd.reconciliationProof)throw new TestnetError(409,"Resume with reconciliation preview required.","testnet_resume_preview_required");
+          }else if(!expected?.venueUserId||!snapshotFresh(await synchronize(scope)))throw new TestnetError(422,"Fresh TESTNET snapshot required.");
         }
       };
       const apply=async()=>{
@@ -1618,6 +1703,7 @@ export function createTestnetService(
 
         if (bot.stopPending || bot.state === "emergency_stopped")
           throw new TestnetError(409,"Emergency-stopped bots cannot be restarted.");
+        let admission:{generation:string;venueUserId:string;observedAt:string}|undefined;
         if (cmd.action === "start" || cmd.action === "resume") {
           if(!await store.entryAdmissionOpen().catch(()=>false))
             throw new TestnetError(409,"Deployment maintenance is holding new TESTNET entries. Retry after the release.");
@@ -1626,10 +1712,18 @@ export function createTestnetService(
           if (!current?.venueUserId || current.generation!==expected?.generation || current.venueUserId!==expected?.venueUserId || current.state !== "connected" || !snapshotFresh(current.snapshot) || !current.snapshot?.instruments.some(i=>i.id===bot.instrumentId&&i.symbol===bot.symbol)) {
             throw new TestnetError(422, "Connected Delta Exchange India TESTNET broker required.");
           }
-          const peers = await store.listBots(scope);
-          if (peers.some((p) => p.id !== bot.id && p.instrumentId === bot.instrumentId && (p.state === "running" || p.state === "paused"))) {
-            throw new TestnetError(409, "Only one active TESTNET bot per account and instrument is permitted.");
+          const plan=await evaluateResume({store,scope,bot,account:current,identity,key:aesKey,now,fresh:snapshotFresh,
+            micros:fillMicros,armed:env.TA_TESTNET_ARMED==="1",move:protectionMove});
+          if(plan.blockers.includes("peer_active"))throw new TestnetError(409,"Only one active TESTNET bot per account and instrument is permitted.");
+          if(cmd.action==="start"&&plan.previouslyRun)throw new TestnetError(409,"Resume with reconciliation required for a previously used bot.","testnet_resume_preview_required");
+          if(plan.action!==cmd.action||plan.blockers.length)throw new TestnetError(409,"Reconciliation required: "+(plan.blockers[0]??"invalid lifecycle transition"),"testnet_reconciliation_required");
+          if(cmd.action==="resume"){
+            const supplied=Buffer.from(cmd.reconciliationProof??""),expectedProof=Buffer.from(plan.proof??"");
+            if(!expectedProof.length||supplied.length!==expectedProof.length||!timingSafeEqual(supplied,expectedProof))
+              throw new TestnetError(409,"Reconciliation preview changed. Refresh and review before resuming.","testnet_resume_preview_changed");
           }
+          if(!current.lastVerifiedAt)throw new TestnetError(409,"Reconciliation observation unavailable.");
+          admission={generation:current.generation,venueUserId:current.venueUserId,observedAt:current.lastVerifiedAt};
           bot.state = "running";
           bot.lastError = null;
         } else if (cmd.action === "pause") {
@@ -1638,11 +1732,11 @@ export function createTestnetService(
           bot.state = "stopped";
         }
         bot.revision += 1;
-        const ok = await store.updateBot(bot, Number(cmd.revision));
-        if (!ok) throw new TestnetError(409, "Bot revision conflict.");
+        const ok = await store.updateBot(bot, Number(cmd.revision),admission);
+        if (!ok) throw new TestnetError(409, admission?"Bot, account or entry admission changed. Refresh before retrying.":"Bot revision conflict.");
         await store.appendActivity(bot.id, scope, cmd.action, `Bot ${cmd.action} in TESTNET mode.`);
         return bot;
-      });
+      },cmd.action==="start"||cmd.action==="resume"?expected?.venueUserId??undefined:undefined);
 
       return { bot: await toReport(updated, acct?.snapshot), board: await buildBoard(scope) };
       };
@@ -1658,7 +1752,10 @@ export function createTestnetService(
         },expected.venueUserId);
       };
       if(requestKey){
-        const fingerprint=createHash("sha256").update(canonical(cmd)).digest("hex");
+        // Same-session retries may retrieve the committed receipt without
+        // another mutation. A different session cannot replay an old review
+        // decision even with the original idempotency key and proof.
+        const fingerprint=createHash("sha256").update(canonical(cmd.action==="resume"?{cmd,identity}:cmd)).digest("hex");
         return store.withCommand(scope,requestKey,fingerprint,commit,prepare);
       }
       await prepare();

@@ -1,5 +1,5 @@
 import {RetirementError} from "./retirement.js";
-import { timingSafeEqual } from "node:crypto";
+import { timingSafeEqual,createHash } from "node:crypto";
 import express from "express";
 import type { Session } from "../session/authority.js";
 import { validateContract } from "../contracts/validation.js";
@@ -68,7 +68,7 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>,a
     if(error instanceof Error&&error.message==="unauthorized")error=new TestnetError(403,"Session authorization expired.");
     if (error instanceof TestnetError||error instanceof RetirementError) {
       return res.status(error.status).json({
-        code: error instanceof RetirementError?error.code:"testnet_request_rejected",
+        code: error.code,
         status: error.status,
         message: error.message,
         retryable: error.status === 503,
@@ -231,6 +231,24 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>,a
     });
   }
 
+  const resumeIdentity=(session:Session,token:unknown)=>{
+    if(typeof token!=="string"||!token)throw new TestnetError(403,"Session authority required.");
+    return {sessionRevision:session.sessionRevision,sessionKey:createHash("sha256").update(token).digest("hex")};
+  };
+  router.get("/bots/resume-preview",async(req,res)=>{
+    const session=res.locals.session as Session,token=res.locals.token;
+    res.set("Cache-Control","private, no-store");
+    try{
+      if(!auth)throw new TestnetError(403,"Session authority required.");
+      const proof=Buffer.from(req.get("X-CSRF-Token")??""),expected=Buffer.from(session.csrfToken);
+      if(!proof.length||proof.length!==expected.length||!timingSafeEqual(proof,expected))throw new TestnetError(403,"Invalid CSRF token.");
+      if(Object.keys(req.query).length!==1||typeof req.query.id!=="string"||!validateContract("Id",req.query.id))
+        throw new TestnetError(422,"Invalid bot reconciliation request.");
+      const id=req.query.id,identity=resumeIdentity(session,token);
+      return sendChecked(res,"TestnetResumePreview",await auth.withSession(token,session,()=>service.resumePreview({tenantId:session.tenantId,memberId:session.userId},id,identity)));
+    }catch(error){return handleError(res,error);}
+  });
+
   router.get("/bots", async (_req, res) => {
     const session = res.locals.session as Session;
     try {
@@ -255,10 +273,13 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>,a
       });
     }
     try {
-      const reply = await service.command(
-        { tenantId: session.tenantId, memberId: session.userId },
-        req.body as TestnetBotCommand,idempotency!,
-      );
+      const scope={tenantId:session.tenantId,memberId:session.userId},command=req.body as TestnetBotCommand;
+      let reply;
+      if(command.action==="start"||command.action==="resume"){
+        if(!auth)throw new TestnetError(403,"Session authority required.");
+        const token=res.locals.token,identity=resumeIdentity(session,token);
+        reply=await auth.withSession(token,session,()=>service.command(scope,command,idempotency!,identity));
+      }else reply=await service.command(scope,command,idempotency!);
       return sendChecked(res, "TestnetBotReply", reply);
     } catch (error) {
       return handleError(res, error);
