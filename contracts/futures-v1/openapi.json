@@ -14513,7 +14513,8 @@
           "archive",
           "orders",
           "activity",
-          "blocked"
+          "blocked",
+          "technical"
         ]
       },
       "AstraScope": {
@@ -14554,6 +14555,27 @@
           },
           "useAI": {
             "type": "boolean"
+          },
+          "research": {
+            "type": "boolean",
+            "description": "Allow explicit technical questions using licensed candle evidence only."
+          },
+          "frames": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "1m",
+                "5m",
+                "15m",
+                "30m",
+                "1h",
+                "1d"
+              ]
+            }
           }
         },
         "required": [
@@ -14632,6 +14654,32 @@
                 "value"
               ]
             }
+          },
+          "subject": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+          },
+          "frames": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "1m",
+                "5m",
+                "15m",
+                "30m",
+                "1h",
+                "1d"
+              ]
+            }
+          },
+          "validUntil": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Technical display cutoff in epoch milliseconds."
           }
         },
         "required": [

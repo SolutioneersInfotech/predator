@@ -100,7 +100,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  }else{
   extension.use('/testnet',(_req,res)=>res.status(503).json({code:'testnet_unavailable',status:503,message:'TA_TESTNET_SECRET_KEY not configured.',retryable:false,correlationId:res.get('X-Correlation-Id'),issues:[]}));
  }
- const astra=astraRouter(env,auth,bots.committed,reads);
+ const astra=astraRouter(env,auth,bots.committed,reads,fetch,Date.now,intelligence.research);
  disposers.push(async()=>astra.close());
  extension.use("/copilot",astra.router);
  // The continuous catalogue exposes the existing virtual broker/account registry.
