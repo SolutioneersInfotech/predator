@@ -87,5 +87,22 @@ test('standard runtime serves nonfixture scoped APIs, worker lifecycle and resta
   controller=new AbortController();worker=runWorker(env,controller.signal);
   let flat;for(let i=0;i<100;i++){flat=(await call('/continuous')).value.items.find(x=>x.id===id);if(flat.cursor>=24)break;await new Promise(r=>setTimeout(r,150));}assert.equal(flat.lots,0);assert.equal(flat.fills.length,4);controller.abort();await worker;
   await assert.rejects(startRuntime({...env,B04_PAPER_PASSWORD:'invalid'},issuer));
+  // A Redis-mode intelligence router opens a real TCP connection eagerly.
+  // Use an isolated local sink (no external Redis, provider, data or credentials)
+  // and require normal runtime shutdown to disconnect it.
+  await runtime.close();
+  const sockets=new Set();
+  const redis=createServer(s=>{sockets.add(s);s.on('close',()=>sockets.delete(s));s.on('error',()=>{});s.resume();});
+  redis.listen(0,'127.0.0.1');
+  await once(redis,'listening');
+  try{
+   const connection=once(redis,'connection',{signal:AbortSignal.timeout(5000)});
+   runtime=await listen({...env,CACHE_PROVIDER:'redis',REDIS_URL:'redis://127.0.0.1:'+redis.address().port},issuer);
+   const [client]=await connection;
+   const disconnected=once(client,'close',{signal:AbortSignal.timeout(5000)});
+   await runtime.close();
+   await disconnected;
+   assert.equal(sockets.size,0);
+  }finally{for(const s of sockets)s.destroy();await new Promise(r=>redis.close(r));}
  }finally{controller?.abort();socket?.terminate();await worker?.catch(()=>{});await runtime.close();}
 });
