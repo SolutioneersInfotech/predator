@@ -9,6 +9,25 @@ import { futuresValid } from "../src/derivatives/api/validation.ts";
 
 const SECRET_ENV = { TA_TESTNET_ARMED: "1", TA_TESTNET_SECRET_KEY: "0123456789abcdef0123456789abcdef" };
 
+const qualifiedProduct = {
+  id:"27", symbol:"BTCUSD", contract_type:"perpetual_futures", state:"live",
+  tick_size:"0.5", contract_value:"0.001", notional_type:"vanilla",
+  underlying_asset:{symbol:"BTC"}, quoting_asset:{symbol:"USD"},
+  settling_asset:{symbol:"USD"}, contract_unit_currency:"BTC",
+  mark_price:"95000", default_leverage:"10"
+};
+const qualifiedFill = (f) => ({product:qualifiedProduct, settling_asset_symbol:"USD",
+  meta_data:{total_commission_in_settling_asset:"0.05"}, ...f});
+async function seedQualifiedEntry(store,scope,bot,at,size=2){
+  await store.beginIntent({...scope,clientId:"historical",botId:bot.id,instrumentId:"27",
+    terms:{action:"open",product:"27",side:"buy",size,limit:null,
+      riskBasis:{currency:"USD",multiplier:"0.001",venueUserId:"42",generation:"1",admittedAt:at-1000,flatGenesis:true}},
+    reservation:"0"});
+  await store.recordFill("historical-fill","historical",bot.id,qualifiedFill({id:"historical-fill",
+    order_id:"777",side:"buy",size:String(size),product_id:"27",price:"95000",created_at:String((at-500)*1000)}));
+  await store.recordEvent("historical","observed","observed_filled",{venueId:"777",rawState:"closed",remaining:0,riskVenueUserId:"42"}, "777");
+}
+
 function createMemoryStore() {
   const brokers = new Map();
   const bots = new Map();
@@ -112,6 +131,12 @@ function createMemoryStore() {
       if(!await store.getBot(bot,bot.id)||riskDays.get(key)!=="pending")return false;
       riskDays.set(key,halt?"halted":"clear");return true;
     },
+    async dailyLossJournal(bot) {
+      return {intents:[...intents.values()].filter(i=>i.botId===bot.id&&i.tenantId===bot.tenantId&&i.memberId===bot.memberId)
+        .map(i=>({...i,submitting:events.find(e=>e.clientId===i.clientId&&e.kind==="submitting")?.facts,
+          observed:events.filter(e=>e.clientId===i.clientId).at(-1)?.facts})),
+        fills:[...fills.values()].filter(f=>f.botId===bot.id)};
+    },
     async botEvidence(bot) {
       return {fills:[...fills.values()].filter(f=>f.botId===bot.id).map(f=>f.facts),
         ids:new Set([...intents.values()].filter(i=>i.botId===bot.id).map(i=>i.venueOrderId))};
@@ -133,7 +158,7 @@ function createMemoryStore() {
     },
     async legacyMarginRejection(){return null;},
     async recordMarginRejection(bot,id){
-      await store.recordEvent(id,"observed","observed_rejected");
+      await store.recordEvent(id,"observed","observed_rejected",{rawState:"rejected",status:400,code:"insufficient_margin"});
       await store.appendActivity(bot.id,bot,"entry_rejected","insufficient_margin");
     },
     async countIntents(botId) {
@@ -178,19 +203,7 @@ function mockDeltaTransport(opts = {}) {
     if (u.pathname === "/v2/products") {
       return Response.json({
         success: true,
-        result: [
-          {
-            id: 27,
-            symbol: "BTCUSD",
-            contract_type: "perpetual_futures",
-            state: "live",
-            tick_size: "0.5",
-            contract_value: "0.001",
-            settling_asset: { symbol: "USD" },
-            mark_price: "95000",
-            default_leverage: "10",
-          },
-        ],
+        result: [qualifiedProduct],
       });
     }
     if (u.pathname === "/v2/wallet/balances") {
@@ -894,7 +907,7 @@ test("BTCUSD Channel Breaker consumes each closed 5m breakout once across restar
   const mock=mockDeltaTransport({
     position:()=>posts?[{product_id:27,size:-10,entry_price:48000,mark_price:mark}]:[],
     lookupOrder:cid=>({id:999,client_order_id:cid,product_id:27,side:"sell",size:10,unfilled_size:0,state:"closed",reduce_only:false}),
-    fills:()=>posts?[{id:"abc123",order_id:999,product_id:27,side:"sell",size:10,price:"48000",created_at:base*1e6}]:[]
+    fills:()=>posts?[{id:"abc123",order_id:999,product_id:27,side:"sell",size:10,price:"48000",created_at:(base+39)*1e6}].map(qualifiedFill):[]
   });
   const transport=async(url,init)=>{
     if(url.pathname==="/v2/history/candles"){
@@ -1013,7 +1026,7 @@ test("daily loss halt survives restart and recovery, protects open inventory and
   const mock=mockDeltaTransport({
     position:()=>flat?[]:[{product_id:27,size:2,entry_price:95000,mark_price:mark,unrealized_pnl:pnl}],
     lookupOrder:cid=>({id:999,client_order_id:cid,product_id:27,side:"sell",size:2,unfilled_size:0,state:"closed",reduce_only:true}),
-    fills:()=>flat?[{id:"close-fill",order_id:999,product_id:27,side:"sell",size:2,price:String(mark),created_at:now*1000}]:[],
+    fills:()=>flat?[{id:"close-fill",order_id:999,product_id:27,side:"sell",size:2,price:String(mark),created_at:now*1000}].map(qualifiedFill):[],
   });
   const transport=async(url,init)=>{
     if(url.pathname==="/v2/history/candles")return Response.json({success:false},{status:503});
@@ -1028,11 +1041,8 @@ test("daily loss halt survives restart and recovery, protects open inventory and
   };
   await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
   const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
-    positionSize:"2",maxPositionSize:"6",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
-  await store.beginIntent({clientId:"historical",botId:bot.id,...scope,instrumentId:"27",
-    terms:{action:"open",product:"27",side:"buy",size:2,limit:null},reservation:"0"});
-  await store.recordFill("historical-fill","historical",bot.id,{side:"buy",size:2,product_id:27,price:"95000"});
-  await store.recordEvent("historical","observed","observed_filled",{}, "777");
+    positionSize:"2",maxPositionSize:"6",maxDailyLoss:"1",stopLossPct:"2",takeProfitPct:"4"});
+  await seedQualifiedEntry(store,scope,bot,now);
   await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
   const tick=()=>svc.tickAll(async()=>true);
   const writes=()=>mock.calls.filter(c=>c.method==="POST");
@@ -1045,7 +1055,7 @@ test("daily loss halt survives restart and recovery, protects open inventory and
   svc.close();
   svc=service();
   now+=75000;
-  pnl="0"; // A temporary recovery must not clear the day's entry halt.
+  pnl="0";mark=95000; // A temporary recovery must not clear the day's entry halt.
   await tick();
   assert.match((await store.getBot(scope,bot.id)).lastError,/new entries halted/);
   assert.equal(writes().length,0);
@@ -1081,7 +1091,7 @@ test("daily loss halt survives restart and recovery, protects open inventory and
 
 test("failed daily-risk completion leaves pending authority closed across restart even if P&L recovers",async()=>{
   const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
-  let now=1700000100000,pnl="-120",fail=true;
+  let now=1700000100000,pnl="-120",mark=94000,fail=true;
   const complete=store.completeDailyRiskEvaluation.bind(store),audit=store.appendActivity.bind(store);
   store.completeDailyRiskEvaluation=async(...args)=>{
     if(fail&&args[2])throw Error("risk completion unavailable");
@@ -1092,7 +1102,7 @@ test("failed daily-risk completion leaves pending authority closed across restar
     return audit(...args);
   };
   const mock=mockDeltaTransport({
-    position:()=>[{product_id:27,size:2,entry_price:95000,mark_price:94000,unrealized_pnl:pnl}],
+    position:()=>[{product_id:27,size:2,entry_price:95000,mark_price:mark,unrealized_pnl:pnl}],
   });
   let candleCalls=0;
   const transport=async(url,init)=>{
@@ -1109,17 +1119,14 @@ test("failed daily-risk completion leaves pending authority closed across restar
   let svc=service();
   await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
   const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
-    positionSize:"2",maxPositionSize:"6",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
-  await store.beginIntent({clientId:"historical",botId:bot.id,...scope,instrumentId:"27",
-    terms:{action:"open",product:"27",side:"buy",size:2,limit:null},reservation:"0"});
-  await store.recordFill("historical-fill","historical",bot.id,{side:"buy",size:2,product_id:27,price:"95000"});
-  await store.recordEvent("historical","observed","observed_filled",{}, "777");
+    positionSize:"2",maxPositionSize:"6",maxDailyLoss:"1",stopLossPct:"2",takeProfitPct:"4"});
+  await seedQualifiedEntry(store,scope,bot,now);
   await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
   await svc.tickAll(async()=>true);
   assert.match((await store.getBot(scope,bot.id)).lastError,/evidence unavailable/);
   assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
   svc.close();
-  fail=false;pnl="0";now+=75000;
+  fail=false;pnl="0";mark=95000;now+=75000;
   svc=service();await svc.tickAll(async()=>true);
   assert.match((await store.getBot(scope,bot.id)).lastError,/new entries halted/);
   assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
@@ -1248,4 +1255,59 @@ test("deployment fence racing the fast entry check rejects journal admission; at
   assert.equal(writes[0].body.side,"sell");
   assert.equal((await store.getBot(scope,bot.id)).state,"running");
   svc.close();
+});
+
+test("confirmed realized-only losses remain entry-fenced on a flat bot after restart",async()=>{
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+  let now=1700000100000;
+  const mock=mockDeltaTransport({position:[],fills:()=>[]});
+  const service=()=>createTestnetService(SECRET_ENV,store,mock.fn,()=>now);
+  let svc=service();
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"1",maxPositionSize:"2",maxDailyLoss:"1",stopLossPct:"2",takeProfitPct:"4"});
+  await seedQualifiedEntry(store,scope,bot,now-5000,1);
+  const close={...scope,clientId:"closed",botId:bot.id,instrumentId:"27",reservation:"0",
+    terms:{action:"close",product:"27",side:"sell",size:1,limit:null,riskBasis:{
+      currency:"USD",multiplier:"0.001",venueUserId:"42",generation:"1",admittedAt:now-2000,flatGenesis:false}}};
+  await store.beginIntent(close);
+  await store.recordFill("closed-fill","closed",bot.id,qualifiedFill({id:"closed-fill",order_id:"778",product_id:"27",
+    price:"93900",size:"1",side:"sell",created_at:String((now-1000)*1000)}));
+  await store.recordEvent("closed","observed","observed_filled",{venueId:"778",rawState:"closed",remaining:0,riskVenueUserId:"42"},"778");
+  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  await svc.tickAll(async()=>true);
+  const halted=await store.getBot(scope,bot.id);
+  assert.equal(halted.state,"paused");
+  assert.match(halted.lastError,/Confirmed-fill daily loss limit/);
+  assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+  await svc.close();svc=service();now+=75000;
+  await svc.command(scope,{action:"resume",id:bot.id,revision:String(halted.revision)});
+  await svc.tickAll(async()=>true);
+  assert.equal((await store.getBot(scope,bot.id)).state,"paused");
+  assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+  await svc.close();
+});
+
+test("legacy accounting evidence blocks entries without pausing, and qualified entries reject incomplete venue history",async()=>{
+  for(const legacy of [true,false]){
+    const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+    const now=1700000100000;
+    // On the second iteration, an external fill has the same net position as
+    // the local journal but is not attributed. Even complete pages must match.
+    const mock=mockDeltaTransport({position:[{product_id:27,size:1,entry_price:"95000",mark_price:"95000"}],
+      fills:()=>[qualifiedFill({id:"external",order_id:"555",product_id:"27",size:"1",side:"buy",price:"95000",created_at:String(now*1000)})],nowSec:now/1000});
+    const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>now);
+    await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+    const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+      positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+    await seedQualifiedEntry(store,scope,bot,now-1000,1);
+    if(legacy)store._debug.events.find(e=>e.clientId==="historical"&&e.kind==="submitting").facts.riskBasis=undefined;
+    await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+    await svc.tickAll(async()=>true);
+    const current=await store.getBot(scope,bot.id);
+    assert.equal(current.state,"running");
+    assert.match(current.lastError,legacy?/risk evidence unavailable/:/venue history unavailable or inconsistent/);
+    assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+    await svc.close();
+  }
 });

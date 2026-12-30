@@ -1,3 +1,4 @@
+import type { AdmissionEvidence, Journal } from "./dailyLoss.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
@@ -59,6 +60,7 @@ export type StoredIntentRecord = {
     size: number;
     limit: string | null;
     candleClose?: number;
+    riskBasis?: AdmissionEvidence;
   };
   reservation: string;
   state:
@@ -722,7 +724,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       return Number(res.rows[0]?.count ?? "0");
     },
 
-    async beginIntent(intent: Omit<StoredIntentRecord, "state" | "venueOrderId">, generation?: string): Promise<void> {
+    async beginIntent(intent: Omit<StoredIntentRecord, "state" | "venueOrderId">, generation?: string, riskDay?: string): Promise<void> {
       const held = lockedConnection.getStore();
       const db = held ?? await pool.connect();
       try {
@@ -742,6 +744,15 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
             for update`, [intent.tenantId,intent.memberId,intent.botId]);
           if (claim.rowCount !== 1 || !(await transaction.run(db,
               () => this.mayDispatch(intent,intent.botId,generation)))) throw new TestnetBusyError();
+        }
+        if(generation!==undefined && intent.terms.action==="open"){
+          const gate=await db.query(`select 1 from ta_testnet.daily_risk_day r
+            join ta_testnet.broker_account a using(tenant_id,member_id)
+            where r.bot_id=$1 and r.tenant_id=$2 and r.member_id=$3 and r.utc_day=$4::date
+              and r.state='clear' and r.utc_day=(clock_timestamp() at time zone 'UTC')::date
+              and a.generation=$5 and a.verified_venue_id=$6`,
+            [intent.botId,intent.tenantId,intent.memberId,riskDay??null,generation,intent.terms.riskBasis?.venueUserId??null]);
+          if(gate.rowCount!==1 || intent.terms.riskBasis?.generation!==generation)throw new TestnetBusyError();
         }
         await db.query(
           `insert into ta_testnet.intent (client_id, bot_id, tenant_id, member_id, instrument_id, terms, reservation, state)
@@ -792,6 +803,29 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       } finally {
         if (!held) db.release();
       }
+    },
+
+    // This is execution evidence, not the bounded display history. Reject a
+    // scope mismatch, orphan fill, or an overlarge history instead of truncating.
+    async dailyLossJournal(bot: StoredBotRecord): Promise<Journal> {
+      const params=[bot.id,bot.tenantId,bot.memberId,bot.instrumentId];
+      const {rows:[proof]}=await db().query(`select exists(
+        select from ta_testnet.intent i where i.bot_id=$1 and
+          (i.tenant_id,i.member_id,i.instrument_id) is distinct from ($2::uuid,$3::uuid,$4::text)
+        union all select from ta_testnet.fill f join ta_testnet.intent i using(client_id)
+          where (f.bot_id=$1 or i.bot_id=$1) and f.bot_id<>i.bot_id
+      ) as inconsistent`,params);
+      if(proof.inconsistent||await this.isQuarantined(bot.id))throw Error("daily_loss_evidence_unavailable");
+      const intents=await db().query<Journal["intents"][number]>(`select i.client_id as "clientId",
+        i.venue_order_id as "venueOrderId",i.state,i.terms,
+        (select e.facts from ta_testnet.event e where e.client_id=i.client_id and e.kind='submitting' order by sequence limit 1) as submitting,
+        (select case when e.kind='observed' then e.facts end from ta_testnet.event e where e.client_id=i.client_id order by sequence desc limit 1) as observed
+        from ta_testnet.intent i where i.bot_id=$1 and i.tenant_id=$2 and i.member_id=$3 and i.instrument_id=$4
+        order by i.created_at,i.client_id limit 10001`,params);
+      const fills=await db().query<Journal["fills"][number]>(`select f.venue_id as "venueId",f.client_id as "clientId",f.facts
+        from ta_testnet.fill f join ta_testnet.intent i using(client_id,bot_id)
+        where i.bot_id=$1 and i.tenant_id=$2 and i.member_id=$3 and i.instrument_id=$4 limit 10001`,params);
+      return {intents:intents.rows,fills:fills.rows};
     },
 
     async netConfirmedLots(botId: string): Promise<number> {
