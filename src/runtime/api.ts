@@ -74,7 +74,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
   delivery.watermark=testnetStore.watermark;
   const service=createTestnetService(env,testnetStore);
   testnetClose=()=>{service.close();return testnetStore.close();};disposers.push(testnetClose);
-  extension.use('/testnet',testnetRouter(service,auth));
+  extension.use('/testnet',testnetRouter(service,auth,config.origin));
  }else{
   extension.use('/testnet',(_req,res)=>res.status(503).json({code:'testnet_unavailable',status:503,message:'TA_TESTNET_SECRET_KEY not configured.',retryable:false,correlationId:res.get('X-Correlation-Id'),issues:[]}));
  }

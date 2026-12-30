@@ -7,7 +7,7 @@ import { futuresValid } from "../derivatives/api/validation.js";
 import { TestnetBusyError, TestnetCommandConflict } from "./store.js";
 import { TestnetError, type createTestnetService, type TestnetBotCommand } from "./service.js";
 
-export function testnetRouter(service: ReturnType<typeof createTestnetService>,auth?:Pick<ReturnType<typeof import("../session/authority.js").createSessionAuthority>,"withSession">) {
+export function testnetRouter(service: ReturnType<typeof createTestnetService>,auth?:Pick<ReturnType<typeof import("../session/authority.js").createSessionAuthority>,"withSession">,origin?:string) {
   const router = express.Router();
 
   router.use((req, res, next) => {
@@ -103,6 +103,23 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>,a
     } catch (error) {
       return handleError(res, error);
     }
+  });
+
+  router.post("/broker/reveal-key",async(req,res)=>{
+    res.set({"Cache-Control":"private, no-store","CDN-Cache-Control":"no-store","Pragma":"no-cache"});
+    try {
+      if(!origin?.startsWith("https://") || req.get("Origin")!==origin)throw new TestnetError(403,"Secure workspace origin required.");
+      if(!auth || !res.locals.token)throw new TestnetError(403,"Session verification required.");
+      if(!req.is("application/json") || !futuresValid("Empty",req.body) || Object.keys(req.query).length)
+        throw new TestnetError(422,"Invalid key request.");
+      const session=res.locals.session as Session;
+      const result=await auth.withSession(res.locals.token,session,()=>service.revealApiKey({
+        tenantId:session.tenantId,memberId:session.userId
+      }));
+      if(!futuresValid("TestnetKeyIdentifier",result))throw new TestnetError(503,"TESTNET key unavailable.");
+      // No ETag, conditional response or durable command receipt for this private read.
+      return res.type("application/json").end(JSON.stringify(result));
+    }catch(error){return handleError(res,error);}
   });
 
   router.post("/broker/enroll", async (req, res) => {

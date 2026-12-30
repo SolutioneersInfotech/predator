@@ -1127,6 +1127,49 @@ test("failed daily-risk completion leaves pending authority closed across restar
   svc.close();
 });
 
+test("Delta key reveal is explicit, session-fenced, owner-only and never returns the signing secret", async t=>{
+  const store=createMemoryStore(),svc=createTestnetService(SECRET_ENV,store,mockDeltaTransport().fn);
+  const tenantId=randomUUID(),memberId=randomUUID(),csrfToken=randomUUID(),token=randomUUID();
+  const permissions=["bot.manage","audit.read","account.read"];
+  let session={tenantId,userId:memberId,csrfToken,permissions},revoked=false;
+  const scope={tenantId,memberId},apiKey=randomUUID(),apiSecret=randomUUID();
+  const enrolled=await svc.enroll(scope,{apiKey,apiSecret});
+  assert.equal(enrolled.enrolled,true);
+  for(const credential of [apiKey,apiSecret])assert.ok(!JSON.stringify(await svc.getStatus(scope)).includes(credential));
+  const app=express(),origin="https://terminal.invalid";
+  app.use(express.json(),(_req,res,next)=>{res.locals.session=session;res.locals.token=token;next()});
+  app.use(testnetRouter(svc,{withSession:async(actual,expected,work)=>{
+    assert.equal(actual,token);assert.equal(expected,session);
+    if(revoked)throw Error("unauthorized");
+    return work();
+  }},origin));
+  const server=app.listen(0,"127.0.0.1");
+  t.after(async()=>{await new Promise(resolve=>server.close(resolve));await svc.close()});
+  await new Promise(resolve=>server.once("listening",resolve));
+  const url="http://127.0.0.1:"+server.address().port+"/broker/reveal-key";
+  const read=(body={},csrf=csrfToken,Origin=origin)=>fetch(url,{method:"POST",headers:{Origin,"Content-Type":"application/json","X-CSRF-Token":csrf},body:JSON.stringify(body)});
+  assert.equal((await fetch(url)).status,404);
+  assert.equal((await read({},csrfToken,"http://terminal.invalid")).status,403);
+  assert.equal((await read({},"bad")).status,403);
+  assert.equal((await read({memberId})).status,422);
+  const original=session;
+  for(const change of [{userId:randomUUID()},{tenantId:randomUUID()},{permissions:["account.read"]}]){
+    session={...original,...change};
+    assert.equal((await read()).status,403);
+  }
+  session=original;revoked=true;
+  assert.equal((await read()).status,403);
+  revoked=false;
+  const result=await read();
+  assert.equal(result.status,200);
+  assert.match(result.headers.get("cache-control"),/private, no-store/);
+  assert.equal(result.headers.get("cdn-cache-control"),"no-store");
+  assert.equal(result.headers.has("etag"),false);
+  assert.deepEqual(await result.json(),{apiKey});
+  await svc.disconnect(scope);
+  assert.equal((await read()).status,403);
+});
+
 test("deployment drain holds new entries without pausing running bots, then resumes on reopening",async()=>{
   const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
   let now=1700000100000;

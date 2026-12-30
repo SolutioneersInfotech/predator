@@ -1204,6 +1204,20 @@ export function createTestnetService(
       return view(acct.snapshot ?? {...emptyStatus("error",acct.lastError??"TESTNET snapshot unavailable."),enrolled:true,accountHint:acct.accountHint});
     },
 
+    async revealApiKey(scope: TestnetScope) {
+      // Serialize with rotation and disconnect. Never return the credential object or signing secret.
+      return store.withLock(scope,"reveal",async()=>{
+        const account=await store.getBroker(scope);
+        if (!account?.venueUserId || account.state==="disconnected" ||
+            account.tenantId!==scope.tenantId || account.memberId!==scope.memberId)
+          throw new TestnetError(403,"No verified TESTNET enrollment.");
+        const {apiKey,apiSecret}=unseal(scope,account.encryptedCredentials);
+        if (apiKey===apiSecret || maskKey(apiKey)!==account.accountHint)
+          throw new TestnetError(503,"TESTNET key unavailable.");
+        return {apiKey};
+      });
+    },
+
     async enroll(
       scope: TestnetScope,
       input: { apiKey: string; apiSecret: string; accountId?: string },
