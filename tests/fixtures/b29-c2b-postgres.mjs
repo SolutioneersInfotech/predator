@@ -314,6 +314,7 @@ async function dedicatedPollRehearsal(db,legacyPassword,store){
    ["grant execute on function ta_testnet.admit_request(text,integer) to "+caller,"revoke execute on function ta_testnet.admit_request(text,integer) from "+caller],
    ["grant select(encrypted_credentials) on ta_testnet.broker_account to "+caller,"revoke select(encrypted_credentials) on ta_testnet.broker_account from "+caller],
    ["grant usage on schema ta to "+caller,"revoke usage on schema ta from "+caller],
+   ["grant connect on database ta_paper to "+owner,"revoke connect on database ta_paper from "+owner],
    ["alter default privileges for role "+owner+" grant execute on functions to public","alter default privileges for role "+owner+" revoke execute on functions from public"],
    ["grant ta_paper_operator to "+caller,"revoke ta_paper_operator from "+caller],
    ["grant execute on function ta_testnet.admit_poll(integer) to public","revoke execute on function ta_testnet.admit_poll(integer) from public"],
@@ -323,6 +324,20 @@ async function dedicatedPollRehearsal(db,legacyPassword,store){
    try{await assert.rejects(createDedicatedPollBudget(env),/Dedicated poll quota unavailable/);}
    finally{await db.query(remove);}
  }
+ // PostgreSQL LIKE 'pg_%' treats "_" as wildcard; non-system names
+ // such as pgprivate must not escape either namespace or object checks.
+ await db.query("create schema pgprivate; create table pgprivate.fixture(x integer); create function pgprivate.fixture() returns integer language sql as 'select 1'; revoke all on function pgprivate.fixture() from public");
+ for(const [grant,revoke] of [
+   ["grant usage on schema pgprivate to "+caller,"revoke usage on schema pgprivate from "+caller],
+   ["grant select on pgprivate.fixture to "+caller,"revoke select on pgprivate.fixture from "+caller],
+   ["grant usage on schema pgprivate to "+caller+"; grant execute on function pgprivate.fixture() to "+caller,
+    "revoke execute on function pgprivate.fixture() from "+caller+"; revoke usage on schema pgprivate from "+caller]
+ ]){
+   await db.query(grant);
+   try{await assert.rejects(createDedicatedPollBudget(env),/Dedicated poll quota unavailable/);}
+   finally{await db.query(revoke);}
+ }
+ await db.query("drop schema pgprivate cascade");
  const restored=await createDedicatedPollBudget(env);await restored.close();
 }
 let db,clients=[];

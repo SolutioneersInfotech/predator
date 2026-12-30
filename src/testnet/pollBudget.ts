@@ -27,12 +27,12 @@ select current_database()='ta_paper' and current_user=$1 and session_user=$1
    join roles r on r.oid=a.grantee where r.rolname=$1 and a.privilege_type='EXECUTE' and not a.is_grantable)
  and not exists(select from proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
    where a.grantee<>p.proowner and (a.grantee<>(select oid from roles where rolname=$1) or a.is_grantable))
- and has_database_privilege($1,'ta_paper','CONNECT')
+ and has_database_privilege($1,'ta_paper','CONNECT') and not has_database_privilege($2,'ta_paper','CONNECT')
  and not exists(select from roles r cross join pg_database d where d.datallowconn
    and ((d.datname<>'ta_paper' and has_database_privilege(r.oid,d.oid,'CONNECT'))
      or has_database_privilege(r.oid,d.oid,'CREATE,TEMPORARY')))
  and not exists(select from roles r cross join pg_namespace n where
-   n.nspname not like 'pg_%' and n.nspname<>'information_schema' and
+   left(n.nspname,3)<>'pg_' and n.nspname<>'information_schema' and
    (has_schema_privilege(r.oid,n.oid,'CREATE') or
      (n.nspname not in ('ta_testnet','public') and has_schema_privilege(r.oid,n.oid,'USAGE'))))
  and has_schema_privilege($1,'ta_testnet','USAGE') and has_schema_privilege($2,'ta_testnet','USAGE')
@@ -42,13 +42,13 @@ select current_database()='ta_paper' and current_user=$1 and session_user=$1
  and not exists(select from roles r join pg_type t on t.typowner=r.oid)
  and not exists(select from roles r join pg_proc p on p.proowner=r.oid where p.oid is distinct from (select oid from proc))
  and not exists(select from roles r cross join pg_class c join pg_namespace n on n.oid=c.relnamespace
-   where n.nspname not like 'pg_%' and n.nspname<>'information_schema' and case when c.relkind='S' then has_sequence_privilege(r.oid,c.oid,'SELECT,UPDATE,USAGE')
+   where left(n.nspname,3)<>'pg_' and n.nspname<>'information_schema' and case when c.relkind='S' then has_sequence_privilege(r.oid,c.oid,'SELECT,UPDATE,USAGE')
    when c.relkind in ('r','p','v','m','f') then
      has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
      or has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES') else false end)
  and has_function_privilege($2,'ta_testnet.admit_request(text,integer)','EXECUTE')
  and not exists(select from roles r cross join pg_proc p join pg_namespace n on n.oid=p.pronamespace
-   where n.nspname not like 'pg_%' and n.nspname<>'information_schema' and has_schema_privilege(r.oid,n.oid,'USAGE')
+   where left(n.nspname,3)<>'pg_' and n.nspname<>'information_schema' and has_schema_privilege(r.oid,n.oid,'USAGE')
    and has_function_privilege(r.oid,p.oid,'EXECUTE')
    and p.oid is distinct from (select oid from proc)
    and not (r.rolname=$2 and p.oid=to_regprocedure('ta_testnet.admit_request(text,integer)')))
