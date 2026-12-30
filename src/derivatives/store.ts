@@ -194,6 +194,10 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
             return transact(scope,1,client=>query(client,"select ta.notification_inbox($1,$2) as value",
                 [JSON.stringify(sources),JSON.stringify(request)]),true);
         },
+        marketSettings<T>(scope:AccountScope,action:"list"|"enable"|"pause"|"disable",payload:object={}){
+            if(mode!=="PAPER")throw Error("PAPER required");
+            return transact<T>(scope,1,client=>query<T>(client,"select ta.market_scan_settings($1,$2) as value",[action,JSON.stringify(payload)]),true);
+        },
         marketPicks<T>(scope:AccountScope,op:"claim"|"commit"|"valid"|"read",payload:object={}){
             if(mode!=="PAPER")throw Error("PAPER required");
             return transact<T>(scope,1,client=>query<T>(client,"select ta.market_picks($1,$2) as value",[op,JSON.stringify(payload)]),true);

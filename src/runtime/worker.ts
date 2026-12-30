@@ -4,7 +4,7 @@ import {validateRuntimeStorage} from './storage-readiness.js';
 import {identityDirectory} from './directory.js';
 import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
-import {configuration,mergeBindings} from './config.js';
+import {configuration,mergeBindings,applyProfiles} from './config.js';
 import {paperDispatcher} from "../derivatives/continuous/dispatch.js";
 import {continuousRuntime} from '../derivatives/continuous/runtime.js';
 import {listenDelta} from "../testnet/privateHints.js";
@@ -33,7 +33,7 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  },signal);
  const quota=testnetStore??(env.TA_MARKET_PICKS==="1"?createPostgresTestnetStore(createTestnetPool(env)):undefined);
  const scanner=env.TA_MARKET_PICKS==="1"&&quota?marketScanner(env,signal,async scope=>{
-  const current=mergeBindings(bindings,directory?await directory.list(undefined,undefined,scope.tenantId,scope.memberId):[]);
+  const current=applyProfiles(mergeBindings(bindings,directory?await directory.list(undefined,undefined,scope.tenantId,scope.memberId):[]),directory?await directory.profileGrants(scope.tenantId,scope.memberId):[]);
   return current.some(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId&&
    b.accounts.PAPER===scope.accountId&&b.permissions.includes("picks.read"));
  },cooldown=>quota.admitRequest("poll",cooldown)):undefined;
@@ -56,7 +56,9 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  while(!signal.aborted){
   const discovered=[];
   const scopes=[];
-  const members=mergeBindings(bindings,directory?await directory.list():[]);
+  const persisted=directory?await directory.list():[];
+  const profiles=directory?await directory.profileGrants():[];
+  const members=applyProfiles(mergeBindings(bindings,persisted),profiles);
   for(const b of members){
    if(scanner&&b.permissions.includes("picks.read"))scopes.push({tenantId:b.tenantId,memberId:b.memberId,accountId:b.accounts.PAPER});
    if(signal.aborted)break;

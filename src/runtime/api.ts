@@ -25,20 +25,20 @@ import {picksRouter} from '../picks/router.js';
 import {createTestnetService} from '../testnet/service.js';
 import {createPostgresTestnetStore,createTestnetPool} from '../testnet/store.js';
 import {testnetRouter} from '../testnet/router.js';
-import {configuration,permissionsForIdentity,mergeBindings} from './config.js';
+import {configuration,permissionsForIdentity,mergeBindings,applyProfiles} from './config.js';
 export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  const config=configuration(env);if(!issuer||!issuer.clientId||!issuer.authorizationEndpoint.startsWith('https://'))throw Error('Verified issuer integration required');
  const directory=env.TA_IDENTITY_STORE==='database'?identityDirectory(env):undefined;
  try{await validateRuntimeStorage(env,config,directory,true);}catch(error){await directory?.close();throw error;}
- const bindings=async(iss?:string,sub?:string,t?:string,u?:string)=>mergeBindings(config.bindings.filter(b=>(!iss||b.issuer===iss)&&(!sub||b.subject===sub)&&(!t||b.tenantId===t)&&(!u||b.memberId===u)),
-   directory?await directory.list(iss,sub,t,u):[],directory?await directory.memberships(iss,sub,t,u):[]);
+ const bindings=async(iss?:string,sub?:string,t?:string,u?:string)=>applyProfiles(mergeBindings(config.bindings.filter(b=>(!iss||b.issuer===iss)&&(!sub||b.subject===sub)&&(!t||b.tenantId===t)&&(!u||b.memberId===u)),
+   directory?await directory.list(iss,sub,t,u):[],directory?await directory.memberships(iss,sub,t,u):[]),directory?await directory.profileGrants(t,u):[]);
  const auth=createSessionAuthority(env,true,[],{allowFixture:false,namedWorkspaces:!!directory,permissions:async r=>permissionsForIdentity(await bindings(r.issuer,r.subject),r)});
  const disposers:Array<()=>Promise<unknown>>=[()=>auth.close(),async()=>{await directory?.close();}];
  try{
  const scoped=await demoRouter(env,auth);disposers.push(()=>scoped.close());
  const futures=futuresRouter(env,auth);disposers.push(()=>futures.close());
  const bots=botRouter(env,auth);disposers.push(()=>bots.close());
- const picks=picksRouter(env,auth);disposers.push(()=>picks.close());
+ const picks=picksRouter(env,auth,directory);disposers.push(()=>picks.close());
  let testnetClose:(()=>Promise<void>)|undefined;
  const extension=express.Router();
  extension.use(async(req,res,next)=>{const s=res.locals.session;const b=(await bindings(undefined,undefined,s.tenantId,s.userId)).find(b=>b.tenantId===s.tenantId&&b.memberId===s.userId);if(!b){

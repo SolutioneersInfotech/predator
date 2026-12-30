@@ -1,3 +1,4 @@
+import type {identityDirectory} from "../runtime/directory.js";
 import {notificationRouter} from "./notifications.js";
 import {intervals,type Resolution} from "../marketData/public/provider.js";
 import {catalogue,variants} from "../derivatives/futuresProfiles.js";
@@ -13,9 +14,53 @@ import {eventKinds,simulatedPlans} from "./plans.js";
 
 type Plan=ReturnType<typeof simulatedPlans>[number];
 type Board={items:Plan[];notifications:Array<{id:string;read:boolean}>;subscribed:boolean};
-export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>){
+export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,directory?:ReturnType<typeof identityDirectory>){
     const store=createFuturesStore("PAPER",env),router=express.Router();
     let plans:Plan[]|undefined;
+    const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const exact=(b:unknown,keys:string[])=>!!b&&typeof b==="object"&&!Array.isArray(b)&&Object.keys(b).sort().join(",")===[...keys].sort().join(",");
+    const fail=(res:express.Response,status:number)=>res.status(status).json({code:"picks_unavailable"});
+    const status=(error:unknown)=>{const code=(error as {code?:string})?.code;return code==="42501"?403:code==="22023"||code==="22P02"?422:code==="55P03"?409:503;};
+    router.all("/settings",async(req,res)=>{
+        const session=res.locals.session as Session,token=res.locals.token as string;
+        const scope={mode:"PAPER" as const,tenantId:session.tenantId,accountId:anchor(session,"PAPER")};
+        const actor={...scope,memberId:session.userId};
+        const proof=Buffer.from(req.get("X-CSRF-Token")??""),expected=Buffer.from(session.csrfToken);
+        if(!session.permissions.includes("picks.read")||proof.length!==expected.length||!timingSafeEqual(proof,expected)||!await auth.authorize(token,scope))return fail(res,403);
+        const body=req.body;
+        let action:"list"|"enable"|"pause"|"disable"="list";
+        if(req.method==="POST"){
+            if(!req.is("application/json")||!exact(body,["action","scanIds"])||
+                !["enable","pause","disable"].includes(body.action)||!Array.isArray(body.scanIds)||body.scanIds.length<1||
+                body.scanIds.length>16||new Set(body.scanIds).size!==body.scanIds.length||body.scanIds.some((id:unknown)=>typeof id!=="string"||!uuid.test(id)))return fail(res,422);
+            action=body.action;
+            if(action==="enable"&&env.TA_MARKET_PICKS!=="1")return fail(res,409);
+        }else if(req.method!=="GET")return fail(res,405);
+        if(Object.keys(req.query).length)return fail(res,422);
+        try{
+            const scans=await auth.withSession(token,session,()=>store.marketSettings<unknown[]>(actor,action,action==="list"?{}:{scanIds:body.scanIds}),scope.accountId);
+            const result={featureEnabled:env.TA_MARKET_PICKS==="1",reason:!scans.length?"no_approved_rights":env.TA_MARKET_PICKS!=="1"?"scanner_disabled":null,scans};
+            return futuresValid("MarketPickSettings",result)?res.json(result):fail(res,503);
+        }catch(error){return fail(res,status(error));}
+    });
+    router.all("/permissions",async(req,res)=>{
+        const session=res.locals.session as Session,token=res.locals.token as string;
+        if(!directory)return fail(res,503);
+        const proof=Buffer.from(req.get("X-CSRF-Token")??""),expected=Buffer.from(session.csrfToken);
+        if(proof.length!==expected.length||!timingSafeEqual(proof,expected))return fail(res,403);
+        const body=req.body;
+        if(Object.keys(req.query).length)return fail(res,422);
+        if(req.method==="POST"){
+            if(!req.is("application/json")||!exact(body,["action","memberId","profileId"])||
+                !["preview","assign","revoke"].includes(body.action)||typeof body.memberId!=="string"||!uuid.test(body.memberId)||
+                typeof body.profileId!=="string"||!/^[a-z0-9-]{1,40}$/.test(body.profileId))return fail(res,422);
+            if(body.memberId.toLowerCase()===session.userId.toLowerCase())return fail(res,403);
+        }else if(req.method!=="GET")return fail(res,405);
+        try{
+            const result=await auth.withSession(token,session,()=>directory.profileControl(session.tenantId,session.userId,req.method==="GET"?"status":body.action,req.method==="GET"?{}:{memberId:body.memberId,profileId:body.profileId}));
+            return futuresValid(req.method==="GET"?"WorkspaceProfileSettings":"WorkspaceProfileResult",result)?res.json(result):fail(res,503);
+        }catch(error){return fail(res,status(error));}
+    });
     router.all(["/","/market-data"],async(req,res)=>{
         const session=res.locals.session as Session,token=res.locals.token as string;
         const scope={mode:"PAPER",tenantId:session.tenantId,accountId:anchor(session,"PAPER")};

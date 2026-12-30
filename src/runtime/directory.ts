@@ -16,6 +16,13 @@ export function identityDirectory(env:NodeJS.ProcessEnv){
  }
  async function list(issuer?:string,subject?:string,tenantId?:string,memberId?:string){const r=await pool('PAPER').query<Row>('select * from ta.runtime_bindings($1,$2,$3,$4)',[issuer??null,subject??null,tenantId??null,memberId??null]);return r.rows.map(binding);}
  return {list,
+  async profileGrants(t?:string,u?:string){
+   const r=await pool("PAPER").query<{tenant_id:string;member_id:string;permissions:string[]}>("select * from ta.workspace_profile_grants($1,$2)",[t??null,u??null]);
+   return r.rows.map(x=>({tenantId:x.tenant_id,memberId:x.member_id,permissions:x.permissions}));
+  },
+  async profileControl(t:string,u:string,action:string,input:object={}){
+   return (await pool("PAPER",true).query("select ta.workspace_profile_control($1,$2,$3,$4) as result",[t,u,action,input])).rows[0].result;
+  },
   async memberships(issuer?:string,subject?:string,t?:string,u?:string){
    const r=await pool("PAPER").query<Row>("select * from ta.workspace_memberships($1,$2,$3,$4)",[issuer??null,subject??null,t??null,u??null]);
    return r.rows.map(binding);

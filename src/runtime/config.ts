@@ -87,3 +87,10 @@ export function mergeBindings(legacy:Binding[],stored:StoredBinding[],guests:Sto
  }
  return [...result.values()];
 }
+
+// Profiles are an explicit data/research overlay, never an execution grant.
+export const profilePermissions=["picks.read","notifications.manageOwn","strategy.read","research.run","research.read"] as const;
+export function applyProfiles(bindings:Binding[],grants:readonly {tenantId:string;memberId:string;permissions:string[]}[]){
+ const byMember=new Map(grants.map(g=>[g.tenantId+":"+g.memberId,g.permissions]));
+ return bindings.map(b=>({...b,permissions:[...new Set([...b.permissions,...(byMember.get(b.tenantId+":"+b.memberId)??[]).filter(p=>profilePermissions.some(x=>x===p))])]}));
+}

@@ -58,7 +58,7 @@ export function marketScanner(env:NodeJS.ProcessEnv,signal:AbortSignal,authorize
    const resolution=job.terms.resolution;
    const cut=Math.floor((now()-2000)/step)*step;
    if(now()-cut>30000){
-    payload={...expire(job,now()),health:"degraded",next:cut+step+2000};
+    payload={...expire(job,now()),health:"degraded",reason:"stale_window",next:cut+step+2000};
    }else{
     await check();
     const bars=await closedWindow(source,product,resolution,cut,step,window,windows.get(id));
@@ -68,7 +68,7 @@ export function marketScanner(env:NodeJS.ProcessEnv,signal:AbortSignal,authorize
     if(windows.size>8)windows.delete(windows.keys().next().value!);
    }
   }catch{
-   payload={...expire(job,now()),health:"degraded",next:now()+10000};
+   payload={...expire(job,now()),health:"degraded",reason:"data_unavailable",next:now()+10000};
   }
   await check();
   await db.marketPicks(scope,"commit",{...payload,...token});
