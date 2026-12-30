@@ -478,7 +478,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       if(result.rowCount!==1)throw new TestnetDeploymentDrainError();
     },
 
-    async updateBot(bot: StoredBotRecord, expectedRevision?: number): Promise<boolean> {
+    async updateBot(bot: StoredBotRecord, expectedRevision?: number, admission?:{generation:string;venueUserId:string;observedAt:string}): Promise<boolean> {
       const params: unknown[] = [
         bot.id,
         bot.tenantId,
@@ -495,6 +495,16 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       if (expectedRevision !== undefined) {
         params.push(expectedRevision);
         sql += ` and revision = $9`;
+      }
+      if(admission){
+        const n=params.length;
+        params.push(admission.generation,admission.venueUserId,admission.observedAt);
+        // Serialize this explicit entry-state transition with release
+        // admission and account replacement in the same database commit.
+        sql += ` and ta_testnet.release_entry_allowed() and exists(select 1 from ta_testnet.broker_account a
+          where a.tenant_id=$2 and a.member_id=$3 and a.state='connected'
+            and a.generation::text=$${n+1} and a.verified_venue_id=$${n+2}
+            and a.last_verified_at=$${n+3}::timestamptz for share)`;
       }
       const res = await db().query(sql, params);
       return (res.rowCount ?? 0) === 1;

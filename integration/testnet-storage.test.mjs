@@ -175,7 +175,7 @@ test("idle worker and API share one venue refresh across pools and recover persi
  const stores=[0,1].map(()=>createPostgresTestnetStore(createTestnetPool(process.env)));
  t.after(()=>Promise.all(stores.map(s=>s.close())));
  const scope={tenantId:randomUUID(),memberId:randomUUID()};
- const env={TA_TESTNET_SECRET_KEY:randomUUID()};
+ const env={TA_TESTNET_SECRET_KEY:randomUUID(),TA_TESTNET_ARMED:"1"};
  let now=1700000000000, fail=false,barrier,release;
  const calls=[];
  const transport=async(url,options)=>{
@@ -230,7 +230,7 @@ test("idle worker and API share one venue refresh across pools and recover persi
  const paused=await api.command(scope,{action:"pause",id:created.bot.id,revision:running.bot.revision});
  assert.equal(paused.bot.state,"paused");
  fail=true;
- for(const [index,action] of ["create","start","resume"].entries()){
+ for(const [index,action] of ["create","start"].entries()){
   now+=70000;
   const command=action==="create"?create:{action,id:created.bot.id,revision:created.bot.revision};
   await assert.rejects(api.command(scope,command,randomUUID()),/Fresh TESTNET/);
@@ -241,6 +241,11 @@ test("idle worker and API share one venue refresh across pools and recover persi
   assert.equal(JSON.stringify(health).includes(scope.memberId),false);
  }
  const count=calls.length;
+ // Confirmation consumes existing evidence; stale Resume must not initiate
+ // another provider refresh, and cannot alter the paused bot.
+ await assert.rejects(api.command(scope,{action:"resume",id:created.bot.id,revision:paused.bot.revision},randomUUID()),/Refresh TESTNET/);
+ assert.equal(calls.length,count);
+ assert.equal((await stores[1].getBot(scope,created.bot.id)).state,"paused");
  assert.deepEqual(await api.command(scope,create,key),created);
  assert.equal(calls.length,count);
  await api.disconnect(scope);
@@ -754,4 +759,39 @@ test("local not-dispatched receipt is scoped, atomic, terminal and preserves the
  await store.recordEvent(ambiguous.clientId,"unknown","unknown",{reason:"transport_error"});
  await store.withLock(scope,"17",async()=>assert.rejects(store.recordNotDispatched(bot,ambiguous.clientId,"expired_before_dispatch"),TestnetBusyError));
  assert.equal((await rival.listUnresolvedIntents(bot.id))[0].state,"unknown");
+});
+
+test("explicit lifecycle admission atomically rejects stale broker evidence and closed release gate",async t=>{
+  const adminDb=await admin("ta_paper"),store=createPostgresTestnetStore(createTestnetPool(process.env));
+  t.after(()=>Promise.all([store.close(),adminDb.end()]));
+  const scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const observedAt="2026-12-30T12:00:00.000Z",venueUserId="7179913",target="e".repeat(40);
+  const broker={...scope,encryptedCredentials:Buffer.from("fixture"),accountHint:"fixture",venueUserId,generation:"0",
+    state:"connected",lastVerifiedAt:observedAt,lastError:null,snapshot:null};
+  assert.equal(await store.upsertBroker(broker,"0"),true);
+  const original=await store.getBroker(scope);
+  const bot={...scope,id:randomUUID(),revision:1,state:"stopped",instrumentId:"17",symbol:"BTCUSD",
+    strategyId:"trend",frame:"5m",positionSize:"1",maxPositionSize:"1",maxDailyLoss:"1",
+    stopLossPct:"1",takeProfitPct:"2",leverage:"1",cumulativeLoss:"0",lastSignal:null,lastError:null};
+  await store.insertBot(bot);
+  const next={...bot,state:"running",revision:2};
+  const proof={generation:original.generation,venueUserId,observedAt};
+  assert.equal(await store.updateBot(next,1,{...proof,generation:"999"}),false);
+  assert.equal(await store.updateBot(next,1,{...proof,observedAt:"2026-12-30T11:59:00.000Z"}),false);
+  assert.equal(await store.updateBot(next,1,{...proof,venueUserId:"7179914"}),false);
+  assert.equal(await store.updateBot({...next,tenantId:randomUUID()},1,proof),false);
+  try{
+    await adminDb.query("begin");
+    await adminDb.query("update ta_testnet.release_admission set attempt_sha=$1,requested_at=now() where singleton",[target]);
+    const pending=store.updateBot(next,1,proof);
+    await adminDb.query("commit");
+    assert.equal(await pending,false);
+    assert.equal((await store.getBot(scope,bot.id)).state,"stopped");
+  }finally{
+    await adminDb.query("rollback").catch(()=>{});
+    await adminDb.query("update ta_testnet.release_admission set attempt_sha=null,requested_at=null where singleton and attempt_sha=$1",[target]);
+  }
+  assert.equal(await store.updateBot(next,1,proof),true);
+  assert.equal(await store.updateBot(next,1,proof),false);
+  assert.equal((await store.getBot(scope,bot.id)).state,"running");
 });

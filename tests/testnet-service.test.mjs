@@ -28,6 +28,15 @@ async function seedQualifiedEntry(store,scope,bot,at,size=2){
   await store.recordEvent("historical","observed","observed_filled",{venueId:"777",rawState:"closed",remaining:0,riskVenueUserId:"42"}, "777");
 }
 
+// Model bots that were already running before a worker-only fault fixture.
+// Lifecycle tests exercise the public command separately; seeded external
+// positions/legacy journals must not be adopted via a new Start.
+async function seedRunningFixture(store,scope,bot){
+  const current=await store.getBot(scope,bot.id);
+  assert.equal(await store.updateBot({...current,state:"running",revision:current.revision+1},current.revision),true);
+}
+const resumeIdentity={sessionRevision:"1",sessionKey:"a".repeat(64)};
+
 function createMemoryStore() {
   const brokers = new Map();
   const bots = new Map();
@@ -109,10 +118,22 @@ function createMemoryStore() {
       if(drain&&["grid.futures@1","donchian.futures@1","bands.futures@1"].includes(bot.strategyId))throw new TestnetDeploymentDrainError();
       bots.set(bot.id, structuredClone(bot));
     },
-    async updateBot(bot, expectedRevision) {
+    async watermark(scope) {
+      const same=x=>x.tenantId===scope.tenantId&&x.memberId===scope.memberId;
+      return JSON.stringify([await store.getBroker(scope),await store.listBots(scope),
+        [...intents.values()].filter(same),[...fills.values()].filter(f=>same(bots.get(f.botId)??{})),activities.filter(same)]);
+    },
+    async handoverRiskClear(bot,day) {
+      return !["pending","halted"].includes(riskDays.get(bot.id+":"+day))&&!activities.some(a=>a.botId===bot.id&&a.event==="daily_entry_halt"&&a.detail===day);
+    },
+    async updateBot(bot, expectedRevision, admission) {
       const cur = bots.get(bot.id);
       if (!cur || cur.tenantId !== bot.tenantId || cur.memberId !== bot.memberId) return false;
       if (expectedRevision !== undefined && cur.revision !== expectedRevision) return false;
+      if(admission){
+        const a=await store.getBroker(bot);
+        if(drain||a?.generation!==admission.generation||a?.venueUserId!==admission.venueUserId||a?.lastVerifiedAt!==admission.observedAt)return false;
+      }
       bots.set(bot.id, structuredClone(bot));
       return true;
     },
@@ -420,7 +441,7 @@ test("halting on stale candles, authorization revocation, and emergency stop ver
     action: "create", instrumentId: "27", strategyId: "TA-001.futures@1", frame: "5m",
     positionSize: "1", maxPositionSize: "5", maxDailyLoss: "100", stopLossPct: "2", takeProfitPct: "4",
   });
-  await svc.command(scope, { action: "start", id: b.bot.id, revision: b.bot.revision });
+  await seedRunningFixture(store,scope,b.bot);
 
   // Stale candles must not submit order
   await svc.tickAll(async()=>true);
@@ -447,7 +468,7 @@ test("halting on stale candles, authorization revocation, and emergency stop ver
     action: "create", instrumentId: "27", strategyId: "TA-001.futures@1", frame: "5m",
     positionSize: "1", maxPositionSize: "5", maxDailyLoss: "100", stopLossPct: "2", takeProfitPct: "4",
   });
-  await svc.command(scope, { action: "start", id: b2.bot.id, revision: b2.bot.revision });
+  await seedRunningFixture(store,scope,b2.bot);
   await svc.tickAll(async () => false);
   const afterRevoke = await store.getBot(scope, b2.bot.id);
   assert.equal(afterRevoke.state, "paused");
@@ -464,15 +485,16 @@ test("router enforces CSRF, permissions, and 409 when per-instrument lock is bus
     positionSize: "1", maxPositionSize: "5", maxDailyLoss: "100", stopLossPct: "2", takeProfitPct: "4",
   });
 
-  let perms = ["bot.manage", "audit.read", "account.read"];
+  let perms = ["bot.manage", "audit.read", "account.read"],activeSession=true;
   const csrf = randomUUID();
   const app = express();
   app.use(express.json());
   app.use((_req, res, next) => {
-    res.locals.session = { tenantId: scope.tenantId, userId: scope.memberId, csrfToken: csrf, permissions: perms };
+    res.locals.session = { tenantId: scope.tenantId, userId: scope.memberId, csrfToken: csrf, permissions: perms, sessionRevision:"1" };
+    res.locals.token="test-router-session";
     next();
   });
-  app.use("/testnet", testnetRouter(svc));
+  app.use("/testnet", testnetRouter(svc,{withSession:async(_token,_session,work)=>{if(!activeSession)throw Error("unauthorized");return work();}}));
   const srv = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
@@ -488,6 +510,17 @@ test("router enforces CSRF, permissions, and 409 when per-instrument lock is bus
   assert.equal(payload.fresh,true);
   for(const value of [scope.memberId,scope.tenantId,"testkey1234","testsecret1234"])
     assert.equal(JSON.stringify(payload).includes(value),false);
+  const resumeUrl=base+"/bots/resume-preview?id="+created.bot.id;
+  assert.equal((await fetch(resumeUrl)).status,403);
+  const previewHeaders={"X-CSRF-Token":csrf};
+  const preview=await fetch(resumeUrl,{headers:previewHeaders});
+  assert.equal(preview.status,200);assert.equal(preview.headers.get("cache-control"),"private, no-store");
+  assert.equal((await preview.json()).action,"start");
+  assert.equal((await fetch(resumeUrl+"&other=1",{headers:previewHeaders})).status,422);
+  assert.equal((await fetch(base+"/bots/resume-preview?id="+randomUUID(),{headers:previewHeaders})).status,404);
+  activeSession=false;
+  assert.equal((await fetch(resumeUrl,{headers:previewHeaders})).status,403);
+  activeSession=true;
   // Simulate held advisory lock
   store._debug.locks.add(`${scope.tenantId}:${scope.memberId}:27`);
   const busyRes = await fetch(base + "/bots", {
@@ -499,6 +532,7 @@ test("router enforces CSRF, permissions, and 409 when per-instrument lock is bus
   store._debug.locks.clear();
 
   perms = ["account.read"];
+  assert.equal((await fetch(resumeUrl,{headers:previewHeaders})).status,403);
   assert.equal((await fetch(base+"/sync-health")).status,403);
   assert.equal((await fetch(base + "/broker")).status, 403);
 });
@@ -1014,7 +1048,7 @@ test("attributed TESTNET protection is independent of unavailable, stale or dupl
       terms:{action:"open",product:"27",side,size:2,limit:null},reservation:"0"});
     await store.recordFill("historical-fill","historical",bot.id,{side,size:2,product_id:27,price:"95000"});
     await store.recordEvent("historical","observed","observed_filled",{}, "777");
-    await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+    await seedRunningFixture(store,scope,bot);
     await svc.tickAll(async()=>true);
     const writes=mock.calls.filter(c=>c.method==="POST");
     assert.equal(writes.length,1,kind);
@@ -1049,7 +1083,7 @@ test("daily loss halt survives restart and recovery, protects open inventory and
   const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
     positionSize:"2",maxPositionSize:"6",maxDailyLoss:"1",stopLossPct:"2",takeProfitPct:"4"});
   await seedQualifiedEntry(store,scope,bot,now);
-  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  await seedRunningFixture(store,scope,bot);
   const tick=()=>svc.tickAll(async()=>true);
   const writes=()=>mock.calls.filter(c=>c.method==="POST");
   await tick();
@@ -1075,7 +1109,9 @@ test("daily loss halt survives restart and recovery, protects open inventory and
   assert.equal(await store.netConfirmedLots(bot.id),0);
   const paused=await store.getBot(scope,bot.id);
   assert.equal(paused.state,"paused");
-  await svc.command(scope,{action:"resume",id:bot.id,revision:String(paused.revision)});
+  const denied=await svc.resumePreview(scope,bot.id,resumeIdentity);
+  assert.ok(denied.blockers.includes("daily_risk_halted"));
+  await assert.rejects(svc.command(scope,{action:"resume",id:bot.id,revision:String(paused.revision)},undefined,resumeIdentity),/preview required|Refresh TESTNET/);
   now+=75000;
   await tick();
   assert.equal((await store.getBot(scope,bot.id)).state,"paused");
@@ -1086,7 +1122,12 @@ test("daily loss halt survives restart and recovery, protects open inventory and
   await tick();
   assert.equal((await store.getBot(scope,bot.id)).state,"paused");
   const nextDay=await store.getBot(scope,bot.id);
-  await svc.command(scope,{action:"resume",id:bot.id,revision:String(nextDay.revision)});
+  // The mocked retained history omits the original entry; a new day alone
+  // cannot establish ownership. Simulate an already-running worker to test
+  // its separate day rollover behavior.
+  const nextPreview=await svc.resumePreview(scope,bot.id,resumeIdentity);
+  assert.ok(nextPreview.blockers.includes("risk_evidence_unavailable"));
+  await seedRunningFixture(store,scope,nextDay);
   now+=75000;
   await tick();
   assert.equal((await store.getBot(scope,bot.id)).state,"running");
@@ -1127,7 +1168,7 @@ test("failed daily-risk completion leaves pending authority closed across restar
   const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
     positionSize:"2",maxPositionSize:"6",maxDailyLoss:"1",stopLossPct:"2",takeProfitPct:"4"});
   await seedQualifiedEntry(store,scope,bot,now);
-  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  await seedRunningFixture(store,scope,bot);
   await svc.tickAll(async()=>true);
   assert.match((await store.getBot(scope,bot.id)).lastError,/evidence unavailable/);
   assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
@@ -1281,14 +1322,16 @@ test("confirmed realized-only losses remain entry-fenced on a flat bot after res
   await store.recordFill("closed-fill","closed",bot.id,qualifiedFill({id:"closed-fill",order_id:"778",product_id:"27",
     price:"93900",size:"1",side:"sell",created_at:String((now-1000)*1000)}));
   await store.recordEvent("closed","observed","observed_filled",{venueId:"778",rawState:"closed",remaining:0,riskVenueUserId:"42"},"778");
-  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  await seedRunningFixture(store,scope,bot);
   await svc.tickAll(async()=>true);
   const halted=await store.getBot(scope,bot.id);
   assert.equal(halted.state,"paused");
   assert.match(halted.lastError,/Confirmed-fill daily loss limit/);
   assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
   await svc.close();svc=service();now+=75000;
-  await svc.command(scope,{action:"resume",id:bot.id,revision:String(halted.revision)});
+  const denied=await svc.resumePreview(scope,bot.id,resumeIdentity);
+  assert.equal(denied.action,null);
+  await assert.rejects(svc.command(scope,{action:"resume",id:bot.id,revision:String(halted.revision)},undefined,resumeIdentity),/preview required|Refresh TESTNET/);
   await svc.tickAll(async()=>true);
   assert.equal((await store.getBot(scope,bot.id)).state,"paused");
   assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
@@ -1309,7 +1352,7 @@ test("legacy accounting evidence blocks entries without pausing, and qualified e
       positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
     await seedQualifiedEntry(store,scope,bot,now-1000,1);
     if(legacy)store._debug.events.find(e=>e.clientId==="historical"&&e.kind==="submitting").facts.riskBasis=undefined;
-    await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+    await seedRunningFixture(store,scope,bot);
     await svc.tickAll(async()=>true);
     const current=await store.getBot(scope,bot.id);
     assert.equal(current.state,"running");
@@ -1372,7 +1415,7 @@ test("qualified stop and daily-loss breach persists across disarmed or quota-den
   const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
     positionSize:"1",maxPositionSize:"3",maxDailyLoss:"1",stopLossPct:"2",takeProfitPct:"4"});
   await seedQualifiedEntry(store,scope,bot,now-5000);
-  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  await seedRunningFixture(store,scope,bot);
   await svc.tickAll(async()=>true);
   assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
   const key=bot.id+":"+new Date(now).toISOString().slice(0,10);
@@ -1400,7 +1443,7 @@ test("durable pre-close observation preserves the loss halt after favorable fill
     const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
       positionSize:"1",maxPositionSize:"3",maxDailyLoss:"1",stopLossPct:"2",takeProfitPct:"4"});
     await seedQualifiedEntry(store,scope,bot,now-5000);
-    await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+    await seedRunningFixture(store,scope,bot);
     const originalJournal=store.dailyLossJournal.bind(store);
     let proofQueries=0;
     store.dailyLossJournal=async(...args)=>{
@@ -1548,7 +1591,7 @@ test("TESTNET candle strategies fail closed on invalid responses and expiration 
     await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
     const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"grid.futures@1",frame:"5m",
       positionSize:"1",maxPositionSize:"3",maxDailyLoss:"100",stopLossPct:"5",takeProfitPct:"5"});
-    await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+    await seedRunningFixture(store,scope,bot);
     await svc.tickAll(async()=>true);
     assert.equal(posts,0,failure);
     assert.equal(store._debug.intents.size,failure==="expiry"?1:0,failure);
@@ -1750,4 +1793,69 @@ test("experimental strategy creation remains fenced until the release drain reop
  assert.equal((await store.listBots(scope)).length,0);
  store._debug.setDrain(false);
  assert.equal((await svc.command(scope,command)).bot.state,"stopped");
+});
+
+test("resume preview and confirmation bind active session, revision and exact snapshot without venue I/O",async(t)=>{
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+  let now=1700000100000,position=[];
+  const mock=mockDeltaTransport({position:()=>position,nowSec:now/1000});
+  const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>now);t.after(()=>svc.close());
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"2",maxPositionSize:"6",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+  const initial=await svc.resumePreview(scope,bot.id,resumeIdentity);
+  assert.equal(initial.action,"start");assert.equal(initial.eligibility,"new_flat");assert.equal(initial.proof,null);
+  assert.equal(futuresValid("TestnetResumePreview",initial),true);
+  const running=await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  const halted=await svc.command(scope,{action:"stop",id:bot.id,revision:running.bot.revision});
+  await assert.rejects(svc.command(scope,{action:"start",id:bot.id,revision:halted.bot.revision}),/Resume with reconciliation/);
+  await assert.rejects(svc.command(scope,{action:"resume",id:bot.id,revision:halted.bot.revision},undefined,resumeIdentity),/preview required|Refresh TESTNET/);
+  const n=mock.calls.length;
+  const preview=await svc.resumePreview(scope,bot.id,resumeIdentity);
+  assert.equal(preview.action,"resume");assert.equal(preview.eligibility,"flat");assert.match(preview.proof,/^[a-f0-9]{64}$/);
+  assert.equal(futuresValid("TestnetResumePreview",preview),true);
+  await assert.rejects(svc.resumePreview({...scope,memberId:randomUUID()},bot.id,resumeIdentity),e=>e.status===404);
+  const command={action:"resume",id:bot.id,revision:preview.revision,reconciliationProof:preview.proof};
+  await assert.rejects(svc.command(scope,command,undefined,{...resumeIdentity,sessionKey:"b".repeat(64)}),/preview changed/);
+  const a=await store.getBroker(scope);a.snapshot.pnl.unrealized="1.23";await store.refreshBroker(a);
+  await assert.rejects(svc.command(scope,command,undefined,resumeIdentity),/preview changed/);
+  const fresh=await svc.resumePreview(scope,bot.id,resumeIdentity);
+  assert.notEqual(fresh.proof,preview.proof);
+  const actual=await svc.command(scope,{...command,reconciliationProof:fresh.proof},undefined,resumeIdentity);
+  assert.equal(actual.bot.state,"running");
+  await assert.rejects(svc.command(scope,{...command,reconciliationProof:fresh.proof},undefined,resumeIdentity),/revision conflict/);
+  assert.equal(mock.calls.length,n);
+  assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+});
+
+test("resume only allows fully attributed open inventory; manual partial/full close and unknown intents remain blocked",async(t)=>{
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+  const now=1700000100000;
+  let size=2;
+  const historical=qualifiedFill({id:"historical-fill",order_id:"777",side:"buy",size:"2",product_id:"27",price:"95000",created_at:String((now-500)*1000)});
+  const mock=mockDeltaTransport({position:()=>size?[{product_id:27,size,entry_price:"95000",mark_price:"95000"}]:[],fills:()=>[historical],nowSec:now/1000});
+  const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>now);t.after(()=>svc.close());
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"2",maxPositionSize:"6",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+  await seedQualifiedEntry(store,scope,bot,now);
+  const exact=await svc.resumePreview(scope,bot.id,resumeIdentity);
+  assert.equal(exact.eligibility,"attributed_open",JSON.stringify(exact));assert.equal(exact.action,"resume");
+  assert.equal(exact.positionLots,"2");assert.equal(exact.recordedLots,"2");
+  const account=await store.getBroker(scope);
+  for(const residual of ["1","0"]){
+    const changed=structuredClone(account);
+    changed.snapshot.positions=residual==="0"?[]:changed.snapshot.positions.map(p=>({...p,size:residual}));
+    await store.refreshBroker(changed);
+    const p=await svc.resumePreview(scope,bot.id,resumeIdentity);
+    assert.equal(p.positionLots,residual);assert.equal(p.recordedLots,"2");
+    assert.ok(p.blockers.includes("position_mismatch"));assert.equal(p.proof,null);
+    await assert.rejects(svc.command(scope,{action:"resume",id:bot.id,revision:exact.revision,reconciliationProof:exact.proof},undefined,resumeIdentity),/Reconciliation required/);
+  }
+  await store.refreshBroker(account);
+  await store.beginIntent({...scope,clientId:"uncertain",botId:bot.id,instrumentId:"27",
+    terms:{action:"open",product:"27",side:"buy",size:1,limit:null},reservation:"0"});
+  const unknown=await svc.resumePreview(scope,bot.id,resumeIdentity);
+  assert.ok(unknown.blockers.includes("unknown_intent"));assert.equal(unknown.proof,null);
+  assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
 });

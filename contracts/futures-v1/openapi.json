@@ -3960,6 +3960,54 @@
           }
         }
       }
+    },
+    "/testnet/bots/resume-preview": {
+      "get": {
+        "operationId": "getTestnetResumePreview",
+        "responses": {
+          "200": {
+            "description": "Authorized TESTNET response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetResumePreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -9065,7 +9113,6 @@
                 "enum": [
                   "start",
                   "pause",
-                  "resume",
                   "stop"
                 ]
               },
@@ -9077,6 +9124,36 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 32
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "id",
+              "revision"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "resume"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              },
+              "reconciliationProof": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
               }
             }
           },
@@ -14612,6 +14689,186 @@
           "destination",
           "rows"
         ]
+      },
+      "TestnetResumePreview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mode",
+          "id",
+          "revision",
+          "generation",
+          "instrumentId",
+          "symbol",
+          "state",
+          "previouslyRun",
+          "observedAt",
+          "snapshotFresh",
+          "positionLots",
+          "recordedLots",
+          "workingOrders",
+          "eligibility",
+          "action",
+          "blockers",
+          "proof"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "TESTNET"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[1-9][0-9]*$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "instrumentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "symbol": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "stopped",
+              "running",
+              "paused",
+              "emergency_stopped"
+            ]
+          },
+          "previouslyRun": {
+            "type": "boolean"
+          },
+          "observedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "snapshotFresh": {
+            "type": "boolean"
+          },
+          "positionLots": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9][0-9]{0,15})$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recordedLots": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9][0-9]{0,15})$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workingOrders": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "eligibility": {
+            "type": "string",
+            "enum": [
+              "new_flat",
+              "flat",
+              "attributed_open",
+              "reconciliation_required",
+              "unavailable",
+              "ineligible"
+            ]
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "resume"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "broker_refresh_required",
+                "position_unverified",
+                "working_orders",
+                "unknown_intent",
+                "pending_stop",
+                "peer_active",
+                "peer_inventory_unverified",
+                "retirement_or_quarantine",
+                "daily_risk_halted",
+                "risk_evidence_unavailable",
+                "position_mismatch",
+                "protective_threshold",
+                "not_stopped",
+                "deployment_hold",
+                "account_changed",
+                "execution_disarmed",
+                "identity_unverified"
+              ]
+            }
+          },
+          "proof": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       }
     },
     "securitySchemes": {

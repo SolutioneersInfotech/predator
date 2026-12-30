@@ -8,8 +8,9 @@ import {localQuota,retrySeconds,type Priority} from './quota.js';
 import {syncHints} from './hints.js';
 import { verifyTestnetIdentity } from "./identity.js";
 import {TestnetDeploymentDrainError,type StoredBrokerRecord} from "./store.js";
+import {evaluateResume,validResumeIdentity,type ResumeIdentity} from "./resume.js";
 import { canonical } from "../backtest/manifest.js";
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { boundedDeltaResponse, deltaFailure, deltaTestnetRest } from "../brokers/deltaRead.js";
 import type { StoredBotRecord, StoredIntentRecord, TestnetStore } from "./store.js";
 
@@ -134,7 +135,8 @@ export type TestnetBotCommand =
       takeProfitPct: string;
       leverage?: string;
     }
-  | { action: "start" | "pause" | "resume" | "stop"; id: string; revision: string }
+  | { action: "start" | "pause" | "stop"; id: string; revision: string }
+  | { action: "resume"; id: string; revision: string; reconciliationProof?: string }
   | { action: "emergency_stop"; id?: string; revision?: string };
 
 const STRATEGIES = [
@@ -228,7 +230,7 @@ function emptyStatus(state: BrokerState = "disconnected", lastError: string | nu
 
 export class TestnetError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, readonly code="testnet_request_rejected") {
     super(message);
     this.status = status;
   }
@@ -1542,12 +1544,35 @@ export function createTestnetService(
       return buildBoard(scope);
     },
 
-    async command(scope: TestnetScope, cmd: TestnetBotCommand, requestKey?: string): Promise<{ bot: TestnetBotReport | null; board: TestnetBotBoard }> {
+    async resumePreview(scope:TestnetScope,id:string,identity:ResumeIdentity){
+      if(!validResumeIdentity(identity))throw new TestnetError(403,"Session authority required.");
+      const existing=await store.getBot(scope,id);
+      if(!existing)throw new TestnetError(404,"Bot not found.");
+      const pinned=await store.getBroker(scope);
+      return store.withLock(scope,existing.instrumentId,async()=>{
+        const bot=await store.getBot(scope,id),account=await store.getBroker(scope);
+        if(!bot)throw new TestnetError(404,"Bot not found.");
+        if(account?.generation!==pinned?.generation||account?.venueUserId!==pinned?.venueUserId)
+          throw new TestnetError(409,"TESTNET account changed. Refresh before preview.");
+        return evaluateResume({store,scope,bot,account,identity,key:aesKey,now,fresh:snapshotFresh,micros:fillMicros,
+          armed:env.TA_TESTNET_ARMED==="1",move:protectionMove});
+      },pinned?.venueUserId??undefined);
+    },
+
+    async command(scope: TestnetScope, cmd: TestnetBotCommand, requestKey?: string, identity?:ResumeIdentity): Promise<{ bot: TestnetBotReport | null; board: TestnetBotBoard }> {
       let expected:StoredBrokerRecord|null|undefined;
       const prepare=async()=>{
         if(cmd.action==="create"||cmd.action==="start"||cmd.action==="resume"){
           expected=await store.getBroker(scope);
-          if(!expected?.venueUserId||!snapshotFresh(await synchronize(scope)))throw new TestnetError(422,"Fresh TESTNET snapshot required.");
+          if(cmd.action==="resume"){
+            const bot=await store.getBot(scope,cmd.id);
+            if(!bot)throw new TestnetError(404,"Bot not found.");
+            if(bot.stopPending||bot.state==="emergency_stopped")throw new TestnetError(409,"Emergency-stopped bots cannot be restarted.");
+            // A confirmation must consume the still-current preview, not
+            // silently refresh it into a different evidence set.
+            if(!expected?.venueUserId||!snapshotFresh(expected.snapshot))throw new TestnetError(409,"Refresh TESTNET and review a new reconciliation preview.","testnet_resume_refresh_required");
+            if(!validResumeIdentity(identity)||!cmd.reconciliationProof)throw new TestnetError(409,"Resume with reconciliation preview required.","testnet_resume_preview_required");
+          }else if(!expected?.venueUserId||!snapshotFresh(await synchronize(scope)))throw new TestnetError(422,"Fresh TESTNET snapshot required.");
         }
       };
       const apply=async()=>{
@@ -1618,6 +1643,7 @@ export function createTestnetService(
 
         if (bot.stopPending || bot.state === "emergency_stopped")
           throw new TestnetError(409,"Emergency-stopped bots cannot be restarted.");
+        let admission:{generation:string;venueUserId:string;observedAt:string}|undefined;
         if (cmd.action === "start" || cmd.action === "resume") {
           if(!await store.entryAdmissionOpen().catch(()=>false))
             throw new TestnetError(409,"Deployment maintenance is holding new TESTNET entries. Retry after the release.");
@@ -1626,10 +1652,18 @@ export function createTestnetService(
           if (!current?.venueUserId || current.generation!==expected?.generation || current.venueUserId!==expected?.venueUserId || current.state !== "connected" || !snapshotFresh(current.snapshot) || !current.snapshot?.instruments.some(i=>i.id===bot.instrumentId&&i.symbol===bot.symbol)) {
             throw new TestnetError(422, "Connected Delta Exchange India TESTNET broker required.");
           }
-          const peers = await store.listBots(scope);
-          if (peers.some((p) => p.id !== bot.id && p.instrumentId === bot.instrumentId && (p.state === "running" || p.state === "paused"))) {
-            throw new TestnetError(409, "Only one active TESTNET bot per account and instrument is permitted.");
+          const plan=await evaluateResume({store,scope,bot,account:current,identity,key:aesKey,now,fresh:snapshotFresh,
+            micros:fillMicros,armed:env.TA_TESTNET_ARMED==="1",move:protectionMove});
+          if(plan.blockers.includes("peer_active"))throw new TestnetError(409,"Only one active TESTNET bot per account and instrument is permitted.");
+          if(cmd.action==="start"&&plan.previouslyRun)throw new TestnetError(409,"Resume with reconciliation required for a previously used bot.","testnet_resume_preview_required");
+          if(plan.action!==cmd.action||plan.blockers.length)throw new TestnetError(409,"Reconciliation required: "+(plan.blockers[0]??"invalid lifecycle transition"),"testnet_reconciliation_required");
+          if(cmd.action==="resume"){
+            const supplied=Buffer.from(cmd.reconciliationProof??""),expectedProof=Buffer.from(plan.proof??"");
+            if(!expectedProof.length||supplied.length!==expectedProof.length||!timingSafeEqual(supplied,expectedProof))
+              throw new TestnetError(409,"Reconciliation preview changed. Refresh and review before resuming.","testnet_resume_preview_changed");
           }
+          if(!current.lastVerifiedAt)throw new TestnetError(409,"Reconciliation observation unavailable.");
+          admission={generation:current.generation,venueUserId:current.venueUserId,observedAt:current.lastVerifiedAt};
           bot.state = "running";
           bot.lastError = null;
         } else if (cmd.action === "pause") {
@@ -1638,11 +1672,11 @@ export function createTestnetService(
           bot.state = "stopped";
         }
         bot.revision += 1;
-        const ok = await store.updateBot(bot, Number(cmd.revision));
-        if (!ok) throw new TestnetError(409, "Bot revision conflict.");
+        const ok = await store.updateBot(bot, Number(cmd.revision),admission);
+        if (!ok) throw new TestnetError(409, admission?"Bot, account or entry admission changed. Refresh before retrying.":"Bot revision conflict.");
         await store.appendActivity(bot.id, scope, cmd.action, `Bot ${cmd.action} in TESTNET mode.`);
         return bot;
-      });
+      },cmd.action==="start"||cmd.action==="resume"?expected?.venueUserId??undefined:undefined);
 
       return { bot: await toReport(updated, acct?.snapshot), board: await buildBoard(scope) };
       };
