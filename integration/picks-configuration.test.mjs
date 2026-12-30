@@ -29,7 +29,7 @@ test("approved profiles, operator preview, no self grant, session refresh and sc
  const session=await authority.issue(a.issuer,a.subject,a.tenantId);
  const foreignSession=await authority.issue(other.issuer,other.subject,other.tenantId);
  const origin="https://picks.invalid",app=express(),extension=express.Router(),picks=picksRouter({...env,TA_MARKET_PICKS:"0"},authority,directory);
- extension.use((_req,res,next)=>{const b=[a,other].find(x=>x.memberId===res.locals.session.userId&&x.tenantId===res.locals.session.tenantId);if(!b)return res.sendStatus(403);bindSessionAccounts(res.locals.session,b.accounts);next();});
+ extension.use(async(_req,res,next)=>{const q=res.locals.session;const b=[...await directory.list(),...await directory.memberships()].find(x=>x.memberId===q.userId&&x.tenantId===q.tenantId);if(!b)return res.sendStatus(403);bindSessionAccounts(q,b.accounts);next();});
  extension.use("/expert-picks",picks.router);
  app.use("/api/v1",sessionRouter(origin,authority,{revoke(){}},undefined,extension));
  const server=app.listen(0,"127.0.0.1");await once(server,"listening");
@@ -65,36 +65,44 @@ test("approved profiles, operator preview, no self grant, session refresh and sc
  t.after(()=>rmSync(tmp,{recursive:true,force:true}));
  const manifest=join(tmp,"profile.json"),cliProfile=profile+"-cli";
  writeFileSync(manifest,JSON.stringify({action:"assign",tenantId:a.tenantId,memberId:a.memberId,profileId:cliProfile,permissions:["research.read"]}));
- const cliEnv={...env,TA_PICKS_PROFILE_FILE:manifest,TA_PICKS_PROFILE_APPROVAL:cliProfile};
+ const cliEnv={...env,TA_PICKS_PROFILE_FILE:manifest,TA_PICKS_PROFILE_APPROVAL:""};
  const cli=(...args)=>JSON.parse(execFileSync(process.execPath,["db/scripts/configure-picks-profile.mjs",...args],{env:cliEnv,encoding:"utf8"}));
- assert.equal(cli().dryRun,true);assert.equal((await paper.query("select count(*)::int n from ta.workspace_permission_profile where id=$1",[cliProfile])).rows[0].n,0);
+ const preview=()=>{const result=cli();cliEnv.TA_PICKS_PROFILE_APPROVAL=result.approvalDigest;return result;};
+ assert.equal(preview().dryRun,true);assert.equal((await paper.query("select count(*)::int n from ta.workspace_permission_profile where id=$1",[cliProfile])).rows[0].n,0);
  assert.equal(cli("--apply").result.changed,true);assert.equal(cli("--apply").result.changed,false);
  writeFileSync(manifest,JSON.stringify({action:"revoke",tenantId:a.tenantId,memberId:a.memberId,profileId:cliProfile,permissions:["research.read"]}));
- assert.equal(cli("--apply").result.changed,true);
+ assert.throws(()=>cli("--apply"));preview();assert.equal(cli("--apply").result.changed,true);
  const expiresAt=new Date(Date.now()+3600000).toISOString();
  writeFileSync(manifest,JSON.stringify({action:"appoint-admin",tenantId:a.tenantId,memberId:a.memberId,profileId:cliProfile,permissions:["research.read"],expiresAt}));
- cli();cli("--apply");cli("--apply");
+ preview();cli("--apply");cli("--apply");
  assert.equal((await paper.query("select count(*)::int n from ta.workspace_permission_operator_audit where profile_id=$1 and action='appointed-admin'",[cliProfile])).rows[0].n,1);
  assert.deepEqual(await directory.profileGrants(other.tenantId,other.memberId),[]);
- // Independently approved owner grants an eligible guest only in this tenant.
+ // Invited guest capabilities must not advertise unsupported picks/notifications.
  const invite=randomBytes(32).toString("hex");
  await directory.control(a.tenantId,a.memberId,"invite",{role:"analyst",digest:invite});
  const pending=await directory.control(other.tenantId,other.memberId,"join",{digest:invite});
  await directory.activate(pending);
  const guest=(await directory.memberships(other.issuer,other.subject,a.tenantId))[0];
  const guestInput={memberId:guest.memberId,profileId:profile};
- const apiPreview=await request(session,"/permissions",{action:"preview",...guestInput});assert.equal(apiPreview.status,200);assert.equal((await apiPreview.json()).assigned,false);
- assert.equal((await directory.profileControl(a.tenantId,a.memberId,"preview",guestInput)).assigned,false);
- assert.equal((await directory.profileControl(a.tenantId,a.memberId,"assign",guestInput)).changed,true);
- assert.equal((await directory.profileControl(a.tenantId,a.memberId,"assign",guestInput)).changed,false);
+ for(const action of ["preview","assign","revoke"]){
+  assert.equal((await request(session,"/permissions",{action,...guestInput})).status,403);
+  await assert.rejects(directory.profileControl(a.tenantId,a.memberId,action,guestInput));
+  await assert.rejects(op(action,a.tenantId,guest.memberId));
+ }
  const guestSession=await authority.issue(other.issuer,other.subject,a.tenantId);
- assert.ok(guestSession.session.permissions.includes("picks.read"));
+ assert.equal(guestSession.session.permissions.includes("picks.read"),false);
+ assert.equal(guestSession.session.permissions.includes("notifications.manageOwn"),false);
+ assert.equal(guestSession.session.permissions.includes("research.run"),false);
  assert.equal(guestSession.session.permissions.includes("bot.manage"),false);
- await assert.rejects(directory.profileControl(a.tenantId,guest.memberId,"assign",{memberId:a.memberId,profileId:profile}));
+ assert.ok(guestSession.session.permissions.includes("research.read"));
+ assert.deepEqual(await directory.profileGrants(a.tenantId,guest.memberId),[]);
+ writeFileSync(manifest,JSON.stringify({action:"assign",tenantId:a.tenantId,memberId:guest.memberId,profileId:cliProfile,permissions:["research.read"]}));
+ assert.throws(()=>cli());
+ assert.equal((await request(guestSession,"/settings")).status,403);
+ await assert.rejects(store.marketSettings({tenantId:a.tenantId,memberId:guest.memberId,accountId:guest.accounts.PAPER},"list"));
  await directory.control(a.tenantId,a.memberId,"role",{id:guest.memberId,role:"viewer"});
- assert.equal((await authority.read(guestSession.token)).permissions.includes("picks.read"),false);
+ assert.equal((await authority.read(guestSession.token)).permissions.includes("research.read"),false);
  await directory.control(a.tenantId,a.memberId,"role",{id:guest.memberId,role:"analyst"});
- assert.equal((await directory.profileControl(a.tenantId,a.memberId,"revoke",guestInput)).changed,true);
  assert.equal((await authority.read(guestSession.token)).permissions.includes("picks.read"),false);
  const scan=randomUUID();
  await paper.query("insert into ta.market_scan(id,tenant_id,member_id,account_id,terms,valid_from,valid_until) values($1,$2,$3,$4,$5,now()-interval '1 minute',now()+interval '1 hour')",[scan,a.tenantId,a.memberId,a.accounts.PAPER,job.terms]);
@@ -120,7 +128,7 @@ test("approved profiles, operator preview, no self grant, session refresh and sc
  await assert.rejects(authority.withSession(session.token,refreshed,async()=>true));
  // Explicit issuer policy is only for new enrollment after its valid_from.
  writeFileSync(manifest,JSON.stringify({action:"onboarding",issuer,profileId:cliProfile,permissions:["research.read"],expiresAt}));
- cli();cli("--apply");cli("--apply");
+ preview();cli("--apply");cli("--apply");
  assert.equal((await paper.query("select count(*)::int n from ta.workspace_permission_operator_audit where profile_id=$1 and action='approved-onboarding'",[cliProfile])).rows[0].n,1);
  await paper.query("update ta.workspace_permission_onboarding set profile_id=$2,valid_from=clock_timestamp() where issuer=$1",[issuer,profile]);
  const onboarded=await directory.enroll(issuer,randomUUID());

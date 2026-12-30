@@ -40,8 +40,7 @@ SET search_path=pg_catalog,ta,pg_temp AS $$
  JOIN member m ON m.tenant_id=a.tenant_id AND m.user_id=a.member_id AND m.state='active'
  JOIN tenant x ON x.tenant_id=a.tenant_id AND x.state='active'
  WHERE (t IS NULL OR a.tenant_id=t) AND (u IS NULL OR a.member_id=u)
- AND (EXISTS(SELECT FROM runtime_bindings(m.issuer,m.subject,a.tenant_id,a.member_id) b WHERE b.state='ready')
- OR (workspace_role(a.tenant_id,a.member_id) IN ('analyst','admin') AND EXISTS(SELECT FROM workspace_memberships(m.issuer,m.subject,a.tenant_id,a.member_id) b WHERE b.state='ready')))
+ AND EXISTS(SELECT FROM runtime_bindings(m.issuer,m.subject,a.tenant_id,a.member_id) b WHERE b.state='ready')
  GROUP BY a.tenant_id,a.member_id
 $$;
 
@@ -60,11 +59,10 @@ BEGIN
  SELECT * INTO def FROM workspace_permission_profile WHERE id=profile AND (enabled OR action='revoke');
  IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
  SELECT EXISTS(SELECT FROM runtime_bindings(NULL,NULL,t,target) b WHERE b.state='ready') INTO primary_;
- IF NOT primary_ AND (coalesce(workspace_role(t,target),'') NOT IN ('analyst','admin') OR NOT EXISTS(SELECT FROM workspace_memberships(NULL,NULL,t,target) b WHERE b.state='ready')) THEN RAISE insufficient_privilege; END IF;
+ IF NOT primary_ THEN RAISE insufficient_privilege; END IF;
  IF actor IS NOT NULL AND workspace_role(t,actor)='admin' AND workspace_role(t,target) IN ('owner','admin') THEN RAISE insufficient_privilege; END IF;
  IF action<>'preview' THEN
-   IF primary_ THEN PERFORM 1 FROM runtime_binding WHERE tenant_id=t AND member_id=target AND state='ready' FOR UPDATE NOWAIT;
-   ELSE PERFORM 1 FROM workspace_guest WHERE tenant_id=t AND member_id=target AND state='ready' FOR UPDATE NOWAIT; END IF;
+   PERFORM 1 FROM runtime_binding WHERE tenant_id=t AND member_id=target AND state='ready' FOR UPDATE NOWAIT;
    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
    PERFORM 1 FROM member WHERE tenant_id=t AND user_id=target AND state='active' FOR UPDATE NOWAIT;
    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
@@ -146,8 +144,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,ta,pg_temp AS $$
  SELECT CASE WHEN EXISTS(SELECT FROM runtime_binding WHERE tenant_id=t AND member_id=u)
  THEN EXISTS(SELECT FROM runtime_bindings(NULL,NULL,t,u) b WHERE b.state='ready' AND 'picks.read'=ANY(b.permissions))
       OR EXISTS(SELECT FROM workspace_profile_grants(t,u) g WHERE 'picks.read'=ANY(g.permissions))
- WHEN EXISTS(SELECT FROM workspace_guest WHERE tenant_id=t AND member_id=u)
- THEN EXISTS(SELECT FROM workspace_profile_grants(t,u) g WHERE 'picks.read'=ANY(g.permissions))
+ WHEN EXISTS(SELECT FROM workspace_guest WHERE tenant_id=t AND member_id=u) THEN false
  ELSE true END
 $$;
 REVOKE ALL ON FUNCTION market_scan_permission(uuid,uuid) FROM PUBLIC;
