@@ -908,7 +908,8 @@ function buildTestnetService(
         size !== intent.terms.size ||
         reduceOnly !== (intent.terms.action === "close")
       ) {
-        await observe("unknown", "discrepancy", { reason: "order_mismatch" }, venueId);
+        await observe("unknown", "discrepancy", { reason: "order_mismatch",
+          ...(venueId&&/^[1-9][0-9]{0,14}$/.test(venueId)?{observedVenueId:venueId}:{}) });
         if (bot.state === "running") { bot.state = "paused"; bot.revision += 1; }
         bot.lastError = `Order reconciliation mismatch for ${intent.clientId}.`;
         await store.updateBot(bot);
@@ -1085,8 +1086,13 @@ function buildTestnetService(
 
       const row = res.json.result as Record<string, unknown>;
       const venueId = strOrNull(row.id);
-      if (row.client_order_id !== clientId || strOrNull(row.product_id) !== bot.instrumentId) {
-        await observe("unknown", "unknown", { reason: "ack_mismatch" }, venueId);
+      if (!venueId||!/^[1-9][0-9]{0,14}$/.test(venueId)||row.client_order_id!==clientId||
+          strOrNull(row.product_id)!==bot.instrumentId||row.side!==side||
+          !(typeof row.size==="number"&&Number.isSafeInteger(row.size)||typeof row.size==="string"&&/^[1-9][0-9]{0,14}$/.test(row.size))||
+          Number(row.size)!==size||
+          typeof row.reduce_only!=="boolean"||row.reduce_only!==(action==="close")) {
+        await observe("unknown","unknown",{reason:"ack_mismatch",
+          ...(venueId&&/^[1-9][0-9]{0,14}$/.test(venueId)?{observedVenueId:venueId}:{})});
         return false;
       }
       const remaining = Number(row.unfilled_size ?? row.size ?? size);
@@ -1434,7 +1440,9 @@ function buildTestnetService(
           id:Number(observed.venueOrderId),product_id:Number(observed.instrumentId),
         });
       } catch { /* Exchange observation determines the outcome. */ }
-      if((await reconcileIntent(scope,bot,observed,credential,"emergency")).kind==="scope_mismatch")return;
+      // The successful scoped claim atomically changed working to canceling;
+      // carry that proven state into the immediate observation CAS.
+      if((await reconcileIntent(scope,bot,{...observed,state:"canceling"},credential,"emergency")).kind==="scope_mismatch")return;
     }
     if ((await store.listUnresolvedIntents(bot.id)).length) return;
     const snapshot = await fetchLiveSnapshot(credential,account.accountHint,account.snapshot,undefined,"emergency",false,account);

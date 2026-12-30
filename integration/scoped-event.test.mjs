@@ -27,6 +27,7 @@ test("scoped journal CAS: concurrent transitions, pre-observed legacy fill, null
  const current=(await a.listUnresolvedIntents(bot.id))[0];
  if(current.state==="unknown")await observe(a,"unknown",null,"observed","acknowledged",{venueId:"789"},"789");
  await assert.rejects(observe(b,"acknowledged",null,"unknown","unknown",{reason:"stale"}),TestnetEventStaleError);
+ await assert.rejects(observe(b,"acknowledged","789","unknown","discrepancy",{observedVenueId:"999"},"999"),TestnetEventStaleError);
  // Repeat unchanged current working observations legitimately; this is
  // state/order CAS, not an event-cursor/idempotency claim.
  await observe(a,"acknowledged","789","observed","observed_working",{venueId:"789",remaining:1},"789");

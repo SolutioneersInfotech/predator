@@ -878,6 +878,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         update ta_testnet.intent i set state=$9,venue_order_id=coalesce($11,i.venue_order_id),
           updated_at=clock_timestamp() from bound where i.client_id=bound.client_id
           and i.state=$6 and i.venue_order_id is not distinct from $7
+          and ($11::text is null or i.venue_order_id is null or i.venue_order_id=$11)
           and i.state not in ('observed_filled','observed_canceled','observed_rejected','not_dispatched')
           returning i.client_id
       ), appended as (

@@ -213,7 +213,7 @@ function createMemoryStore() {
       if(!i||!b||i.botId!==botId||i.tenantId!==scope.tenantId||i.memberId!==scope.memberId||
         b.tenantId!==scope.tenantId||b.memberId!==scope.memberId||i.instrumentId!==product||b.instrumentId!==product||
         i.terms.product!==product)throw new TestnetEventScopeError();
-      if(i.state!==expectedState||i.venueOrderId!==expectedVenueOrderId||
+      if(i.state!==expectedState||i.venueOrderId!==expectedVenueOrderId||(venueOrderId!=null&&i.venueOrderId!=null&&venueOrderId!==i.venueOrderId)||
         ["observed_filled","observed_canceled","observed_rejected","not_dispatched"].includes(i.state))throw new TestnetEventStaleError();
       await store.recordEvent(clientId,kind,nextState,facts,venueOrderId);
     },
@@ -2235,5 +2235,106 @@ test("scope mismatch on unknown-event fallback pauses local bot with generic dia
   const paused=await store.getBot(scope,bot.id);assert.equal(paused.state,"paused");
   assert.match(paused.lastError,/scope mismatch/);assert.ok(!paused.lastError.includes(clientId));
   assert.ok((await store.listActivity(bot.id)).every(a=>!a.detail.includes(clientId)));
+ }finally{svc.close();}
+});
+
+test("submission acknowledgment commit response lost keeps acknowledged receipt and GET-only restart reconciliation",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()},mock=mockDeltaTransport();
+ const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>1700000000000);
+ try{
+  await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4",leverage:"2"});
+  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  const observe=store.recordScopedEvent;
+  store.recordScopedEvent=async(...args)=>{
+    await observe(...args);
+    if(args[7]==="acknowledged")throw Error("fixture ACK commit response lost");
+  };
+  mock.calls.length=0;await svc.tickAll(async()=>true);
+  assert.equal(mock.calls.filter(c=>c.method==="POST").length,1);
+  const [intent]=[...store._debug.intents.values()];
+  assert.equal(intent.state,"acknowledged");
+  assert.equal(store._debug.events.filter(e=>e.clientId===intent.clientId).length,2);
+  mock.calls.length=0;await svc.reconcileOnStartup(async()=>true);
+  assert.ok(mock.calls.every(c=>c.method==="GET"));
+  assert.equal(store._debug.intents.get(intent.clientId).state,"observed_filled");
+  assert.equal(store._debug.events.filter(e=>e.clientId===intent.clientId).length,3);
+ }finally{svc.close();}
+});
+
+test("successful scoped cancel uses detached canceling snapshot for terminal observation in same tick",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ let canceled=false;const mock=mockDeltaTransport({lookupOrder:cid=>({id:"999",client_order_id:cid,product_id:27,side:"buy",
+   size:"2",unfilled_size:"1",state:canceled?"canceled":"open",reduce_only:false})});
+ const svc=createTestnetService(SECRET_ENV,store,async(url,init)=>{
+   if(init.method==="DELETE"){canceled=true;}
+   return mock.fn(url,init);
+ },()=>1700000000000);
+ try{
+   await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+   const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+      positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+   const clientId="fixture-cancel-detached";
+   await store.beginIntent({...scope,botId:bot.id,clientId,instrumentId:"27",terms:{action:"open",product:"27",side:"buy",size:2,limit:null},reservation:"2"});
+   await store.recordEvent(clientId,"observed","observed_working",{venueId:"999"},"999");
+   await svc.command(scope,{action:"emergency_stop",id:bot.id});
+   mock.calls.length=0;await svc.tickAll(async()=>true);
+   assert.equal(mock.calls.filter(c=>c.method==="DELETE").length,1);
+   assert.equal(mock.calls.filter(c=>c.path.includes("/client_order_id/")).length,2);
+   assert.equal(store._debug.intents.get(clientId).state,"observed_canceled");
+   assert.equal((await store.getBot(scope,bot.id)).stopPending,false);
+   assert.equal(store._debug.events.filter(e=>e.kind==="canceling").length,1);
+ }finally{svc.close();}
+});
+
+test("wrong-client or contradictory terms ACK never binds an order ID, later exact GET can reconcile",async()=>{
+ for(const mismatch of ["client","side","size","reduce_only"]){
+  const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()},mock=mockDeltaTransport();
+  const svc=createTestnetService(SECRET_ENV,store,async(url,init)=>{
+    if(init.method==="POST"){
+      const original=await mock.fn(url,init),body=await original.json();
+      body.result.id="777";
+      if(mismatch==="client")body.result.client_order_id="foreign";
+      if(mismatch==="side")body.result.side=body.result.side==="buy"?"sell":"buy";
+      if(mismatch==="size")body.result.size="99";
+      if(mismatch==="reduce_only")body.result.reduce_only=!body.result.reduce_only;
+      return Response.json(body);
+    }
+    return mock.fn(url,init);
+  },()=>1700000000000);
+  try{
+    await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+    const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+       positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4",leverage:"2"});
+    await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+    mock.calls.length=0;await svc.tickAll(async()=>true);
+    const [intent]=[...store._debug.intents.values()];
+    assert.equal(intent.state,"unknown");assert.equal(intent.venueOrderId,null);
+    assert.deepEqual(store._debug.events.at(-1).facts,{reason:"ack_mismatch",observedVenueId:"777"});
+    assert.equal(mock.calls.filter(c=>c.method==="POST").length,1);
+    mock.calls.length=0;await svc.reconcileOnStartup(async()=>true);
+    assert.ok(mock.calls.every(c=>c.method==="GET"));
+    assert.equal(intent.state,"observed_filled");assert.equal(intent.venueOrderId,"999");
+  }finally{svc.close();}
+ }
+});
+
+test("contradictory observed order ID is evidence only, retains original durable ID",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()},mock=mockDeltaTransport({lookupOrder:cid=>({
+   id:"778",client_order_id:cid,product_id:27,side:"buy",size:"1",unfilled_size:"0",state:"closed",reduce_only:false})});
+ const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>1700000000000);
+ try{
+   await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+   const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+      positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+   const clientId="fixture-proven-id";
+   await store.beginIntent({...scope,botId:bot.id,clientId,instrumentId:"27",terms:{action:"open",product:"27",side:"buy",size:1,limit:null},reservation:"1"});
+   await store.recordEvent(clientId,"observed","acknowledged",{venueId:"999"},"999");
+   mock.calls.length=0;await svc.reconcileOnStartup(async()=>true);
+   assert.deepEqual(mock.calls.map(c=>[c.method,c.path]),[["GET","/v2/orders/client_order_id/"+clientId]]);
+   const i=store._debug.intents.get(clientId);assert.equal(i.state,"discrepancy");assert.equal(i.venueOrderId,"999");
+   assert.deepEqual(store._debug.events.at(-1).facts,{reason:"order_mismatch",observedVenueId:"778"});
+   assert.equal(store._debug.fills.size,0);
  }finally{svc.close();}
 });
