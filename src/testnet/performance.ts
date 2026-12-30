@@ -6,8 +6,8 @@ type Reason="available"|"snapshot_unavailable"|"missing_evidence"|"unverified_cu
 type Value={value:string|null;reason:Reason};
 export type AccountPerformance={currency:string;realizedOpen:Value;unrealized:Value};
 export const positionPnlRevision="verified-position-pnl.1" as const;
-export type PositionPnlFact={productId:string;size:string;amount:string;currency:string;method:"venue_reported"|"linear_mark"};
-export type PositionPnlEvidence=PositionPnlFact&{revision:typeof positionPnlRevision;observedAt:string};
+export type PositionPnlFact={productId:string;size:string;amount:string;currency:string;method:"venue_reported"|"linear_mark";symbol:string;multiplier:string};
+export type PositionPnlEvidence=Omit<PositionPnlFact,"symbol"|"multiplier">&{revision:typeof positionPnlRevision;observedAt:string};
 export type BotPerformance={id:string;revision:string;currency:string|null;realized:Value;unrealized:Value;fees:Value};
 const absent=(reason:Reason):Value=>({value:null,reason});
 const present=(value:string):Value=>({value,reason:"available"});
@@ -25,10 +25,35 @@ function termsEqual(a:ProductTerms,b:ProductTerms){return a.currency===b.currenc
 // established 18-decimal output quantum, never at each lot.
 function linear(size:bigint,entry:bigint,mark:bigint,multiplier:bigint){return size*(mark-entry)*multiplier;}
 
+// Legacy snapshot totals/rows intentionally preserve their established
+// interpretation. A new verified proof must never silently replace an
+// explicit contradictory or malformed venue fact with catalog metadata.
+function consistentPositionFacts(p:Row,id:string,symbol:string,unit:string,t:ProductTerms,venueUserId?:string){
+    if(Object.hasOwn(p,"user_id")&&(!venueUserId||!/^[1-9]\d{0,19}$/.test(text(p.user_id)??"")||text(p.user_id)!==venueUserId))return false;
+    if(p.product_symbol!=null&&p.product_symbol!==symbol)return false;
+    if(p.product==null)return true;
+    if(typeof p.product!=="object"||Array.isArray(p.product))return false;
+    const nested=row(p.product),bound=text(nested.id)===id;
+    if(Object.hasOwn(nested,"id")&&!bound)return false;
+    if(Object.hasOwn(nested,"settling_asset")&&(!bound||currency(row(nested.settling_asset).symbol)!==unit))return false;
+    if(Object.hasOwn(nested,"symbol")&&(!bound||nested.symbol!==symbol))return false;
+    if(Object.hasOwn(nested,"contract_value")&&(!bound||positive(nested.contract_value)!==positive(t.multiplier)))return false;
+    for(const [name,value] of [["contract_type","perpetual_futures"],["notional_type","vanilla"]] as const)
+        if(Object.hasOwn(nested,name)&&(!bound||nested[name]!==value))return false;
+    for(const name of ["is_inverse","is_quanto"])
+        if(Object.hasOwn(nested,name)&&(!bound||nested[name]!=null&&nested[name]!==false))return false;
+    if(Object.hasOwn(nested,"quoting_asset")&&(!bound||currency(row(nested.quoting_asset).symbol)!==unit))return false;
+    if(Object.hasOwn(nested,"underlying_asset")||Object.hasOwn(nested,"contract_unit_currency")){
+        const underlying=currency(row(nested.underlying_asset).symbol),contract=currency(nested.contract_unit_currency);
+        if(!bound||Object.hasOwn(nested,"underlying_asset")&&!underlying||Object.hasOwn(nested,"contract_unit_currency")&&!contract||underlying&&contract&&underlying!==contract)return false;
+    }
+    return true;
+}
+
 // Margined positions contain *open-position* realized results, not historical
 // account realized returns. Do not replace absent provider fields with zero or
 // sum unrelated currencies. Product metadata may qualify a linear mark fallback.
-export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlementCurrency:string|null}[],terms:Record<string,ProductTerms>){
+export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlementCurrency:string|null;symbol?:string}[],terms:Record<string,ProductTerms>,venueUserId?:string){
     const buckets=new Map<string,{realized:bigint|null;unrealized:bigint|null;markMissing:boolean}>();
     let unknownCurrency=false;
     const products=new Set<string>();
@@ -69,9 +94,10 @@ export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlem
                 // the same qualified product/settlement used for fallback must
                 // also be present for venue-reported amounts. No promotion of
                 // ambiguous or unsupported product metadata.
-                const t=terms[id];
-                if(/^[1-9]\d{0,19}$/.test(id)&&catalogRows.length===1&&catalogCurrency===unit&&t?.currency===unit&&positive(t.multiplier)!==null)
-                    positionPnlFacts.set(id,{productId:id,size:size.toString(),amount:value,currency:unit,method});
+                const t=terms[id],symbol=catalogRows[0]?.symbol;
+                if(/^[1-9]\d{0,19}$/.test(id)&&catalogRows.length===1&&catalogCurrency===unit&&typeof symbol==="string"&&symbol.length>0&&symbol.length<=64&&
+                   t?.currency===unit&&positive(t.multiplier)!==null&&consistentPositionFacts(p,id,symbol,unit,t,venueUserId))
+                    positionPnlFacts.set(id,{productId:id,size:size.toString(),amount:value,currency:unit,method,symbol,multiplier:t.multiplier});
             }
         }
         b.unrealized=marked!==null&&size!==null&&b.unrealized!==null?b.unrealized+marked:null;

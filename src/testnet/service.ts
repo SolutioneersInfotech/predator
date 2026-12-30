@@ -271,12 +271,13 @@ export function createTestnetService(
     const proof=sync?.positionPnlProof,observedAt=status.lastVerifiedAt;
     const metadataAge=Date.parse(observedAt??"")-(sync?.metadataAt??0);
     const eligible=includeProof&&verified&&status.provider==="delta-india"&&status.environment==="india-testnet"&&status.mode==="TESTNET"&&
-      proof?.revision===positionPnlRevision&&proof.observedAt===observedAt&&typeof sync?.metadataAt==="number"&&
+      proof?.revision===positionPnlRevision&&proof.observedAt===observedAt&&typeof observedAt==="string"&&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(observedAt)&&new Date(observedAt).toISOString()===observedAt&&typeof sync?.metadataAt==="number"&&
       metadataAge>=0&&metadataAge<300000&&Array.isArray(proof.facts);
-    const products=new Map<string,number>(),facts=new Map<string,PositionPnlFact|null>(),catalog=new Map<string,string|null>();
+    const products=new Map<string,number>(),facts=new Map<string,PositionPnlFact|null>(),catalog=new Map<string,{symbol:string;currency:string|null}|null>();
     if(eligible){
       for(const p of visible.positions)products.set(p.productId,(products.get(p.productId)??0)+1);
-      for(const i of visible.instruments)catalog.set(i.id,catalog.has(i.id)?null:i.settlementCurrency);
+      for(const i of visible.instruments)catalog.set(i.id,catalog.has(i.id)?null:{symbol:i.symbol,currency:i.settlementCurrency});
     }
     if(eligible)for(const f of proof!.facts){
       if(f&&typeof f.productId==="string")facts.set(f.productId,facts.has(f.productId)?null:f);
@@ -285,12 +286,13 @@ export function createTestnetService(
       // Always discard arbitrary legacy/public fields from persisted snapshots.
       // Only versioned internal facts from the same qualified observation may
       // be exposed, and never on old clients' strict legacy contract.
-      const f=facts.get(p.productId),terms=sync?.riskProducts?.[p.productId];
+      const f=facts.get(p.productId),terms=sync?.riskProducts?.[p.productId],instrument=catalog.get(p.productId);
       if(!verified)return {...p,unrealizedPnl:null};
       if(!f||products.get(p.productId)!==1||f.productId!==p.productId||f.size!==p.size||f.amount!==p.unrealizedPnl||
          !/^[1-9]\d{0,19}$/.test(p.productId)||!/^-?[1-9]\d{0,14}$/.test(p.size))return p;
       if(typeof f.amount!=="string"||!/^-?(?:0|[1-9]\d*)(?:\.\d{1,18})?$/.test(f.amount)||f.amount.length>64||
-        typeof f.currency!=="string"||!/^[A-Z0-9]{1,12}$/.test(f.currency)||terms?.currency!==f.currency||catalog.get(p.productId)!==f.currency||
+        typeof f.currency!=="string"||!/^[A-Z0-9]{1,12}$/.test(f.currency)||terms?.currency!==f.currency||instrument?.currency!==f.currency||typeof f.symbol!=="string"||f.symbol!==p.symbol||instrument?.symbol!==f.symbol||
+        typeof f.multiplier!=="string"||terms?.multiplier!==f.multiplier||
         !["venue_reported","linear_mark"].includes(f.method)||!observedAt)return p;
       return {...p,unrealizedPnlEvidence:{revision:positionPnlRevision,productId:f.productId,size:f.size,amount:f.amount,currency:f.currency,method:f.method,observedAt}};
     });
@@ -671,7 +673,7 @@ export function createTestnetService(
     // Bound only the display history. Execution evidence remains in PostgreSQL.
     const fills=[...incoming,...previous.filter(f=>!seen.has(f.id))].slice(0,1000);
 
-    const {account:performance,positionPnl,positionPnlFacts}=snapshotPerformance(posRes.json!.result as unknown[],instruments,riskProducts);
+    const {account:performance,positionPnl,positionPnlFacts}=snapshotPerformance(posRes.json!.result as unknown[],instruments,riskProducts,riskVenueUserId);
     const positions=mapPositions(posRes.json!.result,symbolById,positionPnl);
     // Old clients retain the existing response shape and account-total
     // semantics. Do not represent open-position realized as lifetime realized.

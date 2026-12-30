@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {snapshotPerformance,botPerformance,verifyBotHistory} from "../src/testnet/performance.ts";
 import {futuresValid} from "../src/derivatives/api/validation.ts";
 const accountPerformance=(...args)=>snapshotPerformance(...args).account;
-const terms={currency:"USD",multiplier:"0.001"},instruments=[{id:"27",settlementCurrency:"USD"}];
+const terms={currency:"USD",multiplier:"0.001"},instruments=[{id:"27",settlementCurrency:"USD",symbol:"BTCUSD"}];
 const product={id:"27",contract_type:"perpetual_futures",notional_type:"vanilla",underlying_asset:{symbol:"BTC"},
  quoting_asset:{symbol:"USD"},settling_asset:{symbol:"USD"},contract_unit_currency:"BTC",contract_value:terms.multiplier};
 const base={product_id:"27",size:"-10",entry_price:"100",mark_price:"90",realized_pnl:"0.000000000000000001"};
@@ -42,9 +42,9 @@ test("position P&L stays scoped to each product, preserving zero, signs and miss
 });
 test("explicit position evidence records exact row currency, size and method without changing legacy totals",()=>{
  const native={...base,product_id:"28",size:"3",unrealized_pnl:"-0.000000000000000001"};
- const cat=[...instruments,{id:"28",settlementCurrency:"INR"}],proof={"27":terms,"28":{currency:"INR",multiplier:"0.01"}};
+ const cat=[...instruments,{id:"28",settlementCurrency:"INR",symbol:"ETHINR"}],proof={"27":terms,"28":{currency:"INR",multiplier:"0.01"}};
  const result=snapshotPerformance([base,native],cat,proof);
- assert.deepEqual([...result.positionPnlFacts.values()],[{productId:"27",size:"-10",amount:"0.1",currency:"USD",method:"linear_mark"},{productId:"28",size:"3",amount:"-0.000000000000000001",currency:"INR",method:"venue_reported"}]);
+ assert.deepEqual([...result.positionPnlFacts.values()],[{productId:"27",size:"-10",amount:"0.1",currency:"USD",method:"linear_mark",symbol:"BTCUSD",multiplier:"0.001"},{productId:"28",size:"3",amount:"-0.000000000000000001",currency:"INR",method:"venue_reported",symbol:"ETHINR",multiplier:"0.01"}]);
  assert.equal(result.account.byCurrency.find(x=>x.currency==="INR").unrealized.value,"-0.000000000000000001");
  assert.equal(snapshotPerformance([{...base,unrealized_pnl:"0"}],cat,proof).positionPnlFacts.get("27").amount,"0");
  for(const rows of [[base,base],[base,{...base,size:"0"}],[{...base,size:"0.0"},base],[{...base,mark_price:null}],
@@ -59,6 +59,31 @@ test("explicit position evidence records exact row currency, size and method wit
  const valid={revision:"verified-position-pnl.1",productId:"27",size:"-10",amount:"0",currency:"USD",method:"linear_mark",observedAt:"2026-12-30T00:00:00.000Z"};
  assert.equal(futuresValid("TestnetPositionPnlEvidence",valid),true);
  for(const bad of [{...valid,amount:0},{...valid,amount:"1e3"},{...valid,currency:"usd"},{...valid,method:"approximate"},{...valid,size:"0"},{...valid,revision:"legacy"},{...valid,observedAt:"not-a-date"},{...valid,venueUserId:"42"}])assert.equal(futuresValid("TestnetPositionPnlEvidence",bad),false);
+});
+test("new proof rejects contradictory explicit row identity and nested product terms, preserving legacy amounts",()=>{
+ const cat=[...instruments,{id:"28",settlementCurrency:"INR",symbol:"ETHINR"}],proof={"27":terms,"28":{currency:"INR",multiplier:"0.01"}},validOther={product_id:"28",size:"1",unrealized_pnl:"0",user_id:"42",product_symbol:"ETHINR"};
+ for(const explicit of [
+   {product:{id:"27",settling_asset:{symbol:"usd"}}},{product:{settling_asset:{symbol:"INR"}}},{product:{settling_asset:{symbol:"USD"}}},
+   {product:{id:"27",settling_asset:null}},{product:{id:"27",settling_asset:{}}},{product:{id:"27",settling_asset:"USD"}},
+   {product_symbol:"ETHINR"},{product_symbol:27},{product_symbol:""},{product:{id:"27",symbol:"ETHINR"}},{product:{symbol:"BTCUSD"}},
+   {product:{id:"27",contract_value:"0.01"}},{product:{id:"27",contract_value:"NaN"}},{product:{contract_value:"0.001"}},
+   {product:{id:"27",contract_type:"futures"}},{product:{id:"27",notional_type:"inverse"}},{product:{id:"27",is_inverse:true}},{product:{id:"27",is_quanto:true}},
+   {product:{id:"27",quoting_asset:{symbol:"INR"}}},{product:{id:"27",underlying_asset:{symbol:"ETH"},contract_unit_currency:"BTC"}},
+   {user_id:"43"},{user_id:43},{user_id:null},{user_id:"042"},{user_id:"42.0"},{user_id:{}},
+ ])for(const method of ["linear_mark","venue_reported"]){
+   const r={...base,...(method==="venue_reported"?{unrealized_pnl:"0.1"}:{}),...explicit};
+   const value=snapshotPerformance([r,validOther],cat,proof,"42");
+   assert.equal(value.positionPnl.get("27"),"0.1",JSON.stringify(explicit));
+   assert.equal(value.positionPnlFacts.has("27"),false,JSON.stringify(explicit)+method);
+   assert.equal(value.positionPnlFacts.get("28").amount,"0");
+   assert.equal(value.account.byCurrency.find(x=>x.currency==="USD").unrealized.value,"0.1");
+ }
+ for(const identity of [{},{user_id:42},{user_id:"42"}]){
+   const valid=snapshotPerformance([{...base,...identity,product_symbol:"BTCUSD",product:{...product,symbol:"BTCUSD",contract_value:"0.0010"}}],cat,proof,"42");
+   assert.equal(valid.positionPnlFacts.get("27").amount,"0.1");
+ }
+ assert.equal(snapshotPerformance([{...base,user_id:"42"}],cat,proof).positionPnlFacts.size,0);
+ assert.equal(snapshotPerformance([base],[{id:"27",settlementCurrency:"USD"}],proof,"42").positionPnlFacts.size,0);
 });
 const current=1700000000000;
 function fixture({short=false,missingFee=false}={}){
