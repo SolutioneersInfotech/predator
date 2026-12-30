@@ -1,3 +1,4 @@
+import {dailyExpiry} from "../brokers/india/retail.js";
 import {createHmac,hkdfSync,randomBytes,randomUUID,createHash} from "node:crypto";
 import {isIP} from "node:net";
 import express from "express";
@@ -26,6 +27,7 @@ export type Personal=Credentials & {revision:string};
 const fields:Record<string,string[]>={
  "upstox-read":["clientId","secret"],"kite-read":["clientId","secret"],"fyers-read":["clientId","secret"],
  "dhan-read":["token"],"dhan-sandbox":["token"],"angel-read":["clientId","token","feedToken","localIp","publicIp","mac"],
+ "groww-read":["token"],"breeze-read":["clientId","secret","token"],
  "india-production":["token","feedToken"],
  "bybit-testnet":["token","feedToken"],"binance-spot-testnet":["token","feedToken"],"binance-usdm-demo":["token","feedToken"]
 };
@@ -45,11 +47,14 @@ function credentials(b:Record<string,unknown>,environment:string):Credentials{
     expires>Date.now()+90*86400000||typeof accountId!=="string"||!(crypto?/^[A-Za-z0-9_-]{1,48}$/:/^[A-Z0-9_-]{1,32}$/).test(accountId))return invalid();
  if(delta&&(!/^[1-9][0-9]{0,19}$/.test(accountId)||typeof b.feedToken!=="string"||
      !/^[A-Za-z0-9_+=/-]{24,256}$/.test(b.feedToken)))return invalid();
- const data:Credentials={accountId,expires};
+ const retail=environment==="groww-read"||environment==="breeze-read";
+ const data:Credentials={accountId,expires:retail?Math.min(expires,dailyExpiry(environment,Date.now())):expires};
  for(const name of names){
    const v=b[name];
    if(typeof v!=="string"||!v||v.length>(name==="token"||name==="feedToken"?6000:256))return invalid();
-   if(name==="localIp"||name==="publicIp"){if(!isIP(v))invalid();}
+   if(environment==="breeze-read"&&name==="clientId"){if(!/^[!-~]{8,256}$/.test(v))invalid();}
+   else if(environment==="breeze-read"&&name==="token"){if(!/^[!-~]{6,512}$/.test(v))invalid();}
+   else if(name==="localIp"||name==="publicIp"){if(!isIP(v))invalid();}
    else if(name==="mac"){if(!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(v))invalid();}
    else if(name==="clientId"){if(!/^[A-Za-z0-9._-]{3,128}$/.test(v))invalid();}
    else if(name==="secret"){if(!/^[!-~]{8,256}$/.test(v))invalid();}
@@ -128,7 +133,7 @@ export function workspaceAccess(directory:Directory,auth:Auth,material:string|un
        if(conflicts.get(environment)?.(s,data)!==false)throw new Unavailable(409,"workspace_conflict");
        const sealed=cipher(s,environment,revision).encryptText(JSON.stringify(data));
        await call(s,action,{environment,previous,revision,sealed,
-         fingerprint:fingerprint(data.token??data.secret!),secondary:data.feedToken?fingerprint(data.feedToken):null});
+         fingerprint:fingerprint(data.token??data.secret!),secondary:environment==="breeze-read"?fingerprint(data.secret!):data.feedToken?fingerprint(data.feedToken):null});
      }else if(action==="forget"){
        check(b,["action","previous","environment"]);
        await call(s,action,{environment,previous});

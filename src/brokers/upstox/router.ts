@@ -1,3 +1,4 @@
+import {retailProfiles,retailReads,breezeGet} from "../india/retail.js";
 import type {Personal,WorkspaceAccess} from "../../runtime/workspaceAccess.js";
 import {deltaIndia,deltaIndiaReads} from "../crypto/deltaIndia.js";
 import {cryptoProfiles,venues,type Venue as CryptoVenue} from "../crypto/profiles.js";
@@ -31,23 +32,24 @@ const profiles:BrokerOffering[]=[
         markets:[],instruments:[],access:"sandbox",authentication:"sandbox-token",documented:["place","modify","cancel"],enabled:[],
         restriction:"Order API testing only. No verified sandbox account, position or fill reconciliation. Execution blocked."}
 ];
-const registry=capabilityRegistry([...profiles,...additional,...cryptoProfiles,deltaIndia]);
+const registry=capabilityRegistry([...profiles,...additional,...cryptoProfiles,deltaIndia,...retailProfiles]);
 type Grant={tenantId:string;memberId:string;accountId:string;expiresAt:number;display:boolean;retention:boolean};
 type Inventory=Awaited<ReturnType<ReturnType<ReturnType<typeof upstoxReads>["reader"]>["account"]>>;
 type CryptoAccount=ReturnType<ReturnType<typeof privateReads>["reader"]>["account"];
+type RetailAccount=ReturnType<ReturnType<typeof retailReads>["account"]>;
 type DeltaAccount=ReturnType<ReturnType<typeof deltaIndiaReads>["account"]>;
-type Slot={owner:string;deltaAccount?:{until:number;read:DeltaAccount};publicData?:ReturnType<typeof market>;recent?:{key:string;until:number;read:ReturnType<CryptoAccount>};account:string;inventory?:{until:number;revision:number;read:Promise<{observedAt:number;data:Inventory}>};state?:string;until:number;sealed?:string;generation:string;market:ReturnType<typeof hints>;portfolio:ReturnType<typeof hints>};
+type Slot={owner:string;accountOnly?:{until:number;read:DeltaAccount|RetailAccount};publicData?:ReturnType<typeof market>;recent?:{key:string;until:number;read:ReturnType<CryptoAccount>};account:string;inventory?:{until:number;revision:number;read:Promise<{observedAt:number;data:Inventory}>};state?:string;until:number;sealed?:string;generation:string;market:ReturnType<typeof hints>;portfolio:ReturnType<typeof hints>};
 const digest=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const deny=():never=>{throw new Unavailable(403,"broker_grant_required");};
 
 export function brokerConnections(env:NodeJS.ProcessEnv,origin:string,auth:ReturnType<typeof createSessionAuthority>,
-    request:typeof fetch=fetch,now=Date.now,connect?:Parameters<typeof hints>[0],access?:WorkspaceAccess){
+    request:typeof fetch=fetch,now=Date.now,connect?:Parameters<typeof hints>[0],access?:WorkspaceAccess,sendBreeze=breezeGet){
     const router=express.Router();
     let cache:ReturnType<typeof scopedCache>|undefined;
     const seenTokens=new Set<string>();
     const adapters:ReturnType<typeof mount>[]=[];
-    try{for(const profile of [profiles[0]!,...additional,...cryptoProfiles,deltaIndia])adapters.push(
-        mount(profile,env,origin,auth,request,now,connect,router,seenTokens,()=>cache??=scopedCache(env,"broker-read",now),access));}
+    try{for(const profile of [profiles[0]!,...additional,...cryptoProfiles,deltaIndia,...retailProfiles])adapters.push(
+        mount(profile,env,origin,auth,request,now,connect,router,seenTokens,()=>cache??=scopedCache(env,"broker-read",now),access,sendBreeze));}
     catch(error){for(const a of adapters)a.close();cache?.close();throw error;}
     router.get("/",async(_req,res)=>{
         if(!res.locals.session.permissions.includes("catalog.read"))return res.status(403).json({code:"broker_grant_required"});
@@ -62,21 +64,21 @@ export function brokerConnections(env:NodeJS.ProcessEnv,origin:string,auth:Retur
 
 function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:ReturnType<typeof createSessionAuthority>,
     request:typeof fetch,now:()=>number,connect:Parameters<typeof hints>[0],router:express.Router,seenTokens:Set<string>,
-    sharedCache:()=>ReturnType<typeof scopedCache>,access?:WorkspaceAccess){
+    sharedCache:()=>ReturnType<typeof scopedCache>,access?:WorkspaceAccess,sendBreeze=breezeGet){
     const {provider,environment}=profile,upstox=provider==="upstox",dhan=provider==="dhan",sandbox=environment==="dhan-sandbox";
     const angel=provider==="angel",fyers=provider==="fyers";
     const crypto=Object.hasOwn(venues,environment)?environment as CryptoVenue:undefined;
-    const delta=profile===deltaIndia;
+    const delta=profile===deltaIndia,retail=retailProfiles.includes(profile),accountOnly=delta||retail;
     const deltaEnabled=delta&&env.TA_DELTA_INDIA_PRODUCTION_READ==="1"&&access?.deltaProductionRead===true&&access.ready;
-    const provisioned=delta||dhan||angel||!!crypto;
+    const provisioned=accountOnly||dhan||angel||!!crypto;
     const route=crypto??(sandbox?"dhan-sandbox":provider);
     const prefix="TA_"+route.toUpperCase().replaceAll("-","_")+"_";
     const setting=(key:string)=>env[prefix+key];
-    const enabled=!delta&&setting("READ")==="1";
-    const schema=delta?"DeltaIndia":crypto?venues[crypto].schema:angel?"Angel":fyers?"Fyers":upstox?"Broker":sandbox?"DhanSandbox":dhan?"Dhan":"Kite";
+    const enabled=!accountOnly&&setting("READ")==="1";
+    const schema=retail?(provider==="groww"?"Groww":"Breeze"):delta?"DeltaIndia":crypto?venues[crypto].schema:angel?"Angel":fyers?"Fyers":upstox?"Broker":sandbox?"DhanSandbox":dhan?"Dhan":"Kite";
     const personalEnabled=access?.ready===true;
     const unavailable=():never=>{throw new Unavailable(503,"security_master_expired");};
-    const catalogue=!upstox&&!crypto&&!delta?(enabled||setting("MASTER")?master(environment as Venue,setting("MASTER")!,now):
+    const catalogue=!upstox&&!crypto&&!accountOnly?(enabled||setting("MASTER")?master(environment as Venue,setting("MASTER")!,now):
         {available:()=>false,current:unavailable,search:unavailable,calendar:unavailable,resolve:unavailable,history:unavailable}):undefined;
     let grants:Grant[]=[];
     try{if(enabled)grants=JSON.parse(setting("GRANTS")??"[]");}
@@ -126,10 +128,10 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
     access?.slots.add(invalidate);
     access?.conflicts.set(environment,(s,c)=>grants.some(g=>g.expiresAt>now()&&
         (g.accountId===c.accountId||g.tenantId===s.tenantId&&g.memberId===s.userId))||
-        [c.token,c.feedToken].some(v=>v&&seenTokens.has(digest(v))));
+        [c.token,c.feedToken,provider==="breeze"?c.secret:undefined].some(v=>v&&seenTokens.has(digest(v))));
     function dropExpired(){
         const at=now();
-        if(delta)for(const [key,until] of blocked)if(until<=at)blocked.delete(key);
+        if(accountOnly)for(const [key,until] of blocked)if(until<=at)blocked.delete(key);
         for(const [id,slot] of slots)if(slot.until<=at)drop(id);
     }
     const prune=setInterval(dropExpired,5000);
@@ -156,7 +158,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         const fresh=async()=>current()&&(!personal||await access!.current(session,environment,personal.revision))&&current();
         // A claimed production UID is unverified until connect succeeds. Do not
         // let a different member throttle that owner by claiming the same UID.
-        const cooldown=delta?digest([owner(session),grant.accountId]):grant.accountId;
+        const cooldown=accountOnly?digest([owner(session),grant.accountId]):grant.accountId;
         const budget={
             async take(category="account"){
                 if(!await fresh())deny();
@@ -164,6 +166,10 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
                 if(crypto||delta){
                     // Per environment across sessions and accounts. Conservative ceiling even for 20-weight reads.
                     quotas.splice(0,quotas.length,[1000,8,"all"],[60000,crypto==="bybit-testnet"?120:45,"all"]);
+                }
+                if(retail){
+                    quotas.splice(0,quotas.length,[1000,8,"all"],[60000,60,"all"]);
+                    if(provider==="breeze")quotas.push([86400000,4500,"daily"]);
                 }
                 if(angel||fyers){
                     quotas.push([86400000,angel?5000:20000,"daily"]);
@@ -174,16 +180,17 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
                 if(angel&&category==="history")quotas.push([60000,120,category],[3600000,450,category]);
                 if(dhan&&category==="history")quotas.push([86400000,100000,category]);
                 for(const [ms,limit,group] of quotas){
-                    if((blocked.get(cooldown)??0)>now()||!await cache!.allow(upstox?["upstox",grant.accountId,ms]:[provider,environment,app.clientId,group,ms],limit,ms))
+                    if((blocked.get(cooldown)??0)>now()||!await cache!.allow(upstox?["upstox",grant.accountId,ms]:retail?[provider,environment,owner(session),ms]:[provider,environment,app.clientId,group,ms],limit,ms))
                         throw new Unavailable(429,"broker_rate_limited");
                 }
                 if(!await fresh())deny();
             },block:(seconds:number)=>blocked.set(cooldown,now()+seconds*1000)
         };
-        const deltaApi=delta?deltaIndiaReads(grant.accountId,request,now,budget):undefined;
-        const api=crypto||delta?undefined:upstox?upstoxReads(request,now,budget):indiaReads(environment as Venue,app,grant.accountId,catalogue!,request,now,budget,headers);
+        const accountApi=retail?retailReads(provider,grant.accountId,app,request,now,budget,sendBreeze):
+            delta?deltaIndiaReads(grant.accountId,request,now,budget):undefined;
+        const api=crypto||accountOnly?undefined:upstox?upstoxReads(request,now,budget):indiaReads(environment as Venue,app,grant.accountId,catalogue!,request,now,budget,headers);
         const cryptoApi=crypto?privateReads(transport(crypto,request,now,budget),grant.accountId,now):undefined;
-        return {grant,id,slot,current,api,cryptoApi,deltaApi,budget,personal,app,fresh,owner:owner(session)};
+        return {grant,id,slot,current,api,cryptoApi,accountApi,budget,personal,app,fresh,owner:owner(session)};
     }
     const handler=(fn:(req:express.Request,res:express.Response)=>Promise<void>):express.RequestHandler=>async(req,res)=>{
         try{if(delta&&!deltaEnabled)throw new Unavailable(403,"broker_profile_unavailable");await fn(req,res);}catch(e){
@@ -197,9 +204,9 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         return (upstox?profiles:[profile]).map(p=>{
             const allowed=p.environment===environment&&!!ctx;
             const available=!catalogue||catalogue.available();
-            const operations=crypto||delta?[...profile.documented]:supported.filter(op=>(!sandbox||op!=="quotes")&&
+            const operations=crypto||accountOnly?[...profile.documented]:supported.filter(op=>(!sandbox||op!=="quotes")&&
                 (available||!["search","calendar","quotes","history"].includes(op)));
-            if(!sandbox&&!upstox&&!crypto&&!delta){
+            if(!sandbox&&!upstox&&!crypto&&!accountOnly){
                 operations.push("portfolioStream");
                 if(available)operations.push("marketStream");
             }
@@ -221,7 +228,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         });
         if(provisioned){
             const pending=context(res.locals.session,res.locals.token,await access?.load(res.locals.session))??deny();
-            const verifier=pending.deltaApi??pending.cryptoApi??pending.api;
+            const verifier=pending.accountApi??pending.cryptoApi??pending.api;
             if(pending.slot?.state!==state||!verifier||!("verify" in verifier))return deny();
             try{
                 const input=pending.personal?{token:pending.personal.token!,feedToken:pending.personal.feedToken,expires:pending.personal.expires}:JSON.parse(vault!.decryptText(tokens.get(pending.grant.accountId)!)) as Access;
@@ -297,11 +304,11 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
         if(resource!=="account")catalogue?.current();
         const credential=JSON.parse(vault!.decryptText(slot.sealed));
         if(credential.id!==ctx.id||credential.expires<=now())deny();
-        if(ctx.deltaApi){
+        if(ctx.accountApi){
             res.set("Cache-Control","private, no-store");
-            const prior=slot.deltaAccount;
-            const entry=prior&&prior.until>now()?prior:{until:Infinity,read:ctx.deltaApi.account(credential)};
-            slot.deltaAccount=entry;
+            const prior=slot.accountOnly;
+            const entry=prior&&prior.until>now()?prior:{until:Infinity,read:ctx.accountApi.account(credential)};
+            slot.accountOnly=entry;
             try{
                 const result=await entry.read;
                 if(entry.until===Infinity)entry.until=now()+3000;
@@ -310,7 +317,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
                     const age=now()-result.observedAt;
                     const payload={...result,provider,environment,resource,stream:false,
                         freshness:age>=0&&age<15000?"fresh":"stale"};
-                    valid(futuresValid("DeltaIndiaObservation",payload));
+                    valid(futuresValid(schema+"Observation",payload));
                     res.json(payload);
                 });
             }catch(error){

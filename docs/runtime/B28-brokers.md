@@ -142,3 +142,23 @@ The `delta-india` provider exposes `india-production` as a separate READ_ONLY pr
 3. Select the workspace and compare native currency balances and signed position sizes with the broker. Verify disconnect and credential removal. Revoke the key at Delta when no longer needed. Never create an order to test this flow.
 
 Credentials are encrypted per tenant, member, environment and revision. Reads use the existing shared request budget (8/s and 45/min per environment), bounded responses, three-second session-local coalescing and a 15-second freshness window. Margined-position data may lag the venue by up to ten seconds according to the provider; freshness here is retrieval age, not real-time risk or proof of flatness. Mock-tested only. Production identity, permissions, network access and portfolio parity require owner acceptance.
+
+## Groww and ICICI Direct Breeze — personal read-only accounts
+
+Both require an existing broker account and API access. Check fees and data rights at the broker before subscribing. Only production account reads are integrated. A public retail sandbox has not been verified for either. No price feed, positions, order history, bot trading or execution permission is provided by these two profiles.
+
+| Profile | Setup and broker evidence | Portfolio |
+|---|---|---|
+| Groww (`groww-read`) | In [Trading APIs](https://groww.in/user/profile/trading-apis), generate an access token. Enter the UCC and token. The [user detail](https://groww.in/trade-api/docs/curl/user) UCC must match exactly. Replace the token at the [6 AM IST reset](https://groww.in/trade-api/docs/curl). | [Clear cash](https://groww.in/trade-api/docs/curl/margin) in INR and [demat holdings](https://groww.in/trade-api/docs/curl/portfolio) by symbol, ISIN and quantity. |
+| ICICI Direct Breeze (`breeze-read`) | In [Breeze apps](https://api.icicidirect.com/apiuser/home), register an app and generate a session key. Enter the ICICI Direct user ID, app API key, secret and API session key. The customer ID must match and a signed funds read must succeed. Replace the session key by [midnight IST](https://www.icicidirect.com/futures-and-options/api/breeze). | Unallocated balance in INR and demat holdings by stock code, ISIN and quantity. The [official SDK](https://github.com/Idirect-Tech/Breeze-Python-SDK) uses GET requests with JSON bodies for customer details, funds and demat holdings. Egress must preserve those bodies. |
+
+No new environment variables or migrations. The existing protected workspace vault, analyst or owner/admin access, account and catalogue permissions and explicit consent are required. Use dedicated minimum-permission credentials. The application only sends fixed GET requests. Broker-issued credentials may have broader privileges, so revoke unused keys at the broker. Never enter a password, PIN or OTP. Expiration is capped at the next daily cutoff when saving, and the active session can end earlier. There is no automatic token renewal.
+
+In Integrations, save the connection, choose Connect and then Use workspace. Compare the reported balance field and holdings against the same account in the broker portal. Check disconnection, replacement, expiry and removal without placing orders. A balance is neither total portfolio value nor buying power. The two reads per observation share per-member provider limits of 8/s and 60/min, plus 4,500/day for Breeze, using the existing cache coordination. The visible Breeze view refreshes once per minute. Private results coalesce within the session for three seconds and age after 15 seconds. Use the shared Redis mode for multiple API instances.
+
+Release Predator before the UI. Older APIs omit the profiles. Validation uses fixtures only. External acceptance still requires authorized accounts, actual credential formats, reset behavior and network access to the two broker APIs.
+
+### Backlog
+
+- Kotak Neo — separate integration pending production identity, credential and environment verification.
+- 5paisa — separate integration pending production identity, credential and environment verification.
