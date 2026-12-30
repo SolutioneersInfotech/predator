@@ -25,13 +25,14 @@ test("P&L read-only internal provenance survives real JSONB roundtrip and reject
  const service=createTestnetService(env,{...store,admitRequest:async()=>true},transport,()=>clock);
  t.after(async()=>{service.close();await store.close();});
  await service.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
- const before=calls.length,p=await service.performance(scope),status=await service.getStatus(scope,true);
+ const before=calls.length,p=await service.performance(scope,true),status=await service.getStatus(scope,true);
  assert.ok(futuresValid("TestnetPerformance",p));assert.ok(futuresValid("TestnetBrokerStatus",status));
+ assert.deepEqual(p.accountPnlEvidence,{revision:"verified-account-pnl.1",observedAt:p.observedAt});
  assert.equal(p.account.byCurrency[0].realizedOpen.value,"0.000000000000000001");assert.equal(status.pnl.unrealized,"0.05");assert.equal(status.sync,undefined);
  assert.equal(p.historicalRealized.value,null);assert.equal(calls.length,before);
  const persisted=await store.getBroker(scope);assert.equal(persisted.snapshot.sync.accountPnlProof.revision,"verified-account-pnl.1");
  const old=structuredClone(persisted);delete old.snapshot.sync.accountPnlProof;assert.equal(await store.refreshBroker(old),true);
- assert.equal((await service.performance(scope)).account.state,"unavailable");assert.equal((await service.getStatus(scope)).pnl.unrealized,null);assert.equal(calls.length,before);
+ assert.equal((await service.performance(scope,true)).accountPnlEvidence,undefined);assert.equal((await service.performance(scope)).account.state,"unavailable");assert.equal((await service.getStatus(scope)).pnl.unrealized,null);assert.equal(calls.length,before);
  assert.equal(await store.refreshBroker(persisted),true);
  const tampered=structuredClone(persisted);tampered.snapshot.sync.accountPnlProof.account.byCurrency[0].unrealized.value="999";
  assert.equal(await store.refreshBroker(tampered),true);assert.equal((await service.performance(scope)).account.state,"unavailable");
@@ -39,6 +40,6 @@ test("P&L read-only internal provenance survives real JSONB roundtrip and reject
  assert.equal(await store.refreshBroker(persisted),true);
  positions=[{...positions[0],user_id:"999"}];clock+=3000;
  await service.refresh(scope,true);assert.equal(calls.length-before,4);
- const bad=await service.performance(scope);assert.equal(bad.account.state,"unverified_currency");assert.deepEqual(bad.account.byCurrency,[]);
+ const bad=await service.performance(scope,true);assert.deepEqual(bad.accountPnlEvidence,{revision:"verified-account-pnl.1",observedAt:bad.observedAt});assert.equal(bad.account.state,"unverified_currency");assert.deepEqual(bad.account.byCurrency,[]);
  assert.equal((await service.getStatus(scope)).pnl.unrealized,null);assert.equal(calls.length-before,4);
 });

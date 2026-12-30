@@ -11,7 +11,8 @@ export type AccountPerformance={currency:string;realizedOpen:Value;unrealized:Va
 export const positionPnlRevision="verified-position-pnl.1" as const;
 export type PositionPnlFact={productId:string;size:string;amount:string;currency:string;method:"venue_reported"|"linear_mark";symbol:string;multiplier:string};
 export type PositionPnlEvidence=Omit<PositionPnlFact,"symbol"|"multiplier">&{revision:typeof positionPnlRevision;observedAt:string};
-export type BotPerformance={id:string;revision:string;currency:string|null;realized:Value;unrealized:Value;fees:Value};
+export const botPnlRevision="verified-bot-pnl.1" as const;
+export type BotPerformance={id:string;revision:string;currency:string|null;realized:Value;unrealized:Value;fees:Value;pnlEvidence?:{revision:typeof botPnlRevision;observedAt:string}};
 const absent=(reason:Reason):Value=>({value:null,reason});
 const present=(value:string):Value=>({value,reason:"available"});
 const row=(x:unknown):Row=>x&&typeof x==="object"&&!Array.isArray(x)?x as Row:{};

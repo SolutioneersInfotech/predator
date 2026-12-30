@@ -1,6 +1,6 @@
 import { candleSignal, candleStrategies, type Candle } from "../strategy/candleSignals.js";
 import { numeric } from "../marketData/delta/wire.js";
-import {snapshotPerformance,accountDisplayProjection,displayFillPageQualified,uniqueDisplayFillIds,sealAccountPnl,verifiedAccountPnl,legacyAccountPnl,qualifiedBotDisplayTerms,botPerformance,noBot,verifyBotHistory,positionPnlRevision,samePositionMultiplier,settlementAliasesAgree,type PositionPnlFact,type PositionPnlEvidence,type AccountPerformance,type AccountPnlProof,type BotPerformance} from "./performance.js";
+import {accountPnlRevision,botPnlRevision,snapshotPerformance,accountDisplayProjection,displayFillPageQualified,uniqueDisplayFillIds,sealAccountPnl,verifiedAccountPnl,legacyAccountPnl,qualifiedBotDisplayTerms,botPerformance,noBot,verifyBotHistory,positionPnlRevision,samePositionMultiplier,settlementAliasesAgree,type PositionPnlFact,type PositionPnlEvidence,type AccountPerformance,type AccountPnlProof,type BotPerformance} from "./performance.js";
 import { dailyLossLimit, evaluateDailyLoss, replayProtectiveLosses, qualifiedProduct, type AdmissionEvidence, type ProductTerms, type Journal } from "./dailyLoss.js";
 import {privateHints,type Listen} from "./privateHints.js";
 import {retirement,RetirementError} from "./retirement.js";
@@ -1587,7 +1587,7 @@ function buildTestnetService(
       return emptyStatus("disconnected");
     },
 
-    async performance(scope:TestnetScope) {
+    async performance(scope:TestnetScope,includeEvidence=false) {
       const watermark=await store.watermark(scope);
       const acct=await store.getBroker(scope),snapshot=acct?.snapshot;
       const bots=await store.listBots(scope);
@@ -1636,8 +1636,14 @@ function buildTestnetService(
         if(await store.hasDisposition(item.id)||await store.isQuarantined(item.id))results[i]=noBot(item.id,item.revision,"incomplete_journal");
       }
       if((await store.watermark(scope))!==watermark||!snapshotFresh(snapshot))return blank();
+      // Emit independent presentation markers only after all final scope, cut,
+      // watermark and bot-revision checks succeed; never on a blank response.
+      const markedBots=includeEvidence?results.map(item=>
+        [item.realized,item.unrealized,item.fees].some(v=>v.reason==="available"&&v.value!==null)
+          ?{...item,pnlEvidence:{revision:botPnlRevision,observedAt:accountProof.observedAt}}:item):results;
       return {mode:"TESTNET" as const,observedAt:snapshot.lastVerifiedAt,account,
-        historicalRealized:{value:null,reason:"historical_account_evidence_unavailable" as const},bots:results};
+        ...(includeEvidence?{accountPnlEvidence:{revision:accountPnlRevision,observedAt:accountProof.observedAt}}:{}),
+        historicalRealized:{value:null,reason:"historical_account_evidence_unavailable" as const},bots:markedBots};
     },
 
     async board(scope: TestnetScope): Promise<TestnetBotBoard> {
