@@ -109,6 +109,10 @@ function lockKey(scope: TestnetScope, instrumentId: string, venue?: string | nul
 }
 
 export class TestnetCommandConflict extends Error {}
+export class TestnetDeploymentDrainError extends Error {
+  constructor(){super("TESTNET entry admission is paused for deployment.");}
+}
+
 
 export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv) {
   // Only the standard API can attest. No TESTNET table access for identity.
@@ -299,6 +303,12 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         "select exists(select 1 from ta_testnet.intent where tenant_id=$1 and member_id=$2) as found",
         [scope.tenantId,scope.memberId]);
       return row.found === true;
+    },
+
+
+    async entryAdmissionOpen(): Promise<boolean> {
+      const {rows:[row]}=await db().query("select attempt_sha is null as open from ta_testnet.release_admission where singleton");
+      return row?.open===true;
     },
 
     async mayDispatch(scope: TestnetScope, id: string, generation: string): Promise<boolean> {
@@ -714,6 +724,13 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       const db = held ?? await pool.connect();
       try {
         await db.query("begin");
+        // The administrator's exclusive fence update serializes with this
+        // shared singleton lock through COMMIT. A previously journaled entry
+        // remains an unresolved intent; a post-fence entry cannot be journaled.
+        if(intent.terms.action==="open"){
+          const gate=await db.query<{allowed:boolean}>("select ta_testnet.release_entry_allowed() as allowed");
+          if(gate.rows[0]?.allowed!==true)throw new TestnetDeploymentDrainError();
+        }
         if (generation !== undefined) {
           // Serialize durable admission with the scoped stop mutation. The
           // scheduler's venue lock also excludes credential rotation.

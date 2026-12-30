@@ -53,7 +53,7 @@ const store=createPostgresTestnetStore(createTestnetPool(env));
 const {createTestnetService}=await import((previous||root)+'/dist/testnet/service.js');
 const deny=globalThis.fetch;
 const reads=[];
-let paginate=false;
+let paginate=false,nonflat=false;
 globalThis.fetch=async(url,options)=>{
  assert.equal(options.method,'GET');
  const p=new URL(url).pathname;
@@ -63,7 +63,9 @@ globalThis.fetch=async(url,options)=>{
   assert.equal(new URL(url).searchParams.get('after'),'opaque+/=');
  }
  const result=p.endsWith('balances')?[{user_id:834110,asset_symbol:'USD',balance:'1'}]:
-  p.endsWith('trading_preferences')?{user_id:834110}:p.endsWith('products')?
+  p.endsWith('trading_preferences')?{user_id:834110}:p.endsWith('/margined')&&nonflat?
+  [{product_id:27,size:'1',entry_price:'95000',mark_price:'94900',margin:'1',unrealized_pnl:'-0.1'}]:
+  p.endsWith('products')?
   [{id:27,symbol:'BTCUSD',contract_type:'perpetual_futures',state:'live',tick_size:'0.5',contract_value:'0.001',settling_asset:{symbol:'USD'}}]:[];
  return Response.json({success:true,result,meta:{after:null}});
 };
@@ -98,6 +100,43 @@ try{
  await maintenance(env);
  for(const p of ['/v2/orders','/v2/fills'])assert.equal(reads.filter(r=>r===p).length,2);
  assert.ok(reads.includes('/v2/orders')&&reads.includes('/v2/positions/margined'));
+ // Validate the gate-aware maintenance path on a disposable broker fixture.
+ // Running-but-flat remains running; a nonflat account is deferred without
+ // poisoning an otherwise valid connected snapshot or pausing its bot.
+ const drainDb=await admin('ta_paper'),drainBot=crypto.randomUUID(),drainSha='d'.repeat(40);
+ const drainClient=crypto.randomUUID().replaceAll('-','');
+ const state=async()=>(await drainDb.query("select state from ta_testnet.bot where id=$1",[drainBot])).rows[0]?.state;
+ try{
+  await drainDb.query(`insert into ta_testnet.bot(id,tenant_id,member_id,revision,state,instrument_id,symbol,strategy_id,
+    frame,position_size,max_position_size,max_daily_loss,stop_loss_pct,take_profit_pct,leverage)
+    values($1,$2,$3,1,'running','777','TESTUSD','TA-001.futures@1','5m','1','2','100','2','4','1')`,
+    [drainBot,scope.tenantId,scope.memberId]);
+  await assert.rejects(maintenance(env),/RUNNING_BOTS/);
+  await drainDb.query("update ta_testnet.release_admission set attempt_sha=$1,requested_at=now() where singleton",[drainSha]);
+  await assert.rejects(maintenance(env,null,'0'.repeat(40)),/STATE_CHANGED/);
+  await new Promise(resolve=>setTimeout(resolve,1100));
+  await maintenance(env,null,drainSha);
+  assert.equal(await state(),'running');
+  await drainDb.query(`insert into ta_testnet.intent(client_id,bot_id,tenant_id,member_id,instrument_id,terms,reservation,state)
+    values($1,$2,$3,$4,'777','{"action":"open","product":"777","side":"buy","size":1,"limit":null}','1','unknown')`,
+    [drainClient,drainBot,scope.tenantId,scope.memberId]);
+  await new Promise(resolve=>setTimeout(resolve,1100));reads.length=0;
+  await assert.rejects(maintenance(env,null,drainSha),/UNRESOLVED_INTENT/);
+  assert.equal(await state(),'running');
+  assert.equal(reads.some(p=>p.includes('/client_order_id/')),false);
+  await drainDb.query("update ta_testnet.intent set state='observed_canceled' where client_id=$1",[drainClient]);
+  nonflat=true;
+  await new Promise(resolve=>setTimeout(resolve,1100));
+  await assert.rejects(maintenance(env,null,drainSha),/FLATNESS_UNVERIFIED/);
+  assert.equal(await state(),'running');
+  const {rows:[snapshot]}=await drainDb.query("select state,snapshot from ta_testnet.broker_account where tenant_id=$1 and member_id=$2",[scope.tenantId,scope.memberId]);
+  assert.equal(snapshot.state,'connected');assert.equal(snapshot.snapshot.positions[0].size,'1');
+ }finally{
+  nonflat=false;
+  await drainDb.query("update ta_testnet.release_admission set attempt_sha=null,requested_at=null where singleton and attempt_sha=$1",[drainSha]);
+  await drainDb.query("update ta_testnet.bot set state='stopped' where id=$1",[drainBot]);
+  await drainDb.end();
+ }
  await service.disconnect(scope);
 }finally{process.chdir(root);globalThis.fetch=deny;service.close?.();await store.close();}
 const api=await startRuntime({...env,...parseEnv(readFileSync(path+'.onboarding','utf8'))},{clientId:'test',authorizationEndpoint:env.TA_OIDC_ISSUER+'/authorize'});

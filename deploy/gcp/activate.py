@@ -51,13 +51,17 @@ def manifest(release):
     require(files)
     return '\n'.join(f'{i}:{p.name}:{hashlib.sha256(p.read_bytes()).hexdigest()}' for i,p in enumerate(files,1))
 
-def reconcile(release,runner,owner=None):
+def reconcile(release,runner,owner=None,drain=None):
+    require(not owner or not drain)
+    if drain is not None:
+        require(re.fullmatch('[a-f0-9]{40}',drain))
+    arguments=[owner] if owner else (['--drain='+drain] if drain else [])
     try:
         return run('systemd-run','--wait','--quiet','--collect','--pipe','-p','User=tradeastra',
         '-p','RuntimeMaxSec=100','-p','NoNewPrivileges=yes','-p','MemoryMax=220M',
         '-p','EnvironmentFile=/etc/tradeastra/runtime.env','-p','EnvironmentFile=/etc/tradeastra/roles.env',
         '-p','EnvironmentFile=-/etc/tradeastra/worker.env','--working-directory='+str(release),
-        '/usr/bin/node',runner/'deploy/gcp/maintenance.mjs',*([owner] if owner else []))
+        '/usr/bin/node',runner/'deploy/gcp/maintenance.mjs',*arguments)
     except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as exc:
         code=(exc.stdout or b'').strip()
         if code not in {b'MAINTENANCE_'+name.encode() for name in (
@@ -68,6 +72,63 @@ def reconcile(release,runner,owner=None):
         record(runner.name,code.decode())
         print(code.decode(),file=sys.stderr)
         raise RuntimeError(code.decode()) from None
+
+def drain_capable(release):
+    marker=release/'deploy/gcp/entry-drain-v1'
+    return trusted_file(marker) and marker.read_text()=='testnet-entry-admission-v1\n'
+
+def drain_state():
+    installed=query('ta_paper',"select to_regclass('ta_testnet.release_admission') is not null")
+    require(installed in ('t','f'))
+    if installed=='f':
+        return None
+    state=query('ta_paper',"select coalesce(attempt_sha,'open') from ta_testnet.release_admission where singleton")
+    require(state=='open' or re.fullmatch('[a-f0-9]{40}',state))
+    return state
+
+def begin_drain(old,target):
+    # The first gate-capable rollout still uses the previous strict
+    # preflight. Never assume an older worker recognizes the new fence.
+    if not drain_capable(old):
+        return None
+    require(drain_capable(target))
+    require(re.fullmatch('[a-f0-9]{40}',target.name))
+    require(drain_state() is not None)
+    health(old)
+    # Executed under the existing exclusive release lock with no recovery
+    # record/hold. The UPDATE serializes with admitted entry transactions.
+    # If a prior process died before writing recovery, keep admission closed
+    # while rebinding the stale drain to this newly approved exact target.
+    record(target.name,'drain-requesting')
+    changed=query('ta_paper',"update ta_testnet.release_admission set attempt_sha='"+target.name+
+        "',requested_at=clock_timestamp() where singleton returning attempt_sha")
+    require(changed==target.name)
+    try:
+        record(target.name,'drain-requested')
+    except Exception:
+        print('deployment drain recorded in database; journal warning',file=sys.stderr)
+    return target.name
+
+def clear_drain(drain):
+    if drain is None:
+        return
+    require(re.fullmatch('[a-f0-9]{40}',drain))
+    record(drain,'drain-opening')
+    try:
+        changed=query('ta_paper',"update ta_testnet.release_admission set attempt_sha=null,requested_at=null where singleton and attempt_sha='"+
+            drain+"' returning singleton::text")
+        require(changed=='true')
+    except Exception:
+        # A lost command receipt is inconclusive. Under the release lock,
+        # independently verify the durable gate before declaring it open.
+        require(drain_state()=='open')
+    try:
+        record(drain,'drain-opened')
+    except Exception:
+        print('deployment admission open verified; journal warning',file=sys.stderr)
+
+def check_release(release,runner,drain):
+    return reconcile(release,runner,drain=drain) if drain else reconcile(release,runner)
 
 def backup(dest):
     dest.mkdir(mode=0o700)
@@ -134,7 +195,7 @@ def health(release,legacy=False):
                'https://tradeastra.solutioneers.in/api/v1/session')
     require(public.startswith('401 application/json'))
 
-def start(release,runner=None,legacy=False):
+def start(release,runner=None,legacy=False,drain=None):
     global phase
     phase='switch-current'
     switch(release)
@@ -153,7 +214,7 @@ def start(release,runner=None,legacy=False):
     phase='post-start-schema'
     require(schema()==[manifest(release)]*2)
     phase='post-start-reconciliation'
-    reconcile(release,runner or release)
+    check_release(release,runner or release,drain)
 
 def trusted_file(path):
     return (not path.is_symlink() and path.is_file() and path.stat().st_uid==os.geteuid()
@@ -239,7 +300,14 @@ def deploy(target,held_resume=False):
         phase='active-health'
         health(old)
         require(schema()==[manifest(old)]*2)
-        reconcile(old,target)
+        # An idempotent retry still verifies the exact active release.
+        drain=begin_drain(old,target)
+        try:
+            check_release(old,target,drain)
+        finally:
+            if drain:
+                health(old)
+                clear_drain(drain)
         record(target.name,'already-active')
         return
     BACKUPS.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -270,18 +338,40 @@ def deploy(target,held_resume=False):
     record(target.name,'preflight')
     require((target/'deploy/gcp/maintenance.mjs').is_file())
     require('tradeastra_worker_ready' in (target/'dist/runtime/worker.js').read_text())
-    reconcile(old,target)
-    # Keep the pair independent of the potentially already switched symlink.
-    phase='recovery-record'
-    pending=BASE/'.recovery.tmp'
-    pending.write_text(json.dumps([old.name,target.name,dest.name,
-        hashlib.sha256(before[0].encode()).hexdigest(),hashlib.sha256(manifest(target).encode()).hexdigest()]))
-    pending.replace(BASE/'.recovery')
+    # Keep compatibility with a supervised legacy owner-resume: it already
+    # has the units held and cannot prove the active worker supports drain.
+    if held_resume:
+        drain=None
+        if drain_capable(old):
+            state=drain_state()
+            require(state is not None)
+            if state!='open':
+                require(state==target.name and drain_capable(target))
+                drain=state
+    else:
+        drain=begin_drain(old,target)
+    try:
+        check_release(old,target,drain)
+        # Keep the pair independent of the potentially already switched symlink.
+        phase='recovery-record'
+        pending=BASE/'.recovery.tmp'
+        pending.write_text(json.dumps([old.name,target.name,dest.name,
+            hashlib.sha256(before[0].encode()).hexdigest(),hashlib.sha256(manifest(target).encode()).hexdigest()]))
+        pending.replace(BASE/'.recovery')
+    except BaseException:
+        # A nonflat account or unresolved order defers activation without
+        # stopping bots. Reopen only the exact drain after the unchanged
+        # active runtime is verified, and never clear a recovery/hold fence.
+        if drain and not HOLD.exists() and not (BASE/'.recovery').exists():
+            require(CURRENT.resolve(strict=True)==old and schema()==before)
+            health(old)
+            clear_drain(drain)
+        raise
     phase=stage='stop'
     try:
         stop()
         phase=stage='maintenance'
-        reconcile(old,target)
+        check_release(old,target,drain)
         phase=stage='backup'
         backup(dest)
         phase=stage='migration'
@@ -289,7 +379,11 @@ def deploy(target,held_resume=False):
         phase=stage='doctor'
         doctor(target)
         phase=stage='health'
-        start(target)
+        if drain:
+            start(target,drain=drain)
+            clear_drain(drain)
+        else:
+            start(target)
     except BaseException:
         stop()
         record(target.name,stage+'-failed-held')
@@ -297,9 +391,13 @@ def deploy(target,held_resume=False):
                 and (old/'deploy/gcp/maintenance.mjs').is_file()
                 and 'tradeastra_worker_ready' in (old/'dist/runtime/worker.js').read_text()):
             try:
-                reconcile(old,target)
+                check_release(old,target,drain)
                 doctor(old)
-                start(old)
+                if drain:
+                    start(old,target,drain=drain)
+                    clear_drain(drain)
+                else:
+                    start(old)
                 phase=stage+'-failed-rolled-back'
                 record(target.name,'rolled-back')
                 (BASE/'.recovery').unlink()
@@ -347,9 +445,20 @@ def recover(choice):
     phase='recovery-doctor'
     doctor(release)
     phase='recovery-reconciliation'
-    reconcile(release,target)
+    drain=None
+    if drain_capable(release):
+        state=drain_state()
+        require(state is not None)
+        if state!='open':
+            require(state==attempt and drain_capable(target) and drain_capable(old) and not legacy)
+            drain=state
+    check_release(release,target,drain)
     try:
-        start(release,target,legacy)
+        if drain:
+            start(release,target,legacy,drain=drain)
+            clear_drain(drain)
+        else:
+            start(release,target,legacy)
         record(release.name,'recovered-process-only-verify-scans' if legacy else 'recovered')
         (BASE/'.recovery').unlink()
     except BaseException:
