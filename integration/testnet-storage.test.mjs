@@ -171,7 +171,7 @@ test("canonical account, generation, durable stop, and command receipt fences ac
 });
 
 test("idle worker and API share one venue refresh across pools and recover persisted failures",async t=>{
- const {createTestnetService}=await import('../src/testnet/service.ts');
+ const {createTestnetService,createTestnetControlService,createTestnetExecutionService}=await import('../src/testnet/service.ts');
  const stores=[0,1].map(()=>createPostgresTestnetStore(createTestnetPool(process.env)));
  t.after(()=>Promise.all(stores.map(s=>s.close())));
  const scope={tenantId:randomUUID(),memberId:randomUUID()};
@@ -191,14 +191,14 @@ test("idle worker and API share one venue refresh across pools and recover persi
     [{id:27,symbol:'BTCUSD',contract_type:'perpetual_futures',state:'live',tick_size:'0.5',contract_value:'0.001',settling_asset:{symbol:'USD'}}]:[];
   return Response.json({success:true,result,meta:{after:null}});
  };
- const make=i=>createTestnetService(env,stores[i],transport,()=>now);
- const worker=make(0),api=make(1);
+ const make=i=>createTestnetExecutionService(env,stores[i],transport,()=>now);
+ const worker=make(0),api=createTestnetControlService(env,stores[1],transport,()=>now);
  assert.throws(()=>createTestnetService({...env,TA_TESTNET_QUOTA_MODE:"local"},stores[0],transport),/Unsupported TESTNET/);
  const allowed=async s=>s.memberId===scope.memberId;
  assert.equal((await api.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()})).state,'connected');
  calls.length=0;
  now+=16000;
- assert.equal((await worker.getStatus(scope)).state,'error');
+ assert.equal((await api.getStatus(scope)).state,'error');
  const started=new Promise(r=>barrier=r);
  const tick=worker.tickAll(allowed);
  await started;
@@ -247,7 +247,7 @@ test("idle worker and API share one venue refresh across pools and recover persi
   now+=70000;
   const command=action==="create"?create:{action,id:created.bot.id,revision:created.bot.revision};
   await assert.rejects(api.command(scope,command,randomUUID()),/Fresh TESTNET/);
-  const health=await worker.monitoring(scope);
+  const health=await api.monitoring(scope);
   assert.equal(health.failures,index+1);
   assert.ok(health.retryAt>now);
   assert.equal(health.fresh,false);

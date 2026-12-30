@@ -25,7 +25,7 @@ import {demoRouter} from '../demo/router.js';
 import {futuresRouter} from '../derivatives/api/router.js';
 import {botRouter} from '../derivatives/api/bots.js';
 import {picksRouter} from '../picks/router.js';
-import {createTestnetService} from '../testnet/service.js';
+import {createTestnetControlService} from '../testnet/service.js';
 import {createPostgresTestnetStore,createTestnetPool} from '../testnet/store.js';
 import {testnetRouter} from '../testnet/router.js';
 import {configuration,permissionsForIdentity,mergeBindings,applyProfiles} from './config.js';
@@ -80,7 +80,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  if(env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32){
   const testnetStore=createPostgresTestnetStore(createTestnetPool(env),env);
   delivery.watermark=testnetStore.watermark;
-  const service=createTestnetService(env,testnetStore);
+  const service=createTestnetControlService(env,testnetStore);
   // A read-only capability surface. No command handlers, exchange refresh,
   // encrypted credentials, broker identifiers or keys enter the assistant.
   reads={service:{board:service.board,performance:service.performance,getStatus:service.getStatus,
