@@ -535,3 +535,27 @@ test("native HTTP response preserves existing public reason while diagnostic rem
  assert.deepEqual(logs,[["news_grounding_rejected supports_missing"]]);
  assert.equal(calls.news.length,1);
 });
+
+test("Astra research shares licensed technical windows, never initiates news or AI and fences access",async t=>{
+ const {technicalAnswer}=await import("../src/runtime/astra-research.ts");
+ const session={tenantId:"t",userId:"m",permissions:["account.read"]};
+ const grant={...product,tenantId:"t",memberId:"m",newsName:"Bitcoin",newsDisplay:true,aiProcessing:true,
+  analysis:true,retention:true,display:true,expiresAt:now+1800000,frames:["5m","1m"]};
+ let reads=0,calls=0,revoked=false;
+ const api=intelligenceRouter({...env,TA_INTELLIGENCE_GRANTS:JSON.stringify([grant])},async()=>revoked?null:session,{
+  discover:async()=>[product],resolve:()=>product,history:async(_,frame)=>{reads++;return history(frame,frame==="1m"?-1:1);},close(){}
+ },async()=>{calls++;throw Error("unexpected news");},()=>now);
+ t.after(()=>api.close());
+ const ask=(question,actor=session)=>technicalAnswer({mode:"testnet",question},"BTCUSD",actor,"session",api.research,()=>now);
+ const result=await ask("Analyse BTCUSD on 1m and 5m");
+ assert.match(result.summary,/disagree/);
+ assert.equal(result.rows.length,2);
+ assert.equal(result.validUntil,cut+62000);
+ assert.ok(futuresValid("AstraAnswer",{...result,mode:"testnet",source:"testnet",routing:"local",topic:"technical",subject:"BTCUSD"}));
+ await ask("5 minutes");assert.equal(reads,2);
+ assert.equal((await ask("4h")).rows.length,0);
+ assert.equal((await ask("1m 5m 1h 1d")).rows.length,0);
+ await assert.rejects(ask("5m",{...session,tenantId:"other"}),/forbidden/);
+ revoked=true;await assert.rejects(ask("5m"),/forbidden/);
+ assert.equal(calls,0);
+});
