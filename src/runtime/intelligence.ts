@@ -107,18 +107,21 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
     let running=0;
     router.get("/intelligence",async(req,res)=>{
         res.set("Cache-Control","private, no-store");
+        const result=await evaluate(res.locals.session,res.locals.token,req.query,req.get("X-News-Display"));
+        if(typeof result==="number")return res.sendStatus(result);
+        return res.json(result.body);
+    });
+    async function evaluate(session:Session,token:string,query:Record<string,unknown>,header?:string,technicalOnly=false){
         const reject=(reason:Parameters<typeof diagnostic>[0])=>{
             diagnostic(reason);
-            return res.sendStatus(403);
+            return 403;
         };
-        const session=res.locals.session;
         if(!session?.permissions.includes("account.read"))return reject("account_read_required");
-        const {symbol,frame}=req.query,v2=req.query.availability==="v2",details=v2||req.query.availability==="v1";
-        const header=req.get("X-News-Display");
+        const {symbol,frame}=query,v2=query.availability==="v2",details=v2||query.availability==="v1";
         const display=v2&&header==="google-search-v2"?"google-search-v2":v2&&header==="google-search-v1";
-        if(req.query.provider!==provider||req.query.environment!==environment||Object.keys(req.query).length!==(details?5:4)||
+        if(query.provider!==provider||query.environment!==environment||Object.keys(query).length!==(details?5:4)||
             typeof symbol!=="string"||!symbolPattern.test(symbol)||typeof frame!=="string"||!Object.hasOwn(intervals,frame))
-            return res.sendStatus(422);
+            return 422;
         const resolution=frame as Resolution,step=intervals[resolution];
         // An explicit member policy shadows tenant defaults even when expired or pinned to an old revision.
         const pinned=rights.filter(g=>g.tenantId===session.tenantId&&g.memberId===session.userId&&g.symbol===symbol);
@@ -139,10 +142,10 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
             return reject(framed.every(g=>g.expiresAt<=now())?"expired_policy":"rights_missing");
         }
         const scope=[session.tenantId,session.userId,provider,environment];
-        if(running>=6)return res.sendStatus(429);
+        if(running>=6)return 429;
         running++;
         try{
-            if(!await cache.allow(["discovery",...scope],60,60000))return res.sendStatus(429);
+            if(!await cache.allow(["discovery",...scope],60,60000))return 429;
             const entries=await source.discover();
             const candidates=exact?[exact]:entries.filter(p=>p.provider===provider&&p.environment===environment&&
                 p.segment==="products"&&p.kind==="perpetual"&&p.symbol===symbol);
@@ -159,7 +162,7 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
             if(!grant)return reject("catalogue_mismatch");
             if(grant.expiresAt<=now())return reject("expired_policy");
             if(grant.analysis!==true&&grant.newsDisplay!==true)return reject("rights_missing");
-            if(!await cache.allow(["requests",...scope,product.instrumentKey],20,60000))return res.sendStatus(429);
+            if(!await cache.allow(["requests",...scope,product.instrumentKey],20,60000))return 429;
             const identity=newsIdentity(product);
             const kind=grant.newsKind??identity.kind;
             const technicalEligible=grant.analysis===true&&product.kind==="perpetual"&&product.historyEligible&&identity.kind==="crypto";
@@ -179,12 +182,12 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
                         throw Error("Unqualified technical window");
                     }
                 }).catch(()=>null),
-                !newsEligible?unavailable(grant.newsDisplay?"unsupported_instrument":"permission_denied"):
+                technicalOnly?unavailable("no_evidence"):!newsEligible?unavailable(grant.newsDisplay?"unsupported_instrument":"permission_denied"):
                 news&&kind&&identity.code&&grant.newsName?news(JSON.stringify([...scope,identity.scope]),
                     grant.newsName,grant.aiProcessing===true,grant.expiresAt,{kind,code:identity.code},grant.aiProviders,display)
                     :unavailable("missing_configuration")
             ]);
-            const current=await read(res.locals.token).catch(error=>{diagnostic("session_revalidation_failed");throw error;});
+            const current=await read(token).catch(error=>{diagnostic("session_revalidation_failed");throw error;});
             const asOf=now();
             if(!current||current.userId!==session.userId||current.tenantId!==session.tenantId||
                 current.sessionRevision!==session.sessionRevision||!current.permissions.includes("account.read"))return reject("session_revalidation_failed");
@@ -195,10 +198,16 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
             const body={provider,environment,symbol,frame,underlying:product.underlying,revision:product.revision,asOf,
                 algorithm,technical:analysis,technicalState:!analysis?"unavailable":asOf>=cut+step+2000?"stale":"fresh",
                 news:published,...(details?{availability}:{})};
-            if(!futuresValid("MarketIntelligence",body))return res.sendStatus(503);
-            return res.json(body);
-        }catch{return res.sendStatus(503);}
+            if(!futuresValid("MarketIntelligence",body))return 503;
+            return {body,until};
+        }catch{return 503;}
         finally{running--;}
-    });
-    return {router,close(){cache.close();source.close();}};
+    }
+    async function research(session:Session,token:string,symbol:string,frame:Resolution){
+        const result=await evaluate(session,token,{provider,environment,symbol,frame,availability:"v2"},undefined,true);
+        if(typeof result==="number")return result;
+        const {technical,availability,revision}=result.body;
+        return {technical,reason:availability?.technical,revision,until:result.until};
+    }
+    return {router,research,close(){cache.close();source.close();}};
 }

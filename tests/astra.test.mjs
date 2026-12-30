@@ -81,7 +81,9 @@ test("verified TESTNET evidence, uncertainty and retirement blockers remain scop
     const reads={store:{watermark:async()=>"abc",proof,botCount:async()=>1},service:{
         getStatus:async()=>status,board:async()=>({items:[report]}),
         retirement:{list:async()=>({items:[{...report,revision,generation,lifecycle:"running",reason:"not_stopped",snapshotFresh:true,verifiedAt:stamp,actions:[]}]})},
-        performance:async()=>({observedAt:stamp,account:{state:"open_positions",byCurrency:[{currency:"USD",realizedOpen:{value:null},unrealized:{value:"-0.245"}}]}})
+        performance:async()=>({observedAt:stamp,bots:[{id:report.id,revision:"4",currency:"USD",
+            realized:{reason:"available",value:"-3.4"},unrealized:{reason:"inventory_mismatch",value:null},
+            fees:{reason:"available",value:"0.4"}}],account:{state:"open_positions",byCurrency:[{currency:"USD",realizedOpen:{value:null},unrealized:{value:"-0.245"}}]}})
     }};
     const run=(topic,question="BTCUSD")=>testnetAnswer(reads,scope,{question},topic,()=>clock);
     assert.match((await run("orders")).rows[0].value,/remains uncertain/);
@@ -90,14 +92,19 @@ test("verified TESTNET evidence, uncertainty and retirement blockers remain scop
     const exposure=await run("exposure");
     assert.equal(exposure.rows.length,1);assert.match(exposure.rows[0].value,/-10/);
     assert.match((await run("margin")).rows[0].value,/1234.3502.*zero or unreported/);
-    assert.match((await run("portfolio")).rows[0].value,/unavailable.*-0.245/);
+    assert.match((await run("portfolio","account portfolio")).rows[0].value,/unavailable.*-0.245/);
     const stampBefore=reads.store.watermark;
     let stampCounter=0;
     reads.store.watermark=async()=>String(stampCounter++);
     assert.deepEqual((await run("exposure")).rows,[]);
     reads.store.watermark=stampBefore;
+    const scoped=await run("portfolio","Why is BTCUSD losing money?");
+    assert.match(scoped.rows[0].value,/-3.4 USD.*inventory mismatch.*0.4 USD/);
+    assert.doesNotMatch(JSON.stringify(scoped),/-0.245/);
+    assert.equal((await run("portfolio","ETHUSD")).rows.length,0);
+    assert.equal((await run("portfolio","BTCUSD yesterday")).rows.length,0);
     reads.service.performance=async()=>({observedAt:stamp,account:{state:"flat",byCurrency:[]}});
-    assert.match((await run("portfolio")).summary,/No open positions/);
+    assert.match((await run("portfolio","account portfolio")).summary,/No open positions/);
     revision="5";assert.deepEqual((await run("archive")).rows,[]);
     clock+=15000;assert.deepEqual((await run("margin")).rows,[]);
     clock=now;reads.service.getStatus=async()=>{generation="10";return status;};
@@ -140,4 +147,18 @@ test("in-memory admission rejects concurrent same-member work and releases slots
     await Promise.all([first,second]);
     await assert.rejects(limits.admitted(["one"],2,async()=>{throw Error("read failed");}),/read failed/);
     assert.equal(await limits.admitted(["one"],2,async()=>true),true);
+});
+
+test("research is opt-in, carries only explicit follow-ups and never accepts an AI-selected research tool",async()=>{
+    const q={question:"Analyse BTCUSD on 5m and 1h",mode:"testnet"};
+    assert.equal(localIntent(q),"help");
+    assert.equal(localIntent({...q,research:true}),"technical");
+    assert.equal(localIntent({...q,research:true,previous:"technical",question:"What about ETHUSD?"}),"technical");
+    assert.equal(localIntent({...q,research:true,previous:"technical",question:"What about my portfolio?"}),"portfolio");
+    assert.equal(ask("Should I sell BTCUSD?"),"blocked");
+    assert.equal(ask("Why is my ETHUSD bot losing money?"),"portfolio");
+    assert.equal(ask("Compare my strategies"),"portfolio");
+    const result=await routeQuestion({question:"cash tied up",useAI:true},"t",
+        {TA_ASTRA_AI_TENANTS:"t",TA_ASTRA_AI_PER_HOUR:"1"},async()=>true,{classify:async()=>"technical"});
+    assert.equal(result.topic,"help");
 });

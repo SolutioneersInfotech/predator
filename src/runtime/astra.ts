@@ -1,3 +1,4 @@
+import {technicalAnswer,type Research} from "./astra-research.js";
 import {Router} from "express";
 import {paperSelection} from "../brokers/paper.js";
 import {btc} from "../derivatives/marketPaper/fixture.js";
@@ -67,7 +68,11 @@ const decimal=(value:unknown)=>typeof value==="string"&&/^-?\d{1,40}(?:\.\d{1,36
 const wallet=(v:string)=>/^-?0+(\.0+)?$/.test(v)?"zero or unreported":decimal(v);
 
 async function paperAnswer(read:Paper,session:Session,q:Question,topic:Topic,accountId:string){
+    if(topic==="portfolio"&&/\b(yesterday|today|daily|weekly|month|since|overnight)\b/i.test(q.question))
+        return answer("Only committed simulation totals are available here. I cannot establish a period return.","automation");
     const actor={mode:"PAPER" as const,accountId,tenantId:session.tenantId,memberId:session.userId};
+    if(topic==="portfolio"&&/\b(fees?|commissions?)\b/i.test(q.question))
+        return answer("Review the simulated fill fees in Automation Studio. Broker fees cannot be inferred from PAPER.","automation");
     if(["archive","reconcile","margin"].includes(topic))return answer("Synthetic PAPER has no TESTNET retirement, exchange reconciliation or broker wallet. Review simulated bot positions in Automation Studio.","automation");
     const items=(await read(actor)).filter(b=>b.brokerSelection?.accountId===accountId&&b.brokerSelection.provider===q.provider&&
         b.brokerSelection.environment==="PAPER"&&matches(b.instrument,symbols(q)[0]));
@@ -101,7 +106,29 @@ export async function testnetAnswer(reads:TestnetReads,scope:TestnetScope,q:Ques
         if(await store.botCount(scope)>32)return answer("This workspace exceeds the assistant's 32-bot review limit. Use Automation Studio for the full list.","automation");
         if(topic==="portfolio"){
             const pnl=await service.performance(scope);
-            if(pnl.observedAt!==stamp||pnl.account.state==="unavailable"||pnl.account.state==="unverified_currency")return answer("P&L evidence or settlement currency is unavailable. Review Portfolio Intelligence.","portfolio");
+            if(pnl.observedAt!==stamp)return unavailable();
+            if(/\b(yesterday|today|daily|weekly|month|since|overnight)\b/i.test(q.question))
+                return answer("I can verify the current snapshot only. Period returns need a historical account baseline.","portfolio");
+            const symbol=symbols(q)[0];
+            if(symbol||/\b(bots?|compare|strategies|fees?|commissions?)\b/i.test(q.question)){
+                const board=await service.board(scope);
+                const rows=[];
+                for(const bot of board.items){
+                    if(!matches(bot.symbol,symbol))continue;
+                    const evidence=pnl.bots.find(b=>b.id===bot.id&&b.revision===bot.revision);
+                    if(!evidence)return unavailable();
+                    const metric=(m:typeof evidence.realized)=>m.reason==="available"&&evidence.currency?
+                        decimal(m.value)+" "+evidence.currency:"unavailable ("+m.reason.replaceAll("_"," ")+")";
+                    const negative=(m:typeof evidence.realized)=>m.reason==="available"&&m.value?.startsWith("-")&&/[1-9]/.test(m.value);
+                    const drivers=negative(evidence.unrealized)?"The open position has a mark loss. ":
+                        negative(evidence.realized)?"Realized P&L after fees is negative. ":"";
+                    rows.push({label:bot.symbol+" · "+bot.strategyId+" · "+bot.frame,value:drivers+"Realized "+metric(evidence.realized)+
+                        " · Unrealized "+metric(evidence.unrealized)+" · Fees "+metric(evidence.fees)});
+                }
+                return answer(rows.length?"Bot P&L from the execution journal. Realized figures already include fees. Open exposure changes with the mark.":
+                    "No matching active bot. An account position alone cannot establish bot P&L.","portfolio",rows,stamp);
+            }
+            if(pnl.account.state==="unavailable"||pnl.account.state==="unverified_currency")return answer("P&L evidence or settlement currency is unavailable. Review Portfolio Intelligence.","portfolio");
             if(pnl.account.state==="flat")return answer("No open positions in this account. Lifetime and daily returns are unavailable.","portfolio",[],stamp);
             return answer("Account P&L for open positions only, grouped by currency. Lifetime and daily returns are unavailable.","portfolio",
                 pnl.account.byCurrency.map(p=>({label:p.currency,value:"Realized on open positions "+decimal(p.realizedOpen.value)+" · Unrealized "+decimal(p.unrealized.value)})),stamp);
@@ -134,7 +161,7 @@ export async function testnetAnswer(reads:TestnetReads,scope:TestnetScope,q:Ques
 }
 
 export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof createSessionAuthority>,"authorize"|"withSession">,
-    paper:Paper,testnet?:TestnetReads,request:typeof fetch=fetch,now=Date.now){
+    paper:Paper,testnet?:TestnetReads,request:typeof fetch=fetch,now=Date.now,research?:Research){
     const router=Router(),limits=scopedCache(env,"astra",now);
     const provider=env.CACHE_PROVIDER==="redis"?gemini(env,request):undefined;
     const budgets=provider?scopedCache(env,"astra-ai",now):undefined;
@@ -156,6 +183,10 @@ export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof cr
             if(res.destroyed)return;
             const topic=route.topic;
             if(accountId&&!await auth.authorize(token,{mode:"PAPER",tenantId:s.tenantId,accountId}))throw Error("forbidden");
+            const selected=symbols(q);
+            // Never hold a session transaction over a market provider call.
+            const chart=topic==="technical"&&selected.length<=1?
+                await technicalAnswer(q,selected[0],s,token,research,now):undefined;
             const payload=await auth.withSession(token,s,async()=>{
                 let result:ReturnType<typeof answer>,source="guide";
                 if(topic==="blocked")result=answer("Ask Astra is read-only. Never paste credentials here. Review trading actions in the existing workspace.");
@@ -163,6 +194,7 @@ export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof cr
                 else if(q.mode==="guide")result=answer("Account answers require an authorized synthetic PAPER or Delta India TESTNET workspace. Check your selection in Integrations.","integrations");
                 else if(topic==="help")result=help();
                 else if(symbols(q).length>1)result=answer("Choose one instrument per question so I can match the correct evidence.");
+                else if(chart){result=chart;source=q.mode==="testnet"?"testnet":"guide";}
                 else if(accountId){
                     try{paperSelection({...scope,accountId},{provider:q.provider!,environment:"PAPER",accountId});}
                     catch{throw Error("forbidden");}
@@ -172,8 +204,9 @@ export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof cr
                     result=testnet?await testnetAnswer(testnet,scope,q,topic,now):unavailable();
                     source="testnet";
                 }
-                return {...route,mode:q.mode,source,...result};
+                return {...route,mode:q.mode,source,...result,...(q.research&&selected.length===1?{subject:selected[0]}:{})};
             },accountId);
+            if(chart&&"validUntil" in chart&&typeof chart.validUntil==="number"&&chart.validUntil<=now())throw Error("expired");
             if(!futuresValid("AstraAnswer",payload))throw Error("invalid_projection");
             return payload;
         });
