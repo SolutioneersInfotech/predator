@@ -60,7 +60,15 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
             error instanceof Error&&(error.name==="TimeoutError"||error.name==="AbortError")?"timeout":"transport_or_response";
         if((nextDiagnostic.get(reason)??0)>now())return;
         nextDiagnostic.set(reason,now()+60000);
-        console.warn("news_upstream_failure "+reason);
+        const messages={
+            model_not_found:()=>console.warn("news_upstream_failure model_not_found"),
+            rate_limited:()=>console.warn("news_upstream_failure rate_limited"),
+            access_denied:()=>console.warn("news_upstream_failure access_denied"),
+            http_failure:()=>console.warn("news_upstream_failure http_failure"),
+            timeout:()=>console.warn("news_upstream_failure timeout"),
+            transport_or_response:()=>console.warn("news_upstream_failure transport_or_response")
+        };
+        messages[reason]();
     }
     const budget=Number(env.TA_INTELLIGENCE_AI_PER_HOUR??0);
     const traditional=newsAPI(env,request);
