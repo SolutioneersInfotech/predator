@@ -5,11 +5,11 @@ export type AI="openai"|"gemini"|"anthropic"|"perplexity";
 export type Identity={name:string;kind:"crypto"|"equity"|"index"|"commodity"|"etf"|"forex";code:string};
 export type RecordItem={title:string;url:string;publishedAt:string;source:string;summary:string|null};
 export type Assessment={index?:number;url?:string;summary:string;theme:string;sentiment:string;impact:string;category?:string};
-type Discovery={display?:GroundedDisplay;items:RecordItem[];assessments:Assessment[]};
+type Discovery={display?:GroundedDisplay;searchNotRun?:boolean;items:RecordItem[];assessments:Assessment[]};
 export interface NewsDiscoveryProvider {
     id:AI|"newsapi";
     model?:string;
-    discover(asset:Identity):Promise<Discovery>;
+    discover(asset:Identity,options?:{retry?:boolean;timeoutMs?:number}):Promise<Discovery>;
 }
 export interface NewsAnalysisProvider {
     id:AI;
@@ -102,16 +102,39 @@ export function aiAdapter(env:NodeJS.ProcessEnv,request:typeof fetch,id:string,m
     }};
     // Display-only results never enter the ranked, cached article pipeline.
     function interactive(feeds:URL[],native=false):NewsDiscoveryProvider{
-        return {id:"gemini",model,async discover(asset){
-            const reply=await generate("Use Google Search for recent "+asset.kind+" news about "+asset.name+
+        return {id:"gemini",model,async discover(asset,options){
+            // Search can be skipped by the provider even on HTTP 200. Make the
+            // native overview's need for current search explicit; never ask it
+            // to invent publisher dates that Google does not provide.
+            const prompt=native?
+                (options?.retry?"The previous search response did not contain Google Search grounding. ":"")+
+                "Call the Google Search tool before answering; do not answer from memory. Search for recent "+
+                asset.kind+" news about "+asset.name+" ("+asset.code+") in the last 48 hours. "+
+                "Give a short plain-text overview with up to five cited sources, highest impact first. "+
+                "Name the asset. If publication timing is uncertain, say so; never invent dates or links. No predictions.":
+                "Use Google Search for recent "+asset.kind+" news about "+asset.name+
                 " ("+asset.code+"). Give a short, fully cited plain-text answer for the last 48 hours, highest impact first. "+
-                "Name the asset. Use direct publisher sources with explicit publication timestamps. No predictions.",true,12000);
+                "Name the asset. Use direct publisher sources with explicit publication timestamps. No predictions.";
+            const reply=await generate(prompt,true,options?.timeoutMs??12000);
+            const candidate=reply?.candidates?.[0],meta=candidate?.groundingMetadata;
+            const absent=(value:unknown)=>value===undefined||value===null||Array.isArray(value)&&value.length===0;
+            const container=(value:unknown)=>value===undefined||value===null||
+                typeof value==="object"&&!Array.isArray(value);
+            // Retry ONLY successful plain-text responses where search did not
+            // run, not malformed or partially attributed results or refusals.
+            const searchNotRun=native&&container(meta)&&container(meta?.searchEntryPoint)&&candidate?.finishReason==="STOP"&&
+                Array.isArray(candidate?.content?.parts)&&candidate.content.parts.length===1&&
+                !candidate.content.parts[0]?.thought&&typeof candidate.content.parts[0]?.text==="string"&&
+                !!candidate.content.parts[0].text.trim()&&absent(meta?.webSearchQueries)&&
+                absent(meta?.groundingChunks)&&absent(meta?.groundingSupports)&&
+                (meta?.searchEntryPoint?.renderedContent===undefined||meta.searchEntryPoint.renderedContent==="");
+            if(searchNotRun)return {searchNotRun:true,items:[],assessments:[]};
             const records=await Promise.allSettled(feeds.map(async feed=>{
                 const data=await json(request,feed,{});
                 if(!Array.isArray(data.items)||!data.version?.startsWith("https://jsonfeed.org/version/"))return [];
                 return data.items.slice(0,80).filter((item:any)=>typeof item?.url==="string"&&item.url.startsWith(feed.origin+"/"));
             }));
-            const display=verifyDisplay(reply?.candidates?.[0],asset,records.flatMap(b=>b.status==="fulfilled"?b.value:[]),native);
+            const display=verifyDisplay(candidate,asset,records.flatMap(b=>b.status==="fulfilled"?b.value:[]),native);
             return {display,items:[],assessments:[]};
         }};
     }
