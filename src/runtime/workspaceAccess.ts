@@ -26,6 +26,7 @@ export type Personal=Credentials & {revision:string};
 const fields:Record<string,string[]>={
  "upstox-read":["clientId","secret"],"kite-read":["clientId","secret"],"fyers-read":["clientId","secret"],
  "dhan-read":["token"],"dhan-sandbox":["token"],"angel-read":["clientId","token","feedToken","localIp","publicIp","mac"],
+ "india-production":["token","feedToken"],
  "bybit-testnet":["token","feedToken"],"binance-spot-testnet":["token","feedToken"],"binance-usdm-demo":["token","feedToken"]
 };
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -37,10 +38,13 @@ function check(b:Record<string,unknown>,keys:string[]){
 function credentials(b:Record<string,unknown>,environment:string):Credentials{
  const names=fields[environment]!;
  check(b,["action","previous","environment","accountId","expires","consent",...names]);
- const crypto=environment.includes("testnet")||environment.endsWith("-demo");
+ const delta=environment==="india-production";
+ const crypto=delta||environment.includes("testnet")||environment.endsWith("-demo");
  const {expires,accountId}=b;
  if(b.consent!==true||typeof expires!=="number"||!Number.isSafeInteger(expires)||expires<=Date.now()||
     expires>Date.now()+90*86400000||typeof accountId!=="string"||!(crypto?/^[A-Za-z0-9_-]{1,48}$/:/^[A-Z0-9_-]{1,32}$/).test(accountId))return invalid();
+ if(delta&&(!/^[1-9][0-9]{0,19}$/.test(accountId)||typeof b.feedToken!=="string"||
+     !/^[A-Za-z0-9_+=/-]{24,256}$/.test(b.feedToken)))return invalid();
  const data:Credentials={accountId,expires};
  for(const name of names){
    const v=b[name];

@@ -3531,6 +3531,96 @@
           }
         }
       }
+    },
+    "/broker-connections/delta-india/connect": {
+      "post": {
+        "operationId": "connectDeltaIndia",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeltaIndiaConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Verified server-side token linked to this session"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/delta-india/disconnect": {
+      "post": {
+        "operationId": "disconnectDeltaIndia",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeltaIndiaConnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Local session link removed"
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        }
+      }
+    },
+    "/broker-connections/delta-india/read": {
+      "get": {
+        "operationId": "readDeltaIndia",
+        "parameters": [
+          {
+            "name": "resource",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "account"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped broker response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaIndiaObservation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Permission, validation, rate or broker failure"
+          }
+        },
+        "description": "Production read-only. Current account balances and margined positions only. No trading."
+      }
     }
   },
   "components": {
@@ -13547,6 +13637,159 @@
             "maxItems": 7
           }
         }
+      },
+      "DeltaIndiaConnect": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "environment": {
+            "const": "india-production"
+          }
+        },
+        "required": [
+          "environment"
+        ]
+      },
+      "DeltaIndiaRead": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "resource": {
+            "const": "account"
+          }
+        },
+        "required": [
+          "resource"
+        ]
+      },
+      "DeltaIndiaObservation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "const": "delta-india"
+          },
+          "environment": {
+            "const": "india-production"
+          },
+          "resource": {
+            "const": "account"
+          },
+          "observedAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "freshness": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "stale"
+            ]
+          },
+          "stream": {
+            "const": false
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "balances": {
+                "type": "array",
+                "maxItems": 250,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "asset": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.-]{1,40}$"
+                    },
+                    "balance": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$",
+                      "maxLength": 64
+                    },
+                    "available": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$",
+                      "maxLength": 64
+                    },
+                    "blockedMargin": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "asset",
+                    "balance",
+                    "available",
+                    "blockedMargin"
+                  ]
+                }
+              },
+              "positions": {
+                "type": "array",
+                "maxItems": 250,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "productId": {
+                      "type": "string",
+                      "pattern": "^[0-9]{1,20}$"
+                    },
+                    "symbol": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+                    },
+                    "size": {
+                      "type": "string",
+                      "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$",
+                      "maxLength": 64
+                    },
+                    "entryPrice": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "productId",
+                    "symbol",
+                    "size",
+                    "entryPrice"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "balances",
+              "positions"
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "environment",
+          "resource",
+          "observedAt",
+          "freshness",
+          "stream",
+          "data"
+        ]
       }
     },
     "securitySchemes": {
