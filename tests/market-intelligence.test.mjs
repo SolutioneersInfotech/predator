@@ -468,6 +468,9 @@ test("native search retries once only if Google did not run Search, within origi
  assert.deepEqual(result.items,[]);
  assert.equal(requests.length,2);
  assert.match(requests[0].contents[0].parts[0].text,/Call the Google Search tool before answering/);
+ const prompt=requests[0].contents[0].parts[0].text;
+ for(const level of ["Very High","High","Medium","Low","Unrated"])assert.ok(prompt.includes("["+level+"]"));
+ assert.match(prompt,/no inline URLs/);
  assert.match(requests[1].contents[0].parts[0].text,/previous search response did not contain Google Search grounding/);
  assert.equal((await read("google-search-v2")).reason,"budget_exhausted");
  assert.equal(requests.length,2);

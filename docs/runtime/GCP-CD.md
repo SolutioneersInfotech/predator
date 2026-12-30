@@ -140,7 +140,7 @@ install -m 0600 "$src/activate.py" "$tmp/activate.py"
 cd "$tmp"
 sha256sum --check <<'HASH'
 964ad381aa42c157102faebc24a49fad34f18ffda0a2c595fba2384a957c25e8  receive.py
-9159afa23e69d7926bddd8f8fbcc7927aa1a8eba5d6bf06b1e6f55c34c6f24c5  activate.py
+ea795493e5478ca1dc60af3529d53940c30f3a04113bea3eb11960e7ccd822d4  activate.py
 HASH
 /usr/bin/python3 -I -m py_compile receive.py activate.py
 install -o root -g root -m 0755 activate.py /usr/local/libexec/.tradeastra-activate.new
@@ -187,6 +187,47 @@ Leave TA_CD_ENABLED absent or false until the owner approves setup. No bootstrap
 * With history through 027, the old service always fetches under its refresh lock. After backups, migration 028 adds the shared request budget and restricted operator functions. With 028 already installed, the staged reader uses the active store, authorization, venue locks, quotas, backoff and generation checks. It bypasses the snapshot age shortcut only. Every connected account requires observed fresh GETs for orders and margined positions. Cooldown, non-flat exposure, unresolved intents or uncertain reads block activation. A proven advisory-lock conflict before a maintenance snapshot performs any network I/O is retried with bounded backoff (at most 7.7 seconds of total waiting), because the just-started worker can own the refresh lock. No broker, storage, identity or validation failure is retried by this helper. Exhausted lock contention remains FRESH_READS_REQUIRED and blocks activation.
 * Confirm numeric instance ID and asia-south2-a via Compute description. Both workflow and receiver enforce that zone. Verify instance-level enable-oslogin=TRUE, independent emergency access, IAP-only firewall, deploy account IAM and exact WIF attributes above. Pin the public Ed25519 key from the trusted console without a comment. Verify its fingerprint independently. Do not trust an initial network scan.
 * Before enabling, verify the environment exists, requires an authorized user reviewer, prohibits bypass and permits testing only. The job checks approval history before requesting cloud access. Verify the repository variable directly under Actions settings. An inaccessible setting is unverified. A PR run cannot dispatch this workflow. Until the file exists on the default branch, use the first reviewed testing push with deployment disabled to validate packaging. Manual dispatch requires registration on main and execution on testing. Never change the trusted ref to main to work around dispatch. Review the package and all five validations before approving a subsequent run.
+
+### Gate-aware release drain (TESTNET; no customer bot stop)
+
+The first release containing `entry-drain-v1` and migration 038 must still pass
+the existing strict maintenance preflight. After deploying the admission-aware
+worker and then verifying/installing the reviewed receiver/activator pair above,
+later protected testing releases can carry **running-but-flat** TESTNET bots
+without changing their running state or requiring a customer to stop them.
+
+The root-only activator closes the persisted `ta_testnet.release_admission` fence
+for the exact approved release under the existing exclusive release lock. Its
+update serializes with the shared gate check inside the entry-intent journal
+transaction. New entry intents are rejected, even if a signal raced a fast read
+of the old gate. Existing authorized protective reduce-only exits and
+reconciliation are not disabled by this fence. The gate cannot be changed by
+the application/worker role. Credential enrollment, replacement and disconnect also
+share the admission lock during the short drain, preserving the account set.
+User stop/emergency-stop controls remain available. The maintenance helper accepts the matching drain
+SHA only when the persisted gate agrees; fresh identity, venue flatness,
+working-order absence, pending-stop, and unresolved-intent checks remain
+mandatory before collecting the drain's fresh flatness proof and before stopping services, while held, and after worker readiness.
+
+If an account has open exposure, a working order, unknown intent or uncertain
+read, activation is deferred. The existing runtime is not stopped or the bot
+paused merely to deploy, and no position/order is closed or canceled by the
+deployment. A healthy unchanged runtime reopens admission when a preflight
+defers; an uncertain held deployment keeps it closed. A compatible verified
+rollback or exact verified target recovery reopens it only after health,
+migration parity and reconciliation pass. A replacement approved attempt may
+rebind a stale preflight drain under the exclusive lock only with the unchanged
+active runtime verified and no hold/recovery record. A gate-capable active
+worker cannot be downgraded to an unfenced target. Open exposure requires a
+separately reviewed fenced rolling handoff for zero-interruption releases; until
+then defer safely and retry after natural flatness, never force liquidation.
+LIVE remains disabled and PAPER accounting is unchanged.
+
+The ordinary protected workflow remains the only release authorization. Do
+not manually set the admission row, clear the hold, alter bot state or bypass
+the root helper. The disposable PostgreSQL CI rehearsal proves running-flat
+acceptance, nonflat deferral preserving a connected snapshot, unresolved
+intent deferral preserving bot state, and the gate's atomic journal boundary.
 
 ### Operator recovery while held
 
