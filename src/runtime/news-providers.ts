@@ -118,9 +118,11 @@ export function aiAdapter(env:NodeJS.ProcessEnv,request:typeof fetch,id:string,m
             const reply=await generate(prompt,true,options?.timeoutMs??12000);
             const candidate=reply?.candidates?.[0],meta=candidate?.groundingMetadata;
             const absent=(value:unknown)=>value===undefined||value===null||Array.isArray(value)&&value.length===0;
+            const container=(value:unknown)=>value===undefined||value===null||
+                typeof value==="object"&&!Array.isArray(value);
             // Retry ONLY successful plain-text responses where search did not
             // run, not malformed or partially attributed results or refusals.
-            const searchNotRun=native&&candidate?.finishReason==="STOP"&&
+            const searchNotRun=native&&container(meta)&&container(meta?.searchEntryPoint)&&candidate?.finishReason==="STOP"&&
                 Array.isArray(candidate?.content?.parts)&&candidate.content.parts.length===1&&
                 !candidate.content.parts[0]?.thought&&typeof candidate.content.parts[0]?.text==="string"&&
                 !!candidate.content.parts[0].text.trim()&&absent(meta?.webSearchQueries)&&

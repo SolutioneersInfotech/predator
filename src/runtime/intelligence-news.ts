@@ -172,15 +172,16 @@ export function newsReader(env:NodeJS.ProcessEnv,request:typeof fetch,now:()=>nu
                     else if(now()<expiry){
                         const started=performance.now();
                         const provider=native?nativeInteractive!:interactive;
-                        let batch=await provider.discover(asset);
+                        const allowance=()=>Math.floor(Math.min(12000-(performance.now()-started),expiry-now()));
+                        let batch=await provider.discover(asset,native?{timeoutMs:Math.max(1,allowance())}:undefined);
                         // Both attempts are charged against the existing hourly
                         // allowance. Retry once only for a native response with
                         // no search grounding at all, within the original 12s
                         // total search window, and never at grant expiry.
-                        let remaining=Math.floor(12000-(performance.now()-started));
+                        let remaining=allowance();
                         if(native&&batch.searchNotRun&&remaining>=1000&&now()<expiry&&
                             await cache.allow(["ai"],budget,3600000)){
-                            remaining=Math.floor(12000-(performance.now()-started));
+                            remaining=allowance();
                             if(remaining>=1000&&now()<expiry)
                                 batch=await provider.discover(asset,{retry:true,timeoutMs:remaining});
                         }

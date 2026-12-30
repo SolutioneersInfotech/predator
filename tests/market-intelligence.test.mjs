@@ -472,14 +472,18 @@ test("native search retries once only if Google did not run Search, within origi
  assert.equal((await read("google-search-v2")).reason,"budget_exhausted");
  assert.equal(requests.length,2);
 
- for(const scenario of ["one-budget","two-missing","strict","invalid-attribution","upstream","expired"]){
+ for(const scenario of ["one-budget","two-missing","strict","invalid-attribution","malformed-meta","malformed-entry","near-expiry","upstream","expired"]){
   let calls=0,clock=now;
   const bad=grounded();bad.groundingMetadata.groundingChunks[0].web.uri="javascript:alert(1)";
   const exhausted=newsReader({...config,TA_INTELLIGENCE_AI_PER_HOUR:scenario==="one-budget"?"1":"5"},async()=>{
    calls++;
    if(scenario==="expired")clock+=61000;
+   if(scenario==="near-expiry")clock+=59800;
    if(scenario==="upstream")return new Response(null,{status:503});
-   return Response.json({candidates:[scenario==="invalid-attribution"?bad:missing]});
+   const candidate=scenario==="invalid-attribution"?bad:
+    scenario==="malformed-meta"?{...missing,groundingMetadata:"malformed"}:
+    scenario==="malformed-entry"?{...missing,groundingMetadata:{searchEntryPoint:"malformed"}}:missing;
+   return Response.json({candidates:[candidate]});
   },()=>clock);
   const answer=await exhausted("tenant/member","Ethereum",true,now+60000,{code:"ETH",kind:"crypto"},["gemini"],scenario==="strict"?true:"google-search-v2");
   assert.equal(answer.state,"unavailable");
@@ -487,4 +491,25 @@ test("native search retries once only if Google did not run Search, within origi
   assert.equal(calls,scenario==="two-missing"?2:1,scenario);
   assert.equal(answer.reason,scenario==="upstream"?"upstream_failure":scenario==="expired"?"permission_denied":"grounding_evidence_missing",scenario);
  }
+});
+
+test("native retry timeout cannot outlive the remaining grant window",async()=>{
+ let clock=now,calls=0;
+ const missing={finishReason:"STOP",content:{parts:[{text:"Ethereum update without search."}]}};
+ const reader=newsReader({...searchConfig,TA_NEWS_GEMINI_DISPLAY:"google-search-v2",TA_INTELLIGENCE_AI_PER_HOUR:"2"},async(_url,options)=>{
+  calls++;
+  if(calls===1){clock=now+58900;return Response.json({candidates:[missing]});}
+  // A grant with 1100 ms remaining must abort the retry, rather than
+  // using the full residual search window. Mock the provider's abort response.
+  await new Promise((resolve,reject)=>{
+   const timeout=setTimeout(()=>reject(Error("retry exceeded grant lifetime")),2000);
+   options.signal.addEventListener("abort",()=>{clearTimeout(timeout);resolve();},{once:true});
+  });
+  assert.equal(options.signal.aborted,true);
+  return Response.json({candidates:[missing]});
+ },()=>clock);
+ const result=await reader("t/m","Ethereum",true,now+60000,{code:"ETH",kind:"crypto"},["gemini"],"google-search-v2");
+ assert.equal(calls,2);
+ assert.equal(result.reason,"grounding_evidence_missing");
+ assert.equal(result.grounding,undefined);
 });
