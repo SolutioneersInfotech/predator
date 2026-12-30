@@ -3476,6 +3476,33 @@
           }
         }
       }
+    },
+    "/testnet/performance": {
+      "get": {
+        "operationId": "getTestnetPerformance",
+        "responses": {
+          "200": {
+            "description": "Scoped TESTNET performance derived from verified snapshot and confirmed fills",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestnetPerformance"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -13064,6 +13091,181 @@
           }
         },
         "additionalProperties": false
+      },
+      "TestnetPerformanceValue": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "value",
+              "reason"
+            ],
+            "properties": {
+              "value": {
+                "type": "string",
+                "pattern": "^-?(0|[1-9][0-9]{0,19})(\\.[0-9]{1,18})?$",
+                "maxLength": 40
+              },
+              "reason": {
+                "const": "available"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "value",
+              "reason"
+            ],
+            "properties": {
+              "value": {
+                "type": "null"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "snapshot_unavailable",
+                  "missing_evidence",
+                  "unverified_currency",
+                  "missing_mark",
+                  "inventory_mismatch",
+                  "incomplete_journal"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "TestnetPerformance": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mode",
+          "observedAt",
+          "account",
+          "historicalRealized",
+          "bots"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "TESTNET"
+          },
+          "observedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "account": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "state",
+              "byCurrency"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "unavailable",
+                  "unverified_currency",
+                  "flat",
+                  "open_positions"
+                ]
+              },
+              "byCurrency": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "currency",
+                    "realizedOpen",
+                    "unrealized"
+                  ],
+                  "properties": {
+                    "currency": {
+                      "type": "string",
+                      "pattern": "^[A-Z0-9]{1,12}$"
+                    },
+                    "realizedOpen": {
+                      "$ref": "#/components/schemas/TestnetPerformanceValue"
+                    },
+                    "unrealized": {
+                      "$ref": "#/components/schemas/TestnetPerformanceValue"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "historicalRealized": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "value",
+              "reason"
+            ],
+            "properties": {
+              "value": {
+                "type": "null"
+              },
+              "reason": {
+                "type": "string",
+                "const": "historical_account_evidence_unavailable"
+              }
+            }
+          },
+          "bots": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "revision",
+                "currency",
+                "realized",
+                "unrealized",
+                "fees"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "revision": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*$"
+                },
+                "currency": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[A-Z0-9]{1,12}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "realized": {
+                  "$ref": "#/components/schemas/TestnetPerformanceValue"
+                },
+                "unrealized": {
+                  "$ref": "#/components/schemas/TestnetPerformanceValue"
+                },
+                "fees": {
+                  "$ref": "#/components/schemas/TestnetPerformanceValue"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "securitySchemes": {
