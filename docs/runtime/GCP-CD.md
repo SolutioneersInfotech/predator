@@ -140,7 +140,7 @@ install -m 0600 "$src/receive.py" "$tmp/receive.py"
 install -m 0600 "$src/activate.py" "$tmp/activate.py"
 cd "$tmp"
 sha256sum --check <<'HASH'
-6950fbec0a000b09bac15b384af56ec14663cb145bf28d172dccee9a3765c3ef  receive.py
+0b54cf222a5dd02a0b13996c8de16582b87bfb891aa30edaee27034d5facb8a6  receive.py
 17db68f5d525bc05f7b48f4870f2f8e105ac0e3d7257f40d5f45d86700af72ed  activate.py
 HASH
 /usr/bin/python3 -I -m py_compile receive.py activate.py
@@ -170,6 +170,8 @@ After helper verification and owner approval, re-enable CD for an approved testi
 | Owner-resolution owner-* sets, manual archives and preserved recovery records | Excluded from attempt limits and automatic deletion. Preserve referenced releases and backups. |
 
 Keep the newest three managed successful releases and five successful deployment backups plus protected active, predecessor and recovery dependencies. Successful roll-forward through manual recovery does not create a CD success marker. Do not manufacture either marker. Review incomplete attempts with an administrator before moving resolved sets to separately protected storage. Preserve unresolved evidence. All files still consume space. Staging requires over 2 GiB free and backup requires more than twice the summed database sizes plus 1 GiB with over 1 GiB on the release filesystem.
+
+The reviewed receiver logs a bounded `receiver outcome=<fixed-code> phase=<fixed-phase>` to the existing `tradeastra-cd` journal independently of SSH stderr. Header, proof, payload, digest and exceptions are never printed by this diagnostic. `failed` identifies the named check phase (not a guaranteed root cause); staged-only outcomes distinguish unsafe metadata, a verified maintenance hold, uncertain hold/service state, unresolved recovery and activation-helper failure. `activation-receipt` failure means the exact helper stdout/current/recovery checks did not confirm success. `activated` means the receiver verified those checks, not that GitHub received the receipt. Logging is best-effort; absence of a receiver journal entry does not distinguish SSH/IAP loss from a local logging problem. Do not retry solely because a record is absent. The workflow still requires its existing exact positive stdout receipt and a successful transport; no journal event is a substitute.
 
 For a capacity or disk phase inspect the following locally. For proof or digest failure verify workflow provenance and rebuild through CI. For maintenance diagnostics resolve the indicated execution condition. For a retention warning the release passed health but cleanup needs review. Check archived recovery references before the next deployment.
 

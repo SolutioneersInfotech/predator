@@ -140,10 +140,31 @@ gcloud() {
         self.assertNotEqual(self.receipt(valid,status=255).returncode,0)
 
     def test_receiver_failure_does_not_echo_exception_or_input(self):
-        with patch('os.geteuid',side_effect=OSError('sensitive payload')),patch('sys.stderr',new_callable=io.StringIO) as err:
+        with patch('os.geteuid',side_effect=OSError('sensitive payload')),patch('subprocess.run') as logger,patch('sys.stderr',new_callable=io.StringIO) as err:
             with self.assertRaisesRegex(SystemExit,'failed phase=lock') as failure:
                 runpy.run_path(receive.__file__,run_name='__main__')
         self.assertNotIn('sensitive payload',str(failure.exception)+err.getvalue())
+        self.assertEqual(logger.call_args.args[0],['/usr/bin/logger','-t','tradeastra-cd','--','receiver outcome=failed phase=lock'])
+
+    def test_receiver_journal_fixed_phase_redacts_exception_and_logger_failures(self):
+        # Inject exceptions, never run the metadata/OIDC or staging calls.
+        for phase in sorted(receive.PHASES):
+            with (self.subTest(phase=phase),patch.object(receive,'phase',phase),patch.object(receive,'main',side_effect=RuntimeError('private-fixture')),
+                  patch('subprocess.run') as logger,patch('sys.stdout',new_callable=io.StringIO) as out):
+                with self.assertRaisesRegex(SystemExit,'failed phase='+re.escape(phase)) as failure:
+                    receive.run_receiver()
+                self.assertEqual(out.getvalue(),'')
+                self.assertNotIn('private-fixture',str(failure.exception))
+                logger.assert_called_once_with(['/usr/bin/logger','-t','tradeastra-cd','--','receiver outcome=failed phase='+phase],
+                    stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=2,check=False,
+                    env={'PATH':'/usr/bin:/bin'})
+        with patch.object(receive,'phase','private-fixture'),patch('subprocess.run',side_effect=OSError('private-fixture')) as logger:
+            receive.log_phase('private-fixture')
+            self.assertEqual(logger.call_args.args[0][-1],'receiver outcome=failed phase=unknown')
+        with (patch.object(receive,'phase','release-header'),patch.object(receive,'main',side_effect=ValueError('private-fixture')),
+              patch('subprocess.run',side_effect=subprocess.TimeoutExpired('logger',2))):
+            with self.assertRaisesRegex(SystemExit,'failed phase=release-header'):
+                receive.run_receiver()
 
     def test_approval_precedes_cloud_access(self):
         deploy=self.workflow.split('\n  deploy:\n')[1]
@@ -224,6 +245,19 @@ class Retention(unittest.TestCase):
         cd.mark_success(targets[0])
         self.stage(5)
 
+    def test_receiver_capacity_failure_journal_and_no_receipt(self):
+        targets=[self.stage(n) for n in range(4)]
+        with (patch.object(receive,'phase','staging-capacity-check-four-incomplete'),
+              patch.object(receive,'main',side_effect=lambda:self.stage(5)),
+              patch('subprocess.run') as logger,patch('sys.stdout',new_callable=io.StringIO) as out):
+            with self.assertRaisesRegex(SystemExit,'failed phase=staging-capacity-check-four-incomplete'):
+                receive.run_receiver()
+            self.assertEqual(out.getvalue(),'')
+            self.assertEqual(logger.call_args.args[0][-1],
+                             'receiver outcome=failed phase=staging-capacity-check-four-incomplete')
+        self.assertTrue(all(cd.category(t)=='incomplete-stage' for t in targets))
+        self.assertFalse((self.root/f'{5:040x}').exists())
+
     def test_symlink_and_writable_target_refused(self):
         target=self.stage(3)
         secret=self.root/'other'
@@ -268,27 +302,38 @@ class Retention(unittest.TestCase):
         out=self.enterContext(patch('sys.stdout',new_callable=io.StringIO))
         self.enterContext(patch('sys.stderr',new_callable=io.StringIO))
         run=self.enterContext(patch('subprocess.run'))
+        diagnostics=self.enterContext(patch.object(receive,'log_phase'))
         (self.root/'maintenance.hold').touch()
         run.return_value.stdout=b'inactive'
         with self.assertRaisesRegex(SystemExit,'maintenance-held staged-only'):
             receive.activate(target.name,lock)
         self.assertEqual(run.call_count,2)
+        diagnostics.assert_called_with('maintenance-held')
         run.return_value.stdout=b'active'
         with self.assertRaisesRegex(SystemExit,'check-service-state'):
             receive.activate(target.name,lock)
+        diagnostics.assert_called_with('hold-state-unverified')
         (self.root/'maintenance.hold').unlink()
         (self.root/'.recovery').touch()
         with self.assertRaisesRegex(SystemExit,'unresolved recovery'):
             receive.activate(target.name,lock)
+        diagnostics.assert_called_with('staged-only-unresolved-recovery')
         (self.root/'.recovery').unlink()
+        run.return_value.returncode=1
+        with self.assertRaisesRegex(SystemExit,'activation unconfirmed'):
+            receive.activate(target.name,lock)
+        diagnostics.assert_called_with('activation-unconfirmed')
         run.return_value.returncode=0
         run.return_value.stdout=b''
-        with self.assertRaises(ValueError):
-            receive.activate(target.name,lock)
+        with patch.object(receive,'main',side_effect=lambda:receive.activate(target.name,lock)):
+            with self.assertRaisesRegex(SystemExit,'failed phase=activation-receipt'):
+                receive.run_receiver()
+        diagnostics.assert_called_with('failed')
         self.assertEqual(out.getvalue(),'')
         run.return_value.stdout=('activated '+target.name+'\n').encode()
         receive.activate(target.name,lock)
         self.assertEqual(out.getvalue(),'activated '+target.name+'\n')
+        diagnostics.assert_called_with('activated')
 
     def test_package_cannot_assert_own_success(self):
         for name in ('cd-success','.cd-managed'):
