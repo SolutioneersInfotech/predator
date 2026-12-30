@@ -5,9 +5,9 @@ import type { Session } from "../session/authority.js";
 import { validateContract } from "../contracts/validation.js";
 import { futuresValid } from "../derivatives/api/validation.js";
 import { TestnetBusyError, TestnetCommandConflict } from "./store.js";
-import { TestnetError, type createTestnetService, type TestnetBotCommand } from "./service.js";
+import { TestnetError, type TestnetControlService, type TestnetBotCommand } from "./service.js";
 
-export function testnetRouter(service: ReturnType<typeof createTestnetService>,auth?:Pick<ReturnType<typeof import("../session/authority.js").createSessionAuthority>,"withSession">,origin?:string) {
+export function testnetRouter(service: TestnetControlService,auth?:Pick<ReturnType<typeof import("../session/authority.js").createSessionAuthority>,"withSession">,origin?:string) {
   const router = express.Router();
 
   router.use((req, res, next) => {

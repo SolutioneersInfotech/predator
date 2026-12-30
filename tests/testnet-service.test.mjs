@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import express from "express";
-import { createTestnetService, TestnetError } from "../src/testnet/service.ts";
+import { createTestnetService, createTestnetControlService, createTestnetExecutionService, TestnetError } from "../src/testnet/service.ts";
 import { TestnetBusyError, TestnetDeploymentDrainError } from "../src/testnet/store.ts";
 import { testnetRouter } from "../src/testnet/router.ts";
 import { futuresValid } from "../src/derivatives/api/validation.ts";
@@ -371,7 +371,14 @@ test("enforces single active bot per instrument, journaled client_order_id befor
     return mock.fn(url, init);
   };
 
-  const svc = createTestnetService(SECRET_ENV, store, transport, () => nowSec * 1000);
+  const svc = createTestnetControlService(SECRET_ENV, store, async(url,init)=>{
+    assert.equal(init.method,"GET");return transport(url,init);
+  }, () => nowSec * 1000);
+  const engine = createTestnetExecutionService(SECRET_ENV, store, transport, () => nowSec * 1000);
+  assert.equal(svc.executionArmed(),true);
+  assert.equal("tickAll" in svc,false);assert.equal("reconcileOnStartup" in svc,false);assert.equal("maintenanceSnapshot" in svc,false);
+  assert.equal("command" in engine,false);assert.equal("enroll" in engine,false);assert.equal("revealApiKey" in engine,false);
+  assert.ok(Object.isFrozen(svc)&&Object.isFrozen(engine));
   const scope = { tenantId: randomUUID(), memberId: randomUUID() };
   await svc.enroll(scope, { apiKey: "testkey1234", apiSecret: "testsecret1234" });
 
@@ -394,18 +401,18 @@ test("enforces single active bot per instrument, journaled client_order_id befor
   );
 
   // Tick records intent BEFORE failed exchange call -> intent becomes unknown
-  await svc.tickAll(async()=>true);
+  await engine.tickAll(async()=>true);
   const intents = [...store._debug.intents.values()];
   assert.equal(intents.length, 1);
   assert.equal(intents[0].state, "unknown");
 
   // Restart reconciliation settles unknown intent via client_order_id lookup & fills
   failOrderSubmit = false;
-  await svc.reconcileOnStartup(async()=>true);
+  await engine.reconcileOnStartup(async()=>true);
   assert.equal(store._debug.intents.get(intents[0].clientId).state,"unknown");
   assert.equal(store._debug.fills.size,0);
   missingMeta=false;
-  await svc.reconcileOnStartup(async()=>true);
+  await engine.reconcileOnStartup(async()=>true);
   assert.equal(store._debug.intents.get(intents[0].clientId).state, "observed_filled");
   assert.equal(store._debug.fills.size, 1);
   assert.equal(historicalPages,12);
@@ -477,7 +484,7 @@ test("halting on stale candles, authorization revocation, and emergency stop ver
 
 test("router enforces CSRF, permissions, and 409 when per-instrument lock is busy", async (t) => {
   const store = createMemoryStore();
-  const svc = createTestnetService(SECRET_ENV, store, mockDeltaTransport().fn);
+  const svc = createTestnetControlService(SECRET_ENV, store, mockDeltaTransport().fn);
   const scope = { tenantId: randomUUID(), memberId: randomUUID() };
   await svc.enroll(scope, { apiKey: "testkey1234", apiSecret: "testsecret1234" });
   const created = await svc.command(scope, {

@@ -11,8 +11,9 @@ import {configuration,mergeBindings,applyProfiles} from './config.js';
 import {paperDispatcher} from "../derivatives/continuous/dispatch.js";
 import {continuousRuntime} from '../derivatives/continuous/runtime.js';
 import {listenDelta} from "../testnet/privateHints.js";
-import {createTestnetService,type AuthorizeScopeFn} from '../testnet/service.js';
+import {createTestnetExecutionService,type AuthorizeScopeFn} from '../testnet/service.js';
 import {createPostgresTestnetStore,createTestnetPool} from '../testnet/store.js';
+import {createExecutionKernelLoop} from "./executionKernel.js";
 import {diagnosticFor} from './diagnostics.js';
 export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  const config=configuration(env);
@@ -36,7 +37,7 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  const runtime=continuousRuntime(env);
  const notices=noticeProjector(env);
  const testnetStore=env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32?createPostgresTestnetStore(createTestnetPool(env)):undefined;
- const testnet=testnetStore?createTestnetService(env,testnetStore,fetch,Date.now,listenDelta):undefined;
+ const testnet=testnetStore?createTestnetExecutionService(env,testnetStore,fetch,Date.now,listenDelta):undefined;
  const authorizeScope:AuthorizeScopeFn=async scope=>{
   const active=mergeBindings(bindings,directory?await directory.list(undefined,undefined,scope.tenantId,scope.memberId):[]);
   const match=active.find(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId);
@@ -86,23 +87,12 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  const strategyStop=new AbortController(),strategySignal=AbortSignal.any([signal,strategyStop.signal]);
  const strategyDaily=env.TA_STRATEGY_SIMULATION==="1"?strategyDailyScheduler(env,strategySignal):undefined;
  let strategySync:Promise<void>|undefined;
- let announced=false,scanned=!testnet;
- let syncing:Promise<void>|undefined;
- const stopSync=new AbortController();
- async function synchronize(){
-  const shutdown=AbortSignal.any([signal,stopSync.signal]);
-  while(testnet&&!shutdown.aborted){
-   try{await testnet.tickAll(authorizeScope);scanned=true;}
-   catch{testnet.metrics.failures++;}
-   await delay(1000,undefined,{signal:shutdown}).catch(()=>{});
-  }
- }
+ let announced=false;
+ const kernel=testnet?createExecutionKernelLoop(testnet,authorizeScope,signal):undefined;
+ const scanned=()=>!kernel||kernel.scanned;
  try{
  if(lab)labSync=synchronizeLab();
- if(testnet){
-  await testnet.reconcileOnStartup(authorizeScope);
-  syncing=synchronize();
- }
+ if(kernel)await kernel.start();
  while(!signal.aborted){
   const discovered=[];
   const scopes=[];
@@ -118,14 +108,14 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
    for(const job of jobs)if(job.started)discovered.push({scope,id:job.id,state:job.state});
   }
   await dispatcher.reconcile(discovered);
-  if(scanned){scanner?.poll(scopes);intelligence?.poll();}
+  if(scanned()){scanner?.poll(scopes);intelligence?.poll();}
   // Research starts only after the normal startup/reconciliation pass is safe.
-  if(scanned&&strategyDaily&&!strategySync&&!signal.aborted)strategySync=strategyDaily.run();
+  if(scanned()&&strategyDaily&&!strategySync&&!signal.aborted)strategySync=strategyDaily.run();
   if(!signal.aborted)notices.poll(members);
 
-  if(scanned&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");if(supervised)process.send!("ready");announced=true;}
+  if(scanned()&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");if(supervised)process.send!("ready");announced=true;}
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
- }}finally{labStop.abort();stopSync.abort();strategyStop.abort();await strategySync;await strategyDaily?.close();await labSync;await lab?.close();await dispatcher.close();await syncing;await scanner?.close();await intelligence?.close();await intelligenceQuota?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
+ }}finally{labStop.abort();kernel?.stop();strategyStop.abort();await strategySync;await strategyDaily?.close();await labSync;await lab?.close();await dispatcher.close();await kernel?.join();await scanner?.close();await intelligence?.close();await intelligenceQuota?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();
 if(process.env.TA_WORKER_HOST==="1")process.once("disconnect",()=>c.abort());

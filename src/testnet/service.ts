@@ -239,7 +239,13 @@ export class TestnetError extends Error {
 
 export type AuthorizeScopeFn = (scope: TestnetScope) => Promise<boolean>;
 
-export function createTestnetService(
+// C1 capability is an in-process composition/transport restriction, not
+// isolation from hostile code holding the same OS/DB/credential privileges.
+// Historical maintenance/rehearsal callers retain the explicit combined
+// compatibility export below; deployed API and worker choose narrower roles.
+type ServiceRole="control"|"execution"|"compatibility";
+function buildTestnetService(
+  role:ServiceRole,
   env: NodeJS.ProcessEnv,
   store: TestnetStore,
   transport: typeof fetch = fetch,
@@ -324,6 +330,9 @@ export function createTestnetService(
   }
 
   const send:typeof fetch=async(input,init)=>{
+    // Defense at the actual transport boundary as well as deltaRequest;
+    // a control service may send only explicit GETs.
+    if(role==="control"&&init?.method!=="GET")throw Error("testnet_execution_disarmed");
     metrics.requests++;
     const response=await transport(input,init);
     if(response.status===429)await admit("poll",retrySeconds(response.headers.get("retry-after"),now()));
@@ -344,7 +353,7 @@ export function createTestnetService(
     priority:Priority="poll",
     exact=false,
   ): Promise<{ status: number; json: Record<string, unknown> | null }> {
-    if (method !== "GET" && (env.TA_TESTNET_ARMED !== "1" || path !== "/v2/orders")) {
+    if (method !== "GET" && (role==="control" || env.TA_TESTNET_ARMED !== "1" || path !== "/v2/orders")) {
       throw Error("testnet_execution_disarmed");
     }
     // Mutations reserve capacity before journaling so local throttling cannot strand an intent.
@@ -967,6 +976,7 @@ export function createTestnetService(
     riskDay?: string,
     onCandidate?: (clientId:string, terms:StoredIntentRecord["terms"])=>void,
   ): Promise<boolean> {
+    if(role==="control")throw Error("testnet_execution_disarmed");
     const unresolved = await store.listUnresolvedIntents(bot.id);
     for (const u of unresolved) {
       const settled = await reconcileIntent(scope, bot, u, cred);
@@ -1376,6 +1386,7 @@ export function createTestnetService(
 
   async function processStop(scope: TestnetScope, bot: StoredBotRecord, account: StoredBrokerRecord,
     authorizeScope?: AuthorizeScopeFn): Promise<void> {
+    if(role==="control")throw Error("testnet_execution_disarmed");
     if (env.TA_TESTNET_ARMED !== "1" || !authorizeScope || !(await authorizeScope(scope))) return;
     const credential = unseal(scope, account.encryptedCredentials);
     for (const intent of await store.listUnresolvedIntents(bot.id)) {
@@ -1785,6 +1796,7 @@ export function createTestnetService(
     },
 
     async reconcileOnStartup(authorizeScope?: AuthorizeScopeFn): Promise<string[]> {
+      if(role==="control")throw Error("testnet_execution_disarmed");
       const deferred:string[]=[];
       const scopes = await store.listAllConnectedScopes();
       for (const s of scopes) {
@@ -1825,6 +1837,7 @@ export function createTestnetService(
     },
 
     async tickAll(authorizeScope?: AuthorizeScopeFn): Promise<void> {
+      if(role==="control")throw Error("testnet_execution_disarmed");
       const scopes = await store.listAllConnectedScopes().catch(error=>{streams.close();throw error;});
       streams.prune(scopes);
       let index=0;
@@ -1917,3 +1930,25 @@ export function createTestnetService(
     },
   };
 }
+
+
+// The compatibility export is retained for installed GET-only maintenance
+// and mixed-version fixtures. Its historical armed/transport behavior is
+// unchanged; it is NOT a separate authorized production owner.
+export function createTestnetService(env:NodeJS.ProcessEnv,store:TestnetStore,transport:typeof fetch=fetch,now:()=>number=Date.now,listen?:Listen){
+    return buildTestnetService("compatibility",env,store,transport,now,listen);
+}
+export function createTestnetControlService(env:NodeJS.ProcessEnv,store:TestnetStore,transport:typeof fetch=fetch,now:()=>number=Date.now){
+    const s=buildTestnetService("control",env,store,transport,now);
+    // Explicit allowlist: no engine/maintenance capability, even while the
+    // shared configured armed state remains true for legitimate API controls.
+    return Object.freeze({retirement:s.retirement,monitoring:s.monitoring,close:s.close,executionArmed:s.executionArmed,
+        getStatus:s.getStatus,revealApiKey:s.revealApiKey,enroll:s.enroll,refresh:s.refresh,disconnect:s.disconnect,
+        performance:s.performance,board:s.board,resumePreview:s.resumePreview,command:s.command});
+}
+export function createTestnetExecutionService(env:NodeJS.ProcessEnv,store:TestnetStore,transport:typeof fetch=fetch,now:()=>number=Date.now,listen?:Listen){
+    const s=buildTestnetService("execution",env,store,transport,now,listen);
+    return Object.freeze({reconcileOnStartup:s.reconcileOnStartup,tickAll:s.tickAll,metrics:s.metrics,close:s.close});
+}
+export type TestnetControlService=ReturnType<typeof createTestnetControlService>;
+export type TestnetExecutionService=ReturnType<typeof createTestnetExecutionService>;
