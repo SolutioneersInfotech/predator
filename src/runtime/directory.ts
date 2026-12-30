@@ -1,12 +1,13 @@
 import {RuntimeDiagnosticError} from './diagnostics.js';
 import {Pool} from 'pg';
+import {setTimeout as wait} from 'node:timers/promises';
 import type {StoredBinding} from './config.js';
 type Row={issuer:string;subject:string;tenant_id:string;member_id:string;paper_id:string;backtest_id:string;permissions:string[];state:string};
 const binding=(r:Row):StoredBinding=>({issuer:r.issuer,subject:r.subject,tenantId:r.tenant_id,memberId:r.member_id,accounts:{PAPER:r.paper_id,BACKTEST:r.backtest_id},permissions:r.permissions,state:r.state as StoredBinding['state']});
 export function identityDirectory(env:NodeJS.ProcessEnv){
  const pools=new Map<string,Pool>();
- function pool(mode:'PAPER'|'BACKTEST',enroll=false){
-  const key=mode+enroll;let p=pools.get(key);if(p)return p;
+ function pool(mode:'PAPER'|'BACKTEST',enroll=false,lane='default'){
+  const key=mode+enroll+lane;let p=pools.get(key);if(p)return p;
   if(env.B03_HOST!=='127.0.0.1')throw Error('Identity database denied');
   const name=enroll?'B15_'+mode+'_ONBOARDING_PASSWORD':'B04_'+mode+'_PASSWORD';
   const password=env[name];
@@ -20,7 +21,20 @@ export function identityDirectory(env:NodeJS.ProcessEnv){
    return r.rows.map(binding);
   },
   async control(t:string,u:string,action:string,input:object){
-   return (await pool("PAPER",true).query("select ta.workspace_control($1,$2,$3,$4) as result",[t,u,action,input])).rows[0].result;
+   // Credential loads/confirmations can run under the session fence. Reserve
+   // their directory capacity separately from membership mutations.
+   const personal=["load","save","confirm","forget"].includes(action);
+   const connection=pool("PAPER",true,personal?"credentials":"default");
+   const delays=[50,100,200,400,800,1600];
+   for(let attempt=0;;attempt++){
+    try{return (await connection.query("select ta.workspace_control($1,$2,$3,$4) as result",[t,u,action,input])).rows[0].result;}
+    catch(error){
+     if(!["role","remove"].includes(action)||(error as {code?:string}).code!=="55P03"||attempt===delays.length)throw error;
+     // NOWAIT rejected the target row lock before any mutation. pool.query
+     // has released its connection; do not tie up a slot during backoff.
+     await wait(delays[attempt]);
+    }
+   }
   },
   async activate(guest:object){
    for(const mode of ["BACKTEST","PAPER"] as const)await pool(mode,true).query("select ta.workspace_activate($1)",[guest]);

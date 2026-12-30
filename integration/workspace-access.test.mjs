@@ -112,31 +112,24 @@ test("workspace link admission, member revocation, protected storage and Upstox 
  assert.equal((await ok(guest)).role,"admin");
  assert.ok(!guest.session.permissions.includes("bot.manage"));
  assert.equal((await request(guest,{action:"remove",id:a.session.userId})).status,403);
- // Reproduce a guest session holding the identity fence while an owner
- // revokes the guest on a separate directory connection. A concurrent load
- // and confirmation must complete, then the queued revocation must succeed.
- let removal;
+ // Hold the guest identity fence, prove a raw mutation fails NOWAIT,
+ // then start two owner revocation retries. Neither may consume the
+ // directory capacity needed by the guest's load and confirmation.
+ let removals,settled=0;
  await auth.withSession(guest.token,guest.session,async()=>{
-   removal=d.control(a.session.tenantId,a.session.userId,"remove",{id});
-   // Wait for the owner transaction to actually block on the guest row,
-   // rather than relying on a timing-sensitive sleep.
-   const deadline=Date.now()+3000;
-   let waiting=false;
-   while(Date.now()<deadline){
-     const {rows:[row]}=await paper.query(`select exists(select 1 from pg_stat_activity
-       where usename='ta_paper_onboarding' and wait_event_type='Lock'
-         and query like 'select ta.workspace_control%') as waiting`);
-     if(row.waiting){waiting=true;break;}
-     await new Promise(r=>setTimeout(r,20));
-   }
-   assert.equal(waiting,true);
+   await assert.rejects(paper.query("select ta.workspace_control($1,$2,'remove',$3)",
+     [a.session.tenantId,a.session.userId,{id}]),{code:"55P03"});
+   removals=Promise.allSettled([1,2].map(()=>d.control(a.session.tenantId,a.session.userId,"remove",{id})
+     .finally(()=>{settled++;})));
    const personal=(await access.load(guest.session)).get(sandbox.environment);
    assert.ok(personal);
    assert.equal(await access.current(guest.session,sandbox.environment,personal.revision),true);
    await access.confirm(guest.session,sandbox.environment,personal);
+   assert.equal(settled,0);
  });
- await removal;
-
+ const results=await removals;
+ assert.equal(results.filter(r=>r.status==="fulfilled").length,1);
+ assert.equal(results.find(r=>r.status==="rejected").reason.code,"42501");
  assert.equal((await d.memberships(undefined,undefined,a.session.tenantId,id)).length,0);
  assert.ok([401,403].includes((await request(guest)).status));
 });

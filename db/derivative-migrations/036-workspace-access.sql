@@ -76,12 +76,14 @@ BEGIN
    -- without taking a second guest row lock on the directory connection.
    PERFORM pg_advisory_xact_lock(hashtextextended(t::text||':'||u::text,3622));
  ELSIF op IN ('role','remove') THEN
-   -- Wait for the target's active session fence *before* taking the tenant
-   -- lock. An admin cannot target another admin, even while locking.
+   -- Acquire the target's session fence *before* taking the tenant lock.
+   -- Never hold a directory pool slot waiting for it: the session callback
+   -- may itself need the directory. The caller retries lock contention
+   -- outside the checked-out connection. Admins cannot target other admins.
    actor:=workspace_role(t,u);
    target:=(p->>'id')::uuid;
    SELECT * INTO g FROM workspace_guest WHERE tenant_id=t AND member_id=target AND state='ready'
-     AND (actor='owner' OR (actor='admin' AND access_role<>'admin' AND access IS DISTINCT FROM 'admin')) FOR UPDATE;
+     AND (actor='owner' OR (actor='admin' AND access_role<>'admin' AND access IS DISTINCT FROM 'admin')) FOR UPDATE NOWAIT;
    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
    PERFORM pg_advisory_xact_lock(hashtextextended(t::text,3620));
    PERFORM pg_advisory_xact_lock(hashtextextended(t::text||':'||target::text,3622));

@@ -129,7 +129,7 @@ export function workspaceAccess(directory:Directory,auth:Auth,material:string|un
  });
  router.use((e:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{
    const code=(e as {code?:string})?.code;
-   const status=e instanceof Unavailable?e.status:code==="42501"||code==="P0002"?403:code==="40001"||code==="23505"?409:503;
+   const status=e instanceof Unavailable?e.status:code==="42501"||code==="P0002"?403:code==="40001"||code==="23505"||code==="55P03"?409:503;
    res.status(status).json({code:status===403?"workspace_access_denied":status===409?"workspace_conflict":status===422?"invalid_workspace_request":"workspace_unavailable"});
  });
  return {router,ready,slots,conflicts,
