@@ -52,16 +52,16 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,ta,pg
 DECLARE def workspace_permission_profile; present boolean; changed boolean:=false; primary_ boolean;
 BEGIN
  IF current_database()<>'ta_paper' OR t IS NULL OR target IS NULL OR profile IS NULL OR
-   action IS NULL OR action NOT IN ('preview','assign','revoke') THEN RAISE insufficient_privilege; END IF;
+   action IS NULL OR action NOT IN ('preview','preview-revoke','assign','revoke') OR (action='preview-revoke' AND actor IS NOT NULL) THEN RAISE insufficient_privilege; END IF;
  IF actor IS NOT NULL AND (actor=target OR coalesce(workspace_role(t,actor),'') NOT IN ('owner','admin') OR NOT EXISTS(
    SELECT FROM workspace_permission_admin a WHERE a.tenant_id=t AND a.member_id=actor AND a.profile_id=profile AND a.expires_at>clock_timestamp()))
  THEN RAISE insufficient_privilege; END IF;
- SELECT * INTO def FROM workspace_permission_profile WHERE id=profile AND (enabled OR action='revoke');
+ SELECT * INTO def FROM workspace_permission_profile WHERE id=profile AND (enabled OR action IN ('revoke','preview-revoke'));
  IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
  SELECT EXISTS(SELECT FROM runtime_bindings(NULL,NULL,t,target) b WHERE b.state='ready') INTO primary_;
  IF NOT primary_ THEN RAISE insufficient_privilege; END IF;
  IF actor IS NOT NULL AND workspace_role(t,actor)='admin' AND workspace_role(t,target) IN ('owner','admin') THEN RAISE insufficient_privilege; END IF;
- IF action<>'preview' THEN
+ IF action NOT IN ('preview','preview-revoke') THEN
    PERFORM 1 FROM runtime_binding WHERE tenant_id=t AND member_id=target AND state='ready' FOR UPDATE NOWAIT;
    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
    PERFORM 1 FROM member WHERE tenant_id=t AND user_id=target AND state='active' FOR UPDATE NOWAIT;
@@ -78,7 +78,7 @@ BEGIN
  IF changed THEN INSERT INTO workspace_permission_audit(tenant_id,actor,target,profile_id,action)
  VALUES(t,actor,target,profile,CASE action WHEN 'assign' THEN 'assigned' ELSE 'revoked' END); END IF;
  RETURN jsonb_build_object('tenantId',t,'memberId',target,'profileId',profile,'permissions',def.permissions,
- 'assigned',CASE action WHEN 'assign' THEN true WHEN 'revoke' THEN false ELSE present END,'changed',changed,'dryRun',action='preview');
+ 'assigned',CASE action WHEN 'assign' THEN true WHEN 'revoke' THEN false ELSE present END,'changed',changed,'dryRun',action IN ('preview','preview-revoke'));
 END $$;
 CREATE FUNCTION workspace_profile_control(t uuid,u uuid,action text,p jsonb) RETURNS jsonb LANGUAGE plpgsql
 SECURITY DEFINER SET search_path=pg_catalog,ta,pg_temp AS $$
@@ -90,6 +90,7 @@ BEGIN
    WHERE a.tenant_id=t AND a.member_id=u AND a.expires_at>clock_timestamp()
    AND workspace_role(t,u) IN ('owner','admin')),'[]'::jsonb));
  END IF;
+ IF action IS NULL OR action NOT IN ('preview','assign','revoke') THEN RAISE insufficient_privilege; END IF;
  RETURN workspace_profile_apply(t,u,(p->>'memberId')::uuid,p->>'profileId',action);
 END $$;
 CREATE FUNCTION workspace_profile_onboard() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER

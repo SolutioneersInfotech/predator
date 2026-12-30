@@ -70,8 +70,21 @@ test("approved profiles, operator preview, no self grant, session refresh and sc
  const preview=()=>{const result=cli();cliEnv.TA_PICKS_PROFILE_APPROVAL=result.approvalDigest;return result;};
  assert.equal(preview().dryRun,true);assert.equal((await paper.query("select count(*)::int n from ta.workspace_permission_profile where id=$1",[cliProfile])).rows[0].n,0);
  assert.equal(cli("--apply").result.changed,true);assert.equal(cli("--apply").result.changed,false);
+ // Disable definition without removing its latent assignment. Assignment
+ // preview remains denied, but revoke preview is read-only and exact.
+ await paper.query("update ta.workspace_permission_profile set enabled=false where id=$1",[cliProfile]);
+ assert.throws(()=>cli());
+ const auditCount=async()=> (await paper.query("select count(*)::int n from ta.workspace_permission_audit where profile_id=$1",[cliProfile])).rows[0].n;
+ const priorAudit=await auditCount();
  writeFileSync(manifest,JSON.stringify({action:"revoke",tenantId:a.tenantId,memberId:a.memberId,profileId:cliProfile,permissions:["research.read"]}));
- assert.throws(()=>cli("--apply"));preview();assert.equal(cli("--apply").result.changed,true);
+ assert.throws(()=>cli("--apply"));
+ const revokePreview=preview();assert.equal(revokePreview.result.assigned,true);assert.equal(revokePreview.result.changed,false);assert.equal(revokePreview.result.dryRun,true);
+ assert.equal(await auditCount(),priorAudit);
+ assert.equal((await paper.query("select count(*)::int n from ta.workspace_permission_assignment where profile_id=$1",[cliProfile])).rows[0].n,1);
+ assert.equal(cli("--apply").result.changed,true);assert.equal(cli("--apply").result.changed,false);
+ assert.equal(await auditCount(),priorAudit+1);
+ assert.equal(preview().result.assigned,false);
+ await paper.query("update ta.workspace_permission_profile set enabled=true where id=$1",[cliProfile]);
  const expiresAt=new Date(Date.now()+3600000).toISOString();
  writeFileSync(manifest,JSON.stringify({action:"appoint-admin",tenantId:a.tenantId,memberId:a.memberId,profileId:cliProfile,permissions:["research.read"],expiresAt}));
  preview();cli("--apply");cli("--apply");

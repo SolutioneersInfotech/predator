@@ -46,7 +46,7 @@ async function main(){
    await db.query("insert into ta.workspace_permission_operator_audit(profile_id,action) values($1,'defined')",[p.profileId]);
   }
   if(p.action==="assign"||p.action==="revoke"){
-   if(def||apply)result=(await db.query("select ta.workspace_profile_apply($1,NULL,$2,$3,$4) as value",[p.tenantId,p.memberId,p.profileId,apply?p.action:"preview"])).rows[0].value;
+   if(def||apply)result=(await db.query("select ta.workspace_profile_apply($1,NULL,$2,$3,$4) as value",[p.tenantId,p.memberId,p.profileId,apply?p.action:p.action==="revoke"?"preview-revoke":"preview"])).rows[0].value;
    else result={tenantId:p.tenantId,memberId:p.memberId,profileId:p.profileId,permissions:p.permissions,assigned:false,changed:false,dryRun:true};
   }else if(apply&&p.action==="appoint-admin"){
    const changed=await db.query("insert into ta.workspace_permission_admin as current values($1,$2,$3,$4) on conflict(tenant_id,member_id,profile_id) do update set expires_at=excluded.expires_at where current.expires_at is distinct from excluded.expires_at",[p.tenantId,p.memberId,p.profileId,p.expiresAt]);
