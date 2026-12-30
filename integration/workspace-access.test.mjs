@@ -18,7 +18,7 @@ test("workspace link admission, member revocation, protected storage and Upstox 
  const env={...process.env,B15_PAPER_ONBOARDING_PASSWORD:generate(),B15_BACKTEST_ONBOARDING_PASSWORD:generate()};
  execFileSync(process.execPath,["db/scripts/provision-onboarding.mjs"],{env,stdio:"pipe"});
  const d=identityDirectory(env),paper=await admin("ta_paper"),bt=await admin("ta_backtest");
- const auth=createSessionAuthority(env,true,[],{allowFixture:false,permissions:async r=>permissionsForIdentity(
+ const auth=createSessionAuthority(env,true,[],{allowFixture:false,namedWorkspaces:true,permissions:async r=>permissionsForIdentity(
   [...await d.list(r.issuer,r.subject),...await d.memberships(r.issuer,r.subject)],r)});
  t.after(async()=>{await auth.close();await d.close();await paper.end();await bt.end()});
  for(const c of [paper,bt])await c.query("insert into ta.onboarding_policy values($1,true,now()+interval '1 hour',4,'synthetic-paper-v1')",[issuer]);
@@ -55,6 +55,18 @@ test("workspace link admission, member revocation, protected storage and Upstox 
    headers:{origin,"Content-Type":"application/json","X-CSRF-Token":csrf,cookie:"__Host-ta_session="+user.token+extra}});
  const ok=async(...args)=>{const res=await request(...args);assert.equal(res.status,200);return res.json()};
  assert.equal((await ok(a)).role,"owner");
+ assert.equal((await ok(a)).canRenameWorkspace,true);
+ const label=(await ok(a,undefined,"/tenants")).items[0];
+ assert.equal(label.displayName,"Workspace "+a.session.tenantId);
+ for(const name of ["", "   ", " Edge ", "x".repeat(81), "Line\nBreak", "Invisible\u202e"])assert.equal((await request(a,{action:"rename",name})).status,422);
+ assert.equal((await request(a,{action:"rename",name:"Home desk",tenantId:c.session.tenantId})).status,422);
+ assert.equal((await request(a,{action:"rename",name:"Home desk"},undefined,"bad")).status,403);
+ await ok(a,{action:"rename",name:"Home desk"});
+ await ok(a,{action:"rename",name:"Home desk"});
+ assert.equal((await ok(a,undefined,"/tenants")).items[0].displayName,"Home desk");
+ assert.equal((await ok(c,undefined,"/tenants")).items[0].displayName,"Workspace "+c.session.tenantId);
+ assert.equal((await paper.query("select count(*)::int as n from ta.workspace_audit where tenant_id=$1 and action='renamed'",[a.session.tenantId])).rows[0].n,1);
+ await assert.rejects(paper.query("select ta.workspace_rename($1,$2,$3)",[a.session.tenantId,c.session.userId,"Cross-tenant"]),{code:"42501"});
  assert.equal((await request(a,{action:"invite",role:"viewer"},undefined,"bad")).status,403);
  assert.equal((await request(a,{action:"invite",role:"admin"})).status,422);
  const cancelled=await ok(a,{action:"invite",role:"analyst"});
@@ -68,6 +80,9 @@ test("workspace link admission, member revocation, protected storage and Upstox 
  assert.equal((await request(c,{action:"join",token})).status,403);
  const guest=await auth.switchTenant(b.token,joined.tenantId,b.session.csrfToken);
  assert.equal((await ok(guest)).role,"viewer");
+ assert.equal((await ok(guest)).canRenameWorkspace,false);
+ assert.equal((await ok(guest,undefined,"/tenants")).items.find(t=>t.tenantId===a.session.tenantId).displayName,"Home desk");
+ assert.equal((await request(guest,{action:"rename",name:"Guest overwrite"})).status,403);
  assert.equal((await request(guest,{action:"invite",role:"viewer"})).status,403);
  const id=guest.session.userId;
  assert.equal((await request(c,{action:"role",id,role:"admin"})).status,403);
@@ -110,6 +125,9 @@ test("workspace link admission, member revocation, protected storage and Upstox 
  assert.equal((await ok(a)).saved.length,0);
  await ok(a,{action:"role",id,role:"admin"});
  assert.equal((await ok(guest)).role,"admin");
+ assert.equal((await ok(guest)).canRenameWorkspace,false);
+ assert.equal((await request(guest,{action:"rename",name:"Admin overwrite"})).status,403);
+ assert.equal((await ok(a,undefined,"/tenants")).items[0].displayName,"Home desk");
  assert.ok(!guest.session.permissions.includes("bot.manage"));
  assert.equal((await request(guest,{action:"remove",id:a.session.userId})).status,403);
  // Hold the guest identity fence, prove a raw mutation fails NOWAIT,
