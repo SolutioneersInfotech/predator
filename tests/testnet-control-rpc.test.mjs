@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {createHash,randomUUID} from "node:crypto";
 import {encodeControlRead,decodeControlRead,createControlReadDispatcher} from "../src/runtime/testnetControlRpc.ts";
 const protocol="testnet-control-read.1",origin="https://workspace.invalid",id=randomUUID();
-const token="A".repeat(43),csrf="B".repeat(43),revision=randomUUID();
+const token="A".repeat(43),csrf="B".repeat(43),revision="1";
 const scope={tenantId:randomUUID(),memberId:randomUUID()};
 const board={mode:"TESTNET",brokerState:"disconnected",strategies:[],frames:[],instruments:[],items:[]};
 const performance={mode:"TESTNET",observedAt:null,account:{state:"unavailable",byCurrency:[]},
@@ -18,7 +18,7 @@ function fixture(){
   const calls=[];
   const session={tenantId:scope.tenantId,userId:scope.memberId,sessionRevision:revision,
     expiresAt:new Date(clock+60000).toISOString(),csrfToken:csrf,permissions:["bot.manage","account.read","audit.read"]};
-  let passive=session,current=session,before=async()=>{},during=async()=>{},result=board;
+  let passive=session,current=session,before=async()=>{},during=async()=>{},result=board,previewResult=preview;
   const now=()=>clock;
   const observe=async(op,sc,value,...args)=>{
     assert.equal(held,true);assert.deepEqual(sc,scope);calls.push([op,...args]);await during();return value;
@@ -37,7 +37,7 @@ function fixture(){
     board:sc=>observe("board",sc,result),
     performance:sc=>observe("performance",sc,performance),
     retirement:{list:(sc,filter)=>observe("lifecycle",sc,lifecycle,filter)},
-    resumePreview:(sc,bot,identity)=>observe("resume-preview",sc,preview,bot,identity)
+    resumePreview:(sc,bot,identity)=>observe("resume-preview",sc,previewResult,bot,identity)
   };
   const dispatch=createControlReadDispatcher(service,auth,origin,now);
   const make=(extra={})=>({protocol,requestId:randomUUID(),sentAt:now(),token,sessionRevision:revision,
@@ -45,7 +45,7 @@ function fixture(){
   // Synthetic byte transport copies both frames; no network or process privilege is implied.
   const call=async req=>decodeControlRead(Buffer.from(await dispatch(Buffer.from(encodeControlRead(req)))),req,now);
   return {dispatch,make,call,calls,session,now,reads:()=>reads,fences:()=>fences,
-    passive:v=>passive=v,current:v=>current=v,before:v=>before=v,during:v=>during=v,result:v=>result=v,
+    passive:v=>passive=v,current:v=>current=v,before:v=>before=v,during:v=>during=v,result:v=>result=v,previewResult:v=>previewResult=v,
     advance:ms=>clock+=ms};
 }
 test("C2a exact read DTOs, token-derived scope, local transaction and resume proof identity",async()=>{
@@ -65,7 +65,7 @@ test("C2a rejects arbitrary scope, actions, broker/engine/maintenance ops, malfo
     ...["tickAll","reconcileOnStartup","maintenance","owner","gate","order","cancel","broker","refresh","enroll","reveal-key","archive"].map(operation=>({...req,operation})),
     {...req,operation:"lifecycle",filter:"other"},{...req,operation:"resume-preview",id:"not-uuid"},
     {...req,protocol:"testnet-control-read.2"},{...req,sentAt:1.5},{...req,token:"bad"},
-    {...req,fetchSite:"bad"},{...req,token:undefined}
+    {...req,fetchSite:"bad"},{...req,token:undefined},{...req,sessionRevision:randomUUID()},{...req,sessionRevision:"01"}
   ];
   for(const v of invalid){
     assert.throws(()=>encodeControlRead(v));
@@ -80,7 +80,7 @@ test("C2a rejects arbitrary scope, actions, broker/engine/maintenance ops, malfo
 test("C2a rejects invalid token, missing grants, wrong revision, origin, cross-site and resume CSRF",async()=>{
   const f=fixture();
   const reject=async extra=>assert.deepEqual(await f.call(f.make(extra)),{ok:false,code:"forbidden"});
-  await reject({token:"Z".repeat(43)});await reject({sessionRevision:randomUUID()});
+  await reject({token:"Z".repeat(43)});await reject({sessionRevision:"2"});
   await reject({origin:"https://other.invalid"});await reject({fetchSite:"cross-site"});
   await reject({operation:"resume-preview",id});await reject({csrf:"Z".repeat(43)});
   f.passive({...f.session,permissions:["bot.manage","account.read"]});await reject({});
@@ -90,7 +90,7 @@ test("C2a rejects invalid token, missing grants, wrong revision, origin, cross-s
 });
 test("C2a injected authority seam must recheck revision/grant/revocation after passive read",async()=>{
   const f=fixture();
-  for(const current of [null,{...f.session,sessionRevision:randomUUID()},{...f.session,tenantId:randomUUID()},
+  for(const current of [null,{...f.session,sessionRevision:"2"},{...f.session,tenantId:randomUUID()},
     {...f.session,permissions:["bot.manage","account.read"]}]){
     f.current(current);
     assert.deepEqual(await f.call(f.make()),{ok:false,code:"forbidden"});
@@ -137,4 +137,12 @@ test("C2a client rejects unrelated, wrong-version, malformed, oversized, or inva
     assert.throws(()=>decodeControlRead(raw(v),req,f.now));
   assert.throws(()=>decodeControlRead(Buffer.alloc(1048577),req,f.now));
   assert.deepEqual(decodeControlRead(raw(reply),req,f.now),{ok:true,value:board});
+});
+
+test("C2a resume preview must identify exactly the requested bot on both sides",async()=>{
+  const f=fixture(),req=f.make({operation:"resume-preview",id,csrf});
+  const wrong={...preview,id:randomUUID()};
+  f.previewResult(wrong);
+  assert.deepEqual(await f.call(req),{ok:false,code:"unavailable"});
+  assert.throws(()=>decodeControlRead(raw({protocol,requestId:req.requestId,ok:true,operation:"resume-preview",value:wrong}),req,f.now));
 });

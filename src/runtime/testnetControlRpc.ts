@@ -56,7 +56,7 @@ function encode(value:unknown,limit:number):Buffer{
 }
 function request(value:unknown):value is Request{
   if(!record(value)||value.protocol!==protocol||!id(value.requestId)||!safeTime(value.sentAt)||
-      !text(value.token)||!tokenPattern.test(value.token)||!id(value.sessionRevision)||
+      !text(value.token)||!tokenPattern.test(value.token)||!validateContract("Seq",value.sessionRevision)||
       !(value.origin===null||text(value.origin)&&value.origin.length<=512)||
       !(value.csrf===null||text(value.csrf)&&tokenPattern.test(value.csrf))||
       ![null,"same-origin","same-site","cross-site","none"].includes(value.fetchSite as string|null))return false;
@@ -72,7 +72,7 @@ export function encodeControlRead(input:Request):Buffer{
   return encode(input,maxRequest);
 }
 function authorized(input:Request,session:Session,origin:string,now:number){
-  if(!id(session.tenantId)||!id(session.userId)||session.sessionRevision!==input.sessionRevision||
+  if(!validateContract("Session",session)||session.sessionRevision!==input.sessionRevision||
       !Number.isFinite(Date.parse(session.expiresAt))||Date.parse(session.expiresAt)<=now||
       session.permissions.length>128||
       !["bot.manage","audit.read","account.read"].every(p=>session.permissions.includes(p))||
@@ -82,6 +82,10 @@ function authorized(input:Request,session:Session,origin:string,now:number){
   if(input.csrf===null)return input.operation!=="resume-preview";
   const expected=Buffer.from(session.csrfToken),provided=Buffer.from(input.csrf);
   return expected.length>0&&expected.length===provided.length&&timingSafeEqual(expected,provided);
+}
+function validReply(input:Request,value:unknown){
+  return futuresValid(schemas[input.operation],value)&&
+    (input.operation!=="resume-preview"||record(value)&&value.id===input.id);
 }
 function failure(requestId:string|null,code:Failure){
   return encode({protocol,requestId,ok:false,code},maxReply);
@@ -94,7 +98,7 @@ export function decodeControlRead<O extends Operation>(frame:Uint8Array,expected
       ["invalid_request","forbidden","expired","busy","unavailable"].includes(value.code as string))
     return {ok:false,code:value.code as Failure};
   if(value.ok!==true||!exact(value,["protocol","requestId","ok","operation","value"])||
-      value.operation!==expected.operation||!futuresValid(schemas[expected.operation],value.value))
+      value.operation!==expected.operation||!validReply(expected,value.value))
     throw Error("invalid response");
   return {ok:true,value:value.value as Results[O]};
 }
@@ -128,7 +132,7 @@ export function createControlReadDispatcher(service:Service,auth:Authority,origi
         }
       });
       if("expired" in data||!fresh(input.sentAt,now())||Date.parse(session.expiresAt)<=now())return failure(key,"expired");
-      if(!futuresValid(schemas[input.operation],data.value))return failure(key,"unavailable");
+      if(!validReply(input,data.value))return failure(key,"unavailable");
       return encode({protocol,requestId:key,ok:true,operation:input.operation,value:data.value},maxReply);
     }catch(error){
       // Never forward provider, database, validation or identity error text.
