@@ -1,6 +1,6 @@
 import { candleSignal, candleStrategies, type Candle } from "../strategy/candleSignals.js";
 import { numeric } from "../marketData/delta/wire.js";
-import {snapshotPerformance,botPerformance,noBot,verifyBotHistory,positionPnlRevision,samePositionMultiplier,settlementAliasesAgree,type PositionPnlFact,type PositionPnlEvidence,type AccountPerformance,type BotPerformance} from "./performance.js";
+import {snapshotPerformance,accountDisplayProjection,displayFillPageQualified,uniqueDisplayFillIds,sealAccountPnl,verifiedAccountPnl,legacyAccountPnl,qualifiedBotDisplayTerms,botPerformance,noBot,verifyBotHistory,positionPnlRevision,samePositionMultiplier,settlementAliasesAgree,type PositionPnlFact,type PositionPnlEvidence,type AccountPerformance,type AccountPnlProof,type BotPerformance} from "./performance.js";
 import { dailyLossLimit, evaluateDailyLoss, replayProtectiveLosses, qualifiedProduct, type AdmissionEvidence, type ProductTerms, type Journal } from "./dailyLoss.js";
 import {privateHints,type Listen} from "./privateHints.js";
 import {retirement,RetirementError} from "./retirement.js";
@@ -75,7 +75,7 @@ export type TestnetFill = {
 };
 
 export type TestnetBrokerStatus = {
-  sync?: {orderEvidence?:OpenOrderCapture;resumeProof?:ResumeSnapshotProof;metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; positionPnlProducts?: Record<string,ProductTerms>; riskVenueUserId?: string; performance?: ReturnType<typeof snapshotPerformance>["account"]; positionPnlProof?: {revision:typeof positionPnlRevision;observedAt:string;facts:PositionPnlFact[]}};
+  sync?: {orderEvidence?:OpenOrderCapture;resumeProof?:ResumeSnapshotProof;metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; positionPnlProducts?: Record<string,ProductTerms>; riskVenueUserId?: string; performance?: ReturnType<typeof snapshotPerformance>["account"]; accountPnlProof?:AccountPnlProof; positionPnlProof?: {revision:typeof positionPnlRevision;observedAt:string;facts:PositionPnlFact[]}};
   provider: "delta-india";
   environment: "india-testnet";
   mode: "TESTNET";
@@ -275,7 +275,7 @@ function buildTestnetService(
     const age=now()-Date.parse(status?.lastVerifiedAt??"");
     return status?.state==="connected" && status.instruments.length>0 && age>=0 && age<15000;
   }
-  function view(status:TestnetBrokerStatus,venueId?:string,includeProof=false){
+  function view(status:TestnetBrokerStatus,venueId?:string,includeProof=false,bindingCurrent=false){
     const {sync,...visible}=status;
     const fresh=snapshotFresh(status);
     const verified=Boolean(venueId&&sync?.riskVenueUserId===venueId&&sync.performance&&fresh&&!status.lastError);
@@ -307,7 +307,8 @@ function buildTestnetService(
         !["venue_reported","linear_mark"].includes(f.method)||!observedAt)return p;
       return {...p,unrealizedPnlEvidence:{revision:positionPnlRevision,productId:f.productId,size:f.size,amount:f.amount,currency:f.currency,method:f.method,observedAt}};
     });
-    const safe={...visible,positions,...(!verified?{pnl:{unrealized:null,realized:null,currency:null}}:{})};
+    const account=verified&&bindingCurrent?verifiedAccountPnl(status,venueId)?.account:undefined;
+    const safe={...visible,positions,pnl:legacyAccountPnl(account)};
     return status.state==="connected"&&!fresh
       ? {...safe,state:"error" as const,lastError:"Stale TESTNET snapshot. Refresh required."}:safe;
   }
@@ -720,10 +721,11 @@ function buildTestnetService(
 
     const {account:performance,positionPnl,positionPnlFacts}=snapshotPerformance(posRes.json!.result as unknown[],instruments,riskProducts,riskVenueUserId,positionPnlProducts);
     const positions=mapPositions(posRes.json!.result,symbolById,positionPnl);
-    // Old clients retain the existing response shape and account-total
-    // semantics. Do not represent open-position realized as lifetime realized.
-    const single=performance.unknownCurrency||performance.byCurrency.length!==1?null:performance.byCurrency[0]!;
-
+    // Strict read-only aggregate proof is separate from legacy per-position
+    // and execution evidence. No raw receipt, account key or new call.
+    let display:ReturnType<typeof accountDisplayProjection>|undefined;
+    try{display=accountDisplayProjection(posRes.json!.result as unknown[],balRes.json.result as unknown[],
+      instruments,riskProducts,positionPnlProducts,riskVenueUserId,performance);}catch{/* Optional display proof unavailable. */}
     const snapshotAt=now(),observedAt=new Date(snapshotAt).toISOString();
     const rawComplete=!!riskVenueUserId&&receiptTimeConsistent&&
       rawResumeIdentityComplete(posRes.json!.result as unknown[],"position",riskVenueUserId,symbolById)&&
@@ -732,6 +734,9 @@ function buildTestnetService(
     let historyComplete=fills.length<1000&&
       (fillQuery.start_time?priorResume?.fillHistoryComplete===true&&priorResume.venueUserId===riskVenueUserId:
         previous.every(f=>seen.has(f.id)));
+    let displayHistoryComplete=false;
+    try{displayHistoryComplete=historyComplete&&rawComplete&&displayFillPageQualified(fillRes.json!.result as unknown[],instruments,positionPnlProducts,riskVenueUserId)&&
+      (!fillQuery.start_time||verifiedAccountPnl(priorStatus,riskVenueUserId)?.fillHistoryComplete===true);}catch{/* Optional display proof unavailable. */}
     // On-demand historical proof is optional. A long-lived account can
     // exceed the display cap; neither that nor a provider timeout/429 may
     // poison the already successful ordinary observation or active bots.
@@ -754,11 +759,15 @@ function buildTestnetService(
             // retained receipt. Preserve exact-equivalent display amounts.
             fills=complete.map(f=>ordinary.get(f.id)??f);
             historyComplete=true;
+            try{displayHistoryComplete=displayFillPageQualified(raw,instruments,positionPnlProducts,riskVenueUserId);}catch{displayHistoryComplete=false;}
           }
         }
       }catch{/* Optional history unavailable; normal snapshot remains valid. */}
     }
     const resumeProof=rawComplete?sealResumeSnapshot({positions,orders,fills},observedAt,riskVenueUserId!,historyComplete):undefined;
+    let accountPnlProof:AccountPnlProof|undefined;
+    try{if(riskVenueUserId&&display)accountPnlProof=sealAccountPnl({positions,balances,fills,instruments,riskProducts,positionPnlProducts,metadataAt:renew?snapshotAt:metadataAt},
+      observedAt,riskVenueUserId,display,!!resumeProof?.fillHistoryComplete&&displayHistoryComplete&&uniqueDisplayFillIds(fills.map(f=>f.id)));}catch{/* Optional display proof unavailable. */}
     // Optional internal evidence only, existing complete lossless order GET.
     // Enrollment has no persisted generation yet; don't capture on that path.
     const orderEvidence=rawComplete&&evidenceBinding?.venueUserId&&riskVenueUserId===evidenceBinding.venueUserId?
@@ -773,7 +782,7 @@ function buildTestnetService(
       enrolled: true,
       accountHint,
       lastVerifiedAt: observedAt,
-      sync:{metadataAt:renew?snapshotAt:metadataAt,retryAt:0,failures:0,attemptedAt:snapshotAt,riskProducts,positionPnlProducts,riskVenueUserId,performance,resumeProof,orderEvidence,
+      sync:{metadataAt:renew?snapshotAt:metadataAt,retryAt:0,failures:0,attemptedAt:snapshotAt,riskProducts,positionPnlProducts,riskVenueUserId,performance,resumeProof,orderEvidence,accountPnlProof,
         positionPnlProof:{revision:positionPnlRevision,observedAt,facts:[...positionPnlFacts.values()]}},
       lastError: null,
       balances,
@@ -781,11 +790,7 @@ function buildTestnetService(
       orders,
       fills,
       instruments,
-      pnl: {
-        unrealized: single?.unrealized.value??null,
-        realized: null,
-        currency: single?.currency??null,
-      },
+      pnl: legacyAccountPnl(accountPnlProof?.account),
     };
   }
 
@@ -1489,7 +1494,8 @@ function buildTestnetService(
     async getStatus(scope: TestnetScope,includeProof=false): Promise<TestnetBrokerStatus> {
       const acct = await store.getBroker(scope);
       if (!acct?.venueUserId || acct.state === "disconnected") return emptyStatus("disconnected");
-      return view(acct.snapshot ?? {...emptyStatus("error",acct.lastError??"TESTNET snapshot unavailable."),enrolled:true,accountHint:acct.accountHint},acct.venueUserId,includeProof&&acct.state==="connected"&&!acct.lastError&&acct.lastVerifiedAt===acct.snapshot?.lastVerifiedAt&&acct.tenantId===scope.tenantId&&acct.memberId===scope.memberId);
+      const bindingCurrent=acct.state==="connected"&&!acct.lastError&&acct.lastVerifiedAt===acct.snapshot?.lastVerifiedAt&&acct.tenantId===scope.tenantId&&acct.memberId===scope.memberId;
+      return view(acct.snapshot ?? {...emptyStatus("error",acct.lastError??"TESTNET snapshot unavailable."),enrolled:true,accountHint:acct.accountHint},acct.venueUserId,includeProof&&bindingCurrent,bindingCurrent);
     },
 
     async revealApiKey(scope: TestnetScope) {
@@ -1545,7 +1551,7 @@ function buildTestnetService(
             ?"TESTNET enrollment changed. Refresh before retrying."
             :"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
           void hints.invalidate(scope);
-          return view(status,venueId);
+          return view(status,venueId,false,true);
         },venueId);
       } catch (error) {
         if ((error as {code?: string}).code === "23505") throw new TestnetError(409,"TESTNET venue account already assigned.");
@@ -1561,11 +1567,11 @@ function buildTestnetService(
     },
 
     async maintenanceSnapshot(scope: TestnetScope): Promise<TestnetBrokerStatus> {
-      return synchronize(scope,true,true,(s,id)=>view(s,id));
+      return synchronize(scope,true,true,(s,id,bindingCurrent)=>view(s,id,false,bindingCurrent));
     },
 
     async refresh(scope: TestnetScope,includeProof=false): Promise<TestnetBrokerStatus> {
-      return synchronize(scope,true,false,(s,id,bindingCurrent)=>view(s,id,includeProof&&bindingCurrent),true);
+      return synchronize(scope,true,false,(s,id,bindingCurrent)=>view(s,id,includeProof&&bindingCurrent,bindingCurrent),true);
     },
 
     async disconnect(scope: TestnetScope): Promise<TestnetBrokerStatus> {
@@ -1590,17 +1596,15 @@ function buildTestnetService(
         historicalRealized:{value:null,reason:"historical_account_evidence_unavailable" as const},
         bots:bots.map(b=>noBot(b.id,String(b.revision),reason))
       });
-      if(!acct?.venueUserId||acct.state!=="connected"||!snapshotFresh(snapshot)||
+      if(!acct?.venueUserId||acct.state!=="connected"||acct.lastError||snapshot?.lastError||!snapshotFresh(snapshot)||
+        acct.tenantId!==scope.tenantId||acct.memberId!==scope.memberId||acct.lastVerifiedAt!==snapshot?.lastVerifiedAt||
         snapshot?.sync?.riskVenueUserId!==acct.venueUserId||!snapshot.sync.performance)return blank();
-      const performance=snapshot.sync.performance;
+      const accountProof=verifiedAccountPnl(snapshot,acct.venueUserId);
+      if(!accountProof)return blank();
       const allBots=await store.listBots(scope,"all");
       if(bots.some(b=>!allBots.some(a=>a.id===b.id&&a.revision===b.revision)))return blank();
-      // Never synthesize a flat-account lifetime number. With a complete
-      // positions response, no open positions means no open P&L.
-      const flat= snapshot.positions.every(p=>/^-?0+(?:\.0+)?$/.test(p.size));
-      const assets=[...new Set(snapshot.balances.map(b=>b.asset).filter(a=>/^[A-Z0-9]{1,12}$/.test(a)))];
-      const account={state:performance.unknownCurrency?"unverified_currency" as const:flat?"flat" as const:"open_positions" as const,
-        byCurrency: flat&&assets.length===1?[{currency:assets[0]!,realizedOpen:{value:"0",reason:"available" as const},unrealized:{value:"0",reason:"available" as const}}]:performance.byCurrency};
+      const account=accountProof.account;
+      const completeDisplayHistory=accountProof.fillHistoryComplete&&verifiedResumeSnapshot(snapshot,acct.venueUserId)?.fillHistoryComplete===true;
       // Bounded, sequential read-only journal work; avoid a DB burst on other
       // API and risk workloads. Large workspaces remain explicitly unavailable.
       const results:BotPerformance[]=[];
@@ -1612,15 +1616,18 @@ function buildTestnetService(
           const positions=snapshot.positions.filter(p=>p.productId===b.instrumentId);
           const exclusive=allBots.filter(x=>x.instrumentId===b.instrumentId).length===1&&positions.length===1&&
             !snapshot.orders.some(o=>o.productId===b.instrumentId);
-          results.push(botPerformance({id:b.id,revision:String(b.revision),product:b.instrumentId,
-            terms:snapshot.sync.riskProducts?.[b.instrumentId],venueUserId:acct.venueUserId,now:Date.parse(snapshot.lastVerifiedAt!),journal,
-            position:positions[0]??null,exclusive,historyVerified:verifyBotHistory(journal,b.instrumentId,snapshot.fills,fillMicros,Date.parse(snapshot.lastVerifiedAt!)),micros:fillMicros}));
+          results.push(botPerformance({id:b.id,revision:String(b.revision),product:b.instrumentId,symbol:b.symbol,
+            terms:qualifiedBotDisplayTerms(snapshot,b.instrumentId,b.symbol),venueUserId:acct.venueUserId,now:Date.parse(snapshot.lastVerifiedAt!),journal,
+            position:accountProof.qualifiedPositions.includes(b.instrumentId)?positions[0]??null:null,exclusive,
+            historyVerified:completeDisplayHistory&&verifyBotHistory(journal,b.instrumentId,snapshot.fills,fillMicros,Date.parse(snapshot.lastVerifiedAt!)),micros:fillMicros}));
         }catch{results.push(noBot(b.id,String(b.revision),"incomplete_journal"));}
       }
       results.push(...bots.slice(limit).map(b=>noBot(b.id,String(b.revision),"incomplete_journal")));
       const latest=await store.getBroker(scope);
       if((await store.watermark(scope))!==watermark||latest?.generation!==acct.generation||latest.venueUserId!==acct.venueUserId||
-         latest.lastVerifiedAt!==acct.lastVerifiedAt||latest.state!=="connected"||!snapshotFresh(snapshot))return blank();
+         latest.lastVerifiedAt!==acct.lastVerifiedAt||latest.tenantId!==scope.tenantId||latest.memberId!==scope.memberId||
+         latest.lastVerifiedAt!==latest.snapshot?.lastVerifiedAt||latest.state!=="connected"||latest.lastError||!snapshotFresh(snapshot)||
+         verifiedAccountPnl(latest.snapshot,acct.venueUserId)?.digest!==accountProof.digest)return blank();
       const latestBots=await store.listBots(scope,"all"),latestActive=await store.listBots(scope);
       const sameBots=(a:StoredBotRecord[],b:StoredBotRecord[])=>a.length===b.length&&a.every(x=>b.some(y=>x.id===y.id&&x.revision===y.revision));
       if(!sameBots(latestBots,allBots)||!sameBots(latestActive,bots))return blank();
