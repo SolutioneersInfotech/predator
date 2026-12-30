@@ -321,6 +321,49 @@ class Compatibility(unittest.TestCase):
                 migration.write_text(unsafe)
                 self.assertFalse(cd.online_compatible(old,new))
 
+    def test_worker_environment_accepts_only_pinned_systemd_log_namespace(self):
+        # Run the real Node comparison against isolated /proc-like bytes and
+        # protected fixture env files. Never read a real process environment.
+        import shutil
+        node=shutil.which('node')
+        self.assertIsNotNone(node)
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            host=root/'worker-host.mjs'
+            host.write_text('// fixture')
+            proc=root/'process'
+            (proc/'fd').mkdir(parents=True)
+            (proc/'fd/3').symlink_to(host)
+            (proc/'cmdline').write_bytes(b'/usr/bin/node\0'+os.fsencode(host)+b'\0')
+            runtime=root/'runtime.env'
+            roles=root/'roles.env'
+            worker=root/'worker.env'
+            for file,contents in [(runtime,'TA_PROFILE=gcp-loopback\n'),(roles,'FIXTURE_SCOPE=example\n'),(worker,'FIXTURE_SCOPE=worker\n')]:
+                file.write_text(contents)
+                file.chmod(0o600)
+            actual_run=cd.run
+            def local_node(*args,**kwargs):
+                self.assertEqual(args[0],'/usr/bin/node')
+                return actual_run(node,*args[1:],cwd=root,**kwargs)
+            original={'TA_PROFILE':'gcp-loopback','FIXTURE_SCOPE':'worker','LOG_NAMESPACE':'tradeastra','INVOCATION_ID':'fixture'}
+            def compare(active,explicit=''):
+                worker.write_text('FIXTURE_SCOPE=worker\n'+explicit)
+                (proc/'environ').write_bytes(b'\0'.join(os.fsencode(k+'='+v) for k,v in active.items())+b'\0')
+                cd.host_environment(proc)
+            with patch.multiple(cd,BASE=root,ETC=root,HOST=host),patch.object(cd,'run',side_effect=local_node):
+                compare(original)  # systemd adds exactly tradeastra, no config declaration
+                compare(original,'LOG_NAMESPACE=tradeastra\n')
+                for active,explicit in [
+                    ({**original,'LOG_NAMESPACE':'other'},''),
+                    ({**original,'LOG_NAMESPACE':'other'},'LOG_NAMESPACE=other\n'),
+                    (original,'LOG_NAMESPACE=other\n'),
+                    ({k:v for k,v in original.items() if k!='LOG_NAMESPACE'},''),
+                    ({**original,'UNEXPECTED_ENV':'unexpected'},''),
+                    ({**original,'TA_PROFILE':'different'},''),
+                    ({**original,'FIXTURE_SCOPE':'example'},'')]:
+                    with self.subTest(active=active,explicit=explicit),self.assertRaises(subprocess.CalledProcessError):
+                        compare(active,explicit)
+
     def test_stale_receipt_or_two_children_never_confirms_transfer(self):
         with tempfile.TemporaryDirectory() as temp,patch.object(cd,'run') as journal:
             root=Path(temp)
@@ -418,6 +461,30 @@ class Deployment(unittest.TestCase):
                          [('systemctl','restart',cd.UNITS[1])])
         self.assertTrue(all('handover' not in c.kwargs for c in cd.reconcile.call_args_list))
         self.assertEqual(self.gate,'open')
+
+    def test_adoption_retry_keeps_existing_gate_closed_on_preflight_failure(self):
+        self.rolling_setup()
+        cd.CURRENT.unlink()
+        cd.CURRENT.symlink_to(self.new)
+        (self.new/'.cd-managed').write_text(self.new.name)
+        cd.mark_success(self.new)
+        self.gate=self.new.name
+        previous=cd.run.side_effect
+        def unit(*args,**kw):
+            if 'NeedDaemonReload' in args:return 'no'
+            if 'ExecStart' in args:return str(cd.HOST)
+            return previous(*args,**kw)
+        cd.run.side_effect=unit
+        cd.reconcile.side_effect=RuntimeError('retry preflight failed')
+        with self.assertRaisesRegex(RuntimeError,'retry preflight failed'):
+            cd.adopt()
+        self.assertEqual(self.gate,self.new.name)
+        self.assertFalse(any('restart' in c.args for c in cd.run.call_args_list))
+        cd.reconcile.side_effect=None
+        cd.adopt()
+        self.assertEqual(self.gate,'open')
+        self.assertEqual([c.args for c in cd.run.call_args_list if 'restart' in c.args],
+                         [('systemctl','restart',cd.UNITS[1])])
 
     def test_api_only_preserves_worker_and_rechecks_evidence(self):
         self.rolling_setup(False)

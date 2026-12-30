@@ -141,7 +141,7 @@ install -m 0600 "$src/activate.py" "$tmp/activate.py"
 cd "$tmp"
 sha256sum --check <<'HASH'
 6950fbec0a000b09bac15b384af56ec14663cb145bf28d172dccee9a3765c3ef  receive.py
-cc553ba4309c33d45607a944f045367449b8c30294e0b72526365504614919fa  activate.py
+17db68f5d525bc05f7b48f4870f2f8e105ac0e3d7257f40d5f45d86700af72ed  activate.py
 HASH
 /usr/bin/python3 -I -m py_compile receive.py activate.py
 install -o root -g root -m 0755 activate.py /usr/local/libexec/.tradeastra-activate.new
@@ -263,6 +263,18 @@ sudo journalctl -t tradeastra-cd -n 10 --no-pager
 ```
 
 Adoption obtains the same deployment lock, verifies the currently active release, closes admission, checks flatness, restarts only the worker and repeats health and flatness checks before reopening. If adoption fails, keep CD disabled, inspect the phase and correct the condition before repeating adoption. A post-restart failure leaves entries held. Never manually edit the gate. Confirm the owner SHA matches the activated SHA at adoption, fresh scans, healthy API, armed TESTNET and disabled LIVE before restoring ingress and normal approvals.
+
+**Recover a failed adoption, not a release.** A post-restart adoption failure can leave both services healthy with the exact activated SHA still bound to the closed TESTNET admission gate. In particular, the systemd namespace belongs to the reviewed unit (`LogNamespace=tradeastra`); the helper accepts only `LOG_NAMESPACE=tradeastra` and still refuses any mismatched explicit configuration or other environment difference.
+
+If a reviewed helper-only correction is necessary, keep CD disabled and drain any prior release jobs. Keep ingress mutations blocked and TESTNET flat. Before installing anything, independently verify the current symlink is the same previously activated, managed release with its original trusted `cd-success`; both database histories exactly match that release, with no `maintenance.hold`, `.recovery` or `.rolling`; and a read-only check of `ta_testnet.release_admission` reports the active SHA as the exact closed gate, not a different attempt. Both units must be healthy, with the pinned unchanged host and drop-in, the locked host inode, matching systemd invocation, and a single child whose owner receipt and working directory match the same active SHA. If any check is uncertain, keep the fence and escalate. Do not print the protected environment or any credentials.
+
+Use the **CD-R4 helper upgrade** above from the exact newly reviewed helper correction checkout: under the exclusive lock, preserve both previously installed helpers, verify both new checksums, and atomically replace and compare the pair. This repairs only the root helpers; do not switch the active application symlink, reinstall or restart the supervisor outside adoption, change runtime environment, or migrate the databases. After installation and independent approval, retry only:
+
+```bash
+sudo /usr/local/libexec/tradeastra-activate --adopt-worker-host
+```
+
+A failed retry that starts with the same closed adoption gate preserves that gate. Do not manually clear it, remove a recovery record or bypass a check. On success, independently verify the worker-owner receipt, exact active SHA and histories, healthy services and fresh flat evidence, open gate, TESTNET armed and LIVE disabled before restoring ingress mutations and CD.
 
 **Subsequent releases.** Keep the existing GitHub environment approval, signed artifact verification, VM lock, two database backups, configuration backup and doctor. Do not edit configuration during a release. The activator checks the running host against the reviewed files and worker environment. Worker configuration or helper changes need a separately reviewed flat service window. A new host does not pick up edited environment files until systemd starts it.
 
