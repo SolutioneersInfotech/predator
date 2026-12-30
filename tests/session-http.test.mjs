@@ -174,6 +174,56 @@ test('browser login errors offer a fresh interactive sign-in without exposing ca
  assert.equal(exchanges,1);
 });
 
+test('stale and malformed state cannot consume current browser attempt; exact callbacks remain one-use',async t=>{
+ const events=[];t.mock.method(console,'error',line=>events.push(JSON.parse(line)));
+ let exchanges=0,issues=0;
+ const origin='https://workspace.invalid';
+ const issuer={authorizationEndpoint:'https://issuer.invalid/authorize',clientId:'fixture',async exchange(){
+  exchanges++;await new Promise(resolve=>setImmediate(resolve));return {issuer:'fixture',subject:'member',tenantId:'tenant'};
+ }};
+ const authority={issue:async()=>{issues++;return {token:'fixture'};}};
+ const app=express();
+ let router=sessionRouter(origin,authority,{},issuer);
+ app.use('/api/v1',(req,res,next)=>router(req,res,next));
+ const server=await new Promise(resolve=>{const srv=app.listen(0,'127.0.0.1',()=>resolve(srv));});
+ t.after(()=>server.close());
+ const request=(path,cookie)=>fetch('http://127.0.0.1:'+server.address().port+'/api/v1'+path,{redirect:'manual',headers:cookie?{cookie}:{}});
+ const begin=async()=>{const r=await request('/auth/login');assert.equal(r.status,303);
+  return {cookie:r.headers.getSetCookie()[0].split(';')[0],state:new URL(r.headers.get('location')).searchParams.get('state')};
+ };
+ const callback=(state,code='fixture')=>'/auth/callback?code='+code+'&state='+state;
+ const stale=await begin(),current=await begin();
+ const wrong=await request(callback(stale.state),current.cookie);
+ assert.equal(wrong.status,400);assert.deepEqual(wrong.headers.getSetCookie(),[]);
+ assert.equal(events.at(-1).reason,'state_mismatch');
+ const missing=await request(callback(current.state));assert.equal(missing.status,400);
+ assert.deepEqual(missing.headers.getSetCookie(),[]);assert.equal(events.at(-1).reason,'login_cookie_missing');
+ const duplicate=await request(callback(current.state)+'&state=wrong',current.cookie);
+ assert.equal(duplicate.status,400);assert.deepEqual(duplicate.headers.getSetCookie(),[]);
+ assert.deepEqual([exchanges,issues],[0,0]);
+ const racing=await Promise.all([request(callback(current.state),current.cookie),request(callback(current.state),current.cookie)]);
+ assert.deepEqual(racing.map(r=>r.status).sort(),[303,400]);
+ const success=racing.find(r=>r.status===303),replay=racing.find(r=>r.status===400);
+ assert.ok(success.headers.getSetCookie().some(c=>c.startsWith('__Host-ta_login=;')));
+ assert.ok(success.headers.getSetCookie().some(c=>c.startsWith('__Host-ta_session=')));
+ assert.deepEqual(replay.headers.getSetCookie(),[]);assert.deepEqual([exchanges,issues],[1,1]);
+ // Accepted state, malformed code: consume exact attempt before exchange.
+ const malformed=await begin();
+ const malformedResult=await request(callback(malformed.state,''),malformed.cookie);
+ assert.equal(malformedResult.status,400);assert.ok(malformedResult.headers.getSetCookie().some(c=>c.startsWith('__Host-ta_login=;')));
+ assert.equal((await request(callback(malformed.state),malformed.cookie)).status,400);assert.deepEqual([exchanges,issues],[1,1]);
+ // Process-local pending state is lost on restart, but a fresh attempt works;
+ // a late prior callback cannot clear the fresh attempt's cookie or consume it.
+ const interrupted=await begin();router=sessionRouter(origin,authority,{},issuer);
+ const fresh=await begin();
+ const interruptedResult=await request(callback(interrupted.state),interrupted.cookie);
+ assert.equal(interruptedResult.status,400);assert.deepEqual(interruptedResult.headers.getSetCookie(),[]);
+ const late=await request(callback(interrupted.state),fresh.cookie);
+ assert.equal(late.status,400);assert.deepEqual(late.headers.getSetCookie(),[]);
+ assert.equal((await request(callback(fresh.state),fresh.cookie)).status,303);
+ assert.deepEqual([exchanges,issues],[2,2]);
+});
+
 test('verified identity enrollment failure gives actionable browser feedback without private details',async t=>{
  const events=[];t.mock.method(console,'error',line=>events.push(JSON.parse(line)));
  const {loginStage}=await import('../src/session/loginDiagnostics.ts');

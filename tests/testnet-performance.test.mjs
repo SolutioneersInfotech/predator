@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {accountPerformance,botPerformance,verifyBotHistory} from "../src/testnet/performance.ts";
+import {snapshotPerformance,botPerformance,verifyBotHistory} from "../src/testnet/performance.ts";
 import {futuresValid} from "../src/derivatives/api/validation.ts";
+const accountPerformance=(...args)=>snapshotPerformance(...args).account;
 const terms={currency:"USD",multiplier:"0.001"},instruments=[{id:"27",settlementCurrency:"USD"}];
 const product={id:"27",contract_type:"perpetual_futures",notional_type:"vanilla",underlying_asset:{symbol:"BTC"},
  quoting_asset:{symbol:"USD"},settling_asset:{symbol:"USD"},contract_unit_currency:"BTC",contract_value:terms.multiplier};
@@ -24,6 +25,20 @@ test("account snapshot P&L uses exact decimal and verified settlement currency, 
  assert.equal(accountPerformance([base,base],instruments,{"27":terms}).unknownCurrency,true);
  assert.equal(accountPerformance([{...base,product:{id:"88",settling_asset:{symbol:"USD"}}}],instruments,{"27":terms}).unknownCurrency,true);
  assert.equal(accountPerformance([{...base,mark_price:"90",unrealized_pnl:"NaN"}],instruments,{"27":terms}).byCurrency[0].unrealized.value,null);
+});
+test("position P&L stays scoped to each product, preserving zero, signs and missing evidence",()=>{
+ const catalogue=[...instruments,{id:"28",settlementCurrency:"USD"}];
+ const other={...base,product_id:"28",size:"2",mark_price:"97"};
+ const proof={"27":terms,"28":terms};
+ const result=snapshotPerformance([base,other],catalogue,proof);
+ assert.deepEqual([...result.positionPnl],[["27","0.1"],["28","-0.006"]]);
+ assert.equal(result.account.byCurrency[0].unrealized.value,"0.094");
+ assert.equal(snapshotPerformance([{...base,unrealized_pnl:"0"}],catalogue,proof).positionPnl.get("27"),"0");
+ for(const rows of [[base,base],[base,{...base,size:"0"}],[{...base,size:"-0.00"},base],[{...base,mark_price:null}],[{...base,unrealized_pnl:"NaN"}],
+                     [{...base,product:{id:"27",settling_asset:{symbol:"INR"}}}]]){
+   assert.equal(snapshotPerformance(rows,catalogue,proof).positionPnl.size,0);
+ }
+ assert.equal(snapshotPerformance([base],catalogue,{}).positionPnl.size,0);
 });
 const current=1700000000000;
 function fixture({short=false,missingFee=false}={}){
