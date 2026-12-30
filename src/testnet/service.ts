@@ -7,7 +7,7 @@ import {retirement,RetirementError} from "./retirement.js";
 import {localQuota,retrySeconds,type Priority} from './quota.js';
 import {syncHints} from './hints.js';
 import { verifyTestnetIdentity } from "./identity.js";
-import {TestnetDeploymentDrainError,type StoredBrokerRecord} from "./store.js";
+import {TestnetDeploymentDrainError,TestnetFillScopeError,type StoredBrokerRecord} from "./store.js";
 import {evaluateResume,validResumeIdentity,rawResumeIdentityComplete,sealResumeSnapshot,verifiedResumeSnapshot,type ResumeIdentity,type ResumeSnapshotProof} from "./resume.js";
 import {captureOpenOrders,captureReconciliation,completeProductFillIdentities,type OpenOrderCapture} from "./orderEvidenceCapture.js";
 import { canonical } from "../backtest/manifest.js";
@@ -841,6 +841,12 @@ function buildTestnetService(
     };
   }
 
+  function intentMatchesScope(scope:TestnetScope,bot:StoredBotRecord,intent:StoredIntentRecord):boolean {
+    return bot.tenantId===scope.tenantId&&bot.memberId===scope.memberId&&intent.tenantId===scope.tenantId&&
+      intent.memberId===scope.memberId&&intent.botId===bot.id&&intent.instrumentId===bot.instrumentId&&
+      intent.terms?.product===bot.instrumentId;
+  }
+
   async function reconcileIntent(
     scope: TestnetScope,
     bot: StoredBotRecord,
@@ -848,7 +854,10 @@ function buildTestnetService(
     cred: { apiKey: string; apiSecret: string },
     priority:Priority="reconcile",
     deferred?:string[],
-  ): Promise<boolean> {
+  ): Promise<{kind:"settled"|"unsettled"|"scope_mismatch"}|{kind:"verified_working";venueOrderId:string}> {
+    // A bot-id-only journal lookup may expose inconsistent historical rows.
+    // Never look up or mutate another scope on the current account.
+    if(!intentMatchesScope(scope,bot,intent))return {kind:"scope_mismatch"};
     try {
       const evidenceStarted=now();
       const ordRes = await deltaRequest("GET", `/v2/orders/client_order_id/${intent.clientId}`, {}, cred,undefined,undefined,priority,!!intent.terms.riskBasis);
@@ -864,15 +873,15 @@ function buildTestnetService(
             if(bot.lastError==="Order submission uncertain/rejected (insufficient_margin); reconciliation required." ||
                bot.lastError===`Paused on restart: unresolved order ${intent.clientId}.`)
               bot.lastError=marginRejectionNotice;
-            return true;
+            return {kind:"settled"};
           }
           if(proof==="pre_migration" && deferred && env.TA_TESTNET_ARMED!=="1"){
             deferred.push(intent.clientId);
-            return true;
+            return {kind:"settled"};
           }
         }
         await store.recordEvent(intent.clientId, "unknown", "unknown", { status: ordRes.status });
-        return false;
+        return {kind:"unsettled"};
       }
       const row = ordRes.json.result as Record<string, unknown>;
       const venueId = strOrNull(row.id);
@@ -902,13 +911,13 @@ function buildTestnetService(
         bot.lastError = `Order reconciliation mismatch for ${intent.clientId}.`;
         await store.updateBot(bot);
         await store.appendActivity(bot.id, scope, "reconcile_discrepancy", bot.lastError);
-        return false;
+        return {kind:"unsettled"};
       }
 
       const fillsRes = await accountPages("/v2/fills",{product_ids:intent.instrumentId},cred,priority,AbortSignal.timeout(12000),!!intent.terms.riskBasis);
       if (fillsRes.status !== 200 || !fillsRes.json || fillsRes.json.success !== true || !Array.isArray(fillsRes.json.result)) {
         await store.recordEvent(intent.clientId, "unknown", "unknown", { reason: "fills_unavailable" }, venueId);
-        return false;
+        return {kind:"unsettled"};
       }
 
       const evidenceEnded=now();
@@ -927,12 +936,12 @@ function buildTestnetService(
         bot.lastError = `Fill quantity discrepancy on order ${venueId}.`;
         await store.updateBot(bot);
         await store.appendActivity(bot.id, scope, "fill_discrepancy", bot.lastError);
-        return false;
+        return {kind:"unsettled"};
       }
 
       for (const f of matchedFills) {
         const fid = strOrNull(f.id);
-        if (fid) await store.recordFill(fid, intent.clientId, bot.id, f);
+        if (fid) await store.recordScopedFill(scope,bot.id,bot.instrumentId,intent.clientId,fid,f);
       }
 
       const nextState: StoredIntentRecord["state"] =
@@ -959,10 +968,14 @@ function buildTestnetService(
           {started:evidenceStarted,ended:evidenceEnded},row,matchedFills):undefined;}catch{/* Optional evidence never changes reconciliation outcome. */}
       await store.recordEvent(intent.clientId, "observed", nextState, { venueId, rawState, remaining,
         riskVenueUserId:binding?.venueUserId??undefined,...(orderEvidence?{orderEvidence}:{}) }, venueId);
-      return nextState === "observed_filled" || nextState === "observed_canceled";
-    } catch {
+      if(nextState==="observed_filled"||nextState==="observed_canceled")return {kind:"settled"};
+      // Cancellation admission requires this call's successfully verified
+      // working order, not a previously persisted observed_working state.
+      return ordRes.json?.success===true&&remaining>0&&(rawState==="open"||rawState==="pending") ? {kind:"verified_working",venueOrderId:venueId} : {kind:"unsettled"};
+    } catch (error) {
+      if(error instanceof TestnetFillScopeError)return {kind:"scope_mismatch"};
       await store.recordEvent(intent.clientId, "unknown", "unknown").catch(() => {});
-      return false;
+      return {kind:"unsettled"};
     }
   }
 
@@ -985,8 +998,8 @@ function buildTestnetService(
     const unresolved = await store.listUnresolvedIntents(bot.id);
     for (const u of unresolved) {
       const settled = await reconcileIntent(scope, bot, u, cred);
-      if (!settled) {
-        bot.lastError = `Unresolved order intent ${u.clientId} blocks new order submission.`;
+      if (settled.kind!=="settled") {
+        bot.lastError = settled.kind==="scope_mismatch"?"Unresolved intent scope mismatch blocks new order submission.":`Unresolved order intent ${u.clientId} blocks new order submission.`;
         await store.updateBot(bot);
         await store.appendActivity(bot.id, scope, "intent_blocked", bot.lastError);
         return false;
@@ -1099,7 +1112,7 @@ function buildTestnetService(
     const unresolved = await store.listUnresolvedIntents(bot.id);
     for (const u of unresolved) {
       const settled = await reconcileIntent(scope, bot, u, cred);
-      if (!settled) return;
+      if (settled.kind!=="settled") return;
     }
 
     const pos = status.positions.find((p) => p.productId === bot.instrumentId);
@@ -1395,20 +1408,25 @@ function buildTestnetService(
     if (env.TA_TESTNET_ARMED !== "1" || !authorizeScope || !(await authorizeScope(scope))) return;
     const credential = unseal(scope, account.encryptedCredentials);
     for (const intent of await store.listUnresolvedIntents(bot.id)) {
-      if (await reconcileIntent(scope,bot,intent,credential,"emergency")) continue;
+      const result=await reconcileIntent(scope,bot,intent,credential,"emergency");
+      // Unsettled scope is not ownership evidence permitting cancellation.
+      // Keep stop_pending and never use a foreign client/order identifier.
+      if(result.kind==="scope_mismatch")return;
+      if(result.kind!=="verified_working")continue;
       const observed = (await store.listUnresolvedIntents(bot.id)).find(row => row.clientId === intent.clientId);
-      if (observed?.state !== "observed_working" || !observed.venueOrderId) continue;
+      if(observed&&!intentMatchesScope(scope,bot,observed))return;
+      if (observed?.state !== "observed_working" || observed.venueOrderId!==result.venueOrderId) continue;
       if (await store.cancelAttempted(intent.clientId) || !(await authorizeScope(scope))) continue;
       if(!await admit("emergency",0))return;
       // A crash after journaling leaves a reconciliation obligation, never a blind cancel replay.
-      await store.recordEvent(intent.clientId,"canceling","canceling");
+      if(!await store.recordScopedCancelAttempt(scope,bot.id,bot.instrumentId,observed.clientId,observed.venueOrderId))return;
       try {
         if (!(await authorizeScope(scope))) return;
         await deltaRequest("DELETE","/v2/orders",{},credential,{
           id:Number(observed.venueOrderId),product_id:Number(observed.instrumentId),
         });
       } catch { /* Exchange observation determines the outcome. */ }
-      await reconcileIntent(scope,bot,observed,credential,"emergency");
+      if((await reconcileIntent(scope,bot,observed,credential,"emergency")).kind==="scope_mismatch")return;
     }
     if ((await store.listUnresolvedIntents(bot.id)).length) return;
     const snapshot = await fetchLiveSnapshot(credential,account.accountHint,account.snapshot,undefined,"emergency",false,account);
@@ -1835,13 +1853,14 @@ function buildTestnetService(
             const cred = unseal(scope, account.encryptedCredentials);
             for (const u of unresolved) {
               const settled = await reconcileIntent(scope, freshBot, u, cred,"reconcile",deferred);
-              if (!settled && freshBot.state === "running") {
+              if (settled.kind!=="settled" && freshBot.state === "running") {
                 freshBot.state = "paused";
                 freshBot.revision += 1;
-                freshBot.lastError = `Paused on restart: unresolved order ${u.clientId}.`;
+                freshBot.lastError = settled.kind==="scope_mismatch"?"Paused on restart: unresolved intent scope mismatch.":`Paused on restart: unresolved order ${u.clientId}.`;
                 await store.updateBot(freshBot);
                 await store.appendActivity(freshBot.id, scope, "restart_reconcile_paused", freshBot.lastError);
               }
+              if(settled.kind==="scope_mismatch")return;
             }
           }).catch(() => {});
         }

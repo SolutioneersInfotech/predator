@@ -113,6 +113,9 @@ function lockKey(scope: TestnetScope, instrumentId: string, venue?: string | nul
 }
 
 export class TestnetCommandConflict extends Error {}
+export class TestnetFillScopeError extends Error {
+  constructor(){super("testnet_fill_scope_mismatch");}
+}
 export class TestnetDeploymentDrainError extends Error {
   constructor(){super("TESTNET entry admission is paused for deployment.");}
 }
@@ -921,6 +924,53 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       return net;
     },
 
+    // Existing cancel journal transition, bound atomically to the reloaded
+    // working intent. A changed scope/state/order or previous attempt cannot
+    // authorize an exchange cancel; preserve the existing venue lock.
+    async recordScopedCancelAttempt(scope:TestnetScope,botId:string,product:string,clientId:string,venueOrderId:string):Promise<boolean>{
+      const result=await db().query(`with bound as materialized (
+        select i.client_id from ta_testnet.intent i join ta_testnet.bot b
+          on (b.id,b.tenant_id,b.member_id,b.instrument_id)=(i.bot_id,i.tenant_id,i.member_id,i.instrument_id)
+        where (i.client_id,i.bot_id,i.tenant_id,i.member_id,i.instrument_id)=($1,$2,$3,$4,$5)
+          and i.terms->>'product'=$5 and i.state='observed_working' and i.venue_order_id=$6
+          and not exists(select from ta_testnet.event e where e.client_id=i.client_id and e.kind='canceling')
+          for update of i for share of b
+      ), changed as (
+        update ta_testnet.intent i set state='canceling',updated_at=clock_timestamp()
+          from bound where i.client_id=bound.client_id returning i.client_id
+      ) insert into ta_testnet.event(client_id,kind,facts)
+        select client_id,'canceling',null from changed`,
+        [clientId,botId,scope.tenantId,scope.memberId,product,venueOrderId]);
+      return result.rowCount===1;
+    },
+
+    // Runtime reconciliation binds the receipt to the durable bot/intent
+    // relationship, not independent caller-supplied foreign keys. Keep raw
+    // IDs/facts and the existing 043 trigger, including pre-observed fills.
+    async recordScopedFill(scope:TestnetScope,botId:string,product:string,clientId:string,venueId:string,facts:unknown):Promise<void>{
+      const params=[venueId,clientId,botId,scope.tenantId,scope.memberId,product,JSON.stringify(facts)];
+      const bound=`with bound as materialized (
+        select i.client_id,i.bot_id from ta_testnet.intent i join ta_testnet.bot b
+          on (b.id,b.tenant_id,b.member_id,b.instrument_id)=(i.bot_id,i.tenant_id,i.member_id,i.instrument_id)
+        where (i.client_id,i.bot_id,i.tenant_id,i.member_id,i.instrument_id)=($2,$3,$4,$5,$6)
+          and i.terms->>'product'=$6 for share of i,b
+      )`;
+      const {rows:[result]}=await db().query<{bound:boolean;inserted:boolean}>(bound+`, inserted as (
+        insert into ta_testnet.fill(venue_id,client_id,bot_id,facts)
+        select $1,client_id,bot_id,$7::jsonb from bound on conflict do nothing returning 1
+      ) select exists(select from bound) as bound,exists(select from inserted) as inserted`,params);
+      if(!result?.bound)throw new TestnetFillScopeError();
+      if(result.inserted)return;
+      // A concurrent insert may have committed while ON CONFLICT waited;
+      // use a fresh statement, rechecking scope as well as exact raw replay.
+      const {rows:[prior]}=await db().query<{bound:boolean;same:boolean}>(bound+`
+        select exists(select from bound) as bound,exists(select from ta_testnet.fill f join bound b using(client_id,bot_id)
+          where f.venue_id=$1 and f.facts=$7::jsonb) as same`,params);
+      if(!prior?.bound)throw new TestnetFillScopeError();
+      if(!prior.same)throw Error("testnet_fill_conflict");
+    },
+
+    // Historical fixture seam only; runtime reconciliation uses recordScopedFill.
     async recordFill(venueId: string, clientId: string, botId: string, facts: unknown): Promise<void> {
       const params = [venueId,clientId,botId,JSON.stringify(facts)];
       const result = await db().query(
