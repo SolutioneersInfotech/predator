@@ -3918,6 +3918,49 @@
         "description": "Read-only demat holdings and INR unallocated balance. No trading."
       }
     },
+    "/copilot/ask": {
+      "post": {
+        "operationId": "askAstra",
+        "description": "Read-only workspace questions. No trading commands or conversation persistence. Optional AI can classify approved vocabulary only.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BrokerXCSRFToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AstraQuestion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Scoped evidence or guidance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AstraAnswer"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/expert-picks/intelligence": {
       "get": {
         "operationId": "getTradeAstraPicks",
@@ -14455,77 +14498,179 @@
           "data"
         ]
       },
-      "TradeAstraPickConfidence": {
+      "AstraTopic": {
+        "type": "string",
+        "enum": [
+          "help",
+          "connect",
+          "portfolio",
+          "margin",
+          "exposure",
+          "bots",
+          "running",
+          "attention",
+          "reconcile",
+          "archive",
+          "orders",
+          "activity",
+          "blocked"
+        ]
+      },
+      "AstraScope": {
+        "type": "string",
+        "enum": [
+          "paper",
+          "testnet",
+          "guide"
+        ]
+      },
+      "AstraQuestion": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/AstraScope"
+          },
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "provider": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "accountId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/AstraTopic"
+          },
+          "symbol": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+          },
+          "useAI": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode",
+          "question"
+        ]
+      },
+      "AstraAnswer": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "topic": {
+            "$ref": "#/components/schemas/AstraTopic"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/AstraScope"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "guide",
+              "paper",
+              "testnet"
+            ]
+          },
+          "routing": {
+            "type": "string",
+            "enum": [
+              "local",
+              "gemini",
+              "unavailable"
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 480
+          },
+          "observedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "destination": {
+            "type": "string",
+            "enum": [
+              "automation",
+              "integrations",
+              "risk",
+              "portfolio",
+              "none"
+            ]
+          },
+          "rows": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "value": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 320
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ]
+            }
+          }
+        },
+        "required": [
+          "topic",
+          "mode",
+          "source",
+          "routing",
+          "summary",
+          "observedAt",
+          "destination",
+          "rows"
+        ]
+      },
+      "TradeAstraPickBoard": {
         "type": "object",
         "required": [
-          "kind",
-          "samples",
-          "successes",
-          "missing",
-          "ratePct",
-          "confidencePct",
-          "intervalPct",
-          "reason"
+          "source",
+          "status",
+          "reason",
+          "sourceCount",
+          "healthyCount",
+          "asOf",
+          "items"
         ],
         "additionalProperties": false,
         "properties": {
-          "kind": {
+          "source": {
             "type": "string",
             "enum": [
-              "prospective_net_directional_frequency"
+              "tradeastra"
             ]
           },
-          "samples": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "successes": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "missing": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "ratePct": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 100
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "confidencePct": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 100
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "intervalPct": {
-            "anyOf": [
-              {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "minimum": 0,
-                  "maximum": 100
-                },
-                "minItems": 2,
-                "maxItems": 2
-              },
-              {
-                "type": "null"
-              }
+          "status": {
+            "type": "string",
+            "enum": [
+              "unavailable",
+              "warming",
+              "ready",
+              "degraded"
             ]
           },
           "reason": {
@@ -14533,14 +14678,46 @@
               {
                 "type": "string",
                 "enum": [
-                  "insufficient_prospective_samples",
-                  "insufficient_observation_coverage"
+                  "licensed_source_required",
+                  "scanner_disabled",
+                  "source_degraded",
+                  "source_warming",
+                  "capacity_configuration_invalid"
                 ]
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "sourceCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4
+          },
+          "healthyCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4
+          },
+          "asOf": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TradeAstraPick"
+            },
+            "minItems": 0,
+            "maxItems": 4
           }
         }
       },
@@ -14746,32 +14923,77 @@
           }
         }
       },
-      "TradeAstraPickBoard": {
+      "TradeAstraPickConfidence": {
         "type": "object",
         "required": [
-          "source",
-          "status",
-          "reason",
-          "sourceCount",
-          "healthyCount",
-          "asOf",
-          "items"
+          "kind",
+          "samples",
+          "successes",
+          "missing",
+          "ratePct",
+          "confidencePct",
+          "intervalPct",
+          "reason"
         ],
         "additionalProperties": false,
         "properties": {
-          "source": {
+          "kind": {
             "type": "string",
             "enum": [
-              "tradeastra"
+              "prospective_net_directional_frequency"
             ]
           },
-          "status": {
-            "type": "string",
-            "enum": [
-              "unavailable",
-              "warming",
-              "ready",
-              "degraded"
+          "samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "successes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "missing": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ratePct": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "confidencePct": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "intervalPct": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "reason": {
@@ -14779,46 +15001,14 @@
               {
                 "type": "string",
                 "enum": [
-                  "licensed_source_required",
-                  "scanner_disabled",
-                  "source_degraded",
-                  "source_warming",
-                  "capacity_configuration_invalid"
+                  "insufficient_prospective_samples",
+                  "insufficient_observation_coverage"
                 ]
               },
               {
                 "type": "null"
               }
             ]
-          },
-          "sourceCount": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4
-          },
-          "healthyCount": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4
-          },
-          "asOf": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TradeAstraPick"
-            },
-            "minItems": 0,
-            "maxItems": 4
           }
         }
       }
