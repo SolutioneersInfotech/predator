@@ -1,4 +1,5 @@
 import WebSocket from "ws";
+import {createServer} from "node:net";
 import {listenOnLoopback,loopbackPort} from "./fixtures/loopback.mjs";
 import {once} from "node:events";
 import {test} from 'node:test';import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';
