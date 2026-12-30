@@ -8,6 +8,9 @@ import type {JournalIntent,JournalFill} from "./dailyLoss.js";
 export type OrderScope = {
     tenantId: string; memberId: string; venueUserId: string; generation: string;
 };
+export type CandidateIdentity = OrderScope & {
+    botId:string; product:string; clientId:string;
+};
 export type OrderCandidate = {
     scope: OrderScope; botId: string; product: string; intent: JournalIntent;
     lookup: unknown; journalFills: readonly JournalFill[]; venueFills: readonly unknown[];
@@ -20,7 +23,7 @@ export type OrderEvidenceCut = {
     openOrders: readonly unknown[];
     // Independent scoped candidate index from durable query, not inferred from
     // raw working order rows. Every indexed intent must have evidence.
-    expectedClientIds: readonly string[];
+    expectedCandidates: readonly CandidateIdentity[];
     candidates: readonly OrderCandidate[];
 };
 type Classified = {kind:"terminal"|"attributed_working";clientId:string;venueOrderId:string;
@@ -36,6 +39,10 @@ const row=(value:unknown):Row=>{
 function need(value:unknown):asserts value {if(!value)throw Error("unverified");}
 const uint=(value:unknown,max=15)=>typeof value==="string"&&new RegExp("^[1-9]\\d{0,"+(max-1)+"}$").test(value)?value:null;
 const uuid=(value:unknown)=>typeof value==="string"&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
+// Delta's documented Fill identifier is UUID (both representations).
+// Match raw/journal spelling exactly; deduplicate the underlying UUID.
+const fillIdentity=(value:unknown)=>typeof value==="string"&&
+    (/^[0-9a-f]{32}$/.test(value)||uuid(value))?value.replaceAll("-",""):null;
 const generation=(value:unknown)=>typeof value==="string"&&/^(0|[1-9]\d{0,19})$/.test(value);
 const validScope=(s:OrderScope)=>s&&uuid(s.tenantId)&&uuid(s.memberId)&&!!uint(s.venueUserId,20)&&generation(s.generation);
 const equalScope=(a:OrderScope,b:OrderScope)=>a.tenantId===b.tenantId&&a.memberId===b.memberId&&a.venueUserId===b.venueUserId&&a.generation===b.generation;
@@ -71,8 +78,15 @@ function equalJson(a:unknown,b:unknown):boolean {
     const x=row(a),y=row(b),keys=Object.keys(x).sort(),other=Object.keys(y).sort();
     return keys.length===other.length&&keys.every((k,i)=>k===other[i]&&equalJson(x[k],y[k]));
 }
-function exactOrder(value:unknown,scope:OrderScope,client:string,id:string,product:string,side:"buy"|"sell",size:bigint,reduceOnly:boolean) {
+function exactOrder(value:unknown,scope:OrderScope,client:string,id:string,product:string,side:"buy"|"sell",size:bigint,reduceOnly:boolean,admittedAt:number,asOf:number) {
     const r=row(value);sameOwnerFact(r,scope);
+    for(const name of ["limit_price","stop_order_type","stop_price","bracket_stop_loss_price","bracket_take_profit_price","bracket_trail_amount"])
+        need(!Object.hasOwn(r,name)||r[name]===null);
+    need(!Object.hasOwn(r,"bracket_order")||r.bracket_order===false);
+    const created=Object.hasOwn(r,"created_at")?exactMicros(r.created_at):null;
+    const updated=Object.hasOwn(r,"updated_at")?exactMicros(r.updated_at):null;
+    for(const time of [created,updated])if(time!==null)need(time>=admittedAt*1000&&time<=asOf*1000);
+    need(created===null||updated===null||updated>=created);
     need(r.client_order_id===client&&r.id===id&&r.product_id===product&&r.side===side&&
         r.order_type==="market_order"&&r.reduce_only===reduceOnly&&lots(r.size)===size&&
         typeof r.state==="string"&&["open","pending","closed","filled","cancelled","canceled"].includes(r.state));
@@ -95,7 +109,7 @@ function classify(scope:OrderScope,c:OrderCandidate,asOf:number,open:Map<string,
         t.product===c.product&&(t.side==="buy"||t.side==="sell")&&(t.action==="open"||t.action==="close")&&t.limit===null&&
         typeof t.size==="number"&&Number.isSafeInteger(t.size));
     const size=lots(String(t.size)),reduceOnly=t.action==="close",side=t.side;
-    const observed=exactOrder(c.lookup,scope,i.clientId,venueOrderId,c.product,side,size,reduceOnly);
+    const observed=exactOrder(c.lookup,scope,i.clientId,venueOrderId,c.product,side,size,reduceOnly,basis.admittedAt,asOf);
     const state=observed.working?"observed_working":
         observed.state==="closed"||observed.state==="filled"?"observed_filled":"observed_canceled";
     // A matching lookup does NOT repair a stale/unresolved durable intent.
@@ -103,24 +117,32 @@ function classify(scope:OrderScope,c:OrderCandidate,asOf:number,open:Map<string,
         typeof last.remaining==="number"&&Number.isSafeInteger(last.remaining)&&lots(String(last.remaining),true)===observed.remaining);
     if(observed.working){
         need(open.has(venueOrderId));
-        const listed=exactOrder(open.get(venueOrderId),scope,i.clientId,venueOrderId,c.product,side,size,reduceOnly);
+        const listed=exactOrder(open.get(venueOrderId),scope,i.clientId,venueOrderId,c.product,side,size,reduceOnly,basis.admittedAt,asOf);
         need(listed.working&&listed.state===observed.state&&listed.remaining===observed.remaining);
         open.delete(venueOrderId);
     }else need(!open.has(venueOrderId));
     need(c.journalFills.length<=10000&&c.venueFills.length<=10000&&c.journalFills.length===c.venueFills.length);
     const journal=new Map<string,Row>();
     for(const f of c.journalFills){
-        need(uint(f.venueId)&&f.clientId===i.clientId&&!seenFills.has(f.venueId));
-        seenFills.add(f.venueId);journal.set(f.venueId,row(f.facts));
+        const identity=fillIdentity(f.venueId);
+        need(identity&&f.clientId===i.clientId&&!seenFills.has(identity));
+        seenFills.add(identity);journal.set(f.venueId,row(f.facts));
     }
     let total=0n;
     for(const value of c.venueFills){
-        const v=row(value),id=uint(v.id);
-        need(id&&journal.has(id));
+        const v=row(value),id=v.id;
+        need(typeof id==="string"&&fillIdentity(id)&&journal.has(id));
         const j=journal.get(id)!;journal.delete(id);
         for(const r of [v,j]){
             sameOwnerFact(r,scope);
             need(r.id===id&&r.order_id===venueOrderId&&r.product_id===c.product&&r.side===side);
+            need(!Object.hasOwn(r,"client_order_id")||r.client_order_id===i.clientId);
+            need(!Object.hasOwn(r,"fill_type")||r.fill_type==="normal");
+            need(!Object.hasOwn(r,"settling_asset_symbol")||r.settling_asset_symbol===basis.currency);
+            if(Object.hasOwn(r,"product"))need(row(r.product).id===c.product);
+            if(Object.hasOwn(r,"settling_asset"))need(row(r.settling_asset).symbol===basis.currency);
+            if(Object.hasOwn(r,"product")&&Object.hasOwn(row(r.product),"settling_asset"))
+                need(row(row(r.product).settling_asset).symbol===basis.currency);
         }
         const quantity=lots(v.size);
         need(lots(j.size)===quantity&&positivePrice(j.price)===positivePrice(v.price)&&
@@ -142,13 +164,17 @@ export function classifyOrderEvidence(cut:OrderEvidenceCut):OrderEvidence {
         if(!Number.isSafeInteger(asOf)||!Number.isSafeInteger(now)||!Number.isSafeInteger(asOf*1000)||!Number.isSafeInteger(now*1000)||asOf<=0||now<asOf||now-asOf>=15000)
             return {kind:"unverified",reason:"stale"};
         if(cut.completeOpenOrders!==true||cut.completeCandidates!==true||cut.completeFills!==true||
-            !Array.isArray(cut.openOrders)||!Array.isArray(cut.candidates)||!Array.isArray(cut.expectedClientIds)||
-            cut.openOrders.length>100||cut.candidates.length>100||cut.expectedClientIds.length>100)
+            !Array.isArray(cut.openOrders)||!Array.isArray(cut.candidates)||!Array.isArray(cut.expectedCandidates)||
+            cut.openOrders.length>100||cut.candidates.length>100||cut.expectedCandidates.length>100)
             return {kind:"unverified",reason:"incomplete"};
-        const expected=new Set(cut.expectedClientIds);
-        if(expected.size!==cut.expectedClientIds.length||expected.size!==cut.candidates.length||
-            cut.expectedClientIds.some(id=>typeof id!=="string"||!/^[a-f0-9]{32}$/.test(id)))
-            return {kind:"unverified",reason:"incomplete"};
+        const expected=new Map<string,CandidateIdentity>();
+        for(const identity of cut.expectedCandidates){
+            if(!validScope(identity)||!equalScope(scope,identity)||!uuid(identity.botId)||!uint(identity.product)||
+                typeof identity.clientId!=="string"||!/^[a-f0-9]{32}$/.test(identity.clientId)||expected.has(identity.clientId))
+                return {kind:"unverified",reason:"incomplete"};
+            expected.set(identity.clientId,identity);
+        }
+        if(expected.size!==cut.candidates.length)return {kind:"unverified",reason:"incomplete"};
         const open=new Map<string,unknown>(),clientIds=new Set<string>(),venueIds=new Set<string>(),fills=new Set<string>();
         for(const value of cut.openOrders){
             const r=row(value),id=uint(r.id);
@@ -156,7 +182,10 @@ export function classifyOrderEvidence(cut:OrderEvidenceCut):OrderEvidence {
         }
         const orders:Classified[]=[];let totalFills=0;
         for(const c of cut.candidates){
-            need(expected.delete(c.intent.clientId)&&!clientIds.has(c.intent.clientId)&&typeof c.intent.venueOrderId==="string"&&!venueIds.has(c.intent.venueOrderId));
+            const identity=expected.get(c.intent.clientId);
+            need(identity&&equalScope(identity,c.scope)&&identity.botId===c.botId&&identity.product===c.product&&
+                !clientIds.has(c.intent.clientId)&&typeof c.intent.venueOrderId==="string"&&!venueIds.has(c.intent.venueOrderId));
+            expected.delete(c.intent.clientId);
             totalFills+=c.journalFills.length;need(totalFills<=10000);
             clientIds.add(c.intent.clientId);venueIds.add(c.intent.venueOrderId);
             orders.push(classify(scope,c,asOf,open,fills));
