@@ -165,5 +165,259 @@
     "intelligence_grant_guard()",
     "intelligence_step(text)",
     "linear_journal_boundary()"
-  ]
+  ],
+  "columnExecutor": {
+    "tables": {
+      "broker_account": [
+        "SELECT"
+      ],
+      "bot": [
+        "SELECT"
+      ],
+      "intent": [
+        "SELECT"
+      ],
+      "event": [
+        "SELECT"
+      ],
+      "fill": [
+        "SELECT"
+      ],
+      "activity": [
+        "SELECT"
+      ],
+      "daily_risk_day": [
+        "SELECT"
+      ],
+      "retirement": [
+        "SELECT"
+      ],
+      "valid_owner_resolution": [
+        "SELECT"
+      ],
+      "request_metrics": [
+        "SELECT"
+      ],
+      "release_admission": [
+        "SELECT"
+      ]
+    },
+    "columns": {
+      "owner_resolution.bot_id": [
+        "SELECT"
+      ],
+      "broker_account.state": [
+        "UPDATE"
+      ],
+      "broker_account.last_verified_at": [
+        "UPDATE"
+      ],
+      "broker_account.last_error": [
+        "UPDATE"
+      ],
+      "broker_account.snapshot": [
+        "UPDATE"
+      ],
+      "broker_account.updated_at": [
+        "UPDATE"
+      ],
+      "bot.revision": [
+        "UPDATE"
+      ],
+      "bot.state": [
+        "UPDATE"
+      ],
+      "bot.cumulative_loss": [
+        "UPDATE"
+      ],
+      "bot.last_signal": [
+        "UPDATE"
+      ],
+      "bot.last_error": [
+        "UPDATE"
+      ],
+      "bot.updated_at": [
+        "UPDATE"
+      ],
+      "bot.stop_pending": [
+        "UPDATE"
+      ],
+      "intent.state": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "intent.venue_order_id": [
+        "UPDATE"
+      ],
+      "intent.updated_at": [
+        "UPDATE"
+      ],
+      "daily_risk_day.state": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "intent.client_id": [
+        "INSERT"
+      ],
+      "intent.bot_id": [
+        "INSERT"
+      ],
+      "intent.tenant_id": [
+        "INSERT"
+      ],
+      "intent.member_id": [
+        "INSERT"
+      ],
+      "intent.instrument_id": [
+        "INSERT"
+      ],
+      "intent.terms": [
+        "INSERT"
+      ],
+      "intent.reservation": [
+        "INSERT"
+      ],
+      "event.client_id": [
+        "INSERT"
+      ],
+      "event.kind": [
+        "INSERT"
+      ],
+      "event.facts": [
+        "INSERT"
+      ],
+      "fill.venue_id": [
+        "INSERT"
+      ],
+      "fill.client_id": [
+        "INSERT"
+      ],
+      "fill.bot_id": [
+        "INSERT"
+      ],
+      "fill.facts": [
+        "INSERT"
+      ],
+      "activity.bot_id": [
+        "INSERT"
+      ],
+      "activity.tenant_id": [
+        "INSERT"
+      ],
+      "activity.member_id": [
+        "INSERT"
+      ],
+      "activity.event": [
+        "INSERT"
+      ],
+      "activity.detail": [
+        "INSERT"
+      ],
+      "daily_risk_day.bot_id": [
+        "INSERT"
+      ],
+      "daily_risk_day.tenant_id": [
+        "INSERT"
+      ],
+      "daily_risk_day.member_id": [
+        "INSERT"
+      ],
+      "daily_risk_day.utc_day": [
+        "INSERT"
+      ]
+    },
+    "sequences": [
+      "activity_sequence_seq",
+      "event_sequence_seq"
+    ],
+    "functions": [
+      "admit_request(text,integer)",
+      "instrument_blocked(uuid,uuid,text,text)",
+      "release_entry_allowed()"
+    ]
+  },
+  "scopedFillFixture": {
+    "function": "c2b_fixture_ingest_fill(uuid,uuid,uuid,text,text,text,text,jsonb)",
+    "ownerColumns": {
+      "intent.client_id": [
+        "SELECT"
+      ],
+      "intent.bot_id": [
+        "SELECT"
+      ],
+      "intent.tenant_id": [
+        "SELECT"
+      ],
+      "intent.member_id": [
+        "SELECT"
+      ],
+      "intent.instrument_id": [
+        "SELECT"
+      ],
+      "intent.terms": [
+        "SELECT"
+      ],
+      "intent.venue_order_id": [
+        "SELECT"
+      ],
+      "intent.state": [
+        "SELECT"
+      ],
+      "bot.id": [
+        "SELECT"
+      ],
+      "bot.tenant_id": [
+        "SELECT"
+      ],
+      "bot.member_id": [
+        "SELECT"
+      ],
+      "bot.instrument_id": [
+        "SELECT"
+      ],
+      "bot.symbol": [
+        "SELECT"
+      ],
+      "broker_account.tenant_id": [
+        "SELECT"
+      ],
+      "broker_account.member_id": [
+        "SELECT"
+      ],
+      "broker_account.generation": [
+        "SELECT"
+      ],
+      "broker_account.verified_venue_id": [
+        "SELECT"
+      ],
+      "broker_account.state": [
+        "SELECT"
+      ],
+      "intent.updated_at": [
+        "UPDATE"
+      ],
+      "bot.updated_at": [
+        "UPDATE"
+      ],
+      "broker_account.updated_at": [
+        "UPDATE"
+      ],
+      "fill.venue_id": [
+        "SELECT",
+        "INSERT"
+      ],
+      "fill.client_id": [
+        "SELECT",
+        "INSERT"
+      ],
+      "fill.bot_id": [
+        "SELECT",
+        "INSERT"
+      ],
+      "fill.facts": [
+        "SELECT",
+        "INSERT"
+      ]
+    }
+  }
 }
