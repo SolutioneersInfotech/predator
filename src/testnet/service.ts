@@ -7,7 +7,7 @@ import {retirement,RetirementError} from "./retirement.js";
 import {localQuota,retrySeconds,type Priority} from './quota.js';
 import {syncHints} from './hints.js';
 import { verifyTestnetIdentity } from "./identity.js";
-import {TestnetDeploymentDrainError,TestnetFillScopeError,type StoredBrokerRecord} from "./store.js";
+import {TestnetDeploymentDrainError,TestnetFillScopeError,TestnetEventScopeError,TestnetEventStaleError,type ScopedEventState,type StoredBrokerRecord} from "./store.js";
 import {evaluateResume,validResumeIdentity,rawResumeIdentityComplete,sealResumeSnapshot,verifiedResumeSnapshot,type ResumeIdentity,type ResumeSnapshotProof} from "./resume.js";
 import {captureOpenOrders,captureReconciliation,completeProductFillIdentities,type OpenOrderCapture} from "./orderEvidenceCapture.js";
 import { canonical } from "../backtest/manifest.js";
@@ -858,6 +858,8 @@ function buildTestnetService(
     // A bot-id-only journal lookup may expose inconsistent historical rows.
     // Never look up or mutate another scope on the current account.
     if(!intentMatchesScope(scope,bot,intent))return {kind:"scope_mismatch"};
+    const observe=(kind:"unknown"|"observed",state:ScopedEventState,facts?:unknown,venueOrderId?:string|null)=>
+      store.recordScopedEvent(scope,bot.id,bot.instrumentId,intent.clientId,intent.state,intent.venueOrderId,kind,state,facts,venueOrderId);
     try {
       const evidenceStarted=now();
       const ordRes = await deltaRequest("GET", `/v2/orders/client_order_id/${intent.clientId}`, {}, cred,undefined,undefined,priority,!!intent.terms.riskBasis);
@@ -880,7 +882,7 @@ function buildTestnetService(
             return {kind:"settled"};
           }
         }
-        await store.recordEvent(intent.clientId, "unknown", "unknown", { status: ordRes.status });
+        await observe("unknown", "unknown", { status: ordRes.status });
         return {kind:"unsettled"};
       }
       const row = ordRes.json.result as Record<string, unknown>;
@@ -906,7 +908,7 @@ function buildTestnetService(
         size !== intent.terms.size ||
         reduceOnly !== (intent.terms.action === "close")
       ) {
-        await store.recordEvent(intent.clientId, "unknown", "discrepancy", { reason: "order_mismatch" }, venueId);
+        await observe("unknown", "discrepancy", { reason: "order_mismatch" }, venueId);
         if (bot.state === "running") { bot.state = "paused"; bot.revision += 1; }
         bot.lastError = `Order reconciliation mismatch for ${intent.clientId}.`;
         await store.updateBot(bot);
@@ -916,7 +918,7 @@ function buildTestnetService(
 
       const fillsRes = await accountPages("/v2/fills",{product_ids:intent.instrumentId},cred,priority,AbortSignal.timeout(12000),!!intent.terms.riskBasis);
       if (fillsRes.status !== 200 || !fillsRes.json || fillsRes.json.success !== true || !Array.isArray(fillsRes.json.result)) {
-        await store.recordEvent(intent.clientId, "unknown", "unknown", { reason: "fills_unavailable" }, venueId);
+        await observe("unknown", "unknown", { reason: "fills_unavailable" }, venueId);
         return {kind:"unsettled"};
       }
 
@@ -931,7 +933,7 @@ function buildTestnetService(
           (!intent.terms.riskBasis || (typeof f.size==="string" && /^[1-9]\d{0,14}$/.test(f.size))));
       const filledQty = matchedFills.reduce((sum, f) => sum + Number(f.size ?? 0), 0);
       if (!complete || filledQty !== size - remaining) {
-        await store.recordEvent(intent.clientId, "unknown", "discrepancy", { reason: "fill_qty_mismatch", filledQty, expected: size - remaining }, venueId);
+        await observe("unknown", "discrepancy", { reason: "fill_qty_mismatch", filledQty, expected: size - remaining }, venueId);
         if (bot.state === "running") { bot.state = "paused"; bot.revision += 1; }
         bot.lastError = `Fill quantity discrepancy on order ${venueId}.`;
         await store.updateBot(bot);
@@ -966,15 +968,17 @@ function buildTestnetService(
         captureReconciliation({tenantId:scope.tenantId,memberId:scope.memberId,venueUserId:binding.venueUserId,
           generation:binding.generation,botId:bot.id,product:intent.instrumentId,clientId:intent.clientId},
           {started:evidenceStarted,ended:evidenceEnded},row,matchedFills):undefined;}catch{/* Optional evidence never changes reconciliation outcome. */}
-      await store.recordEvent(intent.clientId, "observed", nextState, { venueId, rawState, remaining,
+      await observe("observed", nextState, { venueId, rawState, remaining,
         riskVenueUserId:binding?.venueUserId??undefined,...(orderEvidence?{orderEvidence}:{}) }, venueId);
       if(nextState==="observed_filled"||nextState==="observed_canceled")return {kind:"settled"};
       // Cancellation admission requires this call's successfully verified
       // working order, not a previously persisted observed_working state.
       return ordRes.json?.success===true&&remaining>0&&(rawState==="open"||rawState==="pending") ? {kind:"verified_working",venueOrderId:venueId} : {kind:"unsettled"};
     } catch (error) {
-      if(error instanceof TestnetFillScopeError)return {kind:"scope_mismatch"};
-      await store.recordEvent(intent.clientId, "unknown", "unknown").catch(() => {});
+      if(error instanceof TestnetFillScopeError||error instanceof TestnetEventScopeError)return {kind:"scope_mismatch"};
+      if(error instanceof TestnetEventStaleError)return {kind:"unsettled"};
+      try{await observe("unknown","unknown");}
+      catch(failure){if(failure instanceof TestnetEventScopeError)return {kind:"scope_mismatch"};}
       return {kind:"unsettled"};
     }
   }
@@ -1042,10 +1046,12 @@ function buildTestnetService(
       return false;
     }
 
+    const observe=(kind:"unknown"|"observed",state:ScopedEventState,facts?:unknown,venueOrderId?:string|null)=>
+      store.recordScopedEvent(scope,bot.id,bot.instrumentId,clientId,"submitting",null,kind,state,facts,venueOrderId);
     try {
       if (!(await authorizeScope(scope))) {
         if(Number.isFinite(expiresAt))await store.recordNotDispatched(bot,clientId,"authorization_revoked");
-        else await store.recordEvent(clientId, "unknown", "unknown", { reason: "authorization_revoked" });
+        else await observe("unknown", "unknown", { reason: "authorization_revoked" });
         return false;
       }
       if (now()>=expiresAt) {
@@ -1070,7 +1076,7 @@ function buildTestnetService(
       }
       if (res.status < 200 || res.status >= 300 || !res.json || res.json.success === false || !res.json.result) {
         const msg = strOrNull((res.json?.error as Record<string, unknown> | undefined)?.code) ?? `HTTP ${res.status}`;
-        await store.recordEvent(clientId, "unknown", "unknown", { status: res.status, code: msg, ambiguous:true });
+        await observe("unknown", "unknown", { status: res.status, code: msg, ambiguous:true });
         bot.lastError = `Order submission uncertain/rejected (${msg}); reconciliation required.`;
         await store.updateBot(bot);
         await store.appendActivity(bot.id, scope, "order_uncertain", bot.lastError);
@@ -1080,20 +1086,22 @@ function buildTestnetService(
       const row = res.json.result as Record<string, unknown>;
       const venueId = strOrNull(row.id);
       if (row.client_order_id !== clientId || strOrNull(row.product_id) !== bot.instrumentId) {
-        await store.recordEvent(clientId, "unknown", "unknown", { reason: "ack_mismatch" }, venueId);
+        await observe("unknown", "unknown", { reason: "ack_mismatch" }, venueId);
         return false;
       }
       const remaining = Number(row.unfilled_size ?? row.size ?? size);
       const rawState = strOrNull(row.state);
       const nextState: StoredIntentRecord["state"] = "acknowledged";
-      await store.recordEvent(clientId, "observed", nextState, { venueId, rawState, remaining }, venueId);
+      await observe("observed", nextState, { venueId, rawState, remaining }, venueId);
       bot.lastError = null;
       await store.updateBot(bot);
       await store.appendActivity(bot.id, scope, protective ? "risk_close_order" : "order_submitted", `${side} ${size} ${bot.symbol} (${reason})`);
       return true;
-    } catch {
-      await store.recordEvent(clientId, "unknown", "unknown", { reason: "transport_error" }).catch(() => {});
-      bot.lastError = "Order submission transport failed; reconciliation required before next order.";
+    } catch (error) {
+      const stale=error instanceof TestnetEventStaleError||error instanceof TestnetEventScopeError;
+      if(!stale)await observe("unknown", "unknown", { reason: "transport_error" }).catch(() => {});
+      bot.lastError = stale?"Order journal changed; reconciliation required before next order.":
+        "Order submission transport failed; reconciliation required before next order.";
       await store.updateBot(bot);
       await store.appendActivity(bot.id, scope, "order_unknown", bot.lastError);
       return false;
