@@ -16,11 +16,14 @@ TESTNET account, never LIVE.
   leading-zero aliases), contradictory product symbols/nested IDs, explicit
   mismatched user IDs or an unmarked legacy projection are not ownership proof.
   Canonical inactive/unknown-catalogue product IDs remain valid, rather than
-  being confused with the selected bot. The first valid refresh of a legacy
-  projection reads the ordinary bounded full fill window; later polls stay
-  incremental. Retained legacy display fills not confirmed in that window
+  being confused with the selected bot. Ordinary background refreshes keep
+  the existing incremental fill cursor even during rollout. A user-requested
+  broker refresh may attempt a bounded complete window after the ordinary
+  snapshot succeeds; timeout, overflow, conflicting or incomplete history
+  leaves the ordinary healthy snapshot intact, but cannot prove historical
+  ownership. Retained legacy display fills not confirmed in that window
   cannot establish historical ownership. No extra broker request is launched
-  by lifecycle preview or confirmation.
+  by lifecycle preview, confirmation, or ordinary background polling.
 - **Resume** is an explicit decision for a previously-used stopped or paused
   bot. Get `/api/v1/testnet/bots/resume-preview?id=<bot UUID>` with a valid
   current session and CSRF header. The result includes exact revision, account

@@ -1839,6 +1839,20 @@ test("resume only allows fully attributed open inventory; manual partial/full cl
   const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
     positionSize:"2",maxPositionSize:"6",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
   await seedQualifiedEntry(store,scope,bot,now);
+  const old=structuredClone(await store.getBroker(scope));
+  delete old.snapshot.sync.resumeProof;await store.refreshBroker(old);
+  now+=16000;
+  const beforePoll=mock.calls.length;
+  await svc.tickAll(async()=>true);
+  const fillsPoll=mock.calls.slice(beforePoll).filter(c=>c.path==="/v2/fills");
+  assert.equal(fillsPoll.length,1);assert.match(fillsPoll[0].search,/start_time=/);
+  const incomplete=await svc.resumePreview(scope,bot.id,resumeIdentity);
+  assert.equal(incomplete.action,null);assert.ok(incomplete.blockers.includes("risk_evidence_unavailable"));
+  now+=3000;const beforeRefresh=mock.calls.length;
+  await svc.refresh(scope);
+  const refreshCalls=mock.calls.slice(beforeRefresh).filter(c=>c.path==="/v2/fills");
+  assert.equal(refreshCalls.length,2);assert.match(refreshCalls[0].search,/start_time=/);
+  assert.doesNotMatch(refreshCalls[1].search,/start_time=/);
   const exact=await svc.resumePreview(scope,bot.id,resumeIdentity);
   assert.equal(exact.eligibility,"attributed_open",JSON.stringify(exact));assert.equal(exact.action,"resume");
   assert.equal(exact.positionLots,"2");assert.equal(exact.recordedLots,"2");
@@ -1913,4 +1927,52 @@ test("resume authority requires lossless raw product and account identities, not
   await store.refreshBroker(tampered);
   assert.equal((await svc.resumePreview(scope,bot.id,resumeIdentity)).action,null);
   assert.equal(mock.calls.filter(x=>x.method==="POST").length,0);
+});
+
+test("legacy long-lived account retains healthy incremental worker refresh when explicit full history exceeds cap",async(t)=>{
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+  let now=1700000100000,large=false;
+  const recent={id:"recent",order_id:"777",product_id:"27",product_symbol:"BTCUSD",side:"buy",size:"1",price:"95000",created_at:String((now-1000)*1000)};
+  const mock=mockDeltaTransport({fills:()=>[recent],nowSec:now/1000});
+  const reads=[];
+  const transport=async(url,init)=>{
+    assert.equal(init.method,"GET"); // no exchange mutation, even with a running fixture
+    if(url.pathname==="/v2/history/candles")return Response.json({success:false},{status:503});
+    if(url.pathname==="/v2/fills"){
+      reads.push(url.search);
+      if(large&&!url.searchParams.has("start_time")){
+        const page=Number(url.searchParams.get("after")??0);
+        return Response.json({success:true,meta:{after:String(page+1)},result:Array.from({length:50},(_,i)=>({
+          ...recent,id:"archive-"+(page*50+i),created_at:String((now-100000-page*50-i)*1000)
+        }))});
+      }
+    }
+    return mock.fn(url,init);
+  };
+  const svc=createTestnetService(SECRET_ENV,store,transport,()=>now);t.after(()=>svc.close());
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"2",maxPositionSize:"6",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+  await seedRunningFixture(store,scope,bot);
+  const legacy=structuredClone(await store.getBroker(scope));
+  delete legacy.snapshot.sync.resumeProof;
+  legacy.snapshot.fills=[...legacy.snapshot.fills,...Array.from({length:999},(_,i)=>({
+    id:"old-"+i,productId:"27",symbol:"BTCUSD",side:"buy",size:"1",price:"95000",fee:null,
+    createdAt:String((now-2000-i)*1000)
+  }))];
+  await store.refreshBroker(legacy);large=true;
+  reads.length=0;now+=75000;await svc.tickAll(async()=>true);
+  assert.equal(reads.length,1);assert.match(reads[0],/start_time=/);
+  assert.equal((await store.getBroker(scope)).state,"connected");
+  assert.equal((await store.getBot(scope,bot.id)).state,"running");
+  assert.equal((await store.getBroker(scope)).snapshot.sync.resumeProof.fillHistoryComplete,false);
+  now+=75000;reads.length=0;
+  const fresh=await svc.refresh(scope);
+  assert.equal(fresh.state,"connected");assert.equal(fresh.fills.length,1000);
+  assert.match(reads[0],/start_time=/);assert.equal(reads.filter(q=>!q.includes("start_time=")).length,20);
+  assert.equal((await store.getBroker(scope)).snapshot.sync.resumeProof.fillHistoryComplete,false);
+  assert.equal((await store.getBot(scope,bot.id)).state,"running");
+  now+=75000;reads.length=0;await svc.tickAll(async()=>true);
+  assert.equal(reads.length,1);assert.match(reads[0],/start_time=/);
+  assert.equal((await store.getBroker(scope)).state,"connected");
 });

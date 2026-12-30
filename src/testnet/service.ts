@@ -546,6 +546,7 @@ export function createTestnetService(
     priorStatus?: TestnetBrokerStatus | null,
     verifiedBalances?: {status: number; json: Record<string, unknown>},
     priority:Priority="poll",
+    recoverResumeHistory=false,
   ): Promise<TestnetBrokerStatus> {
     const deadline=AbortSignal.timeout(12000);
     async function snapshotRead(path: string, query: Record<string, string>, auth?: typeof cred) {
@@ -628,10 +629,10 @@ export function createTestnetService(
     },0);
     const fillQuery:Record<string,string>={};
     const priorResume=verifiedResumeSnapshot(priorStatus,priorStatus?.sync?.riskVenueUserId);
-    // One complete bounded history read when upgrading a legacy projection.
-    // Thereafter retain the existing incremental polling; incomplete old
-    // retained history never magically becomes verified on later refreshes.
-    if(priorResume&&latest>60000000)fillQuery.start_time=String(latest-60000000);
+    // Preserve ordinary incremental polling even during a legacy rollout.
+    // An explicit refresh may attempt bounded additional history only after
+    // the normal snapshot succeeds; routine workers never make that request.
+    if(latest>60000000)fillQuery.start_time=String(latest-60000000);
     const [posRes, ordRes, fillRes] = await Promise.all([
       snapshotRead("/v2/positions/margined", {}, cred),
       accountPages("/v2/orders",{state:"open,pending"},cred,priority,deadline,true),
@@ -703,7 +704,7 @@ export function createTestnetService(
     }
     const seen=new Set(incoming.map(f=>f.id));
     // Bound only the display history. Execution evidence remains in PostgreSQL.
-    const fills=[...incoming,...previous.filter(f=>!seen.has(f.id))].slice(0,1000);
+    let fills=[...incoming,...previous.filter(f=>!seen.has(f.id))].slice(0,1000);
 
     const {account:performance,positionPnl,positionPnlFacts}=snapshotPerformance(posRes.json!.result as unknown[],instruments,riskProducts,riskVenueUserId,positionPnlProducts);
     const positions=mapPositions(posRes.json!.result,symbolById,positionPnl);
@@ -716,9 +717,35 @@ export function createTestnetService(
       rawResumeIdentityComplete(posRes.json!.result as unknown[],"position",riskVenueUserId,symbolById)&&
       rawResumeIdentityComplete(ordRes.json!.result as unknown[],"order",riskVenueUserId,symbolById)&&
       rawResumeIdentityComplete(fillRes.json!.result as unknown[],"fill",riskVenueUserId,symbolById);
-    const historyComplete=fills.length<1000&&
+    let historyComplete=fills.length<1000&&
       (fillQuery.start_time?priorResume?.fillHistoryComplete===true&&priorResume.venueUserId===riskVenueUserId:
         previous.every(f=>seen.has(f.id)));
+    // On-demand historical proof is optional. A long-lived account can
+    // exceed the display cap; neither that nor a provider timeout/429 may
+    // poison the already successful ordinary observation or active bots.
+    // Keep its original timestamp instead of calling a slow historical
+    // lookup a fresh position observation.
+    if(recoverResumeHistory&&rawComplete&&!historyComplete&&fillQuery.start_time&&!deadline.aborted){
+      try{
+        const recovered=await accountPages("/v2/fills",{},cred,priority,deadline,true);
+        const raw=recovered.json?.result;
+        if(recovered.status===200&&recovered.json?.success===true&&Array.isArray(raw)&&
+           rawResumeIdentityComplete(raw,"fill",riskVenueUserId!,symbolById)){
+          const complete=mapFills(raw,symbolById),byId=new Map(complete.map(f=>[f.id,f]));
+          if(complete.length<1000&&fills.every(old=>{
+            const f=byId.get(old.id);return f&&f.productId===old.productId&&f.side===old.side&&
+              sameAmount(f.size,old.size)&&sameAmount(f.price,old.price)&&sameAmount(f.fee,old.fee)&&
+              fillMicros(f.createdAt)===fillMicros(old.createdAt);
+          })&&complete.every(f=>(fillMicros(f.createdAt)??0)<=snapshotAt*1000)){
+            const ordinary=new Map(fills.map(f=>[f.id,f]));
+            // Only use the complete reply when it corroborates every
+            // retained receipt. Preserve exact-equivalent display amounts.
+            fills=complete.map(f=>ordinary.get(f.id)??f);
+            historyComplete=true;
+          }
+        }
+      }catch{/* Optional history unavailable; normal snapshot remains valid. */}
+    }
     const resumeProof=rawComplete?sealResumeSnapshot({positions,orders,fills},observedAt,riskVenueUserId!,historyComplete):undefined;
     return {
       provider: "delta-india",
@@ -1359,7 +1386,8 @@ export function createTestnetService(
 
   // Project public reads against the same binding that supplied the snapshot,
   // including coalesced refreshes. Internal consumers still need the full sync state.
-  async function synchronize(scope:TestnetScope,urgent=false,maintenance=false,project:(s:TestnetBrokerStatus,venueId:string,bindingCurrent:boolean)=>TestnetBrokerStatus=s=>s){
+  async function synchronize(scope:TestnetScope,urgent=false,maintenance=false,project:(s:TestnetBrokerStatus,venueId:string,bindingCurrent:boolean)=>TestnetBrokerStatus=s=>s,
+      recoverResumeHistory=false){
     const expected=await store.getBroker(scope);
     if(!expected?.venueUserId||expected.state==="disconnected")return emptyStatus();
     return store.withLock(scope,"refresh",async()=>{
@@ -1370,7 +1398,7 @@ export function createTestnetService(
         (!maintenance&&snapshotFresh(prior)&&started-Date.parse(prior.lastVerifiedAt!)<(urgent?2000:10000))))return project(prior,acct.venueUserId,acct.state==="connected"&&!acct.lastError&&acct.lastVerifiedAt===prior.lastVerifiedAt&&acct.tenantId===scope.tenantId&&acct.memberId===scope.memberId);
       let next:TestnetBrokerStatus;
       try{
-        next=await fetchLiveSnapshot(unseal(scope,acct.encryptedCredentials),acct.accountHint,prior);
+        next=await fetchLiveSnapshot(unseal(scope,acct.encryptedCredentials),acct.accountHint,prior,undefined,"poll",recoverResumeHistory);
       }catch{
         next={...(prior??emptyStatus()),state:"error",enrolled:true,lastError:"TESTNET transport unavailable"};
       }
@@ -1504,7 +1532,7 @@ export function createTestnetService(
     },
 
     async refresh(scope: TestnetScope,includeProof=false): Promise<TestnetBrokerStatus> {
-      return synchronize(scope,true,false,(s,id,bindingCurrent)=>view(s,id,includeProof&&bindingCurrent));
+      return synchronize(scope,true,false,(s,id,bindingCurrent)=>view(s,id,includeProof&&bindingCurrent),true);
     },
 
     async disconnect(scope: TestnetScope): Promise<TestnetBrokerStatus> {
