@@ -1,3 +1,4 @@
+import { dailyLossLimit, evaluateDailyLoss, replayProtectiveLosses, qualifiedProduct, type AdmissionEvidence, type ProductTerms, type Journal } from "./dailyLoss.js";
 import {privateHints,type Listen} from "./privateHints.js";
 import {retirement,RetirementError} from "./retirement.js";
 import {localQuota,retrySeconds,type Priority} from './quota.js';
@@ -6,7 +7,7 @@ import { verifyTestnetIdentity } from "./identity.js";
 import {TestnetDeploymentDrainError,type StoredBrokerRecord} from "./store.js";
 import { canonical } from "../backtest/manifest.js";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { deltaFailure, deltaTestnetRest } from "../brokers/deltaRead.js";
+import { boundedDeltaResponse, deltaFailure, deltaTestnetRest } from "../brokers/deltaRead.js";
 import type { StoredBotRecord, StoredIntentRecord, TestnetStore } from "./store.js";
 
 export type TestnetScope = { tenantId: string; memberId: string };
@@ -66,7 +67,7 @@ export type TestnetFill = {
 };
 
 export type TestnetBrokerStatus = {
-  sync?: {metadataAt:number; retryAt:number; failures:number; attemptedAt:number};
+  sync?: {metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; riskVenueUserId?: string};
   provider: "delta-india";
   environment: "india-testnet";
   mode: "TESTNET";
@@ -300,6 +301,7 @@ export function createTestnetService(
     bodyObj?: unknown,
     deadline?:AbortSignal,
     priority:Priority="poll",
+    exact=false,
   ): Promise<{ status: number; json: Record<string, unknown> | null }> {
     if (method !== "GET" && (env.TA_TESTNET_ARMED !== "1" || path !== "/v2/orders")) {
       throw Error("testnet_execution_disarmed");
@@ -332,7 +334,7 @@ export function createTestnetService(
     });
     let json: Record<string, unknown> | null = null;
     try {
-      json = (await response.json()) as Record<string, unknown>;
+      json = exact ? await boundedDeltaResponse(response) : (await response.json()) as Record<string, unknown>;
     } catch {
       json = null;
     }
@@ -465,7 +467,7 @@ export function createTestnetService(
   // Every page uses the normal signed GET, quota priority and shared deadline.
   // Only return a complete window. Never infer a terminal order from a prefix.
   async function accountPages(path: "/v2/orders"|"/v2/fills", query: Record<string,string>,
-    cred: {apiKey:string;apiSecret:string}, priority:Priority, deadline:AbortSignal
+    cred: {apiKey:string;apiSecret:string}, priority:Priority, deadline:AbortSignal, exact=false
   ): Promise<{status:number;json:Record<string,unknown>|null;failure?:string}> {
     const rows=new Map<string,Record<string,unknown>>();
     const cursors=new Set<string>();
@@ -475,7 +477,7 @@ export function createTestnetService(
     for(let page=0;page<1000/pageSize;page++){
       if(deadline.aborted) return {status:0,json:null};
       const response=await deltaRequest("GET",path,{...query,page_size:String(pageSize),...(after?{after}:{})},
-        cred,undefined,deadline,priority);
+        cred,undefined,deadline,priority,exact);
       const data=response.json;
       if(response.status!==200 || data?.success!==true) return response;
       if(!Array.isArray(data.result)||data.result.length>pageSize||
@@ -508,7 +510,7 @@ export function createTestnetService(
     const deadline=AbortSignal.timeout(12000);
     async function snapshotRead(path: string, query: Record<string, string>, auth?: typeof cred) {
       try {
-        return await deltaRequest("GET", path, query, auth,undefined,deadline,priority);
+        return await deltaRequest("GET", path, query, auth,undefined,deadline,priority,path==="/v2/products"||path==="/v2/wallet/balances"||path==="/v2/positions/margined");
       } catch (error) {
         if (!verifiedBalances) throw error;
         return {status: 0, json: null};
@@ -525,7 +527,8 @@ export function createTestnetService(
     }
     const metadataAt=priorStatus?.sync?.metadataAt??0;
     let instruments=priorStatus?.instruments??[];
-    const renew=!instruments.length||now()<metadataAt||now()-metadataAt>=300000||!metadataAt;
+    let riskProducts=priorStatus?.sync?.riskProducts??{};
+    const renew=!instruments.length||!priorStatus?.sync?.riskProducts||now()<metadataAt||now()-metadataAt>=300000||!metadataAt;
     if(renew){
     const products: unknown[] = [];
     const cursors = new Set<string>();
@@ -551,6 +554,17 @@ export function createTestnetService(
     }
     const eligible = products.filter(item => item && typeof item === "object" && (item as Record<string,unknown>).contract_type === "perpetual_futures" && (item as Record<string,unknown>).state === "live");
     const mapped = mapInstruments(products);
+    riskProducts={};
+    const productIds=new Set<string>();
+    for(const raw of products){
+      const id=raw && typeof raw==="object" ? strOrNull((raw as Record<string,unknown>).id) : null;
+      if(id && /^[1-9]\d{0,19}$/.test(id)){
+        const proof=qualifiedProduct(raw,id);
+        if(productIds.has(id))delete riskProducts[id];
+        else if(proof)riskProducts[id]=proof;
+        productIds.add(id);
+      }
+    }
     rejectedMetadata = eligible.length - mapped.length;
     instruments = [...new Map(mapped.map(item => [item.id,item])).values()]
       .sort((a,b) => a.symbol.localeCompare(b.symbol) || a.id.localeCompare(b.id));
@@ -602,6 +616,9 @@ export function createTestnetService(
       }
     }
 
+    const walletOwners=(balRes.json.result as Array<Record<string,unknown>>).map(r=>strOrNull(r?.user_id));
+    const riskVenueUserId=walletOwners.length && walletOwners.every(id=>id===walletOwners[0]) &&
+      /^[1-9]\d{0,19}$/.test(walletOwners[0]??"") ? walletOwners[0]! : undefined;
     const balances = mapBalances(balRes.json.result);
     const positions = mapPositions(posRes.json!.result, symbolById);
     if((posRes.json!.result as unknown[]).some((item:any)=>!strOrNull(item?.product_id)||
@@ -638,7 +655,7 @@ export function createTestnetService(
       enrolled: true,
       accountHint,
       lastVerifiedAt: new Date(now()).toISOString(),
-      sync:{metadataAt:renew?now():metadataAt,retryAt:0,failures:0,attemptedAt:now()},
+      sync:{metadataAt:renew?now():metadataAt,retryAt:0,failures:0,attemptedAt:now(),riskProducts,riskVenueUserId},
       lastError: null,
       balances,
       positions,
@@ -709,7 +726,7 @@ export function createTestnetService(
     deferred?:string[],
   ): Promise<boolean> {
     try {
-      const ordRes = await deltaRequest("GET", `/v2/orders/client_order_id/${intent.clientId}`, {}, cred,undefined,undefined,priority);
+      const ordRes = await deltaRequest("GET", `/v2/orders/client_order_id/${intent.clientId}`, {}, cred,undefined,undefined,priority,!!intent.terms.riskBasis);
       if (ordRes.status !== 200 || !ordRes.json || ordRes.json.success === false || !ordRes.json.result) {
         // A missing lookup alone proves nothing. Require the original POST rejection,
         // an unambiguous journal and no evidence of an accepted order.
@@ -746,6 +763,9 @@ export function createTestnetService(
         (intent.venueOrderId !== null && intent.venueOrderId !== venueId) ||
         !["closed","filled","cancelled","canceled","open","pending"].includes(rawState??"") ||
         !Number.isSafeInteger(remaining) || remaining < 0 || remaining > size ||
+        (intent.terms.riskBasis && (typeof row.size!=="string" || !/^[1-9]\d{0,14}$/.test(row.size) ||
+          typeof row.unfilled_size!=="string" || !/^(0|[1-9]\d{0,14})$/.test(row.unfilled_size) ||
+          typeof row.reduce_only!=="boolean")) ||
         row.client_order_id !== intent.clientId ||
         productId !== intent.terms.product ||
         side !== intent.terms.side ||
@@ -760,7 +780,7 @@ export function createTestnetService(
         return false;
       }
 
-      const fillsRes = await accountPages("/v2/fills",{product_ids:intent.instrumentId},cred,priority,AbortSignal.timeout(12000));
+      const fillsRes = await accountPages("/v2/fills",{product_ids:intent.instrumentId},cred,priority,AbortSignal.timeout(12000),!!intent.terms.riskBasis);
       if (fillsRes.status !== 200 || !fillsRes.json || fillsRes.json.success !== true || !Array.isArray(fillsRes.json.result)) {
         await store.recordEvent(intent.clientId, "unknown", "unknown", { reason: "fills_unavailable" }, venueId);
         return false;
@@ -772,7 +792,8 @@ export function createTestnetService(
       const fillIds = matchedFills.map(f => strOrNull(f.id));
       const complete = fillIds.every(Boolean) && new Set(fillIds).size === fillIds.length &&
         matchedFills.every(f => strOrNull(f.product_id) === productId && f.side === side &&
-          Number.isSafeInteger(Number(f.size)) && Number(f.size) > 0);
+          Number.isSafeInteger(Number(f.size)) && Number(f.size) > 0 &&
+          (!intent.terms.riskBasis || (typeof f.size==="string" && /^[1-9]\d{0,14}$/.test(f.size))));
       const filledQty = matchedFills.reduce((sum, f) => sum + Number(f.size ?? 0), 0);
       if (!complete || filledQty !== size - remaining) {
         await store.recordEvent(intent.clientId, "unknown", "discrepancy", { reason: "fill_qty_mismatch", filledQty, expected: size - remaining }, venueId);
@@ -795,7 +816,12 @@ export function createTestnetService(
             ? "observed_canceled"
             : "observed_working";
 
-      await store.recordEvent(intent.clientId, "observed", nextState, { venueId, rawState, remaining }, venueId);
+      // The reconciliation caller holds the verified account lock. Carry its
+      // durable binding forward with the terminal fill receipt; old receipts
+      // without it cannot authorize new entries.
+      const binding=await store.getBroker(scope).catch(()=>null);
+      await store.recordEvent(intent.clientId, "observed", nextState, { venueId, rawState, remaining,
+        riskVenueUserId:binding?.venueUserId??undefined }, venueId);
       return nextState === "observed_filled" || nextState === "observed_canceled";
     } catch {
       await store.recordEvent(intent.clientId, "unknown", "unknown").catch(() => {});
@@ -814,6 +840,9 @@ export function createTestnetService(
     authorizeScope: AuthorizeScopeFn,
     generation: string,
     candleClose?: number,
+    riskBasis?: AdmissionEvidence,
+    riskDay?: string,
+    onCandidate?: (clientId:string, terms:StoredIntentRecord["terms"])=>void,
   ): Promise<boolean> {
     const unresolved = await store.listUnresolvedIntents(bot.id);
     for (const u of unresolved) {
@@ -837,8 +866,9 @@ export function createTestnetService(
       .digest("hex")
       .slice(0, 32);
 
-    const terms = { action, product: bot.instrumentId, side, size, limit: null, candleClose };
+    const terms = { action, product: bot.instrumentId, side, size, limit: null, candleClose, riskBasis };
     if(!await admit(action==="close"?"emergency":"entry",0))return false;
+    onCandidate?.(clientId,terms);
     try{
       await store.beginIntent({
         clientId,
@@ -848,7 +878,7 @@ export function createTestnetService(
         instrumentId: bot.instrumentId,
         terms,
         reservation: String(size),
-      },generation);
+      },generation,riskDay);
     }catch(error){
       if(action!=="open"||!(error instanceof TestnetDeploymentDrainError))throw error;
       bot.lastError="Deployment maintenance: new TESTNET entries temporarily held.";
@@ -914,6 +944,7 @@ export function createTestnetService(
     status: TestnetBrokerStatus,
     authorizeScope: AuthorizeScopeFn,
     generation: string,
+    venueUserId: string | null,
   ) {
     const unresolved = await store.listUnresolvedIntents(bot.id);
     for (const u of unresolved) {
@@ -930,43 +961,10 @@ export function createTestnetService(
     }
     const maxSize = Number(bot.maxPositionSize);
     const orderSize = Number(bot.positionSize);
-    const maxLoss = Number(bot.maxDailyLoss);
-    const unrealized = pos?.unrealizedPnl ? Number(pos.unrealizedPnl) : 0;
-    const cumulativeLoss = Number(bot.cumulativeLoss);
-
-    // Keep the risk loop active for an attributed open position. First
-    // establish a durable pending evaluation independent of audit activity.
-    // An interrupted pending evaluation is conservatively halted on retry.
-    const day = new Date(now()).toISOString().slice(0,10);
-    for(const [id,prior] of pendingRiskHalts)if(prior<day)pendingRiskHalts.delete(id);
-    const lossBreached = Number.isFinite(unrealized) && cumulativeLoss - unrealized >= maxLoss;
-    if(lossBreached)pendingRiskHalts.set(bot.id,day);
-    let entryHalted = pendingRiskHalts.get(bot.id)===day;
-    let haltEvidenceUnavailable = false;
-    let recordAudit=false;
-    try {
-      const state=await store.beginDailyRiskEvaluation(bot,day);
-      if(!state)throw Error("daily_risk_fence_unavailable");
-      if(state==="halted")entryHalted=true;
-      else {
-        if(!await store.completeDailyRiskEvaluation(bot,day,entryHalted))
-          throw Error("daily_risk_fence_changed");
-        recordAudit=entryHalted;
-      }
-      pendingRiskHalts.delete(bot.id);
-    } catch {
-      // A pending durable evaluation, if created, cannot be reopened on restart.
-      // Try an independent durable audit latch when the observed threshold or
-      // an earlier unsaved observation breached. Even if evidence is unavailable,
-      // never admit an entry; an otherwise-authorized protective exit still runs.
-      haltEvidenceUnavailable=true;
-      if(entryHalted)await store.appendActivity(bot.id,scope,"daily_entry_halt",day).catch(()=>{});
-    }
-    if(recordAudit){
-      await store.appendActivity(bot.id,scope,"daily_entry_halt",day).catch(()=>{});
-      await store.appendActivity(bot.id,scope,"risk_halt",`Cumulative daily loss limit (${bot.maxDailyLoss}) breached.`).catch(()=>{});
-    }
-
+    const productTerms=status.sync?.riskProducts?.[bot.instrumentId];
+    const observedAt=now();
+    let protective=false, protectiveFailed=false, protectiveError:unknown;
+    let closeCandidate:{clientId:string; terms:StoredIntentRecord["terms"]}|undefined;
     // Mark-based exits must not depend on the strategy candle endpoint.
     if (pos && pos.entryPrice && pos.markPrice && currentSize !== 0) {
       const entry = Number(pos.entryPrice);
@@ -978,18 +976,107 @@ export function createTestnetService(
         if (movePct <= sl || movePct >= tp) {
           const closeSide = currentSize > 0 ? "sell" : "buy";
           const reason = movePct <= sl ? `Stop-loss triggered (${movePct.toFixed(2)}%)` : `Take-profit triggered (${movePct.toFixed(2)}%)`;
-          bot.lastSignal = { action: closeSide, reason, at: new Date(now()).toISOString() };
-          await submitJournaledOrder(scope, bot, cred, "close", closeSide, Math.abs(currentSize), reason, authorizeScope,generation);
-          return;
+          protective=true;
+          bot.lastSignal = { action: closeSide, reason, at: new Date(observedAt).toISOString() };
+          // Dispatch first. The existing intent journal carries the exact
+          // observation for crash recovery without a new pre-exit DB write.
+          try{
+            await submitJournaledOrder(scope, bot, cred, "close", closeSide, Math.abs(currentSize), reason, authorizeScope,generation,undefined,
+              productTerms&&venueUserId&&status.sync?.riskVenueUserId===venueUserId&&
+                status.positions.filter(p=>p.productId===bot.instrumentId).length===1&&/^-?[1-9]\d{0,14}$/.test(pos.size)?
+                {...productTerms,venueUserId,generation,admittedAt:now(),flatGenesis:false,
+                protectiveObservation:{observedAt,positionSize:pos.size,entryPrice:pos.entryPrice,mark:pos.markPrice,maxLoss:bot.maxDailyLoss}}:undefined,
+              undefined,(clientId,terms)=>{closeCandidate={clientId,terms};});
+          }catch(error){
+            protectiveFailed=true;
+            protectiveError=error;
+          }
         }
       }
     }
 
+    // Protective dispatch is never gated by accounting. After the attempt,
+    // replay the observation that triggered it, not a possibly recovered mark.
+    // The scope lock remains held and a fresh UTC fence is checked at entry.
+    const day = new Date(observedAt).toISOString().slice(0,10);
+    for(const [id,prior] of pendingRiskHalts)if(prior<day)pendingRiskHalts.delete(id);
+    let lossBreached=false;
+    let entryHalted=pendingRiskHalts.get(bot.id)===day;
+    let haltEvidenceUnavailable=false;
+    let recordAudit=false;
+    let riskBasis: AdmissionEvidence|undefined;
+    let historyStart:number|null=null;
+    let journal:Journal|undefined;
+    try {
+      // An outstanding venue order not accounted for in the terminal bot
+        // journal makes current inventory attribution ambiguous.
+      if(!productTerms || !venueUserId || status.sync?.riskVenueUserId!==venueUserId ||
+         status.positions.filter(p=>p.productId===bot.instrumentId).length>1 ||
+         (pos&&!/^-?(0|[1-9]\d{0,14})$/.test(pos.size)) ||
+         status.orders.some(o=>o.productId===bot.instrumentId))
+        throw Error("daily_loss_evidence_unavailable");
+      journal=await store.dailyLossJournal(bot);
+      if(closeCandidate){
+        // Only this just-admitted protective intent may be omitted from the
+        // pre-dispatch prefix, and never any recorded fill. The venue lock
+        // serializes admission and no reconciliation happens after POST.
+        const candidate=closeCandidate;
+        const recorded=journal.intents.find(i=>i.clientId===candidate.clientId);
+        if(recorded){
+          if(journal.intents.at(-1)!==recorded||journal.fills.some(f=>f.clientId===candidate.clientId)||
+            canonical(recorded.submitting)!==canonical(candidate.terms)||canonical(recorded.terms)!==canonical(candidate.terms))
+            throw Error("daily_loss_evidence_unavailable");
+          journal={intents:journal.intents.slice(0,-1),fills:journal.fills};
+        }
+      }
+      const input={journal,product:bot.instrumentId,venueUserId,terms:productTerms,currentSize,
+        mark:pos?.markPrice??null,entryPrice:pos?.entryPrice??null,maxLoss:bot.maxDailyLoss,now:observedAt,micros:fillMicros};
+      const recovered=replayProtectiveLosses(input);
+      lossBreached=recovered.breached;
+      haltEvidenceUnavailable=recovered.unavailable;
+      try{
+        const result=evaluateDailyLoss(input);
+        historyStart=result.historyStart;
+        riskBasis={...productTerms,venueUserId,generation,admittedAt:now(),flatGenesis:result.flatGenesis};
+        lossBreached ||= result.breached;
+      }catch{
+        haltEvidenceUnavailable=true;
+      }
+      if(lossBreached){pendingRiskHalts.set(bot.id,day);entryHalted=true;}
+      // Incomplete proof with no known breach must not create a speculative
+      // halted day or a clear authorization. Proven historical breaches are
+      // persisted even if another part of the current evidence is unavailable.
+      if(haltEvidenceUnavailable&&!entryHalted)throw Error("daily_loss_evidence_unavailable");
+      const state=await store.beginDailyRiskEvaluation(bot,day);
+      if(!state)throw Error("daily_risk_fence_unavailable");
+      if(state==="halted")entryHalted=true;
+      else {
+        if(!await store.completeDailyRiskEvaluation(bot,day,entryHalted))
+          throw Error("daily_risk_fence_changed");
+        recordAudit=entryHalted;
+      }
+      pendingRiskHalts.delete(bot.id);
+    } catch {
+      haltEvidenceUnavailable=true;
+      if(entryHalted)await store.appendActivity(bot.id,scope,"daily_entry_halt",day).catch(()=>{});
+    }
+    if(recordAudit){
+      await store.appendActivity(bot.id,scope,"daily_entry_halt",day).catch(()=>{});
+      await store.appendActivity(bot.id,scope,"risk_halt",`Confirmed-fill daily loss limit (${bot.maxDailyLoss} ${productTerms?.currency??""}) breached.`).catch(()=>{});
+    }
+
+    if(protective){
+      // Do not overwrite the order-specific protective failure or bot state.
+      // The durable day latch is independent of that outcome.
+      if(protectiveFailed)throw protectiveError;
+      return;
+    }
+
     if (entryHalted || haltEvidenceUnavailable) {
       bot.lastError = haltEvidenceUnavailable
-        ? "Daily risk halt evidence unavailable; new entries prohibited."
+        ? "Confirmed-fill daily risk evidence unavailable; new entries prohibited."
         : lossBreached
-          ? `Cumulative daily loss limit (${bot.maxDailyLoss}) breached; new entries halted for the UTC day.`
+          ? `Confirmed-fill daily loss limit (${bot.maxDailyLoss} ${productTerms?.currency??""}) breached; new entries halted for the UTC day.`
           : "Daily risk halt is active; new entries halted for the UTC day.";
       if (entryHalted && !haltEvidenceUnavailable && currentSize === 0) {
         bot.state = "paused";
@@ -1097,7 +1184,33 @@ export function createTestnetService(
       return;
     }
 
-    await submitJournaledOrder(scope, bot, cred, "open", signal, orderSize, reason, authorizeScope,generation,candleClose);
+    if(!riskBasis || !journal || new Date(now()).toISOString().slice(0,10)!==day)return;
+    // Account-scoped complete venue history must still match the immutable
+    // bot journal before another entry. A manual round trip can leave the
+    // same net position, so net lots alone do not prove attribution.
+    if(historyStart!==null){
+      try{
+        const history=await accountPages("/v2/fills",{product_ids:bot.instrumentId,start_time:String(historyStart*1000)},
+          cred,"entry",AbortSignal.timeout(12000),true);
+        if(history.status!==200||history.json?.success!==true||!Array.isArray(history.json.result))
+          throw Error("daily_loss_history_unavailable");
+        const expected=new Map(journal.fills.map(f=>[f.venueId,canonical(f.facts)]));
+        for(const raw of history.json.result){
+          const id=strOrNull(raw?.id), time=fillMicros(raw?.created_at);
+          if(!id||time===null||time<historyStart*1000||time>now()*1000||expected.get(id)!==canonical(raw))
+            throw Error("daily_loss_history_mismatch");
+          expected.delete(id);
+        }
+        if(expected.size)throw Error("daily_loss_history_incomplete");
+      }catch{
+        bot.lastError="Confirmed-fill venue history unavailable or inconsistent; new entries prohibited.";
+        await store.updateBot(bot);
+        return;
+      }
+    }
+    if(new Date(now()).toISOString().slice(0,10)!==day)return;
+    await submitJournaledOrder(scope, bot, cred, "open", signal, orderSize, reason, authorizeScope,generation,candleClose,
+      {...riskBasis,admittedAt:now()},day);
   }
 
   async function processStop(scope: TestnetScope, bot: StoredBotRecord, account: StoredBrokerRecord,
@@ -1152,7 +1265,7 @@ export function createTestnetService(
       if(next.state!=="connected"){
         metrics.failures++;
         const failures=Math.min(6,(prior?.sync?.failures??0)+1);
-        next.sync={metadataAt:prior?.sync?.metadataAt??0,failures,attemptedAt:started,
+        next.sync={metadataAt:prior?.sync?.metadataAt??0,riskProducts:prior?.sync?.riskProducts,failures,attemptedAt:started,
           retryAt:now()+Math.min(60000,2000*2**failures)+Math.floor(Math.random()*1000)};
       }
       const saved=await store.refreshBroker({...acct,state:next.state,lastVerifiedAt:next.lastVerifiedAt,lastError:next.lastError,snapshot:next});
@@ -1164,7 +1277,7 @@ export function createTestnetService(
   }
 
   return {
-    retirement:retirement(store,now,aesKey,snapshotFresh,async(scope,a,bot,history,orderId)=>{
+    retirement:retirement(store,now,aesKey,snapshotFresh,async(scope,a,bot,history,orderId,exact)=>{
       const credential=unseal(scope,a.encryptedCredentials);
       const identity=await verifyTestnetIdentity(credential,identityRead,now);
       if(!identity.ok||identity.id!==a.venueUserId)throw new TestnetError(403,"Venue identity could not be verified.");
@@ -1175,14 +1288,14 @@ export function createTestnetService(
         throw new RetirementError(409,"account_not_flat","Fresh flat TESTNET account with no open orders required.");
       if(!history)return {fills:[],order:null};
       const deadline=AbortSignal.timeout(12000);
-      const result=await accountPages("/v2/fills",{product_ids:bot.instrumentId},credential,"reconcile",deadline);
+      const result=await accountPages("/v2/fills",{product_ids:bot.instrumentId},credential,"reconcile",deadline,exact);
       if(result.status!==200||result.json?.success!==true||!Array.isArray(result.json.result))
         throw new RetirementError(409,"incomplete_close_history","Cannot verify complete TESTNET fill history.");
       let order=null;
       if(typeof orderId==="function")orderId=orderId(result.json.result);
       if(orderId){
         if(!/^[1-9][0-9]{0,14}$/.test(orderId))throw new TestnetError(422,"Invalid closing order ID.");
-        const reply=await deltaRequest("GET","/v2/orders/"+orderId,{},credential,undefined,deadline,"reconcile");
+        const reply=await deltaRequest("GET","/v2/orders/"+orderId,{},credential,undefined,deadline,"reconcile",exact);
         if(reply.status!==200||reply.json?.success!==true||!reply.json.result)
           throw new RetirementError(409,"manual_order_unverified","Closing order not verified.");
         order=reply.json.result as Record<string,unknown>;
@@ -1320,7 +1433,8 @@ export function createTestnetService(
 
         const posSize = parsePositiveInteger(cmd.positionSize, 1000);
         const maxPos = parsePositiveInteger(cmd.maxPositionSize, 10000);
-        const maxLoss = parsePositiveDecimal(cmd.maxDailyLoss, 1_000_000);
+        let maxLoss:ReturnType<typeof dailyLossLimit>|null=null;
+        try{maxLoss=dailyLossLimit(cmd.maxDailyLoss);}catch{/* same invalid-risk response below */}
         const sl = parsePositiveDecimal(cmd.stopLossPct, 100);
         const tp = parsePositiveDecimal(cmd.takeProfitPct, 1000);
         const lev = cmd.leverage ? parsePositiveDecimal(cmd.leverage, 100) : 1;
@@ -1532,7 +1646,7 @@ export function createTestnetService(
               const allowed = async () => snapshotFresh(nextStatus) && await authorizeScope(scope) && await store.mayDispatch(scope,b.id,s.generation);
               if (!(await allowed())) return;
               lastTickByBot.set(fresh.id,now());
-              await evaluateAndExecuteBot(scope,fresh,cred,nextStatus,allowed,s.generation);
+              await evaluateAndExecuteBot(scope,fresh,cred,nextStatus,allowed,s.generation,latest.venueUserId);
             });
           } catch {
             // Lock busy or transient error; keep scheduler resilient.

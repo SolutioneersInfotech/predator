@@ -1,5 +1,6 @@
 import {createHash,createHmac} from "node:crypto";
 import {canonical} from "../backtest/manifest.js";
+import {decimal} from "../quantitative/decimal.js";
 import type {StoredBotRecord,StoredBrokerRecord,TestnetStore} from "./store.js";
 import type {TestnetScope,TestnetBrokerStatus} from "./service.js";
 
@@ -96,7 +97,14 @@ export function closureCandidates(fills:Row[],instrument:string,net:bigint,local
   const ids=[...totals].filter(([,qty])=>qty===(net>0n?net:-net)).map(([id])=>id);
   return {candidates:ids.slice(0,10),truncated:ids.length>10};
 }
-function proveClose(b:StoredBotRecord,f:Facts,net:bigint,e:Evidence,orderId:string,asOf:number,micros:(v:unknown)=>number|null){
+// New accounting receipts preserve JSON number source text, unlike legacy
+// display/retirement reads. Compare equivalent decimal values exactly only
+// for revalidated new-format histories; never round away a changed price.
+function exactPricesMatch(a:unknown,b:unknown){
+  try{return decimal(String(a))===decimal(String(b));}catch{return false;}
+}
+export function proveClose(b:StoredBotRecord,f:Facts,net:bigint,e:Evidence,orderId:string,asOf:number,micros:(v:unknown)=>number|null){
+  const exact=f.intents?.some(i=>!!i.terms.riskBasis)??false;
   const o=e.order;
   check(!f.shared&&o&&String(o.id)===orderId&&String(o.product_id)===b.instrumentId&&o.state==="closed"&&
     o.reduce_only===true&&!o.client_order_id&&String(o.unfilled_size)==="0"&&
@@ -115,7 +123,7 @@ function proveClose(b:StoredBotRecord,f:Facts,net:bigint,e:Evidence,orderId:stri
       quantity+=q;first=Math.min(first,t);ids.push(id);
     }else if(local.has(id)){
       const prior=local.get(id)!;
-      check((prior.created_at==null||micros(prior.created_at)===t)&&["order_id","product_id","price","side","size"].every(k=>String(prior[k])===String(r[k])),"history_conflict");
+      check((prior.created_at==null||micros(prior.created_at)===t)&&["order_id","product_id","price","side","size"].every(k=>k==="price"&&exact?exactPricesMatch(prior[k],r[k]):String(prior[k])===String(r[k])),"history_conflict");
       earliest=Math.min(earliest,t);last=Math.max(last,t);local.delete(id);
     }
   }
@@ -126,7 +134,7 @@ function proveClose(b:StoredBotRecord,f:Facts,net:bigint,e:Evidence,orderId:stri
 
 export function retirement(store:TestnetStore,now:()=>number,key:Buffer,
   fresh:(s?:TestnetBrokerStatus|null)=>boolean,
-  inspect:(scope:TestnetScope,a:StoredBrokerRecord,b:StoredBotRecord,history:boolean,order?:string|((fills:Row[])=>string|undefined))=>Promise<Evidence>,
+  inspect:(scope:TestnetScope,a:StoredBrokerRecord,b:StoredBotRecord,history:boolean,order?:string|((fills:Row[])=>string|undefined),exact?:boolean)=>Promise<Evidence>,
   micros:(v:unknown)=>number|null){
   const visible=(a:StoredBrokerRecord|null)=>a?.state==="connected"&&!!a.venueUserId&&
     !!a.lastVerifiedAt&&a.lastVerifiedAt===a.snapshot?.lastVerifiedAt&&fresh(a.snapshot);
@@ -153,6 +161,7 @@ export function retirement(store:TestnetStore,now:()=>number,key:Buffer,
         check(String(found.revision)===input.revision&&facts&&stopped(found,facts),"revision_or_state");
         account=a;bot=found;
         prior=hash(facts);
+        const exact=facts.intents?.some(i=>!!i.terms.riskBasis)??false;
         if(action==="discover"){
           const net=inventory(facts,bot);
           check(!facts.shared,"ambiguous_close");
@@ -162,8 +171,8 @@ export function retirement(store:TestnetStore,now:()=>number,key:Buffer,
               (facts.fills??[]).map((f:{facts:Row})=>f.facts),micros);
             orderId=discovery.candidates.length===1?discovery.candidates[0]:undefined;
             return orderId;
-          });
-        }else evidence=await inspect(scope,a,bot,action==="preview"||action==="confirm",input.orderId);
+          },exact);
+        }else evidence=await inspect(scope,a,bot,action==="preview"||action==="confirm",input.orderId,exact);
       };
       return store.withCommand(scope,request,fingerprint,()=>store.withLock(scope,bot.instrumentId,async()=>{
         const facts:Facts=await store.retirementFacts(scope,bot.id,true);

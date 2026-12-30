@@ -636,3 +636,73 @@ test("BTCUSD legacy margin rejection recovery retains the first short, rejects a
  await store.recordEvent(contrary,"unknown","unknown",{status:400});
  assert.equal(await store.legacyMarginRejection(stored,contrary),null);
 });
+
+test("confirmed daily-loss journal preserves scoped immutable receipts and atomically fences UTC entry admission",async t=>{
+  const store=createPostgresTestnetStore(createTestnetPool(process.env));
+  const rival=createPostgresTestnetStore(createTestnetPool(process.env));
+  t.after(()=>Promise.all([store.close(),rival.close()]));
+  const scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const venueUserId="9812345";
+  assert.equal(await store.upsertBroker({...scope,encryptedCredentials:Buffer.from("synthetic"),accountHint:"fixture",
+    venueUserId,generation:"0",state:"connected",lastVerifiedAt:null,lastError:null,snapshot:null},"0"),true);
+  const account=await store.getBroker(scope);
+  const bot={...scope,id:randomUUID(),revision:1,state:"running",instrumentId:"17",symbol:"BTCUSD",
+    strategyId:"trend",frame:"5m",positionSize:"1",maxPositionSize:"1",maxDailyLoss:"1",
+    stopLossPct:"1",takeProfitPct:"2",leverage:"1",cumulativeLoss:"0",lastSignal:null,lastError:null};
+  await store.insertBot(bot);
+  const today=new Date().toISOString().slice(0,10);
+  const yesterday=new Date(Date.now()-86400000).toISOString().slice(0,10);
+  const make=(action="open")=>({...scope,botId:bot.id,clientId:randomUUID().replaceAll("-",""),instrumentId:"17",
+    terms:{action,product:"17",side:action==="open"?"buy":"sell",size:1,limit:null,riskBasis:{
+      venueUserId,generation:account.generation,admittedAt:Date.now(),currency:"USD",multiplier:"0.5",flatGenesis:action==="open"}},
+    reservation:"1"});
+  const first=make();
+  await store.withLock(scope,"17",async()=>{
+    await assert.rejects(store.beginIntent(first,account.generation,today),TestnetBusyError);
+    assert.equal(await store.beginDailyRiskEvaluation(bot,yesterday),"pending");
+    assert.equal(await store.completeDailyRiskEvaluation(bot,yesterday,false),true);
+    await assert.rejects(store.beginIntent(first,account.generation,yesterday),TestnetBusyError);
+    assert.equal(await store.beginDailyRiskEvaluation(bot,today),"pending");
+    assert.equal(await store.completeDailyRiskEvaluation(bot,today,false),true);
+    await assert.rejects(store.beginIntent({...first,terms:{...first.terms,riskBasis:{...first.terms.riskBasis,venueUserId:"999"}}},account.generation,today),TestnetBusyError);
+    await store.beginIntent(first,account.generation,today);
+    const product={id:"17",contract_type:"perpetual_futures",notional_type:"vanilla",contract_value:"0.5",
+      quoting_asset:{symbol:"USD"},settling_asset:{symbol:"USD"},underlying_asset:{symbol:"BTC"},contract_unit_currency:"BTC"};
+    const fill={id:randomUUID(),order_id:"123",product_id:"17",side:"buy",size:"1",price:"100",
+      created_at:String(Date.now()*1000),product,settling_asset_symbol:"USD",meta_data:{total_commission_in_settling_asset:"0.01"}};
+    await store.recordFill(fill.id,first.clientId,bot.id,fill);
+    await store.recordFill(fill.id,first.clientId,bot.id,fill);
+    await store.recordEvent(first.clientId,"observed","observed_filled",{venueId:"123",rawState:"closed",remaining:0,riskVenueUserId:venueUserId},"123");
+    const journal=await rival.dailyLossJournal(bot);
+    assert.equal(journal.intents.length,1);
+    assert.deepEqual(journal.intents[0].submitting.riskBasis,first.terms.riskBasis);
+    assert.deepEqual(journal.fills,[{venueId:fill.id,clientId:first.clientId,facts:fill}]);
+    assert.deepEqual(await rival.dailyLossJournal({...bot,id:randomUUID()}),{intents:[],fills:[]});
+    // A wrong tenant must never read the correct bot's evidence.
+    await assert.rejects(rival.dailyLossJournal({...bot,tenantId:randomUUID()}),/daily_loss_evidence_unavailable/);
+    const {evaluateDailyLoss,replayProtectiveLosses}=await import("../src/testnet/dailyLoss.ts");
+    const result=evaluateDailyLoss({journal,product:"17",venueUserId,terms:{currency:"USD",multiplier:"0.5"},
+      currentSize:1,entryPrice:"100",mark:"98",maxLoss:"1",now:Date.now(),micros:Number});
+    assert.equal(result.breached,true);
+    assert.equal(await store.beginDailyRiskEvaluation(bot,today),"pending");
+    assert.equal(await store.completeDailyRiskEvaluation(bot,today,true),true);
+    await assert.rejects(store.beginIntent(make(),account.generation,today),TestnetBusyError);
+    // Same verified authority permits reduce-only intent despite the entry halt.
+    const close=make("close");
+    close.terms.riskBasis.protectiveObservation={observedAt:close.terms.riskBasis.admittedAt,
+      positionSize:"1",entryPrice:"100",mark:"98",maxLoss:"1"};
+    await store.beginIntent(close,account.generation);
+    const favorable={...fill,id:randomUUID(),order_id:"124",side:"sell",price:"101",created_at:String(Date.now()*1000)};
+    await store.recordFill(favorable.id,close.clientId,bot.id,favorable);
+    await store.recordEvent(close.clientId,"observed","observed_filled",{venueId:"124",rawState:"closed",remaining:0,riskVenueUserId:venueUserId},"124");
+    // Independent pool sees the durable observation even after favorable
+    // terminal reconciliation; the ordinary current loss is below cap.
+    const restartedJournal=await rival.dailyLossJournal(bot);
+    assert.deepEqual(restartedJournal.intents[1].submitting.riskBasis.protectiveObservation,
+      close.terms.riskBasis.protectiveObservation);
+    const input={journal:restartedJournal,product:"17",venueUserId,terms:{currency:"USD",multiplier:"0.5"},
+      currentSize:0,entryPrice:null,mark:null,maxLoss:"1",now:Date.now(),micros:Number};
+    assert.equal(evaluateDailyLoss(input).breached,false);
+    assert.deepEqual(replayProtectiveLosses(input),{breached:true,unavailable:false});
+  },venueUserId);
+});
