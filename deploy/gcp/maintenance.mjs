@@ -6,7 +6,8 @@ const compiled=path=>import(pathToFileURL(process.cwd()+'/dist/'+path+'.js'));
 const {createTestnetPool,createPostgresTestnetStore}=await compiled('testnet/store');
 // Use staged pagination even when the active service predates cursor support.
 import {createTestnetService as stagedService} from '../../dist/testnet/service.js';
-import {createPostgresTestnetStore as stagedStore} from '../../dist/testnet/store.js';
+import {createPostgresTestnetStore as stagedStore,TestnetBusyError} from '../../dist/testnet/store.js';
+import {retryRefreshLock} from './lock-retry.mjs';
 import {localQuota} from '../../dist/testnet/quota.js';
 const {configuration,mergeBindings}=await compiled('runtime/config');
 const {identityDirectory}=await compiled('runtime/directory');
@@ -61,7 +62,13 @@ try{
   check(await allowed(scope),'AUTHORITY_DENIED');
   check(await service.verifyMaintenanceIdentity(scope,scope.generation,scope.venueUserId),'IDENTITY_UNVERIFIED');
   observed.clear();
-  const snapshot=await service.maintenanceSnapshot(scope);
+  let snapshot;
+  try{
+   snapshot=await retryRefreshLock(()=>service.maintenanceSnapshot(scope),error=>error instanceof TestnetBusyError);
+  }catch(error){
+   if(error instanceof TestnetBusyError)throw new Blocked('FRESH_READS_REQUIRED');
+   throw error;
+  }
   check(!blocked,blocked);
   check(observed.size===2,'FRESH_READS_REQUIRED');
   check(snapshot.state==='connected'&&!snapshot.orders.length&&!snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size)),'SNAPSHOT_UNSAFE');

@@ -26,6 +26,21 @@ test("TESTNET migration, restricted roles and independent scheduler locks", asyn
   });
   await assert.rejects(store.withLock(scope,"17",async()=>{throw Error("interrupted");}),/interrupted/);
   await rival.withLock(scope,"17",async()=>{});
+  const {retryRefreshLock}=await import("../deploy/gcp/lock-retry.mjs");
+  let release,locked;
+  const lockReady=new Promise(resolve=>{locked=resolve;});
+  const hold=new Promise(resolve=>{release=resolve;});
+  const leader=store.withLock(scope,"refresh",async()=>{locked();await hold;});
+  await lockReady;
+  let attempts=0,retries=0;
+  try{
+    const proof=await retryRefreshLock(()=>{attempts++;return rival.withLock(scope,"refresh",async()=>"fresh");},
+      error=>error instanceof TestnetBusyError,async()=>{retries++;release();await leader;});
+    assert.equal(proof,"fresh");
+    assert.equal(attempts,2);
+    assert.equal(retries,1);
+  }finally{release();await leader;}
+
   const bot = {...scope,id:randomUUID(),revision:1,state:"stopped",instrumentId:"17",symbol:"BTCUSD",
     strategyId:"trend",frame:"5m",positionSize:"1",maxPositionSize:"1",maxDailyLoss:"1",
     stopLossPct:"1",takeProfitPct:"2",leverage:"1",cumulativeLoss:"0",lastSignal:null,lastError:null};

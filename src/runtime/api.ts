@@ -104,7 +104,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  app.use((_:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(503).json({code:'runtime_request_unavailable'}));
  const server=createServer(app);streams.attach(server);server.requestTimeout=30000;server.headersTimeout=10000;
  let closed:Promise<void>|undefined;
- const close=()=>closed??=(async()=>{connections.close();tickers.close();streams.close();await new Promise<void>(r=>server.close(()=>r()));await Promise.all([auth.close(),scoped.close(),futures.close(),bots.close(),picks.close(),testnetClose?.(),directory?.close()]);})();
+ const close=()=>closed??=(async()=>{connections.close();tickers.close();streams.close();await new Promise<void>(r=>server.close(()=>r()));await Promise.all([auth.close(),scoped.close(),futures.close(),bots.close(),picks.close(),Promise.resolve().then(()=>intelligence.close()),testnetClose?.(),directory?.close()]);})();
  try{await new Promise<void>((r,j)=>{server.once('error',j);server.listen(config.port,'127.0.0.1',r);});}catch(e){await close();throw e;}
  return {origin:config.origin,close};
  }catch(error){await Promise.allSettled(disposers.map(f=>f()));throw error;}
