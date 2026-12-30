@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import express from "express";
 import { createTestnetService, createTestnetControlService, createTestnetExecutionService, TestnetError } from "../src/testnet/service.ts";
-import { TestnetBusyError, TestnetDeploymentDrainError } from "../src/testnet/store.ts";
+import { TestnetBusyError, TestnetDeploymentDrainError, TestnetFillScopeError } from "../src/testnet/store.ts";
 import { testnetRouter } from "../src/testnet/router.ts";
 import { futuresValid } from "../src/derivatives/api/validation.ts";
 
@@ -207,6 +207,13 @@ function createMemoryStore() {
     async netConfirmedLots(botId) {
       return [...fills.values()].filter(f=>f.botId===botId)
         .reduce((lots,f)=>lots+(f.facts.side==="buy"?1:-1)*Number(f.facts.size),0);
+    },
+    async recordScopedFill(scope,botId,product,clientId,venueId,facts){
+      const i=intents.get(clientId),b=bots.get(botId);
+      if(!i||!b||i.botId!==botId||i.tenantId!==scope.tenantId||i.memberId!==scope.memberId||
+        b.tenantId!==scope.tenantId||b.memberId!==scope.memberId||i.instrumentId!==product||b.instrumentId!==product||
+        i.terms.product!==product)throw new TestnetFillScopeError();
+      await store.recordFill(venueId,clientId,botId,facts);
     },
     async recordFill(venueId, clientId, botId, facts) {
       if (!fills.has(venueId)) fills.set(venueId, { venueId, clientId, botId, facts });
@@ -2061,4 +2068,32 @@ test("bot performance requires complete presentation history for open mark and r
  const contradicted=await svc.performance(scope,true);assert.equal(contradicted.bots[0].realized.reason,"incomplete_journal");assert.equal(contradicted.bots[0].unrealized.value,null);assert.equal(contradicted.bots[0].pnlEvidence,undefined);assert.deepEqual(contradicted.accountPnlEvidence,{revision:"verified-account-pnl.1",observedAt:contradicted.observedAt});
  assert.equal(mock.calls.length-before,4);
  assert.ok(mock.calls.every(c=>c.method==="GET"));
+});
+
+test("scoped fill precheck prevents foreign lookup/event and typed write mismatch remains unresolved; GET-only historical recovery succeeds",async()=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()},mock=mockDeltaTransport();
+ const svc=createTestnetService({...SECRET_ENV,TA_TESTNET_ARMED:"0"},store,mock.fn,()=>1700000000000);
+ try{
+  await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+   positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+  const clientId="historical-lost-ack";
+  await store.beginIntent({...scope,botId:bot.id,clientId,instrumentId:"27",
+    terms:{action:"open",product:"27",side:"buy",size:1,limit:null},reservation:"1"});
+  await store.recordEvent(clientId,"unknown","unknown",{reason:"fixture"});
+  const durable=store._debug.intents.get(clientId),before=store._debug.events.length;
+  durable.memberId=randomUUID();
+  mock.calls.length=0;await svc.reconcileOnStartup(async()=>true);
+  assert.equal(mock.calls.length,0);assert.equal(store._debug.events.length,before);
+  assert.equal(durable.state,"unknown");assert.equal(store._debug.fills.size,0);
+  durable.memberId=scope.memberId;
+  const write=store.recordScopedFill;store.recordScopedFill=async()=>{throw new TestnetFillScopeError();};
+  mock.calls.length=0;await svc.reconcileOnStartup(async()=>true);
+  assert.deepEqual(mock.calls.map(x=>[x.method,x.path]),[["GET","/v2/orders/client_order_id/"+clientId],["GET","/v2/fills"]]);
+  assert.equal(store._debug.events.length,before);assert.equal(durable.state,"unknown");assert.equal(store._debug.fills.size,0);
+  store.recordScopedFill=write;
+  mock.calls.length=0;await svc.reconcileOnStartup(async()=>true);
+  assert.deepEqual(mock.calls.map(x=>[x.method,x.path]),[["GET","/v2/orders/client_order_id/"+clientId],["GET","/v2/fills"]]);
+  assert.equal(durable.state,"observed_filled");assert.equal(durable.venueOrderId,"999");assert.equal(store._debug.fills.size,1);
+ }finally{svc.close();}
 });

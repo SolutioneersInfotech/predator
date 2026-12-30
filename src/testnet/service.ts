@@ -7,7 +7,7 @@ import {retirement,RetirementError} from "./retirement.js";
 import {localQuota,retrySeconds,type Priority} from './quota.js';
 import {syncHints} from './hints.js';
 import { verifyTestnetIdentity } from "./identity.js";
-import {TestnetDeploymentDrainError,type StoredBrokerRecord} from "./store.js";
+import {TestnetDeploymentDrainError,TestnetFillScopeError,type StoredBrokerRecord} from "./store.js";
 import {evaluateResume,validResumeIdentity,rawResumeIdentityComplete,sealResumeSnapshot,verifiedResumeSnapshot,type ResumeIdentity,type ResumeSnapshotProof} from "./resume.js";
 import {captureOpenOrders,captureReconciliation,completeProductFillIdentities,type OpenOrderCapture} from "./orderEvidenceCapture.js";
 import { canonical } from "../backtest/manifest.js";
@@ -849,6 +849,11 @@ function buildTestnetService(
     priority:Priority="reconcile",
     deferred?:string[],
   ): Promise<boolean> {
+    // A bot-id-only journal lookup may expose inconsistent historical rows.
+    // Never look up or mutate another scope on the current account.
+    if(bot.tenantId!==scope.tenantId||bot.memberId!==scope.memberId||intent.tenantId!==scope.tenantId||
+       intent.memberId!==scope.memberId||intent.botId!==bot.id||intent.instrumentId!==bot.instrumentId||
+       intent.terms.product!==bot.instrumentId)return false;
     try {
       const evidenceStarted=now();
       const ordRes = await deltaRequest("GET", `/v2/orders/client_order_id/${intent.clientId}`, {}, cred,undefined,undefined,priority,!!intent.terms.riskBasis);
@@ -932,7 +937,7 @@ function buildTestnetService(
 
       for (const f of matchedFills) {
         const fid = strOrNull(f.id);
-        if (fid) await store.recordFill(fid, intent.clientId, bot.id, f);
+        if (fid) await store.recordScopedFill(scope,bot.id,bot.instrumentId,intent.clientId,fid,f);
       }
 
       const nextState: StoredIntentRecord["state"] =
@@ -960,7 +965,8 @@ function buildTestnetService(
       await store.recordEvent(intent.clientId, "observed", nextState, { venueId, rawState, remaining,
         riskVenueUserId:binding?.venueUserId??undefined,...(orderEvidence?{orderEvidence}:{}) }, venueId);
       return nextState === "observed_filled" || nextState === "observed_canceled";
-    } catch {
+    } catch (error) {
+      if(error instanceof TestnetFillScopeError)return false;
       await store.recordEvent(intent.clientId, "unknown", "unknown").catch(() => {});
       return false;
     }
