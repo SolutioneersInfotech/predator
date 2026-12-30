@@ -1,3 +1,4 @@
+import {intelligenceScheduler} from "../picks/intelligence/scheduler.js";
 import {strategyDailyScheduler} from "../strategyDaily/schedule.js";
 import {labScanner,type LabScope} from "../picks/labScanner.js";
 import {noticeProjector} from "../picks/notifications.js";
@@ -53,6 +54,15 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
   return current.some(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId&&
    b.accounts.PAPER===scope.accountId&&b.permissions.includes("picks.read"));
  },cooldown=>quota.admitRequest("poll",cooldown)):undefined;
+ // Lazy infrastructure-only poll coordination: an empty licensed source
+ // catalogue does not require a TESTNET key or create a quota connection.
+ let intelligenceQuota:ReturnType<typeof createPostgresTestnetStore>|undefined;
+ const intelligence=env.TA_INTELLIGENCE_PICKS==="1"?intelligenceScheduler(env,signal,async cooldown=>{
+  try{
+   const budgetStore=quota??(intelligenceQuota??=createPostgresTestnetStore(createTestnetPool(env)));
+   return await budgetStore.admitRequest("poll",cooldown);
+  }catch{return false;}
+ }):undefined;
  // Dedicated deterministic LAB scheduling neither depends on TESTNET reconciliation
  // nor uses its quota or public/private feed. Only primary persisted bindings.
  const labStop=new AbortController();
@@ -108,14 +118,14 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
    for(const job of jobs)if(job.started)discovered.push({scope,id:job.id,state:job.state});
   }
   await dispatcher.reconcile(discovered);
-  if(scanned)scanner?.poll(scopes);
+  if(scanned){scanner?.poll(scopes);intelligence?.poll();}
   // Research starts only after the normal startup/reconciliation pass is safe.
   if(scanned&&strategyDaily&&!strategySync&&!signal.aborted)strategySync=strategyDaily.run();
   if(!signal.aborted)notices.poll(members);
 
   if(scanned&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");if(supervised)process.send!("ready");announced=true;}
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
- }}finally{labStop.abort();stopSync.abort();strategyStop.abort();await strategySync;await strategyDaily?.close();await labSync;await lab?.close();await dispatcher.close();await syncing;await scanner?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
+ }}finally{labStop.abort();stopSync.abort();strategyStop.abort();await strategySync;await strategyDaily?.close();await labSync;await lab?.close();await dispatcher.close();await syncing;await scanner?.close();await intelligence?.close();await intelligenceQuota?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();
 if(process.env.TA_WORKER_HOST==="1")process.once("disconnect",()=>c.abort());
