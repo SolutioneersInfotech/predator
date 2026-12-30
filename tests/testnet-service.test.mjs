@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import express from "express";
 import { createTestnetService, TestnetError } from "../src/testnet/service.ts";
-import { TestnetBusyError } from "../src/testnet/store.ts";
+import { TestnetBusyError, TestnetDeploymentDrainError } from "../src/testnet/store.ts";
 import { testnetRouter } from "../src/testnet/router.ts";
 import { futuresValid } from "../src/derivatives/api/validation.ts";
 
@@ -18,6 +18,7 @@ function createMemoryStore() {
   const activities = [];
   const riskDays = new Map();
   const locks = new Set();
+  let drain=false;
 
   const store = {
     async withLock(scope, instrumentId, fn) {
@@ -34,6 +35,7 @@ function createMemoryStore() {
       return brokers.get(`${scope.tenantId}:${scope.memberId}`) ?? null;
     },
     async upsertBroker(record, generation) {
+      if(drain)return false;
       const key = `${record.tenantId}:${record.memberId}`;
       const previous = brokers.get(key);
       if ((previous?.generation??"0") !== generation) return false;
@@ -50,6 +52,7 @@ function createMemoryStore() {
       return true;
     },
     async deleteBroker(scope) {
+      if(drain)throw new TestnetDeploymentDrainError();
       const row = await store.getBroker(scope);
       brokers.set(`${scope.tenantId}:${scope.memberId}`,{...scope,...row,state:"disconnected",generation:String(Number(row?.generation??0)+1)});
     },
@@ -64,6 +67,7 @@ function createMemoryStore() {
     async finishStop(bot,note,pending=false) {
       if(bots.get(bot.id)?.revision===bot.revision)bots.set(bot.id,{...bot,stopPending:pending,lastError:note});
     },
+    async entryAdmissionOpen(){return !drain;},
     async mayDispatch(scope,id,generation) {
       const account=await store.getBroker(scope);
       return account?.generation===generation && account.state==="connected" &&
@@ -136,6 +140,7 @@ function createMemoryStore() {
       return [...intents.values()].filter((i) => i.botId === botId).length;
     },
     async beginIntent(intent) {
+      if(drain&&intent.terms.action==="open")throw new TestnetDeploymentDrainError();
       intents.set(intent.clientId, { ...structuredClone(intent), state: "submitting", venueOrderId: null });
       events.push({ clientId: intent.clientId, kind: "submitting", facts: intent.terms });
     },
@@ -155,7 +160,7 @@ function createMemoryStore() {
       if (!fills.has(venueId)) fills.set(venueId, { venueId, clientId, botId, facts });
     },
     async close() {},
-    _debug: { intents, events, fills, locks },
+    _debug: { intents, events, fills, locks, setDrain(value){drain=value;} },
   };
   return store;
 }
@@ -1119,5 +1124,85 @@ test("failed daily-risk completion leaves pending authority closed across restar
   assert.match((await store.getBot(scope,bot.id)).lastError,/new entries halted/);
   assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
   assert.equal(candleCalls,0);
+  svc.close();
+});
+
+test("deployment drain holds new entries without pausing running bots, then resumes on reopening",async()=>{
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+  let now=1700000100000;
+  const mock=mockDeltaTransport();
+  let candleCalls=0;
+  const transport=async(url,init)=>{
+    if(url.pathname==="/v2/history/candles"){
+      candleCalls++;
+      const end=Math.floor(now/1000);
+      return Response.json({success:true,result:Array.from({length:5},(_,i)=>({
+        time:end-(5-i)*300,close:94000+i*300,high:96000,low:93000
+      }))});
+    }
+    return mock.fn(url,init);
+  };
+  const svc=createTestnetService(SECRET_ENV,store,transport,()=>now);
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+  const running=await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  store._debug.setDrain(true);
+  await assert.rejects(svc.enroll(scope,{apiKey:"replacementkey",apiSecret:"replacementsecret"}),error=>error.status===409);
+  await assert.rejects(svc.disconnect(scope),error=>error.status===409);
+  assert.equal((await store.getBroker(scope)).state,"connected");
+  await svc.tickAll(async()=>true);
+  assert.equal((await store.getBot(scope,bot.id)).state,"running");
+  assert.equal(String((await store.getBot(scope,bot.id)).revision),running.bot.revision);
+  assert.match((await store.getBot(scope,bot.id)).lastError,/Deployment maintenance/);
+  assert.equal(candleCalls,0);
+  assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+  store._debug.setDrain(false);now+=75000;
+  await svc.tickAll(async()=>true);
+  assert.equal(candleCalls,1);
+  assert.equal(mock.calls.filter(c=>c.method==="POST").length,1);
+  assert.equal(mock.calls.find(c=>c.method==="POST").body.reduce_only,false);
+  svc.close();
+});
+
+test("deployment fence racing the fast entry check rejects journal admission; attributed protection still works",async()=>{
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+  let now=1700000100000,position=[];
+  const mock=mockDeltaTransport({position:()=>position});
+  const transport=async(url,init)=>{
+    if(url.pathname==="/v2/history/candles"){
+      const end=Math.floor(now/1000);
+      return Response.json({success:true,result:Array.from({length:5},(_,i)=>({
+        time:end-(5-i)*300,close:94000+i*300,high:96000,low:93000
+      }))});
+    }
+    return mock.fn(url,init);
+  };
+  const svc=createTestnetService(SECRET_ENV,store,transport,()=>now);
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  const real=store.entryAdmissionOpen;
+  store.entryAdmissionOpen=async()=>{store._debug.setDrain(true);return true;};
+  await svc.tickAll(async()=>true);
+  assert.equal(store._debug.intents.size,0);
+  assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+  assert.match((await store.getBot(scope,bot.id)).lastError,/Deployment maintenance/);
+  // A historical, confirmed entry predates the drain. No real exchange writes.
+  store._debug.setDrain(false);
+  await store.beginIntent({clientId:"historical",botId:bot.id,...scope,instrumentId:"27",
+    terms:{action:"open",product:"27",side:"buy",size:1,limit:null},reservation:"0"});
+  await store.recordFill("historical-fill","historical",bot.id,{side:"buy",size:1,product_id:27,price:"95000"});
+  await store.recordEvent("historical","observed","observed_filled",{}, "777");
+  store.entryAdmissionOpen=real;store._debug.setDrain(true);
+  position=[{product_id:27,size:1,entry_price:95000,mark_price:92000,unrealized_pnl:"-10"}];
+  now+=75000;
+  await svc.tickAll(async()=>true);
+  const writes=mock.calls.filter(c=>c.method==="POST");
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].body.reduce_only,true);
+  assert.equal(writes[0].body.side,"sell");
+  assert.equal((await store.getBot(scope,bot.id)).state,"running");
   svc.close();
 });

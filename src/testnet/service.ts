@@ -3,7 +3,7 @@ import {retirement,RetirementError} from "./retirement.js";
 import {localQuota,retrySeconds,type Priority} from './quota.js';
 import {syncHints} from './hints.js';
 import { verifyTestnetIdentity } from "./identity.js";
-import type {StoredBrokerRecord} from "./store.js";
+import {TestnetDeploymentDrainError,type StoredBrokerRecord} from "./store.js";
 import { canonical } from "../backtest/manifest.js";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { deltaFailure, deltaTestnetRest } from "../brokers/deltaRead.js";
@@ -839,15 +839,22 @@ export function createTestnetService(
 
     const terms = { action, product: bot.instrumentId, side, size, limit: null, candleClose };
     if(!await admit(action==="close"?"emergency":"entry",0))return false;
-    await store.beginIntent({
-      clientId,
-      botId: bot.id,
-      tenantId: scope.tenantId,
-      memberId: scope.memberId,
-      instrumentId: bot.instrumentId,
-      terms,
-      reservation: String(size),
-    },generation);
+    try{
+      await store.beginIntent({
+        clientId,
+        botId: bot.id,
+        tenantId: scope.tenantId,
+        memberId: scope.memberId,
+        instrumentId: bot.instrumentId,
+        terms,
+        reservation: String(size),
+      },generation);
+    }catch(error){
+      if(action!=="open"||!(error instanceof TestnetDeploymentDrainError))throw error;
+      bot.lastError="Deployment maintenance: new TESTNET entries temporarily held.";
+      await store.updateBot(bot);
+      return false;
+    }
 
     try {
       if (!(await authorizeScope(scope))) {
@@ -988,6 +995,16 @@ export function createTestnetService(
         bot.state = "paused";
         bot.revision += 1;
       }
+      await store.updateBot(bot);
+      return;
+    }
+
+    // Do not change a running bot's state during a release drain. Mark-based
+    // protection and order reconciliation already ran above; only new entry
+    // evaluation is held. beginIntent performs the atomic final gate check.
+    const admission=await store.entryAdmissionOpen().catch(()=>false);
+    if(!admission){
+      bot.lastError="Deployment maintenance: new TESTNET entries temporarily held.";
       await store.updateBot(bot);
       return;
     }
@@ -1191,6 +1208,8 @@ export function createTestnetService(
       scope: TestnetScope,
       input: { apiKey: string; apiSecret: string; accountId?: string },
     ): Promise<TestnetBrokerStatus> {
+      if(!await store.entryAdmissionOpen().catch(()=>false))
+        throw new TestnetError(409,"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
       const previous = await store.getBroker(scope);
       const failed=async(failure:TestnetBrokerStatus)=>{
         const current=await store.getBroker(scope);
@@ -1220,7 +1239,9 @@ export function createTestnetService(
             venueUserId:venueId, generation:previous?.generation??"0",state:"connected",
             lastVerifiedAt:status.lastVerifiedAt,lastError:null,snapshot:status,
           },previous?.generation??"0");
-          if (!saved) throw new TestnetError(409,"TESTNET enrollment changed. Refresh before retrying.");
+          if (!saved) throw new TestnetError(409,await store.entryAdmissionOpen().catch(()=>false)
+            ?"TESTNET enrollment changed. Refresh before retrying."
+            :"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
           void hints.invalidate(scope);
           return view(status);
         },venueId);
@@ -1246,7 +1267,14 @@ export function createTestnetService(
     },
 
     async disconnect(scope: TestnetScope): Promise<TestnetBrokerStatus> {
-      await store.withLock(scope,"disconnect",async () => {await store.deleteBroker(scope);});
+      if(!await store.entryAdmissionOpen().catch(()=>false))
+        throw new TestnetError(409,"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
+      try{await store.withLock(scope,"disconnect",async () => {await store.deleteBroker(scope);});}
+      catch(error){
+        if(error instanceof TestnetDeploymentDrainError)
+          throw new TestnetError(409,"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
+        throw error;
+      }
       void hints.invalidate(scope);
       return emptyStatus("disconnected");
     },
@@ -1330,6 +1358,8 @@ export function createTestnetService(
         if (bot.stopPending || bot.state === "emergency_stopped")
           throw new TestnetError(409,"Emergency-stopped bots cannot be restarted.");
         if (cmd.action === "start" || cmd.action === "resume") {
+          if(!await store.entryAdmissionOpen().catch(()=>false))
+            throw new TestnetError(409,"Deployment maintenance is holding new TESTNET entries. Retry after the release.");
           const current = await store.getBroker(scope);
           if(await store.isQuarantined(bot.id)||await store.instrumentBlocked(scope,bot.instrumentId,bot.symbol)||await store.hasDisposition(bot.id))throw new TestnetError(409,"Historical attribution quarantined. Restart prohibited.");
           if (!current?.venueUserId || current.generation!==expected?.generation || current.venueUserId!==expected?.venueUserId || current.state !== "connected" || !snapshotFresh(current.snapshot) || !current.snapshot?.instruments.some(i=>i.id===bot.instrumentId&&i.symbol===bot.symbol)) {
