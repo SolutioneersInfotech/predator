@@ -111,6 +111,11 @@ export function aiAdapter(env:NodeJS.ProcessEnv,request:typeof fetch,id:string,m
                 "Call the Google Search tool before answering; do not answer from memory. Search for recent "+
                 asset.kind+" news about "+asset.name+" ("+asset.code+") in the last 48 hours. "+
                 "Give a short plain-text overview with up to five cited sources, highest impact first. "+
+                "Write one cited event per line, formatted [High] Headline — brief details. "+
+                "Use exactly one estimated impact label per line: [Very High] for exceptional systemic events, "+
+                "[High] for major asset developments, [Medium] for material updates, [Low] for routine news "+
+                "or [Unrated] if unclear. Estimate significance, never price direction. "+
+                "Use search citations only, with no inline URLs or separate source list. "+
                 "Name the asset. If publication timing is uncertain, say so; never invent dates or links. No predictions.":
                 "Use Google Search for recent "+asset.kind+" news about "+asset.name+
                 " ("+asset.code+"). Give a short, fully cited plain-text answer for the last 48 hours, highest impact first. "+
