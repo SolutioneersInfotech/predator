@@ -82,7 +82,7 @@ export function sessionRouter(origin:string,auth:ReturnType<typeof createSession
     router.post("/session/revoke",async(_req,res)=>{
         await auth.revoke(res.locals.token,res.locals.session.csrfToken);
         streams.revoke(res.locals.token);
-        res.clearCookie(sessionCookie,cookieOptions).sendStatus(204);
+        res.clearCookie("__Host-ta_invite",cookieOptions).clearCookie(sessionCookie,cookieOptions).sendStatus(204);
     });
     router.get("/tenants",async(req,res)=>{
         if(Object.keys(req.query).length) throw Error("unsupported_query");
