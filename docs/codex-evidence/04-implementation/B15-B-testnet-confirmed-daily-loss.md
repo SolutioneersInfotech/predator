@@ -134,3 +134,11 @@ admission when disarmed), an unrecorded market observation cannot be
 recovered; this PR does not claim survival of an event that never reached
 durable storage. Admitted protective observations and persisted daily-risk
 evaluations survive restart.
+
+Configured loss limits retain the established decimal-text API/storage field.
+Redundant leading/trailing zeros are normalized only for exact arithmetic;
+provider prices, multipliers and fees keep their strict source validation.
+The configured positive limit is an exact bounded rational, including
+historically accepted meaningful fractional precision within its bound,
+and creation rejects values above 1,000,000 rather than relying on Number
+rounding. Existing equivalent decimal configurations remain usable.

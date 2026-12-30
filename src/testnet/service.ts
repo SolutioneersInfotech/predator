@@ -1,4 +1,4 @@
-import { evaluateDailyLoss, replayProtectiveLosses, qualifiedProduct, type AdmissionEvidence, type ProductTerms, type Journal } from "./dailyLoss.js";
+import { dailyLossLimit, evaluateDailyLoss, replayProtectiveLosses, qualifiedProduct, type AdmissionEvidence, type ProductTerms, type Journal } from "./dailyLoss.js";
 import {privateHints,type Listen} from "./privateHints.js";
 import {retirement,RetirementError} from "./retirement.js";
 import {localQuota,retrySeconds,type Priority} from './quota.js';
@@ -1433,7 +1433,8 @@ export function createTestnetService(
 
         const posSize = parsePositiveInteger(cmd.positionSize, 1000);
         const maxPos = parsePositiveInteger(cmd.maxPositionSize, 10000);
-        const maxLoss = parsePositiveDecimal(cmd.maxDailyLoss, 1_000_000);
+        let maxLoss:ReturnType<typeof dailyLossLimit>|null=null;
+        try{maxLoss=dailyLossLimit(cmd.maxDailyLoss);}catch{/* same invalid-risk response below */}
         const sl = parsePositiveDecimal(cmd.stopLossPct, 100);
         const tp = parsePositiveDecimal(cmd.takeProfitPct, 1000);
         const lev = cmd.leverage ? parsePositiveDecimal(cmd.leverage, 100) : 1;

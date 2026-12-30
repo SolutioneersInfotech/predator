@@ -1428,3 +1428,25 @@ test("durable pre-close observation preserves the loss halt after favorable fill
     await svc.close();
   }
 });
+
+test("accepted leading-zero daily-loss config admits qualified first entry and invalid exact thresholds reject at create",async()=>{
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+  const now=1700000100000, mock=mockDeltaTransport({position:[],nowSec:now/1000});
+  const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>now);
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const create={action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"1",maxPositionSize:"2",stopLossPct:"2",takeProfitPct:"4"};
+  await assert.rejects(svc.command(scope,{...create,maxDailyLoss:"1000000.000000000000000000001"}),
+    error=>error instanceof TestnetError&&error.status===422);
+  await assert.rejects(svc.command(scope,{...create,maxDailyLoss:"000.0000"}),
+    error=>error instanceof TestnetError&&error.status===422);
+  const raw="0100.00000000000000000000";
+  const {bot}=await svc.command(scope,{...create,maxDailyLoss:raw});
+  // Keep the established string field and display shape unchanged.
+  assert.equal(bot.maxDailyLoss,raw);
+  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  await svc.tickAll(async()=>true);
+  const writes=mock.calls.filter(c=>c.method==="POST");
+  assert.equal(writes.length,1);assert.equal(writes[0].body.reduce_only,false);
+  await svc.close();
+});

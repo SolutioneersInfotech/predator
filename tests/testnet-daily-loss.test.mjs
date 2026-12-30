@@ -58,3 +58,18 @@ test("rejects incomplete, inconsistent, or unsupported evidence instead of assum
   assert.throws(()=>evaluate(fixture([buy(1,"100",day+1000)]),{currentSize:1,entryPrice:"101",mark:"100"}));
   assert.throws(()=>evaluate(fixture([buy(1,"100",day+1000),sell(2,"99",day+2000,"0",true)])));
 });
+
+test("user-configured loss limits normalize redundant zeros and retain exact fractional precision",async()=>{
+  const {dailyLossLimit}=await import("../src/testnet/dailyLoss.ts");
+  assert.deepEqual(dailyLossLimit("0100"),{n:100n,d:1n});
+  assert.deepEqual(dailyLossLimit("000100.00000000000000000000000"),{n:100n,d:1n});
+  assert.deepEqual(dailyLossLimit("000.000000000000000000001"),{n:1n,d:10n**21n});
+  assert.deepEqual(dailyLossLimit("0001000000.0000"),{n:1000000n,d:1n});
+  assert.throws(()=>dailyLossLimit("1000000.000000000000000000001"));
+  assert.throws(()=>dailyLossLimit("000.0000"));
+  assert.throws(()=>dailyLossLimit("1e2"));
+  const history=fixture([buy(2,"100",day-5000,"1"),buy(1,"103",day-3000,"1"),
+    {...sell(1,"98",day+1000,"0.1",true),orderSize:2},sell(2,"105",day+2000,"0.2",true)]);
+  assert.equal(evaluate(history,{maxLoss:"0001.8000000000000000000000"}).breached,true);
+  assert.equal(evaluate(history,{maxLoss:"1.80000000000000000000001"}).breached,false);
+});

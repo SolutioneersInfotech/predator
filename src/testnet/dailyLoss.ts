@@ -72,6 +72,27 @@ const monetary = (value: unknown) => rat(amount(value),SCALE);
 const sameTerms = (a: ProductTerms,b: ProductTerms) => a.currency===b.currency && amount(a.multiplier)===amount(b.multiplier);
 const min = (a: bigint,b: bigint) => a<b?a:b;
 
+// User configuration historically accepted decimal text including leading
+// zeros and excess fractional places. Normalize only that configuration
+// exactly, not venue price/fee/multiplier source fields. Enforce the same
+// positive upper limit without binary rounding or a permanently held bot.
+export function dailyLossLimit(value: unknown): Fraction {
+  const raw=text(value);
+  requireProof(/^\d+(?:\.\d+)?$/.test(raw));
+  const [whole="",fraction=""]=raw.split(".");
+  const integer=whole.replace(/^0+(?=\d)/,"");
+  const decimals=fraction.replace(/0+$/,"");
+  requireProof(integer.length<=7&&decimals.length<=1000);
+  const denominator=10n**BigInt(decimals.length);
+  const numerator=BigInt(integer+decimals);
+  requireProof(numerator>0n&&numerator<=1_000_000n*denominator);
+  return rat(numerator,denominator);
+}
+function sameLossLimit(a:unknown,b:unknown){
+  const x=dailyLossLimit(a),y=dailyLossLimit(b);
+  return x.n===y.n&&x.d===y.d;
+}
+
 type LossInput = {
   journal: Journal; product: string; venueUserId: string; terms: ProductTerms;
   currentSize: number; mark: string | null; entryPrice: string | null;
@@ -81,7 +102,7 @@ export function evaluateDailyLoss(input: LossInput): { breached: boolean; numera
   const {journal,product,venueUserId,terms,currentSize,now,micros}=input;
   requireProof(Number.isSafeInteger(currentSize) && Number.isSafeInteger(now) && now>0);
   requireProof(journal.intents.length<=10000 && journal.fills.length<=10000);
-  const limit=positive(input.maxLoss), multiplier=positive(terms.multiplier);
+  const limit=dailyLossLimit(input.maxLoss), multiplier=positive(terms.multiplier);
   const dayStart=Date.parse(new Date(now).toISOString().slice(0,10))*1000;
   const byClient=new Map<string,JournalFill[]>(), seen=new Set<string>();
   for(const f of journal.fills){
@@ -166,7 +187,7 @@ export function evaluateDailyLoss(input: LossInput): { breached: boolean; numera
     const unrealized=mul(add(mark,neg(basis)),qty*multiplier,SCALE);
     if(unrealized.n<0n)loss=add(loss,neg(unrealized));
   }
-  return {breached:loss.n*SCALE>=limit*loss.d,numerator:String(loss.n),denominator:String(loss.d),flatGenesis:!hasGenesis,historyStart};
+  return {breached:loss.n*limit.d>=limit.n*loss.d,numerator:String(loss.n),denominator:String(loss.d),flatGenesis:!hasGenesis,historyStart};
 }
 
 // Reconstruct today's pre-close observations from their immutable submitting
@@ -196,7 +217,7 @@ export function replayProtectiveLosses(input: LossInput): {breached: boolean; un
       requireProof(basis.venueUserId===input.venueUserId && typeof basis.generation==="string" &&
         /^\d+$/.test(basis.generation) && basis.flatGenesis===false && first.product===input.product &&
         sameTerms({currency:text(basis.currency),multiplier:text(basis.multiplier)},input.terms) &&
-        positive(observation.maxLoss)===positive(input.maxLoss));
+        sameLossLimit(observation.maxLoss,input.maxLoss));
       const sizeText=text(observation.positionSize);
       requireProof(/^-?[1-9]\d{0,14}$/.test(sizeText));
       const size=Number(sizeText);
