@@ -3503,6 +3503,34 @@
           }
         }
       }
+    },
+    "/strategy-backtests": {
+      "get": {
+        "operationId": "getStrategyBacktests",
+        "description": "Synthetic LAB catalogue screen only. No real historical market prices, instrument eligibility, broker or execution authority.",
+        "responses": {
+          "200": {
+            "description": "One global synthetic daily snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategyBacktestBoard"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -13264,6 +13292,259 @@
                 }
               }
             }
+          }
+        }
+      },
+      "StrategyBacktestResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mode",
+          "strategyId",
+          "status",
+          "netPct",
+          "drawdownPct",
+          "fills",
+          "reason"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "TESTNET",
+              "PAPER"
+            ]
+          },
+          "strategyId": {
+            "type": "string",
+            "enum": [
+              "TA-001.futures@1",
+              "TA-002.futures@1",
+              "TA-003.futures@1",
+              "TA-004.futures@1",
+              "grid.futures@1",
+              "donchian.futures@1",
+              "bands.futures@1"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "unavailable"
+            ]
+          },
+          "netPct": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^-?(0|[1-9][0-9]{0,19})(\\.[0-9]{1,2})?$"
+          },
+          "drawdownPct": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^(0|[1-9][0-9]{0,2})(\\.[0-9]{1,2})?$"
+          },
+          "fills": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1830
+          },
+          "reason": {
+            "enum": [
+              "insufficient_history",
+              "invalid_simulation",
+              "unsupported_strategy_mode",
+              null
+            ]
+          }
+        }
+      },
+      "StrategyBacktestPeriod": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "start",
+          "end",
+          "bars",
+          "warmupBars",
+          "dataHash",
+          "results"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "15d",
+              "1m",
+              "3m",
+              "6m",
+              "1y",
+              "3y",
+              "5y"
+            ]
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "bars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1830
+          },
+          "warmupBars": {
+            "type": "integer",
+            "const": 22
+          },
+          "dataHash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StrategyBacktestResult"
+            },
+            "minItems": 11,
+            "maxItems": 11
+          }
+        }
+      },
+      "StrategyBacktestBoard": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "status",
+          "cut",
+          "modelHash",
+          "lastSuccess",
+          "nextRefresh",
+          "marketHistory",
+          "periods"
+        ],
+        "properties": {
+          "source": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "label",
+              "instrument",
+              "frame",
+              "version",
+              "feeBpsPerSide",
+              "positionUnits"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "synthetic-lab"
+              },
+              "label": {
+                "type": "string",
+                "const": "Synthetic LAB scenario"
+              },
+              "instrument": {
+                "type": "string",
+                "const": "LAB-USD"
+              },
+              "frame": {
+                "type": "string",
+                "const": "1d"
+              },
+              "version": {
+                "type": "string",
+                "const": "strategy-lab.1"
+              },
+              "feeBpsPerSide": {
+                "type": "integer",
+                "const": 8
+              },
+              "positionUnits": {
+                "type": "integer",
+                "const": 3
+              }
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "warming",
+              "ready",
+              "stale",
+              "degraded",
+              "disabled"
+            ]
+          },
+          "cut": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "modelHash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "lastSuccess": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "nextRefresh": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "marketHistory": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "available",
+              "reason"
+            ],
+            "properties": {
+              "available": {
+                "type": "boolean",
+                "const": false
+              },
+              "reason": {
+                "type": "string",
+                "const": "historical_source_rights_required"
+              }
+            }
+          },
+          "periods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StrategyBacktestPeriod"
+            },
+            "minItems": 0,
+            "maxItems": 7
           }
         }
       }

@@ -1,3 +1,4 @@
+import {strategyDailyStore} from "../strategyDaily/store.js";
 import { validateTestnetStorage } from "../testnet/readiness.js";
 import { configuration, mergeBindings, validateStorage, type Binding } from './config.js';
 import { identityDirectory } from './directory.js';
@@ -14,6 +15,10 @@ export async function validateRuntimeStorage(
         const bindings = mergeBindings(config.bindings, directory ? await directory.list() : []);
         await validateStorage(env, bindings);
         await validateTestnetStorage(env);
+        if(env.TA_STRATEGY_SIMULATION==="1"){
+            const store=strategyDailyStore(env);
+            try{await store.read();}finally{await store.close();}
+        }
         return bindings;
     } catch (error) {
         throw diagnosticFor(error, 'database');

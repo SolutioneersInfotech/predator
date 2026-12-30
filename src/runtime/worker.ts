@@ -1,3 +1,4 @@
+import {strategyDailyScheduler} from "../strategyDaily/schedule.js";
 import {labScanner,type LabScope} from "../picks/labScanner.js";
 import {noticeProjector} from "../picks/notifications.js";
 import {marketScanner} from "../picks/scanner.js";
@@ -58,6 +59,9 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
   }
  }
  let labSync:Promise<void>|undefined;
+ const strategyStop=new AbortController(),strategySignal=AbortSignal.any([signal,strategyStop.signal]);
+ const strategyDaily=env.TA_STRATEGY_SIMULATION==="1"?strategyDailyScheduler(env,strategySignal):undefined;
+ let strategySync:Promise<void>|undefined;
  let announced=false,scanned=!testnet;
  let syncing:Promise<void>|undefined;
  const stopSync=new AbortController();
@@ -91,10 +95,12 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
   }
   await dispatcher.reconcile(discovered);
   if(scanned)scanner?.poll(scopes);
+  // Research starts only after the normal startup/reconciliation pass is safe.
+  if(scanned&&strategyDaily&&!strategySync&&!signal.aborted)strategySync=strategyDaily.run();
   if(!signal.aborted)notices.poll(members);
 
   if(scanned&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");announced=true;}
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
- }}finally{labStop.abort();stopSync.abort();await labSync;await lab?.close();await dispatcher.close();await syncing;await scanner?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
+ }}finally{labStop.abort();stopSync.abort();strategyStop.abort();await strategySync;await strategyDaily?.close();await labSync;await lab?.close();await dispatcher.close();await syncing;await scanner?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();for(const s of ['SIGINT','SIGTERM'] as const)process.once(s,()=>c.abort());runWorker(process.env,c.signal).catch(error=>{const diagnostic=diagnosticFor(error,"worker");console.error('{"event":"runtime_worker_unavailable"}');process.stderr.write(JSON.stringify({code:diagnostic.code,action:diagnostic.action})+"\n");process.exitCode=1;});}
