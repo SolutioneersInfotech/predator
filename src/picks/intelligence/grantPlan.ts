@@ -138,7 +138,8 @@ export function validateGrantPlan(inputs:Inputs,now:number){
  text(approval.reviewerReference,identifier,"invalid_reviewer_reference");
  const approvalEvidenceHash=text(approval.approvalEvidenceHash,hashPattern,"invalid_approval_evidence");
  const reviewedAt=epoch(approval.reviewedAt,"invalid_review_time"),validFrom=epoch(approval.validFrom,"invalid_approval_dates"),validUntil=epoch(approval.validUntil,"invalid_approval_dates");
- must(reviewedAt<=now&&now-reviewedAt<=30*day&&validFrom<=now&&validUntil>now&&validUntil>validFrom,"approval_not_current");
+ const reviewUntil=reviewedAt+30*day;
+ must(reviewedAt<=now&&reviewUntil>now&&validFrom<=now&&validUntil>now&&validUntil>validFrom,"approval_not_current");
  const symbol=text(approval.symbol,symbolPattern,"invalid_approved_symbol"),venueId=text(approval.venueId,idPattern,"invalid_approved_venue_id");
  const approvedPaths=approval.approvedEndpointPaths;
  const paths=["/v2/products","/v2/indices","/v2/products/"+venueId,"/v2/products/"+symbol,"/v2/history/candles"];
@@ -178,7 +179,8 @@ export function validateGrantPlan(inputs:Inputs,now:number){
  // Current model charges this ceiling twice; include full funding in each
  // side deliberately, making the hypothetical bound conservative.
  let feeCeiling:string;try{feeCeiling=format(sideFee+fullFunding);}catch{throw new BlockedGrantPlan("cost_bound_overflow");}
- const candidateUntil=Math.min(validUntil,now+30*day);
+ // Running this offline tool does not renew the human approval review.
+ const candidateUntil=Math.min(validUntil,reviewUntil);
  const terms:Terms={provider:"delta-india",environment:env,instrumentKey:product.instrumentKey,revision:product.revision,
   resolution:"1h",reference:"sha256:"+approvalEvidenceHash,strategyUse:true,derivedDisplay:true,permanentRetention:true,
   allAuthenticated:true,metadataUse:true,linearPayoff:true,linearTermsHash:proof.evidence,minPrice:format(lo),maxPrice:format(hi),

@@ -46,7 +46,7 @@ test("offline valid reviewed fixture produces disabled scoped plan, no external 
   assert.equal(p.terms.feeCeilingPerLot,"0.3");assert.equal(p.terms.reference,"sha256:"+f.approval.approvalEvidenceHash);
   assert.equal(p.terms.linearTermsHash,f.proof.proof.evidence);assert.equal(p.terms.instrumentKey,f.proof.product.instrumentKey);
   assert.equal(p.terms.revision,f.proof.product.revision);assert.equal(p.terms.resolution,"1h");
-  assert.equal(p.candidateValidUntil,iso(now+30*day));assert.equal(p.planExpiresAt,iso(now+178000));
+  assert.equal(p.candidateValidUntil,iso(now-1000+30*day));assert.equal(p.planExpiresAt,iso(now+178000));
   assert.deepEqual(p.budget.minimumAllocationForCurrentBroadWorker,broadScannerBudget);assert.equal(p.budget.approvalSpecificLimitEnforcedByWorker,false);
   assert.equal(validateGrantPlan(inputs(f),now).planHash,p.planHash);
   assert.doesNotMatch(JSON.stringify(p),/disposable-fixture|disposable-reviewer|mock-cost-review|catalogueURL|detailURL|licensee/);
@@ -65,6 +65,18 @@ test("authorization explicitly fails for missing/false rights, wrong licensee/en
  for(const [k,n] of Object.entries(broadScannerBudget)){const f=fixture();f.approval.budget[k]=n-1;denied(f,"current_scanner_budget_exceeds_approval");}
  const f=fixture();f.approval.extra=true;denied(f,"invalid_approval_attestation");
  const g=fixture();denied(g,"invalid_approval_attestation",{approval:Buffer.from(JSON.stringify(g.approval).replace('"derivedDisplay":true','"derivedDisplay":false,"derivedDisplay":true'))});
+});
+test("candidate expiry is anchored to the human review, not a new validator run",()=>{
+ const old=fixture();old.approval.reviewedAt=iso(now-29*day);
+ const result=validateGrantPlan(inputs(old),now);assert.equal(result.candidateValidUntil,iso(now+day));
+ assert.equal(result.planExpiresAt,iso(now+178000));
+ const nearlyEnded=fixture();nearlyEnded.approval.reviewedAt=iso(now-30*day+1);
+ const near=validateGrantPlan(inputs(nearlyEnded),now);assert.equal(near.candidateValidUntil,iso(now+1));assert.equal(near.planExpiresAt,iso(now+1));
+ const ended=fixture();ended.approval.reviewedAt=iso(now-30*day);denied(ended,"approval_not_current");
+ const short=fixture();short.approval.reviewedAt=iso(now-29*day);short.approval.validUntil=iso(now+20);
+ const licensed=validateGrantPlan(inputs(short),now);assert.equal(licensed.candidateValidUntil,iso(now+20));assert.equal(licensed.planExpiresAt,iso(now+20));
+ const costs=fixture();costs.cost.reviewedAt=iso(now-day+50);assert.equal(validateGrantPlan(inputs(costs),now).planExpiresAt,iso(now+50));
+ const meta=fixture();meta.metadata.catalogueAt=iso(now-180000+50);assert.equal(validateGrantPlan(inputs(meta),now).planExpiresAt,iso(now+50));
 });
 test("product normalization demands explicit strict raw inverse/quanto/lot proof, identity, no duplicate keys",()=>{
  for(const k of ["is_inverse","is_quanto","lot_size"]){
