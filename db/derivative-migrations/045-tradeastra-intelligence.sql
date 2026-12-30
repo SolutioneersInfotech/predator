@@ -51,7 +51,7 @@ CREATE TRIGGER intelligence_immutable_grant BEFORE UPDATE ON intelligence_scan F
 CREATE FUNCTION intelligence_job(op text,p jsonb) RETURNS jsonb
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,ta,pg_temp AS $$
 DECLARE stamp timestamptz:=clock_timestamp(); ms bigint:=floor(extract(epoch FROM stamp)*1000);
- job intelligence_scan; target bigint; step bigint; n int; healthy int; bad int; items jsonb; as_of bigint; bucket text; c jsonb; prior jsonb; added bigint:=0; o jsonb; ds bigint; dw bigint; dm bigint;
+ job intelligence_scan; target bigint; step bigint; n int; healthy int; bad int; items jsonb; as_of bigint; bucket text; c jsonb; prior jsonb; added bigint:=0; o jsonb; old_pending jsonb; new_pending jsonb; ds bigint; dw bigint; dm bigint;
 BEGIN
  IF current_database()<>'ta_paper' THEN RAISE insufficient_privilege; END IF;
  IF op='read' THEN
@@ -143,6 +143,9 @@ BEGIN
        OR coalesce(o->>'entry','') !~ '^[0-9]{1,20}(\.[0-9]{1,18})?$' OR coalesce(o->>'exit','') !~ '^[0-9]{1,20}(\.[0-9]{1,18})?$'
        OR coalesce(o->>'costPerUnit','') !~ '^[0-9]{1,20}(\.[0-9]{1,18})?$'
        OR coalesce(o->>'observationHash','') !~ '^[a-f0-9]{64}$'
+       OR (o->>'entry')::numeric<=0 OR (o->>'exit')::numeric<=0
+       OR (o->>'entry')::numeric NOT BETWEEN (job.terms->>'minPrice')::numeric AND (job.terms->>'maxPrice')::numeric
+       OR (o->>'exit')::numeric NOT BETWEEN (job.terms->>'minPrice')::numeric AND (job.terms->>'maxPrice')::numeric
        OR ((CASE WHEN o->>'direction'='BUY' THEN 1 ELSE -1 END)*((o->>'exit')::numeric-(o->>'entry')::numeric)-(o->>'costPerUnit')::numeric>0)
            IS DISTINCT FROM (o->>'kind'='success') THEN RAISE invalid_parameter_value; END IF;
   END IF;
@@ -151,13 +154,32 @@ BEGIN
     o->>'kind',o->>'entry',o->>'exit',o->>'costPerUnit',o->>'observationHash');
  END IF;
 
- IF p->'state'->'pending' IS DISTINCT FROM 'null'::jsonb AND p->'state'->'pending' IS DISTINCT FROM job.state->'pending' AND (
-    jsonb_typeof(p->'state'->'pending') IS DISTINCT FROM 'object'
-    OR (p->'state'->'pending'->>'entryOpenAt')::bigint <= ms
-    OR (p->'state'->'pending'->>'entryOpenAt')::bigint % step<>0
-    OR (p->'state'->'pending'->>'exitCut')::bigint IS DISTINCT FROM (p->'state'->'pending'->>'entryOpenAt')::bigint+5*step
-    OR p->'state'->'pending'->>'manifest' IS DISTINCT FROM p->'item'->>'id'
- ) THEN RAISE invalid_parameter_value; END IF;
+ -- Frozen prospective forecasts may only be cleared/replaced after the
+ -- matching matured outcome receipt has been inserted in this transaction.
+ old_pending:=coalesce(job.state->'pending','null'::jsonb);new_pending:=p->'state'->'pending';
+ IF old_pending<>'null'::jsonb AND (old_pending->>'exitCut')::bigint>target THEN
+  IF added<>0 OR new_pending IS DISTINCT FROM old_pending THEN RAISE invalid_parameter_value; END IF;
+ ELSE
+  IF old_pending<>'null'::jsonb AND (added<>1 OR new_pending IS NOT DISTINCT FROM old_pending) THEN RAISE invalid_parameter_value; END IF;
+  IF old_pending='null'::jsonb AND added<>0 THEN RAISE invalid_parameter_value; END IF;
+  IF p->'item'='null'::jsonb THEN
+   IF new_pending IS DISTINCT FROM 'null'::jsonb THEN RAISE invalid_parameter_value; END IF;
+  ELSE
+   IF jsonb_typeof(new_pending) IS DISTINCT FROM 'object' OR (SELECT count(*) FROM jsonb_object_keys(new_pending))<>5
+     OR NOT (new_pending ?& ARRAY['manifest','direction','entryOpenAt','exitCut','costPerUnit'])
+     OR jsonb_typeof(new_pending->'entryOpenAt') IS DISTINCT FROM 'number'
+     OR jsonb_typeof(new_pending->'exitCut') IS DISTINCT FROM 'number'
+     OR coalesce(new_pending->>'manifest','') !~ '^[a-f0-9]{64}$'
+     OR coalesce(new_pending->>'direction','') NOT IN ('BUY','SELL')
+     OR coalesce(new_pending->>'costPerUnit','') !~ '^[0-9]{1,20}(\.[0-9]{1,18})?$'
+     OR (new_pending->>'entryOpenAt')::bigint IS DISTINCT FROM (ms/step+1)*step
+     OR (new_pending->>'exitCut')::bigint IS DISTINCT FROM (new_pending->>'entryOpenAt')::bigint+5*step
+     OR new_pending->>'manifest' IS DISTINCT FROM p->'item'->>'id'
+     OR new_pending->>'direction' IS DISTINCT FROM p->'item'->>'direction'
+     OR new_pending->>'costPerUnit' IS DISTINCT FROM p->'item'->>'costPerUnit'
+   THEN RAISE invalid_parameter_value; END IF;
+  END IF;
+ END IF;
  IF p->'item' IS DISTINCT FROM 'null'::jsonb AND (
    jsonb_typeof(p->'item') IS DISTINCT FROM 'object' OR pg_column_size(p->'item')>8192
    OR p->'item'->>'model' IS DISTINCT FROM 'tradeastra-consensus.1'
@@ -171,6 +193,18 @@ BEGIN
    OR (p->'item'->>'publishedAt')::bigint NOT BETWEEN target+2000 AND ms
    OR NOT p->'item' @> '{"hypothetical":true,"executionAuthority":"NONE","leverageSuggestion":null,"llmValidation":"disabled"}')
  THEN RAISE invalid_parameter_value; END IF;
+ IF p->'item' IS DISTINCT FROM 'null'::jsonb THEN
+  IF coalesce(p->'item'->>'direction','') NOT IN ('BUY','SELL') THEN RAISE invalid_parameter_value; END IF;
+  c:=p->'state'->lower(p->'item'->>'direction');
+  IF jsonb_typeof(p->'item'->'confidence') IS DISTINCT FROM 'object'
+    OR jsonb_typeof(p->'item'->'confidence'->'samples') IS DISTINCT FROM 'number'
+    OR jsonb_typeof(p->'item'->'confidence'->'successes') IS DISTINCT FROM 'number'
+    OR jsonb_typeof(p->'item'->'confidence'->'missing') IS DISTINCT FROM 'number'
+    OR p->'item'->'confidence'->>'samples' IS DISTINCT FROM c->>'sample'
+    OR p->'item'->'confidence'->>'successes' IS DISTINCT FROM c->>'success'
+    OR p->'item'->'confidence'->>'missing' IS DISTINCT FROM c->>'missing'
+  THEN RAISE invalid_parameter_value; END IF;
+ END IF;
  UPDATE intelligence_scan SET cut=target,last_success=stamp,health='ready',state=p->'state',
     item=CASE WHEN p->'item'='null'::jsonb THEN NULL ELSE jsonb_set(p->'item','{publishedAt}',to_jsonb(ms)) END,
     lease=NULL,lease_until=NULL,pending_cut=NULL,due=to_timestamp((target+step+2000)::double precision/1000)
