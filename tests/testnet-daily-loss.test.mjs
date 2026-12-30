@@ -73,3 +73,20 @@ test("user-configured loss limits normalize redundant zeros and retain exact fra
   assert.equal(evaluate(history,{maxLoss:"0001.8000000000000000000000"}).breached,true);
   assert.equal(evaluate(history,{maxLoss:"1.80000000000000000000001"}).breached,false);
 });
+
+test("proven local non-dispatch contributes no fills and never establishes or resets genesis",()=>{
+ const termsAbort={action:"open",side:"buy",size:1,product:"17",candleClose:1798588800};
+ const abort={clientId:"abort",venueOrderId:null,state:"not_dispatched",terms:termsAbort,submitting:termsAbort,
+   observed:{localOutcome:"not_dispatched",reason:"expired_before_dispatch"}};
+ assert.deepEqual(evaluate({intents:[abort],fills:[]}),evaluate(fixture([])));
+ const history=fixture([buy(1,"100",day+1000),sell(1,"98",day+2000,"0.1",true)]);
+ const baseline=evaluate(history);
+ history.intents.unshift(abort);assert.deepEqual(evaluate(history),baseline);
+ const later={...abort,clientId:"abort-2",terms:{...termsAbort,action:"close",side:"sell"},
+   submitting:{...termsAbort,action:"close",side:"sell"}};
+ history.intents.push(later);assert.deepEqual(evaluate(history),baseline);
+ for(const mutate of [h=>h.intents[0].observed={reason:"order_not_found"},h=>h.intents[0].venueOrderId="44",
+   h=>h.fills.push({...h.fills[0],clientId:"abort",venueId:"contrary"}),h=>h.intents[0].submitting={...termsAbort,candleClose:1}]){
+   const copy=structuredClone(history);mutate(copy);assert.throws(()=>evaluate(copy),/daily_loss_evidence_unavailable/);
+ }
+});

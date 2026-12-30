@@ -39,6 +39,18 @@ const lots = (value: unknown, zero = false) => {
   requireProof(/^(0|[1-9]\d{0,14})$/.test(raw));
   const n = BigInt(raw); requireProof(zero || n > 0n); return n;
 };
+// Shared exact proof for the locally aborted order, never a venue rejection.
+export function provenLocalAbort(i:JournalIntent,matched:readonly JournalFill[]):boolean{
+  try{
+    const t=row(i.terms),first=row(i.submitting),last=row(i.observed);
+    return i.state==="not_dispatched"&&!i.venueOrderId&&!matched.length&&
+      last.localOutcome==="not_dispatched"&&Object.keys(last).length===2&&
+      ["expired_before_dispatch","authorization_revoked"].includes(String(last.reason))&&
+      Number.isSafeInteger(t.candleClose)&&Number(t.candleClose)>0&&first.candleClose===t.candleClose&&
+      ["open","close"].includes(String(t.action))&&["buy","sell"].includes(String(t.side))&&
+      first.action===t.action&&first.side===t.side&&first.product===t.product&&lots(first.size)===lots(t.size);
+  }catch{return false;}
+}
 export function qualifiedProduct(value: unknown, product: string): ProductTerms | null {
   try {
     const p = row(value);
@@ -116,6 +128,12 @@ export function evaluateDailyLoss(input: LossInput): { breached: boolean; numera
     const t=row(i.terms), first=row(i.submitting), last=row(i.observed);
     const matched=byClient.get(i.clientId)??[]; byClient.delete(i.clientId);
     requireProof(t.product===product && (t.side==="buy"||t.side==="sell") && (t.action==="open"||t.action==="close"));
+    // Proven local abort never reached the venue. It cannot establish
+    // genesis, contribute fills or reset a previous accounting history.
+    if(i.state==="not_dispatched"){
+      requireProof(provenLocalAbort(i,matched));
+      continue;
+    }
     // No-fill legacy insufficient-margin rejection can never contribute P&L.
     // All other terminal orders require immutable, scoped admission and receipt evidence.
     if(i.state==="observed_rejected"){

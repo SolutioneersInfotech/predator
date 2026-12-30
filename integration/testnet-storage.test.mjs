@@ -92,6 +92,9 @@ test("release admission is administrator-fenced and serializes with durable entr
     await adminDb.query("commit");
     await rejected;
     assert.equal(await store.entryAdmissionOpen(),false);
+    const newStrategy={...bot,id:randomUUID(),state:"stopped",strategyId:"grid.futures@1"};
+    await assert.rejects(store.insertBot(newStrategy),TestnetDeploymentDrainError);
+    assert.equal(await store.getBot(scope,newStrategy.id),null);
     assert.equal(await store.upsertBroker({...scope,encryptedCredentials:Buffer.from("fixture"),accountHint:"fixture",
       venueUserId:"7123419",generation:"0",state:"connected",lastVerifiedAt:null,lastError:null,snapshot:null},"0"),false);
     await assert.rejects(store.deleteBroker(scope),TestnetDeploymentDrainError);
@@ -713,4 +716,42 @@ test("confirmed daily-loss journal preserves scoped immutable receipts and atomi
     assert.equal(evaluateDailyLoss(input).breached,false);
     assert.deepEqual(replayProtectiveLosses(input),{breached:true,unavailable:false});
   },venueUserId);
+});
+
+test("local not-dispatched receipt is scoped, atomic, terminal and preserves the candle cursor",async t=>{
+ const store=createPostgresTestnetStore(createTestnetPool(process.env));
+ const rival=createPostgresTestnetStore(createTestnetPool(process.env));
+ t.after(()=>Promise.all([store.close(),rival.close()]));
+ const scope={tenantId:randomUUID(),memberId:randomUUID()};
+ const bot={...scope,id:randomUUID(),revision:1,state:"stopped",instrumentId:"17",symbol:"BTCUSD",
+   strategyId:"grid.futures@1",frame:"5m",positionSize:"1",maxPositionSize:"3",maxDailyLoss:"100",
+   stopLossPct:"5",takeProfitPct:"5",leverage:"1",cumulativeLoss:"0",lastSignal:null,lastError:null};
+ await store.insertBot(bot);
+ const candleClose=1800000000;
+ const candidate=action=>({...scope,botId:bot.id,instrumentId:"17",clientId:randomUUID().replaceAll("-",""),
+   terms:{action,product:"17",side:action==="open"?"buy":"sell",size:1,limit:null,candleClose},reservation:"1"});
+ for(const action of ["open","close"]){
+  const i=candidate(action);
+  await store.beginIntent(i);
+  await assert.rejects(store.recordNotDispatched(bot,i.clientId,"expired_before_dispatch"),TestnetBusyError);
+  await store.withLock(scope,"17",async()=>{
+   await assert.rejects(store.recordNotDispatched({...bot,memberId:randomUUID()},i.clientId,"expired_before_dispatch"),TestnetBusyError);
+   await store.recordNotDispatched(bot,i.clientId,"expired_before_dispatch");
+   await assert.rejects(store.recordNotDispatched(bot,i.clientId,"expired_before_dispatch"),TestnetBusyError);
+  });
+  assert.equal((await rival.listUnresolvedIntents(bot.id)).length,0);
+  const journal=await rival.dailyLossJournal(bot),record=journal.intents.find(x=>x.clientId===i.clientId);
+  assert.equal(record.state,"not_dispatched");assert.equal(record.venueOrderId,null);
+  assert.deepEqual(record.observed,{localOutcome:"not_dispatched",reason:"expired_before_dispatch"});
+  assert.deepEqual(journal.fills,[]);
+  assert.equal(await rival.entryRecorded(bot,candleClose,true),true);
+  assert.equal(await rival.entryRecorded(bot,candleClose+300,true),false);
+  assert.deepEqual(await rival.recoveryBots(scope),[]);
+  await assert.rejects(rival.recordEvent(i.clientId,"unknown","unknown",{reason:"transport_error"}),TestnetBusyError);
+  await assert.rejects(rival.recordFill(randomUUID(),i.clientId,bot.id,{size:"1"}),/local non-dispatch has no fills/);
+ }
+ const ambiguous=candidate("open");await store.beginIntent(ambiguous);
+ await store.recordEvent(ambiguous.clientId,"unknown","unknown",{reason:"transport_error"});
+ await store.withLock(scope,"17",async()=>assert.rejects(store.recordNotDispatched(bot,ambiguous.clientId,"expired_before_dispatch"),TestnetBusyError));
+ assert.equal((await rival.listUnresolvedIntents(bot.id))[0].state,"unknown");
 });

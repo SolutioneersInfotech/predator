@@ -96,3 +96,22 @@ test("net amount is rounded ties-to-even once, after deducting exact commission"
  assert.equal(value.fees.value,"0.000000000000000001");
  assert.equal(value.realized.value,"0");
 });
+
+test("proven local abort is not a fill or venue-history genesis; malformed proof fails closed",()=>{
+ const x=fixture(),baseline=botPerformance(x);
+ const abortedTerms={product:"27",action:"open",side:"buy",size:1,candleClose:1699999980,
+  riskBasis:{...terms,venueUserId:"42",generation:"1",admittedAt:current-20000,flatGenesis:true}};
+ const abort={clientId:"abort",venueOrderId:null,state:"not_dispatched",terms:abortedTerms,submitting:abortedTerms,
+  observed:{localOutcome:"not_dispatched",reason:"expired_before_dispatch"}};
+ x.journal.intents.unshift(abort);
+ assert.deepEqual(botPerformance(x),baseline);
+ const history=x.journal.fills.map(f=>({id:f.venueId,productId:"27",side:f.facts.side,size:f.facts.size,price:f.facts.price,createdAt:f.facts.created_at}));
+ // A manual fill before the actual genesis falls outside the bot history.
+ history.push({...history[0],id:"prior-manual",createdAt:String((current-15000)*1000)});
+ assert.equal(verifyBotHistory(x.journal,"27",history,Number,current),true);
+ for(const mutate of [j=>j.intents[0].observed.reason="order_not_found",j=>j.intents[0].venueOrderId="venue",j=>j.fills.push({...j.fills[0],clientId:"abort",venueId:"contradictory"})]){
+  const copy={...x,journal:structuredClone(x.journal)};mutate(copy.journal);
+  assert.equal(botPerformance(copy).realized.reason,"incomplete_journal");
+  assert.equal(verifyBotHistory(copy.journal,"27",history,Number,current),false);
+ }
+});

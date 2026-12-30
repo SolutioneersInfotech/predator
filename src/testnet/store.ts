@@ -1,3 +1,4 @@
+import {candleStrategies} from "../strategy/candleSignals.js";
 import type { AdmissionEvidence, Journal } from "./dailyLoss.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -72,6 +73,7 @@ export type StoredIntentRecord = {
     | "observed_filled"
     | "observed_canceled"
     | "observed_rejected"
+    | "not_dispatched"
     | "discrepancy";
   venueOrderId: string | null;
 };
@@ -443,12 +445,14 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
     },
 
     async insertBot(bot: StoredBotRecord): Promise<void> {
-      await db().query(
+      const result=await db().query(
         `insert into ta_testnet.bot
           (id, tenant_id, member_id, revision, state, instrument_id, symbol, strategy_id, frame,
            position_size, max_position_size, max_daily_loss, stop_loss_pct, take_profit_pct,
            leverage, cumulative_loss, last_signal, last_error, updated_at)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,clock_timestamp())`,
+         select $1::uuid,$2::uuid,$3::uuid,$4::integer,$5::text,$6::text,$7::text,$8::text,$9::text,
+           $10::text,$11::text,$12::text,$13::text,$14::text,$15::text,$16::text,$17::jsonb,$18::text,clock_timestamp()
+         where not $19::boolean or ta_testnet.release_entry_allowed()`,
         [
           bot.id,
           bot.tenantId,
@@ -468,8 +472,10 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
           bot.cumulativeLoss,
           bot.lastSignal ? JSON.stringify(bot.lastSignal) : null,
           bot.lastError,
+          candleStrategies.some(s=>s.id===bot.strategyId),
         ],
       );
+      if(result.rowCount!==1)throw new TestnetDeploymentDrainError();
     },
 
     async updateBot(bot: StoredBotRecord, expectedRevision?: number): Promise<boolean> {
@@ -580,13 +586,14 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         exists(select from ta_testnet.activity where bot_id=b.id and event<>'created') as used,
         exists(select from ta_testnet.bot x where x.tenant_id=$1 and x.member_id=$2 and (x.state='running' or x.stop_pending)) as busy,
         exists(select from ta_testnet.intent i where i.tenant_id=$1 and i.member_id=$2
-          and i.state not in ('observed_filled','observed_canceled','observed_rejected') and i.client_id not in(select client_id from ta_testnet.valid_owner_resolution)) as pending,
+          and i.state not in ('observed_filled','observed_canceled','observed_rejected','not_dispatched') and i.client_id not in(select client_id from ta_testnet.valid_owner_resolution)) as pending,
         exists(select from ta_testnet.intent i where i.tenant_id=$1 and i.member_id=$2 and i.instrument_id=b.instrument_id and i.bot_id<>b.id) as shared,
         (select jsonb_agg(jsonb_build_object('kind',kind,'at',recorded_at,'generation',generation::text,'venue',venue,
              'instrument',instrument,'revision',revision) order by recorded_at)
            from ta_testnet.retirement where bot_id=b.id) as decisions,
         (select jsonb_agg(jsonb_build_object('client',i.client_id,'order',i.venue_order_id,'state',i.state,'terms',i.terms,
-           'owned',(i.tenant_id,i.member_id,i.instrument_id)=(b.tenant_id,b.member_id,b.instrument_id)) order by i.client_id)
+           'owned',(i.tenant_id,i.member_id,i.instrument_id)=(b.tenant_id,b.member_id,b.instrument_id),
+           'localAbort',(select e.facts from ta_testnet.event e where e.client_id=i.client_id and e.kind='not_dispatched' order by sequence desc limit 1)) order by i.client_id)
            from ta_testnet.intent i where i.bot_id=b.id) as intents,
         (select jsonb_agg(jsonb_build_object('id',f.venue_id,'client',f.client_id,'facts',f.facts) order by f.venue_id)
            from ta_testnet.fill f where f.bot_id=b.id) as fills
@@ -625,7 +632,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       const result=await db().query(`select i.bot_id from ta_testnet.intent i join ta_testnet.bot b
         on (b.id,b.tenant_id,b.member_id)=(i.bot_id,i.tenant_id,i.member_id)
         where i.tenant_id=$1 and i.member_id=$2 and not b.stop_pending
-        and i.state not in ('observed_filled','observed_canceled','observed_rejected')
+        and i.state not in ('observed_filled','observed_canceled','observed_rejected','not_dispatched')
         and not exists(select from ta_testnet.owner_resolution r where r.bot_id=b.id)
         and not exists(select from ta_testnet.retirement r where r.bot_id=b.id)
         group by i.bot_id order by min(i.updated_at),i.bot_id limit 2`,[scope.tenantId,scope.memberId]);
@@ -647,7 +654,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         `select client_id, bot_id::text, tenant_id::text, member_id::text, instrument_id, terms, reservation, state, venue_order_id
            from ta_testnet.intent
           where bot_id = $1
-            and state not in ('observed_filled', 'observed_canceled', 'observed_rejected')
+            and state not in ('observed_filled', 'observed_canceled', 'observed_rejected', 'not_dispatched')
           order by created_at asc`,
         [botId],
       );
@@ -774,10 +781,29 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       }
     },
 
+    // Called only by the live process before any POST is attempted, under
+    // the canonical venue lock. Never infer non-dispatch from venue absence.
+    async recordNotDispatched(bot:StoredBotRecord, client:string, reason:"expired_before_dispatch"|"authorization_revoked"){
+      if(!lockedConnection.getStore()||!["expired_before_dispatch","authorization_revoked"].includes(reason))throw new TestnetBusyError();
+      const result=await db().query(`with aborted as (
+        update ta_testnet.intent i set state='not_dispatched',updated_at=clock_timestamp()
+        where client_id=$1 and bot_id=$2 and tenant_id=$3 and member_id=$4 and instrument_id=$5
+          and state='submitting' and venue_order_id is null
+          and jsonb_typeof(terms->'candleClose')='number' and terms->>'candleClose' ~ '^[1-9][0-9]{0,11}$'
+          and (select count(*) from ta_testnet.event e where e.client_id=i.client_id)=1
+          and exists(select from ta_testnet.event e where e.client_id=i.client_id and e.kind='submitting' and e.facts=i.terms)
+          and not exists(select from ta_testnet.fill f where f.client_id=i.client_id)
+        returning client_id
+      ) insert into ta_testnet.event(client_id,kind,facts)
+        select client_id,'not_dispatched',jsonb_build_object('localOutcome','not_dispatched','reason',$6::text) from aborted`,
+        [client,bot.id,bot.tenantId,bot.memberId,bot.instrumentId,reason]);
+      if(result.rowCount!==1)throw new TestnetBusyError();
+    },
+
     async recordEvent(
       clientId: string,
       kind: "submitting" | "canceling" | "unknown" | "observed",
-      nextState: StoredIntentRecord["state"],
+      nextState: Exclude<StoredIntentRecord["state"],"not_dispatched">,
       facts?: unknown,
       venueOrderId?: string | null,
     ): Promise<void> {
@@ -794,7 +820,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
               set state = $2,
                   venue_order_id = coalesce($3, venue_order_id),
                   updated_at = clock_timestamp()
-            where client_id = $1 and state <> 'observed_rejected'`,
+            where client_id = $1 and state not in ('observed_rejected','not_dispatched')`,
           [clientId, nextState, venueOrderId ?? null],
         );
         if(updated.rowCount!==1)throw new TestnetBusyError();
@@ -821,7 +847,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       const intents=await db().query<Journal["intents"][number]>(`select i.client_id as "clientId",
         i.venue_order_id as "venueOrderId",i.state,i.terms,
         (select e.facts from ta_testnet.event e where e.client_id=i.client_id and e.kind='submitting' order by sequence limit 1) as submitting,
-        (select case when e.kind='observed' then e.facts end from ta_testnet.event e where e.client_id=i.client_id order by sequence desc limit 1) as observed
+        (select case when e.kind in ('observed','not_dispatched') then e.facts end from ta_testnet.event e where e.client_id=i.client_id order by sequence desc limit 1) as observed
         from ta_testnet.intent i where i.bot_id=$1 and i.tenant_id=$2 and i.member_id=$3 and i.instrument_id=$4
         order by i.created_at,i.client_id limit 10001`,params);
       const fills=await db().query<Journal["fills"][number]>(`select f.venue_id as "venueId",f.client_id as "clientId",f.facts

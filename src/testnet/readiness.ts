@@ -23,6 +23,7 @@ export async function validateTestnetStorage(env: NodeJS.ProcessEnv): Promise<vo
         and has_function_privilege(current_user,to_regprocedure('ta_testnet.retire(uuid,uuid,uuid,integer,bigint,text,jsonb)'),'EXECUTE')
         and not has_table_privilege(current_user,to_regclass('ta_testnet.retirement_admin'),'INSERT,UPDATE,DELETE')
         and exists(select from pg_constraint where conrelid=to_regclass('ta_testnet.intent') and conname='intent_outcome_check')
+        and exists(select from pg_constraint where conrelid=to_regclass('ta_testnet.intent') and conname='intent_local_abort_check')
         and to_regclass('ta_testnet.command_receipt') is not null
         and has_table_privilege(current_user, to_regclass('ta_testnet.broker_account'), 'SELECT')
         and has_table_privilege(current_user, to_regclass('ta_testnet.intent'), 'INSERT')
