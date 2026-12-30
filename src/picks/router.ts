@@ -1,3 +1,4 @@
+import {discoveryRouter} from "./discovery.js";
 import {labBoard,type LabCheckpoint} from "./labBoard.js";
 import type {identityDirectory} from "../runtime/directory.js";
 import {notificationRouter} from "./notifications.js";
@@ -22,6 +23,7 @@ export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createS
     const exact=(b:unknown,keys:string[])=>!!b&&typeof b==="object"&&!Array.isArray(b)&&Object.keys(b).sort().join(",")===[...keys].sort().join(",");
     const fail=(res:express.Response,status:number)=>res.status(status).json({code:"picks_unavailable"});
     const status=(error:unknown)=>{const code=(error as {code?:string})?.code;return code==="42501"?403:code==="22023"||code==="22P02"?422:code==="55P03"?409:503;};
+    router.use("/discovery",discoveryRouter(auth));
     router.all("/lab",async(req,res)=>{
         const session=res.locals.session as Session,token=res.locals.token as string;
         const scope={mode:"PAPER" as const,tenantId:session.tenantId,accountId:anchor(session,"PAPER")};

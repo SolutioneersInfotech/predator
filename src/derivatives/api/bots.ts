@@ -7,7 +7,7 @@ import {anchor} from "../../demo/profile.js";
 import {validateContract} from "../../contracts/validation.js";
 import {intervals,type Resolution} from "../../marketData/public/provider.js";
 import {decimal} from "../../quantitative/decimal.js";
-import {catalogue,requireVariant,variants,resolveProfile,type Variant} from "../futuresProfiles.js";
+import {catalogue,requireVariant,variants,variantLabels,resolveProfile,type Variant} from "../futuresProfiles.js";
 import {fixtureManifest,fixtureTape,btc,type Scenario} from "../marketPaper/fixture.js";
 import {createFuturesStore,type Projection} from "../store.js";
 import {futuresValid} from "./validation.js";
@@ -20,7 +20,7 @@ const options={
         {id:synthetic.revision,label:"Synthetic crypto perpetual",source:"Synthetic PAPER",scenarios:["synthetic"]}
     ],
     frames:Object.keys(intervals),
-    strategies:variants.map((id,i)=>({id,label:["Trend Rider","Channel Breaker","Volatility Shield","Range Master"][i]})),
+    strategies:variants.map(id=>({id,label:variantLabels[id]})),
     blocked:[
         {mode:"Qualified real-data PAPER",reason:"Strategy and retention rights, venue terms, stream recovery and confirmed funding fixings are unverified."},
         {mode:"SANDBOX",reason:"Autonomous venue execution is unqualified. Manual testnet approval does not authorize bots."},
