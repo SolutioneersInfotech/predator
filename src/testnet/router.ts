@@ -103,10 +103,20 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>,a
     catch(error){return handleError(res,error);}
   });
 
-  router.get("/broker", async (_req, res) => {
+  // Old pinned clients validate additionalProperties:false. Versioned opt-in
+  // on these two existing operations only; all other responses stay unchanged.
+  function positionProofRequested(req:express.Request){
+    const keys=Object.keys(req.query);
+    if(!keys.length)return false;
+    if(keys.length!==1||req.query.positionPnlEvidence!=="v1")throw new TestnetError(422,"Invalid position P&L evidence request.");
+    return true;
+  }
+
+  router.get("/broker", async (req, res) => {
+    res.set("Cache-Control","private, no-store");
     const session = res.locals.session as Session;
     try {
-      const status = await service.getStatus({ tenantId: session.tenantId, memberId: session.userId });
+      const status = await service.getStatus({ tenantId: session.tenantId, memberId: session.userId },positionProofRequested(req));
       return sendChecked(res, "TestnetBrokerStatus", status);
     } catch (error) {
       return handleError(res, error);
@@ -154,6 +164,7 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>,a
   });
 
   router.post("/broker/refresh", async (req, res) => {
+    res.set("Cache-Control","private, no-store");
     const session = res.locals.session as Session;
     if (!req.is("application/json") || !futuresValid("Empty", req.body)) {
       return res.status(422).json({
@@ -166,7 +177,7 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>,a
       });
     }
     try {
-      const status = await service.refresh({ tenantId: session.tenantId, memberId: session.userId });
+      const status = await service.refresh({ tenantId: session.tenantId, memberId: session.userId },positionProofRequested(req));
       return sendChecked(res, "TestnetBrokerStatus", status);
     } catch (error) {
       return handleError(res, error);
