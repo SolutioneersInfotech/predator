@@ -42,15 +42,27 @@ export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
         async finish(req:Request,res:Response) {
             if(!issuer) throw Error("unavailable");
             const browser=cookie(req,"__Host-ta_login"), login=pending.get(browser);
-            pending.delete(browser);
-            res.clearCookie("__Host-ta_login",cookieOptions);
             const {code,state,iss}=req.query;
             const now=Date.now();
             loginStage(!browser?"login_cookie_missing":!login?"pending_missing":
                 login.expires<=now?"pending_expired":state!==login.state?"state_mismatch":"authorization_response_invalid");
-            if(iss!==undefined&&typeof iss!=="string")throw Error("invalid_login");
-            if(!login || login.expires<=now || state!==login.state || typeof code!=="string" || !code || code.length>4096)
+            // A stale callback (e.g. another tab or an earlier retry) must
+            // not consume or clear the browser's different, current attempt.
+            // An unbound failure cannot safely identify which cookie to clear.
+            if(!login)throw Error("invalid_login");
+            if(login.expires<=now){
+                pending.delete(browser);
+                if(state===login.state)res.clearCookie("__Host-ta_login",cookieOptions);
                 throw Error("invalid_login");
+            }
+            if(state!==login.state)throw Error("invalid_login");
+            // Exact browser/state match: consume synchronously before any
+            // asynchronous exchange. Even a malformed or failed response is
+            // terminal for this specific attempt; replay cannot issue a session.
+            pending.delete(browser);
+            res.clearCookie("__Host-ta_login",cookieOptions);
+            if(iss!==undefined&&typeof iss!=="string")throw Error("invalid_login");
+            if(typeof code!=="string" || !code || code.length>4096)throw Error("invalid_login");
             try {return await issuer.exchange({code,nonce:login.nonce,verifier:login.verifier,redirectUri,state:login.state,...(typeof iss==="string"?{responseIssuer:iss}:{})});}
             catch {throw Error("invalid_login");}
         }
