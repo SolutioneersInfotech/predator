@@ -971,7 +971,7 @@ function buildTestnetService(
       if(nextState==="observed_filled"||nextState==="observed_canceled")return {kind:"settled"};
       // Cancellation admission requires this call's successfully verified
       // working order, not a previously persisted observed_working state.
-      return ordRes.json?.success===true&&(rawState==="open"||rawState==="pending") ? {kind:"verified_working",venueOrderId:venueId} : {kind:"unsettled"};
+      return ordRes.json?.success===true&&remaining>0&&(rawState==="open"||rawState==="pending") ? {kind:"verified_working",venueOrderId:venueId} : {kind:"unsettled"};
     } catch (error) {
       if(error instanceof TestnetFillScopeError)return {kind:"scope_mismatch"};
       await store.recordEvent(intent.clientId, "unknown", "unknown").catch(() => {});

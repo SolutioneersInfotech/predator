@@ -2110,10 +2110,10 @@ test("scoped fill precheck prevents foreign lookup/event and typed write mismatc
 });
 
 test("pending emergency stop never cancels mismatched initial/reloaded intent or typed scoped fill/cancel race",async()=>{
- for(const mode of ["initial","fill-race","reload","cancel-race","get-error","changed-order","valid"]){
+ for(const mode of ["initial","fill-race","reload","cancel-race","get-error","changed-order","zero-remainder","valid"]){
   const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
   const mock=mockDeltaTransport({lookupOrder:cid=>({id:"999",client_order_id:cid,product_id:27,side:"buy",
-    size:"2",unfilled_size:"1",state:"open",reduce_only:false})});
+    size:mode==="zero-remainder"?"1":"2",unfilled_size:mode==="zero-remainder"?"0":"1",state:"open",reduce_only:false})});
   const transport=async(url,init)=>{
    if(mode==="get-error"&&new URL(url).pathname.includes("/client_order_id/")){
      mock.calls.push({method:init.method,path:new URL(url).pathname});
@@ -2127,7 +2127,7 @@ test("pending emergency stop never cancels mismatched initial/reloaded intent or
    const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
      positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
    const clientId="fixture-"+mode;
-   await store.beginIntent({...scope,botId:bot.id,clientId,instrumentId:"27",terms:{action:"open",product:"27",side:"buy",size:2,limit:null},reservation:"2"});
+   await store.beginIntent({...scope,botId:bot.id,clientId,instrumentId:"27",terms:{action:"open",product:"27",side:"buy",size:mode==="zero-remainder"?1:2,limit:null},reservation:"2"});
    await store.recordEvent(clientId,"observed","observed_working",{venueId:"999"},"999");
    await svc.command(scope,{action:"emergency_stop",id:bot.id});
    const durable=store._debug.intents.get(clientId),before=store._debug.events.length;
@@ -2151,6 +2151,7 @@ test("pending emergency stop never cancels mismatched initial/reloaded intent or
    assert.equal(store._debug.events.filter(e=>e.kind==="canceling").length,mode==="valid"?1:0,mode);
    if(mode==="initial"||mode==="fill-race")assert.equal(store._debug.events.length,before,mode);
    if(mode==="initial")assert.ok(!mock.calls.some(c=>c.path.includes("/client_order_id/")));
+   if(mode==="zero-remainder"){assert.equal(store._debug.fills.size,1);assert.equal(durable.state,"observed_working");}
   }finally{svc.close();}
  }
 });
