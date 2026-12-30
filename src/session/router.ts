@@ -1,4 +1,4 @@
-import {traceCallback,loginStage} from "./loginDiagnostics.js";
+import {traceCallback,loginStage,identityEnrollmentFailed} from "./loginDiagnostics.js";
 import express from "express";
 import type {Request,Response,NextFunction} from "express";
 import {timingSafeEqual} from "node:crypto";
@@ -20,11 +20,16 @@ function browserLoginFailure(req:Request,res:Response,status:number):boolean {
     // HTML navigation preference. Never reflect the callback query or provider errors.
     if(req.path!=="/auth/callback" || !req.get("Accept")?.toLowerCase().includes("text/html") || req.accepts(["json","html"])!=="html") return false;
     const id=correlationId(res.get("X-Correlation-Id"));
+    // Fixed copy only, selected by trusted verification-stage context.
+    const enrollment=res.locals.identityEnrollmentFailed===true;
+    const title=enrollment?"Workspace setup unavailable":"Let's try signing in again";
+    const message=enrollment?"We verified your sign-in, but could not finish setting up your TradeAstra workspace. Contact your administrator with the reference below, then try signing in again.":
+        "Your sign-in could not be completed. The sign-in attempt may have expired or the browser session changed. Start a fresh sign-in; your account and data are unchanged.";
     res.set({"Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         "X-Correlation-Id":id}).vary("Accept").status(status).type("html").send(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in again · TradeAstra</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · TradeAstra</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f8fafc;color:#0f172a;font:16px system-ui,sans-serif;padding:20px;box-sizing:border-box}main{max-width:26rem;padding:28px;border-radius:14px;background:white;box-shadow:0 8px 25px #0f172a14}h1{font-size:1.5rem}p{line-height:1.5}a{display:block;background:#059669;color:white;text-align:center;padding:12px;border-radius:8px;text-decoration:none;font-weight:600}small{display:block;margin-top:18px;overflow-wrap:anywhere;color:#475569}</style></head>
-<body><main><p>TradeAstra</p><h1>Let's try signing in again</h1><p>Your sign-in could not be completed. The sign-in attempt may have expired or the browser session changed. Start a fresh sign-in; your account and data are unchanged.</p>
+<body><main><p>TradeAstra</p><h1>${title}</h1><p>${message}</p>
 <a href="/api/v1/auth/login?prompt=login">Sign in again</a><small>Reference: ${id}</small></main></body></html>`);
     return true;
 }
@@ -46,11 +51,18 @@ export function sessionRouter(origin:string,auth:ReturnType<typeof createSession
     router.use(express.json({limit:"16kb"}));
     router.get("/auth/login",(req,res)=>login.begin(res,req.query.prompt==="login"));
     router.get("/auth/callback",(req,res)=>traceCallback(res.get("X-Correlation-Id"),async()=>{
-        const identity=await login.finish(req,res);
-        loginStage("session_creation");
-        const result=await auth.issue(identity.issuer,identity.subject,identity.tenantId);
-        res.cookie(sessionCookie,result.token,cookieOptions).redirect(303,"/");
-        loginStage("session_created");
+        try {
+            const identity=await login.finish(req,res);
+            loginStage("session_creation");
+            const result=await auth.issue(identity.issuer,identity.subject,identity.tenantId);
+            res.cookie(sessionCookie,result.token,cookieOptions).redirect(303,"/");
+            loginStage("session_created");
+        } catch (error) {
+            // Capture only a boolean while inside the callback's private
+            // async diagnostic context; never copy raw issuer/DB errors.
+            res.locals.identityEnrollmentFailed=identityEnrollmentFailed();
+            throw error;
+        }
     }));
     router.use(async(req,res,next)=>{
         const token=cookie(req,sessionCookie);

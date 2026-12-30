@@ -223,3 +223,42 @@ test('stale and malformed state cannot consume current browser attempt; exact ca
  assert.equal((await request(callback(fresh.state),fresh.cookie)).status,303);
  assert.deepEqual([exchanges,issues],[2,2]);
 });
+
+test('verified identity enrollment failure gives actionable browser feedback without private details',async t=>{
+ const events=[];t.mock.method(console,'error',line=>events.push(JSON.parse(line)));
+ const {loginStage}=await import('../src/session/loginDiagnostics.ts');
+ let exchanges=0,issued=0;
+ const issuer={authorizationEndpoint:'https://issuer.invalid/authorize',clientId:'fixture',async exchange(){
+  exchanges++;
+  loginStage('identity_enrollment');
+  throw Error('private-subject private-policy private-database-error');
+ }};
+ const app=express();app.use('/api/v1',sessionRouter('https://workspace.invalid',{issue:async()=>{issued++;throw Error('must not issue');}},{},issuer));
+ const server=await new Promise(resolve=>{const srv=app.listen(0,'127.0.0.1',()=>resolve(srv));});
+ t.after(()=>server.close());
+ const base='http://127.0.0.1:'+server.address().port+'/api/v1';
+ const request=async(accept)=>{
+  const begin=await fetch(base+'/auth/login',{redirect:'manual'});
+  const cookie=begin.headers.getSetCookie()[0].split(';')[0],state=new URL(begin.headers.get('location')).searchParams.get('state');
+  return fetch(base+'/auth/callback?code=private-code&state='+state,{redirect:'manual',headers:{accept,cookie}});
+ };
+ const html=await request('text/html,application/xhtml+xml');
+ assert.equal(html.status,400);
+ assert.equal(html.headers.get('cache-control'),'no-store');assert.equal(html.headers.get('referrer-policy'),'no-referrer');
+ assert.ok(!html.headers.getSetCookie().some(x=>x.startsWith('__Host-ta_session=')));
+ const page=await html.text();
+ assert.match(page,/Workspace setup unavailable/);
+ assert.match(page,/We verified your sign-in/);
+ assert.match(page,/Contact your administrator with the reference below/);
+ assert.match(page,new RegExp(html.headers.get('x-correlation-id')));
+ assert.match(page,/href="\/api\/v1\/auth\/login\?prompt=login"/);
+ assert.doesNotMatch(page,/private-|quota|identity_enrollment|postgres|<script|http-equiv=.*refresh/i);
+ assert.deepEqual(events.pop(),{event:'oidc_callback',correlationId:html.headers.get('x-correlation-id'),reason:'identity_enrollment'});
+ const json=await request('application/json');
+ assert.equal(json.status,400);const problem=await json.json();assert.ok(validateContract('Problem',problem));
+ assert.equal(problem.code,'invalid_login');assert.doesNotMatch(JSON.stringify(problem),/private-|identity_enrollment/);
+ const forged=await fetch(base+'/auth/callback?error=identity_enrollment&state=forged',{headers:{accept:'text/html'}});
+ assert.equal(forged.status,400);const fallback=await forged.text();
+ assert.match(fallback,/Let's try signing in again/);assert.doesNotMatch(fallback,/We verified your sign-in/);
+ assert.deepEqual([exchanges,issued],[2,0]);
+});
