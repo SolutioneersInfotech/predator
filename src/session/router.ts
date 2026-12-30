@@ -18,7 +18,7 @@ function problem(res:Response,status:number,code:string) {
 function browserLoginFailure(req:Request,res:Response,status:number):boolean {
     // Preserve the JSON Problem contract for API callers and require an explicit
     // HTML navigation preference. Never reflect the callback query or provider errors.
-    if(req.path!=="/auth/callback" || !req.get("Accept")?.includes("text/html") || !req.accepts("html")) return false;
+    if(req.path!=="/auth/callback" || !req.get("Accept")?.toLowerCase().includes("text/html") || req.accepts(["json","html"])!=="html") return false;
     const id=correlationId(res.get("X-Correlation-Id"));
     res.set({"Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         "X-Correlation-Id":id}).vary("Accept").status(status).type("html").send(`<!doctype html>

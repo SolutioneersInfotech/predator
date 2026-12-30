@@ -154,6 +154,13 @@ test('browser login errors offer a fresh interactive sign-in without exposing ca
  assert.doesNotMatch(html,/private|<script|http-equiv=.*refresh/);
  assert.match(html,new RegExp(browser.headers.get('x-correlation-id')));
  assert.deepEqual(events.pop(),{event:'oidc_callback',correlationId:browser.headers.get('x-correlation-id'),reason:'login_cookie_missing'});
+ for(const accept of ['application/json;q=1,text/html;q=0.1','text/html;q=0,application/json;q=1']){
+  const api=await fetch(base+'/auth/callback?code=private&state=private',{headers:{accept}});
+  assert.equal(api.status,400);
+  assert.match(api.headers.get('content-type'),/application\/json/);
+  assert.ok(validateContract('Problem',await api.json()));
+  assert.equal(events.pop().reason,'login_cookie_missing');
+ }
  const now=Date.now;let offset=0;t.mock.method(Date,'now',()=>now()+offset);
  const begin=await fetch(base+'/auth/login?prompt=login',{redirect:'manual'});
  assert.equal(begin.status,303);
