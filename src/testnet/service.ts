@@ -1692,7 +1692,10 @@ export function createTestnetService(
         },expected.venueUserId);
       };
       if(requestKey){
-        const fingerprint=createHash("sha256").update(canonical(cmd)).digest("hex");
+        // Same-session retries may retrieve the committed receipt without
+        // another mutation. A different session cannot replay an old review
+        // decision even with the original idempotency key and proof.
+        const fingerprint=createHash("sha256").update(canonical(cmd.action==="resume"?{cmd,identity}:cmd)).digest("hex");
         return store.withCommand(scope,requestKey,fingerprint,commit,prepare);
       }
       await prepare();

@@ -24,8 +24,9 @@ TESTNET account, never LIVE.
   the original revision, account/venue/generation, verified snapshot, journal,
   and account watermark. A stale or changed preview rejects; the UI must
   reload and ask for confirmation again, not retry with a new proof silently.
-  A prior idempotent successful command returns the original receipt, without
-  applying the transition again.
+  A prior idempotent successful command may return its original receipt
+  only to the same verified session without applying the transition again;
+  another session must obtain its own preview.
 - **Attributed open inventory** is eligible only when signed position lots
   agree with confirmed local history, the venue fill history agrees with the
   bot's proved flat genesis, current-generation evidence is complete, the

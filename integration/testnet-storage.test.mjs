@@ -227,8 +227,21 @@ test("idle worker and API share one venue refresh across pools and recover persi
  const key=randomUUID();
  const created=await api.command(scope,create,key);
  const running=await api.command(scope,{action:"start",id:created.bot.id,revision:created.bot.revision});
- const paused=await api.command(scope,{action:"pause",id:created.bot.id,revision:running.bot.revision});
+ let paused=await api.command(scope,{action:"pause",id:created.bot.id,revision:running.bot.revision});
  assert.equal(paused.bot.state,"paused");
+ const identity={sessionRevision:"1",sessionKey:"a".repeat(64)};
+ const beforeResume=calls.length,preview=await api.resumePreview(scope,created.bot.id,identity);
+ assert.equal(preview.eligibility,"flat");
+ assert.equal(preview.action,"resume");
+ const resume={action:"resume",id:created.bot.id,revision:preview.revision,reconciliationProof:preview.proof},resumeKey=randomUUID();
+ const resumed=await api.command(scope,resume,resumeKey,identity);
+ assert.equal(resumed.bot.state,"running");
+ assert.deepEqual(await api.command(scope,resume,resumeKey,identity),resumed);
+ await assert.rejects(api.command(scope,resume,resumeKey,{...identity,sessionRevision:"2"}),TestnetCommandConflict);
+ await assert.rejects(api.command(scope,resume,resumeKey,{...identity,sessionKey:"b".repeat(64)}),TestnetCommandConflict);
+ assert.equal((await stores[1].getBot(scope,created.bot.id)).revision,Number(resumed.bot.revision));
+ assert.equal(calls.length,beforeResume);
+ paused=await api.command(scope,{action:"pause",id:created.bot.id,revision:resumed.bot.revision});
  fail=true;
  for(const [index,action] of ["create","start"].entries()){
   now+=70000;

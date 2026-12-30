@@ -143,9 +143,12 @@ export async function evaluateResume(o:Options):Promise<ResumePreview>{
  result.eligibility=!previouslyRun?"new_flat":positionLots==="0"?"flat":"attributed_open";
  result.action=previouslyRun?"resume":"start";
  if(previouslyRun&&validResumeIdentity(identity)&&before!==undefined&&account?.venueUserId&&journal){
+    // SQL fill retrieval is an unordered set. Sort a copy so an equivalent
+    // committed journal cannot lose its proof solely due to a query plan.
+    const stableJournal={...journal,fills:[...journal.fills].sort((a,b)=>a.venueId===b.venueId?0:a.venueId<b.venueId?-1:1)};
     result.proof=createHmac("sha256",key).update(canonical({version:"testnet-resume.1",scope,identity,
       bot:{id:bot.id,revision:bot.revision,state:bot.state,instrumentId:bot.instrumentId},venue:account.venueUserId,
-      generation:account.generation,observedAt:account.lastVerifiedAt,snapshot:hash(snapshot),journal:hash(journal),watermark:before})).digest("hex");
+      generation:account.generation,observedAt:account.lastVerifiedAt,snapshot:hash(snapshot),journal:hash(stableJournal),watermark:before})).digest("hex");
  }
  return result;
 }
