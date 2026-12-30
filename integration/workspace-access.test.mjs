@@ -10,6 +10,7 @@ import {permissionsForIdentity} from "../src/runtime/config.ts";
 import {createSessionAuthority} from "../src/session/authority.ts";
 import {sessionRouter} from "../src/session/router.ts";
 import {workspaceAccess,pendingInvitation} from "../src/runtime/workspaceAccess.ts";
+import {selfProfile} from "../src/runtime/selfProfile.ts";
 import {brokerConnections} from "../src/brokers/upstox/router.ts";
 
 test("workspace link admission, member revocation, protected storage and Upstox ownership",async t=>{
@@ -24,7 +25,7 @@ test("workspace link admission, member revocation, protected storage and Upstox 
  for(const c of [paper,bt])await c.query("insert into ta.onboarding_policy values($1,true,now()+interval '1 hour',4,'synthetic-paper-v1')",[issuer]);
  async function user(){
   const sub=randomUUID(),b=await d.enroll(issuer,sub);
-  return auth.issue(issuer,sub,b.tenantId);
+  return {...await auth.issue(issuer,sub,b.tenantId),subject:sub};
  }
  const a=await user(),b=await user(),c=await user();
  const key=generate(),access=workspaceAccess(d,auth,key);
@@ -45,6 +46,7 @@ test("workspace link admission, member revocation, protected storage and Upstox 
  app.post("/api/v1/workspace-invitation",...pendingInvitation(origin));
  app.get(broker.callback,broker.finish);
  extension.use("/workspace-access",access.router);
+ extension.use("/profile",selfProfile(d,auth));
  extension.use("/broker-connections",broker.router);
  app.use("/api/v1",sessionRouter(origin,auth,{revoke(){}},undefined,extension));
  const server=app.listen(0,"127.0.0.1");
@@ -54,6 +56,30 @@ test("workspace link admission, member revocation, protected storage and Upstox 
    method:body?"POST":"GET",redirect:"manual",body:JSON.stringify(body),
    headers:{origin,"Content-Type":"application/json","X-CSRF-Token":csrf,cookie:"__Host-ta_session="+user.token+extra}});
  const ok=async(...args)=>{const res=await request(...args);assert.equal(res.status,200);return res.json()};
+ assert.equal((await ok(a,undefined,"/profile")).displayName,null);
+ assert.equal((await ok(c,undefined,"/profile")).displayName,null);
+ for(const bad of ["", " ", " Edge ", "x".repeat(81), "Line\nBreak", "Invisible\u202e", 3, {}])
+  assert.equal((await request(a,{displayName:bad},"/profile")).status,422);
+ assert.equal((await request(a,{displayName:"Alice",tenantId:c.session.tenantId},"/profile")).status,422);
+ assert.equal((await request(a,undefined,"/profile?member="+c.session.userId)).status,422);
+ assert.equal((await request(a,{displayName:"Alice"},"/profile","bad")).status,403);
+ assert.equal((await request({...a,token:""},undefined,"/profile")).status,401);
+ const response=await request(a,{displayName:"Alice 🚀"},"/profile");
+ assert.equal(response.status,200);assert.match(response.headers.get("cache-control"),/no-store/);
+ assert.deepEqual(await response.json(),{displayName:"Alice 🚀"});
+ assert.equal((await ok(c,undefined,"/profile")).displayName,null);
+ assert.equal((await ok(a,undefined,"/profile")).displayName,"Alice 🚀");
+ assert.ok(!JSON.stringify(await ok(a,undefined,"/session")).includes("Alice"));
+ assert.ok(!JSON.stringify(await ok(a)).includes("Alice"));
+ const old=await auth.issue(issuer,c.subject,c.session.tenantId);
+ assert.deepEqual(await ok(old,{displayName:"Charlie"},"/profile"),{displayName:"Charlie"});
+ await auth.revoke(old.token,old.session.csrfToken);
+ assert.equal((await request(old,undefined,"/profile")).status,401);
+ const fresh=await auth.issue(issuer,c.subject,c.session.tenantId);
+ assert.equal((await ok(fresh,undefined,"/profile")).displayName,"Charlie");
+ assert.deepEqual(await ok(fresh,{displayName:null},"/profile"),{displayName:null});
+ assert.equal((await ok(c,undefined,"/profile")).displayName,null);
+ await assert.rejects(paper.query("select ta.self_display_name($1,$2,false,null)",[a.session.tenantId,c.session.userId]),{code:"42501"});
  assert.equal((await ok(a)).role,"owner");
  assert.equal((await ok(a)).canRenameWorkspace,true);
  const label=(await ok(a,undefined,"/tenants")).items[0];
@@ -80,6 +106,12 @@ test("workspace link admission, member revocation, protected storage and Upstox 
  assert.equal((await request(c,{action:"join",token})).status,403);
  const guest=await auth.switchTenant(b.token,joined.tenantId,b.session.csrfToken);
  assert.equal((await ok(guest)).role,"viewer");
+ assert.equal((await ok(guest,undefined,"/profile")).displayName,null);
+ assert.deepEqual(await ok(guest,{displayName:"Beth"},"/profile"),{displayName:"Beth"});
+ const homeSession=await auth.issue(issuer,b.subject,b.session.tenantId);
+ assert.equal((await ok(homeSession,undefined,"/profile")).displayName,"Beth");
+ assert.equal((await ok(a,undefined,"/profile")).displayName,"Alice 🚀");
+ assert.ok(!JSON.stringify(await ok(a)).includes("Beth"));
  assert.equal((await ok(guest)).canRenameWorkspace,false);
  assert.equal((await ok(guest,undefined,"/tenants")).items.find(t=>t.tenantId===a.session.tenantId).displayName,"Home desk");
  assert.equal((await request(guest,{action:"rename",name:"Guest overwrite"})).status,403);
@@ -150,4 +182,7 @@ test("workspace link admission, member revocation, protected storage and Upstox 
  assert.equal(results.find(r=>r.status==="rejected").reason.code,"42501");
  assert.equal((await d.memberships(undefined,undefined,a.session.tenantId,id)).length,0);
  assert.ok([401,403].includes((await request(guest)).status));
+ assert.ok([401,403].includes((await request(guest,undefined,"/profile")).status));
+ assert.ok([401,403].includes((await request(guest,{displayName:"Revoked"},"/profile")).status));
+ assert.equal((await ok(homeSession,undefined,"/profile")).displayName,"Beth");
 });
