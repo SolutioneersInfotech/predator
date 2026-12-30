@@ -1,3 +1,4 @@
+import {selfProfile} from "./selfProfile.js";
 import {pendingInvitation,workspaceAccess} from "./workspaceAccess.js";
 import {brokerConnections} from "../brokers/upstox/router.js";
 import {intelligenceDiagnostics,intelligenceRouter} from "./intelligence.js";
@@ -46,6 +47,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  }bindSessionAccounts(s,b.accounts);next();});
  const access=directory&&config.origin.startsWith("https://")?workspaceAccess(directory,auth,env.TA_WORKSPACE_SECRET_KEY??env.TA_TESTNET_SECRET_KEY):undefined;
  if(access)extension.use("/workspace-access",access.router);
+ if(directory)extension.use("/profile",selfProfile(directory,auth));
  const connections=brokerConnections(env,config.origin,auth,fetch,Date.now,undefined,access);disposers.push(async()=>connections.close());
  extension.use("/broker-connections",connections.router);
  const tickers=testnetTickers();

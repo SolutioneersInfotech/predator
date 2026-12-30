@@ -36,6 +36,10 @@ export function identityDirectory(env:NodeJS.ProcessEnv){
     }
    }
   },
+  async selfDisplayName(t:string,u:string,name?:string|null):Promise<string|null>{
+   const result=await pool("PAPER",true,"profile").query<{display_name:string|null}>("select ta.self_display_name($1,$2,$3,$4) as display_name",[t,u,name!==undefined,name??null]);
+   return result.rows[0]!.display_name;
+  },
   async renameWorkspace(t:string,u:string,name:string){
    await pool("PAPER",true).query("select ta.workspace_rename($1,$2,$3)",[t,u,name]);
   },
