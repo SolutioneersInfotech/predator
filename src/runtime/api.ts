@@ -31,7 +31,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  try{await validateRuntimeStorage(env,config,directory,true);}catch(error){await directory?.close();throw error;}
  const bindings=async(iss?:string,sub?:string,t?:string,u?:string)=>mergeBindings(config.bindings.filter(b=>(!iss||b.issuer===iss)&&(!sub||b.subject===sub)&&(!t||b.tenantId===t)&&(!u||b.memberId===u)),
    directory?await directory.list(iss,sub,t,u):[],directory?await directory.memberships(iss,sub,t,u):[]);
- const auth=createSessionAuthority(env,true,[],{allowFixture:false,permissions:async r=>permissionsForIdentity(await bindings(r.issuer,r.subject),r)});
+ const auth=createSessionAuthority(env,true,[],{allowFixture:false,namedWorkspaces:!!directory,permissions:async r=>permissionsForIdentity(await bindings(r.issuer,r.subject),r)});
  const disposers:Array<()=>Promise<unknown>>=[()=>auth.close(),async()=>{await directory?.close();}];
  try{
  const scoped=await demoRouter(env,auth);disposers.push(()=>scoped.close());

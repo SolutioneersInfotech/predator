@@ -76,7 +76,7 @@ export function workspaceAccess(directory:Directory,auth:Auth,material:string|un
    if(!canRead(s))return res.sendStatus(403);
    const status=await call(s,"status");
    const saved=(await records(s)).map(({environment,revision})=>({environment,revision}));
-   res.json({...status,saved,protectedStorage:ready,invited:invitePattern.test(cookie(req,inviteCookie))});
+   res.json({...status,saved,canRenameWorkspace:status.role==="owner",protectedStorage:ready,invited:invitePattern.test(cookie(req,inviteCookie))});
  });
  router.post("/",async(req,res)=>{
    const s:Session=res.locals.session;
@@ -84,6 +84,12 @@ export function workspaceAccess(directory:Directory,auth:Auth,material:string|un
    const b:Record<string,unknown>=req.body;
    const result=await auth.withSession(res.locals.token,s,async()=>{
      const {action,role,id,environment,previous}=b;
+     if(action==="rename"){
+       check(b,["action","name"]);
+       if(typeof b.name!=="string"||b.name!==b.name.trim()||Array.from(b.name).length<1||Array.from(b.name).length>80||/[\p{Cc}\p{Cf}\p{Cs}]/u.test(b.name))return invalid();
+       await directory.renameWorkspace(s.tenantId,s.userId,b.name);
+       return {};
+     }
      if(action==="invite"){
        check(b,["action","role"]);
        if(role!=="viewer"&&role!=="analyst")return invalid();

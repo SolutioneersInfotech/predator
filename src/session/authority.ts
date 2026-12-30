@@ -17,7 +17,7 @@ const digest=(value:string)=>createHash("sha256").update(value).digest();
 const csrfFor=(token:string)=>digest("csrf-v1:"+token).toString("base64url");
 const validToken=(token:unknown): token is string => typeof token==="string" && /^[A-Za-z0-9_-]{43}$/.test(token);
 
-export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=false, fixturePermissions:readonly string[]=[], policy?:{allowFixture:boolean;permissions:(row:Readonly<RecordRow>)=>readonly string[]|Promise<readonly string[]>}) {
+export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=false, fixturePermissions:readonly string[]=[], policy?:{allowFixture:boolean;namedWorkspaces?:boolean;permissions:(row:Readonly<RecordRow>)=>readonly string[]|Promise<readonly string[]>}) {
     const host=env.B03_HOST,port=Number(env.B03_PORT);
     const remote=privatePaperConnection(env);
     if(!remote && host!=="127.0.0.1" || !Number.isInteger(port) || port<1 || port>65535)
@@ -160,9 +160,11 @@ export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=fals
         },
         async tenants(token:string) {
             const r=await requireSession(token);
-            const result=await pools.PAPER.query("select tenant_id from ta.identity_memberships($1,$2) order by tenant_id limit 201",[r.issuer,r.subject]);
+            const result=await pools.PAPER.query(policy?.namedWorkspaces?
+                "select * from ta.identity_workspace_labels($1,$2) order by tenant_id limit 201":
+                "select tenant_id from ta.identity_memberships($1,$2) order by tenant_id limit 201",[r.issuer,r.subject]);
             if(result.rows.length>200) throw Error("page_limit");
-            return {items:result.rows.map(t=>({tenantId:t.tenant_id,displayName:"Workspace "+t.tenant_id,state:"active"}))};
+            return {items:result.rows.map(t=>({tenantId:t.tenant_id,displayName:t.display_name??"Workspace "+t.tenant_id,state:"active"}))};
         },
         async accounts(token:string,mode:string) {return {items:(await visible(token,mode)).items};},
         async capabilities(token:string,mode:string,wallet?:string) {
