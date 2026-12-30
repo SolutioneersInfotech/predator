@@ -1,30 +1,15 @@
 import WebSocket from "ws";
-import {createServer} from "node:net";
+import {listenOnLoopback,loopbackPort} from "./fixtures/loopback.mjs";
 import {once} from "node:events";
 import {test} from 'node:test';import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';
 import {admin} from '../db/scripts/admin.mjs';import {startRuntime} from '../src/runtime/api.ts';
 import {createSessionAuthority} from '../src/session/authority.ts';import {runWorker} from '../src/runtime/worker.ts';
-async function loopbackPort(){
- const probe=createServer(socket=>socket.destroy());
- try{
-  probe.listen(0,'127.0.0.1');
-  await once(probe,'listening');
-  return String(probe.address().port);
- }finally{
-  if(probe.listening)await new Promise((resolve,reject)=>probe.close(error=>error?reject(error):resolve()));
- }
-}
-
-// A competing process can claim the port between probe close and runtime bind.
-async function listen(env,issuer){
- for(let attempt=1;;attempt++){
-  try{return await startRuntime(env,issuer);}
-  catch(error){
-   if(error.code!=='EADDRINUSE'||attempt>=5)throw error;
-   env.PORT=await loopbackPort();
-   env.TA_ORIGIN='http://127.0.0.1:'+env.PORT;
-  }
- }
+function listen(env,issuer){
+ return listenOnLoopback(env.PORT,port=>{
+  env.PORT=port;
+  env.TA_ORIGIN='http://127.0.0.1:'+port;
+  return startRuntime(env,issuer);
+ });
 }
 const first={tenantId:randomUUID(),memberId:randomUUID()};
 test('standard runtime serves nonfixture scoped APIs, worker lifecycle and restart; rejects demo sign-in',{timeout:90000},async t=>{

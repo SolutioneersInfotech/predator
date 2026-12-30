@@ -16,6 +16,7 @@ function createMemoryStore() {
   const events = [];
   const fills = new Map();
   const activities = [];
+  const riskDays = new Map();
   const locks = new Set();
 
   const store = {
@@ -94,9 +95,18 @@ function createMemoryStore() {
     async appendActivity(botId, scope, event, detail) {
       activities.push({ botId, tenantId: scope.tenantId, memberId: scope.memberId, event, detail, at: new Date().toISOString() });
     },
-    async hasDailyEntryHalt(bot,day) {
-      return activities.some(a=>a.botId===bot.id&&a.tenantId===bot.tenantId&&
+    async beginDailyRiskEvaluation(bot,day) {
+      const current=await store.getBot(bot,bot.id);if(!current||current.stopPending)return null;
+      const key=bot.id+":"+day,prior=riskDays.get(key);
+      const audit=activities.some(a=>a.botId===bot.id&&a.tenantId===bot.tenantId&&
         a.memberId===bot.memberId&&a.event==="daily_entry_halt"&&a.detail===day);
+      const state=audit||prior==="pending"||prior==="halted"?"halted":"pending";
+      riskDays.set(key,state);return state;
+    },
+    async completeDailyRiskEvaluation(bot,day,halt) {
+      const key=bot.id+":"+day;
+      if(!await store.getBot(bot,bot.id)||riskDays.get(key)!=="pending")return false;
+      riskDays.set(key,halt?"halted":"clear");return true;
     },
     async botEvidence(bot) {
       return {fills:[...fills.values()].filter(f=>f.botId===bot.id).map(f=>f.facts),
@@ -960,7 +970,7 @@ test("attributed TESTNET protection is independent of unavailable, stale or dupl
   for (const [kind,side,mark] of [["http","buy",92000],["stale","sell",98000],["duplicate","buy",100000],["halt-evidence","buy",92000]]) {
     const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
     const at=1700000100000, size=side==="buy"?2:-2;
-    if(kind==="halt-evidence")store.hasDailyEntryHalt=async()=>{throw Error("unavailable");};
+    if(kind==="halt-evidence")store.beginDailyRiskEvaluation=async()=>{throw Error("unavailable");};
     const mock=mockDeltaTransport({position:[{product_id:27,size,entry_price:95000,mark_price:mark,unrealized_pnl:"0"}]});
     let candleCalls=0;
     const transport=async(url,init)=>{
@@ -1006,6 +1016,11 @@ test("daily loss halt survives restart and recovery, protects open inventory and
   };
   const service=()=>createTestnetService(SECRET_ENV,store,transport,()=>now);
   let svc=service();
+  const audit=store.appendActivity.bind(store);
+  store.appendActivity=async(...args)=>{
+    if(["daily_entry_halt","risk_halt"].includes(args[2]))throw Error("audit insert unavailable");
+    return audit(...args);
+  };
   await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
   const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
     positionSize:"2",maxPositionSize:"6",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
@@ -1021,7 +1036,7 @@ test("daily loss halt survives restart and recovery, protects open inventory and
   assert.equal(latched.state,"running");
   assert.match(latched.lastError,/new entries halted/);
   assert.equal(writes().length,0);
-  assert.equal(await store.hasDailyEntryHalt(latched,new Date(now).toISOString().slice(0,10)),true);
+  assert.equal(await store.beginDailyRiskEvaluation(latched,new Date(now).toISOString().slice(0,10)),"halted");
   svc.close();
   svc=service();
   now+=75000;
@@ -1056,5 +1071,53 @@ test("daily loss halt survives restart and recovery, protects open inventory and
   assert.equal((await store.getBot(scope,bot.id)).state,"running");
   assert.match((await store.getBot(scope,bot.id)).lastError,/candles unavailable/);
   assert.equal(writes().length,1);
+  svc.close();
+});
+
+test("failed daily-risk completion leaves pending authority closed across restart even if P&L recovers",async()=>{
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+  let now=1700000100000,pnl="-120",fail=true;
+  const complete=store.completeDailyRiskEvaluation.bind(store),audit=store.appendActivity.bind(store);
+  store.completeDailyRiskEvaluation=async(...args)=>{
+    if(fail&&args[2])throw Error("risk completion unavailable");
+    return complete(...args);
+  };
+  store.appendActivity=async(...args)=>{
+    if(args[2]==="daily_entry_halt")throw Error("independent audit unavailable");
+    return audit(...args);
+  };
+  const mock=mockDeltaTransport({
+    position:()=>[{product_id:27,size:2,entry_price:95000,mark_price:94000,unrealized_pnl:pnl}],
+  });
+  let candleCalls=0;
+  const transport=async(url,init)=>{
+    if(url.pathname==="/v2/history/candles"){
+      candleCalls++;
+      const end=Math.floor(now/1000);
+      return Response.json({success:true,result:Array.from({length:5},(_,i)=>({
+        time:end-(5-i)*300,close:94000+i*300,high:96000,low:93000
+      }))});
+    }
+    return mock.fn(url,init);
+  };
+  const service=()=>createTestnetService(SECRET_ENV,store,transport,()=>now);
+  let svc=service();
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"2",maxPositionSize:"6",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+  await store.beginIntent({clientId:"historical",botId:bot.id,...scope,instrumentId:"27",
+    terms:{action:"open",product:"27",side:"buy",size:2,limit:null},reservation:"0"});
+  await store.recordFill("historical-fill","historical",bot.id,{side:"buy",size:2,product_id:27,price:"95000"});
+  await store.recordEvent("historical","observed","observed_filled",{}, "777");
+  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  await svc.tickAll(async()=>true);
+  assert.match((await store.getBot(scope,bot.id)).lastError,/evidence unavailable/);
+  assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+  svc.close();
+  fail=false;pnl="0";now+=75000;
+  svc=service();await svc.tickAll(async()=>true);
+  assert.match((await store.getBot(scope,bot.id)).lastError,/new entries halted/);
+  assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+  assert.equal(candleCalls,0);
   svc.close();
 });

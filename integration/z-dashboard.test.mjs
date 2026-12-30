@@ -2,14 +2,20 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {admin} from "../db/scripts/admin.mjs";
+import {listenOnLoopback,loopbackPort} from "./fixtures/loopback.mjs";
 import {startDemo} from "../src/demo/server.ts";
 import {futuresValid} from "../src/derivatives/api/validation.ts";
 import {continuousRuntime} from "../src/derivatives/continuous/runtime.ts";
 test("continuous dashboard binds PAPER grants, receipts, exact amounts and restart",async t=>{
-    const config={...process.env,B11_PORT:"35624",B11_OFFLINE_DEMO:"1",B132B_OFFLINE_PAPER:"1"};
-    let runtime=await startDemo(config);
+    const config={...process.env,B11_PORT:await loopbackPort(),B11_OFFLINE_DEMO:"1",B132B_OFFLINE_PAPER:"1"};
+    const listen=()=>listenOnLoopback(config.B11_PORT,port=>{
+        config.B11_PORT=port;
+        return startDemo(config);
+    });
+    let runtime=await listen();
+    t.after(()=>runtime.close());
     const worker=continuousRuntime(config);
-    t.after(()=>Promise.all([runtime.close(),worker.close()]));
+    t.after(()=>worker.close());
     function client(){
         let cookie,csrf;
         return async(path,{method="GET",body,status=200,schema,headers={}}={})=>{
@@ -58,7 +64,7 @@ test("continuous dashboard binds PAPER grants, receipts, exact amounts and resta
     const read=async()=> (await board()).items.find(item=>item.id===id);
     const before=await read();
     assert.equal(before.lots,4);
-    await runtime.close();runtime=await startDemo(config);
+    await runtime.close();runtime=await listen();
     assert.equal((await read()).cursor,18);
     await post(path,{...action,action:"pause",revision:"2"});
     await pass(6);

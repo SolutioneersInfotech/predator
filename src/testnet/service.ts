@@ -242,6 +242,9 @@ export function createTestnetService(
   const aesKey = createHash("sha256").update(keyMaterial).digest();
   const inFlight = new Set<string>();
   const lastTickByBot = new Map<string, number>();
+  // A local pending observation can only make entries more restrictive;
+  // the durable daily risk fence is required to admit any entry.
+  const pendingRiskHalts = new Map<string,string>();
 
   if(env.TA_TESTNET_QUOTA_MODE!==undefined && env.TA_TESTNET_QUOTA_MODE!=="postgres")
     throw Error("Unsupported TESTNET quota mode. All replicas must share PostgreSQL.");
@@ -924,24 +927,37 @@ export function createTestnetService(
     const unrealized = pos?.unrealizedPnl ? Number(pos.unrealizedPnl) : 0;
     const cumulativeLoss = Number(bot.cumulativeLoss);
 
-    // Keep the risk loop active for an attributed open position. A daily loss
-    // breach halts entries for the UTC day, even after restart or recovery;
-    // do not move an open position out of the running/protection loop.
+    // Keep the risk loop active for an attributed open position. First
+    // establish a durable pending evaluation independent of audit activity.
+    // An interrupted pending evaluation is conservatively halted on retry.
     const day = new Date(now()).toISOString().slice(0,10);
+    for(const [id,prior] of pendingRiskHalts)if(prior<day)pendingRiskHalts.delete(id);
     const lossBreached = Number.isFinite(unrealized) && cumulativeLoss - unrealized >= maxLoss;
-    let entryHalted = lossBreached;
+    if(lossBreached)pendingRiskHalts.set(bot.id,day);
+    let entryHalted = pendingRiskHalts.get(bot.id)===day;
     let haltEvidenceUnavailable = false;
+    let recordAudit=false;
     try {
-      const latched = await store.hasDailyEntryHalt(bot,day);
-      entryHalted ||= latched;
-      if (lossBreached && !latched) {
-        await store.appendActivity(bot.id, scope, "daily_entry_halt", day);
-        await store.appendActivity(bot.id, scope, "risk_halt", `Cumulative daily loss limit (${bot.maxDailyLoss}) breached.`);
+      const state=await store.beginDailyRiskEvaluation(bot,day);
+      if(!state)throw Error("daily_risk_fence_unavailable");
+      if(state==="halted")entryHalted=true;
+      else {
+        if(!await store.completeDailyRiskEvaluation(bot,day,entryHalted))
+          throw Error("daily_risk_fence_changed");
+        recordAudit=entryHalted;
       }
+      pendingRiskHalts.delete(bot.id);
     } catch {
-      // Missing halt evidence is never permission to enter. It must not suppress
-      // existing, otherwise-authorized protective exits from fresh positions.
-      haltEvidenceUnavailable = true;
+      // A pending durable evaluation, if created, cannot be reopened on restart.
+      // Try an independent durable audit latch when the observed threshold or
+      // an earlier unsaved observation breached. Even if evidence is unavailable,
+      // never admit an entry; an otherwise-authorized protective exit still runs.
+      haltEvidenceUnavailable=true;
+      if(entryHalted)await store.appendActivity(bot.id,scope,"daily_entry_halt",day).catch(()=>{});
+    }
+    if(recordAudit){
+      await store.appendActivity(bot.id,scope,"daily_entry_halt",day).catch(()=>{});
+      await store.appendActivity(bot.id,scope,"risk_halt",`Cumulative daily loss limit (${bot.maxDailyLoss}) breached.`).catch(()=>{});
     }
 
     // Mark-based exits must not depend on the strategy candle endpoint.
@@ -965,7 +981,9 @@ export function createTestnetService(
     if (entryHalted || haltEvidenceUnavailable) {
       bot.lastError = haltEvidenceUnavailable
         ? "Daily risk halt evidence unavailable; new entries prohibited."
-        : `Cumulative daily loss limit (${bot.maxDailyLoss}) breached; new entries halted for the UTC day.`;
+        : lossBreached
+          ? `Cumulative daily loss limit (${bot.maxDailyLoss}) breached; new entries halted for the UTC day.`
+          : "Daily risk halt is active; new entries halted for the UTC day.";
       if (entryHalted && !haltEvidenceUnavailable && currentSize === 0) {
         bot.state = "paused";
         bot.revision += 1;

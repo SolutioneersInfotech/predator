@@ -1,3 +1,4 @@
+import {pendingInvitation,workspaceAccess} from "./workspaceAccess.js";
 import {brokerConnections} from "../brokers/upstox/router.js";
 import {intelligenceDiagnostics,intelligenceRouter} from "./intelligence.js";
 import {loginStage} from '../session/loginDiagnostics.js';
@@ -28,7 +29,8 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
  const config=configuration(env);if(!issuer||!issuer.clientId||!issuer.authorizationEndpoint.startsWith('https://'))throw Error('Verified issuer integration required');
  const directory=env.TA_IDENTITY_STORE==='database'?identityDirectory(env):undefined;
  try{await validateRuntimeStorage(env,config,directory,true);}catch(error){await directory?.close();throw error;}
- const bindings=async(iss?:string,sub?:string,t?:string,u?:string)=>mergeBindings(config.bindings.filter(b=>(!iss||b.issuer===iss)&&(!sub||b.subject===sub)&&(!t||b.tenantId===t)&&(!u||b.memberId===u)),directory?await directory.list(iss,sub,t,u):[]);
+ const bindings=async(iss?:string,sub?:string,t?:string,u?:string)=>mergeBindings(config.bindings.filter(b=>(!iss||b.issuer===iss)&&(!sub||b.subject===sub)&&(!t||b.tenantId===t)&&(!u||b.memberId===u)),
+   directory?await directory.list(iss,sub,t,u):[],directory?await directory.memberships(iss,sub,t,u):[]);
  const auth=createSessionAuthority(env,true,[],{allowFixture:false,permissions:async r=>permissionsForIdentity(await bindings(r.issuer,r.subject),r)});
  const disposers:Array<()=>Promise<unknown>>=[()=>auth.close(),async()=>{await directory?.close();}];
  try{
@@ -42,7 +44,9 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
   if(req.path==="/market/intelligence")diagnose("binding_missing");
   return res.sendStatus(403);
  }bindSessionAccounts(s,b.accounts);next();});
- const connections=brokerConnections(env,config.origin,auth);disposers.push(async()=>connections.close());
+ const access=directory&&config.origin.startsWith("https://")?workspaceAccess(directory,auth,env.TA_WORKSPACE_SECRET_KEY??env.TA_TESTNET_SECRET_KEY):undefined;
+ if(access)extension.use("/workspace-access",access.router);
+ const connections=brokerConnections(env,config.origin,auth,fetch,Date.now,undefined,access);disposers.push(async()=>connections.close());
  extension.use("/broker-connections",connections.router);
  const tickers=testnetTickers();
  disposers.push(async()=>tickers.close());
@@ -92,6 +96,7 @@ export async function startRuntime(env:NodeJS.ProcessEnv,issuer:VerifiedIssuer){
   next();
  });
  app.get('/health',(_,res)=>res.json({status:'ready',execution:env.TA_TESTNET_ARMED==='1'?'PAPER and Delta India TESTNET':'synthetic PAPER only',live:false,capabilities:{paper:true,backtest:true,testnet:{configured:!!env.TA_TESTNET_SECRET_KEY,armed:env.TA_TESTNET_ARMED==='1',environment:'india-testnet'}}}));
+ if(access)app.post("/api/v1/workspace-invitation",...pendingInvitation(config.origin));
  app.get(connections.callback,connections.finish);
  app.get("/api/v1/broker-connections/kite/callback",connections.kiteFinish);
  app.get("/api/v1/broker-connections/fyers/callback",connections.fyersFinish);

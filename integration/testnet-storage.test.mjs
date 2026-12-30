@@ -33,13 +33,17 @@ test("TESTNET migration, restricted roles and independent scheduler locks", asyn
   assert.equal(await rival.getBot({...scope,tenantId:randomUUID()},bot.id),null);
   assert.equal(await rival.getBot({...scope,memberId:randomUUID()},bot.id),null);
   assert.equal((await rival.getBot(scope,bot.id)).id,bot.id);
-  assert.equal(await rival.hasDailyEntryHalt(bot,"2026-12-30"),false);
-  await store.appendActivity(bot.id,scope,"daily_entry_halt","2026-12-30");
-  assert.equal(await rival.hasDailyEntryHalt(bot,"2026-12-30"),true);
-  assert.equal(await rival.hasDailyEntryHalt(bot,"2026-12-31"),false);
-  assert.equal(await rival.hasDailyEntryHalt({...bot,tenantId:randomUUID()},"2026-12-30"),false);
-  assert.equal(await rival.hasDailyEntryHalt({...bot,memberId:randomUUID()},"2026-12-30"),false);
-
+  assert.equal(await rival.beginDailyRiskEvaluation(bot,"2026-12-30"),"pending");
+  // A different pool sees an interrupted evaluation and durably halts;
+  // a stale completion cannot clear that day.
+  assert.equal(await store.beginDailyRiskEvaluation(bot,"2026-12-30"),"halted");
+  assert.equal(await rival.completeDailyRiskEvaluation(bot,"2026-12-30",false),false);
+  assert.equal(await rival.beginDailyRiskEvaluation(bot,"2026-12-31"),"pending");
+  assert.equal(await rival.completeDailyRiskEvaluation(bot,"2026-12-31",false),true);
+  assert.equal(await store.beginDailyRiskEvaluation(bot,"2026-12-31"),"pending");
+  assert.equal(await store.completeDailyRiskEvaluation(bot,"2026-12-31",true),true);
+  assert.equal(await rival.beginDailyRiskEvaluation({...bot,tenantId:randomUUID()},"2026-12-30"),null);
+  assert.equal(await rival.beginDailyRiskEvaluation({...bot,memberId:randomUUID()},"2026-12-30"),null);
   const intent={...scope,botId:bot.id,clientId:randomUUID().replaceAll("-",""),instrumentId:"17",
     terms:{action:"open",product:"17",side:"buy",size:1,limit:null},reservation:"1"};
   await store.beginIntent(intent);

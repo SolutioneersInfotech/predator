@@ -486,14 +486,32 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       );
     },
 
-    async hasDailyEntryHalt(bot: StoredBotRecord, day: string): Promise<boolean> {
-      const result = await db().query(
-        `select 1 from ta_testnet.activity
-         where bot_id=$1 and tenant_id=$2 and member_id=$3
-           and event='daily_entry_halt' and detail=$4 limit 1`,
-        [bot.id, bot.tenantId, bot.memberId, day],
+    // Start with a durable pending fence. A previously pending evaluation
+    // is ambiguous after interruption, so no later caller may clear it.
+    async beginDailyRiskEvaluation(bot: StoredBotRecord, day: string): Promise<"pending"|"halted"|null> {
+      const result = await db().query<{state:"pending"|"halted"}>(
+        `insert into ta_testnet.daily_risk_day as risk (bot_id,tenant_id,member_id,utc_day,state)
+         select b.id,b.tenant_id,b.member_id,$4::date,
+           case when exists(select 1 from ta_testnet.activity a where a.bot_id=b.id and
+             a.tenant_id=b.tenant_id and a.member_id=b.member_id and a.event='daily_entry_halt' and a.detail=to_char($4::date,'YYYY-MM-DD'))
+             then 'halted' else 'pending' end
+         from ta_testnet.bot b where b.id=$1 and b.tenant_id=$2 and b.member_id=$3 and not b.stop_pending
+         on conflict(bot_id,utc_day) do update set state=case
+           when excluded.state='halted' or risk.state<>'clear' then 'halted' else 'pending' end
+         where risk.tenant_id=excluded.tenant_id and risk.member_id=excluded.member_id
+         returning state`,
+        [bot.id,bot.tenantId,bot.memberId,day],
       );
-      return result.rowCount === 1;
+      return result.rows[0]?.state??null;
+    },
+
+    async completeDailyRiskEvaluation(bot: StoredBotRecord, day: string, halt: boolean): Promise<boolean> {
+      const result=await db().query(
+        `update ta_testnet.daily_risk_day set state=$5 where bot_id=$1 and tenant_id=$2 and member_id=$3
+          and utc_day=$4::date and state='pending'`,
+        [bot.id,bot.tenantId,bot.memberId,day,halt?"halted":"clear"],
+      );
+      return result.rowCount===1;
     },
 
     async botEvidence(bot: StoredBotRecord) {

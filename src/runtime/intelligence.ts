@@ -1,3 +1,4 @@
+import {sentimentHistory} from "./sentiment-history.js";
 import {catalogueRights,entitlements} from "./intelligence-rights.js";
 import {newsIdentity} from "../marketData/public/classification.js";
 import {scopedCache} from "../infrastructure/scopedCache.js";
@@ -171,9 +172,12 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
                 algorithm,resolution,cut,grant.expiresAt];
             const [cached,articles]=await Promise.all([
                 !technicalEligible?null:cache.get(technicalKey,until,async()=>{
-                    const h=await source.history(product,resolution,cut-windowSize*step,cut);
+                    const h=await sentimentHistory(source,product,resolution,cut,step,windowSize,until,now);
                     try{return {until,analysis:technical(h,product,resolution,cut,now())};}
-                    catch{technicalReason="insufficient_candles";throw Error("Unqualified technical window");}
+                    catch{
+                        if(h.missing.length||h.candles.length<windowSize)technicalReason="insufficient_candles";
+                        throw Error("Unqualified technical window");
+                    }
                 }).catch(()=>null),
                 !newsEligible?unavailable(grant.newsDisplay?"unsupported_instrument":"permission_denied"):
                 news&&kind&&identity.code&&grant.newsName?news(JSON.stringify([...scope,identity.scope]),
