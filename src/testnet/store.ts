@@ -665,11 +665,11 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
     },
 
     // Called under the venue lock. Old intents predate the candle cursor.
-    async entryRecorded(bot:StoredBotRecord, close:number):Promise<boolean>{
+    async entryRecorded(bot:StoredBotRecord, close:number, includeExits=false):Promise<boolean>{
       return (await db().query(`select 1 from ta_testnet.intent where bot_id=$1 and tenant_id=$2
-        and member_id=$3 and instrument_id=$4 and terms->>'action'='open'
+        and member_id=$3 and instrument_id=$4 and (terms->>'action'='open' or $6::boolean)
         and coalesce((terms->>'candleClose')::bigint,floor(extract(epoch from created_at))) >= $5
-        limit 1`,[bot.id,bot.tenantId,bot.memberId,bot.instrumentId,close])).rowCount===1;
+        limit 1`,[bot.id,bot.tenantId,bot.memberId,bot.instrumentId,close,includeExits])).rowCount===1;
     },
 
     // Only the original placement response carried a code. Later lookup failures
@@ -732,7 +732,9 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         // The administrator's exclusive fence update serializes with this
         // shared singleton lock through COMMIT. A previously journaled entry
         // remains an unresolved intent; a post-fence entry cannot be journaled.
-        if(intent.terms.action==="open"){
+        // Only independent mark-based protective exits bypass candle gates.
+        const scheduled = intent.terms.action==="open" || intent.terms.candleClose!==undefined;
+        if(scheduled){
           const gate=await db.query<{allowed:boolean}>("select ta_testnet.release_entry_allowed() as allowed");
           if(gate.rows[0]?.allowed!==true)throw new TestnetDeploymentDrainError();
         }
@@ -745,7 +747,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
           if (claim.rowCount !== 1 || !(await transaction.run(db,
               () => this.mayDispatch(intent,intent.botId,generation)))) throw new TestnetBusyError();
         }
-        if(generation!==undefined && intent.terms.action==="open"){
+        if(generation!==undefined && scheduled){
           const gate=await db.query(`select 1 from ta_testnet.daily_risk_day r
             join ta_testnet.broker_account a using(tenant_id,member_id)
             where r.bot_id=$1 and r.tenant_id=$2 and r.member_id=$3 and r.utc_day=$4::date
