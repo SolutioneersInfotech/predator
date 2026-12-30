@@ -148,7 +148,8 @@ async function scopedFillRehearsal(db,client,role,bot,scope,other,account,observ
         then raise exception 'fixture fill held'; end if;
       -- Same raw ID, exact client/bot and equal persisted jsonb may replay.
       -- Alternate UUID spellings are held (no normalization of raw identity).
-      if exists(select from ta_testnet.fill where replace(venue_id,'-','')=canon and venue_id<>fid)
+      if exists(select from ta_testnet.fill where venue_id ~* '^([a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$'
+          and lower(replace(venue_id,'-',''))=canon and venue_id<>fid)
         then raise exception 'fixture fill held'; end if;
       select x.client_id,x.bot_id,x.facts into prior from ta_testnet.fill x where x.venue_id=fid;
       if found then
@@ -194,6 +195,11 @@ async function scopedFillRehearsal(db,client,role,bot,scope,other,account,observ
   };
   const call=async (patch,peer=client)=>(await peer.query("select ta_testnet.c2b_fixture_ingest_fill($1,$2,$3,$4,$5,$6,$7,$8) as inserted",args(patch))).rows[0].inserted;
   const count=async()=>Number((await db.query("select count(*) from ta_testnet.fill")).rows[0].count);
+  // Legacy row IDs are free text: a case variant of a documented UUID
+  // must not become a second fill even though new IDs are lowercase only.
+  const uppercase=randomUUID().toUpperCase();
+  await db.query("insert into ta_testnet.fill(venue_id,client_id,bot_id,facts) values($1,$2,$3,$4)",
+    [uppercase,observed.clientId,bot.id,make(uppercase)]);
   const start=await count();
   const otherBot=randomUUID(),crossIntent=randomUUID().replaceAll("-","");
   await db.query(`insert into ta_testnet.bot(id,tenant_id,member_id,revision,state,instrument_id,symbol,strategy_id,frame,position_size,max_position_size,max_daily_loss,stop_loss_pct,take_profit_pct,leverage)
@@ -205,6 +211,9 @@ async function scopedFillRehearsal(db,client,role,bot,scope,other,account,observ
     select $1,$2,tenant_id,member_id,instrument_id,terms,reservation,'observed_working',venue_order_id from ta_testnet.intent where client_id=$3`,
     [crossIntent,otherBot,observed.clientId]);
   const hold=async patch=>{const before=await count();await assert.rejects(call(patch),/fixture fill held/);assert.equal(await count(),before);};
+  const lowercase=uppercase.toLowerCase().replaceAll("-","");
+  await hold({fid:lowercase,facts:make(lowercase)});
+  await hold({fid:uppercase,facts:make(uppercase)});
   for(const patch of [{tenant:other.tenantId},{member:other.memberId},{bot:randomUUID()},{bot:otherBot},{bot:otherBot,c:crossIntent,facts:{...make(),client_order_id:crossIntent}},{product:"18"},{gen:"2"},
     {facts:{...make(),id:randomUUID()}},{facts:{...make(),order_id:"0777"}},{facts:{...make(),order_id:777}},{facts:{...make(),product_id:"18"}},{facts:{...make(),product_id:17}},
     {facts:{...make(),product:{id:"18"}}},{facts:{...make(),product_symbol:"other"}},{facts:{...make(),side:"sell"}},
