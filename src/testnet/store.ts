@@ -650,6 +650,37 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       return createHash("sha256").update(JSON.stringify(row)).digest("hex");
     },
 
+    // B29 evidence access only. No credentials, mutation or recovery filter:
+    // every scoped nonterminal intent is independently indexed, including
+    // archived/deleted/quarantined bots; fresh terminal transitions may also qualify.
+    async orderEvidenceAccount(scope:TestnetScope){
+      const {rows:[r]}=await db().query<{
+        tenantId:string;memberId:string;venueUserId:string|null;generation:string;state:BrokerState;
+        lastVerifiedAt:Date|null;lastError:string|null;snapshot:TestnetBrokerStatus|null;
+      }>(`select tenant_id::text as "tenantId",member_id::text as "memberId",verified_venue_id as "venueUserId",
+        generation::text,state,last_verified_at as "lastVerifiedAt",last_error as "lastError",snapshot
+        from ta_testnet.broker_account where tenant_id=$1 and member_id=$2`,[scope.tenantId,scope.memberId]);
+      return r?{...r,lastVerifiedAt:r.lastVerifiedAt?.toISOString()??null}:null;
+    },
+
+    async orderEvidenceIndex(scope:TestnetScope,since:number){
+      const {rows:[proof]}=await db().query(`select exists(
+        select from ta_testnet.intent i join ta_testnet.bot b on b.id=i.bot_id
+        where b.tenant_id=$1 and b.member_id=$2 and
+          (i.tenant_id,i.member_id,i.instrument_id) is distinct from (b.tenant_id,b.member_id,b.instrument_id)
+      ) as inconsistent`,[scope.tenantId,scope.memberId]);
+      if(proof.inconsistent)throw Error("order evidence scope");
+      const {rows}=await db().query<{tenantId:string;memberId:string;botId:string;product:string;clientId:string;state:string}>(`
+        select tenant_id::text as "tenantId",member_id::text as "memberId",bot_id::text as "botId",
+          instrument_id as product,client_id as "clientId",state from ta_testnet.intent
+        where tenant_id=$1 and member_id=$2 and
+          (state not in ('observed_filled','observed_canceled','observed_rejected','not_dispatched') or
+          updated_at>=to_timestamp($3::double precision/1000))
+        order by client_id limit 101`,[scope.tenantId,scope.memberId,since]);
+      if(rows.length>100)throw Error("order evidence bound");
+      return rows;
+    },
+
     async recoveryBots(scope:TestnetScope):Promise<string[]>{
       // recordEvent advances updated_at even on inconclusive lookups.
       const result=await db().query(`select i.bot_id from ta_testnet.intent i join ta_testnet.bot b
