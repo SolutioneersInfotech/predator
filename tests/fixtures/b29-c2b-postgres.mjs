@@ -11,6 +11,7 @@ import {createServer} from "node:net";
 import {Client,Pool} from "pg";
 import {verifier} from "../../db/scripts/admin.mjs";
 import {createPostgresTestnetStore,TestnetBusyError,TestnetDeploymentDrainError} from "../../src/testnet/store.ts";
+import {createDedicatedPollBudget} from "../../src/testnet/pollBudget.ts";
 
 const root=realpathSync(new URL("../../",import.meta.url));
 const manifest=JSON.parse(readFileSync(join(root,"docs/runtime/fixtures/b29-c2b-capabilities.json")));
@@ -259,6 +260,71 @@ async function scopedFillRehearsal(db,client,role,bot,scope,other,account,observ
   await db.query("update ta_testnet.broker_account set generation=generation-1 where tenant_id=$1 and member_id=$2",[scope.tenantId,scope.memberId]);
   assert.equal(await count(),start+3);
 }
+// Activation rehearsal ONLY within this already-created disposable cluster;
+// actual migration is inert. No external role/password/endpoints accepted.
+async function dedicatedPollRehearsal(db,legacyPassword,store){
+ const caller="ta_paper_poll",owner="ta_paper_poll_definer",pw=secret();
+ const env={B03_HOST:"127.0.0.1",B03_PORT:String(port),TA_DELTA_POLL_PASSWORD:pw};
+ await assert.rejects(createDedicatedPollBudget(env),/Dedicated poll quota unavailable/);
+ const legacyProbe=new Client({...config,user:"ta_paper_operator",password:legacyPassword});await legacyProbe.connect();
+ try{await deny(legacyProbe,"select ta_testnet.admit_poll(0)");}finally{await legacyProbe.end();}
+ // No production provisioning routine. These names exist only in this
+ // fresh fixture so the actual dedicated factory is exercised as written.
+ await db.query("create role "+caller+" login noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication password '"+verifier(pw)+"'");
+ await db.query("create role "+owner+" nologin noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication");
+ await db.query("grant connect on database ta_paper to "+caller);
+ await db.query("grant usage on schema ta_testnet to "+caller+","+owner);
+ await assert.rejects(createDedicatedPollBudget(env),/Dedicated poll quota unavailable/);
+ await db.query("alter default privileges for role "+owner+" revoke execute on functions from public");
+ await db.query("grant create on schema ta_testnet to "+owner);
+ await db.query("grant execute on function ta_testnet.admit_request(text,integer) to "+owner);
+ await db.query("alter function ta_testnet.admit_poll(integer) owner to "+owner);
+ await db.query("revoke create on schema ta_testnet from "+owner);
+ await db.query("alter function ta_testnet.admit_poll(integer) security definer");
+ await db.query("grant execute on function ta_testnet.admit_poll(integer) to "+caller);
+ await assertRole(db,caller,["ta_testnet"]);
+ equalInventory(await inventory(db,caller,"ta_testnet"),{...empty,functions:["admit_poll(integer)"]});
+ equalInventory(await inventory(db,owner,"ta_testnet"),{...empty,functions:["admit_poll(integer)","admit_request(text,integer)"]});
+ const direct=new Client({...config,user:caller,password:pw});await direct.connect();
+ try{
+   for(const sql of ["select ta_testnet.admit_request('emergency',0)","select * from ta_testnet.request_budget",
+     "select * from ta_testnet.broker_account","select * from ta.web_session","set role "+owner,"set role ta_paper_operator"])
+     await deny(direct,sql);
+ }finally{await direct.end();}
+ const foreign=new Client({...config,user:caller,password:pw,database:"ta_backtest"});
+ try{await assert.rejects(foreign.connect(),{code:"42501"});}finally{await foreign.end().catch(()=>{});}
+ const budget=await createDedicatedPollBudget(env);
+ try{
+   await db.query("update ta_testnet.request_budget set admissions='{}',blocked_until='-infinity' where provider='delta-india-testnet'");
+   const before=await store.requestMetrics();
+   assert.equal(await budget.admit(0),true);
+   assert.equal(await store.admitRequest("poll",0),true);
+   assert.equal(Number((await store.requestMetrics()).admitted)-Number(before.admitted),2);
+   for(const [kind,next] of [["poll","entry"],["entry","reconcile"],["reconcile","emergency"],["emergency",null]]){
+     await db.query("update ta_testnet.request_budget set admissions=array_fill(clock_timestamp(),array[$1::int]),blocked_until='-infinity' where provider='delta-india-testnet'",[manifest.quota.limits[kind]]);
+     assert.equal(kind==="poll"?await budget.admit(0):await store.admitRequest(kind,0),false);
+     if(next)assert.equal(await store.admitRequest(next,0),true);
+   }
+   assert.equal(await budget.admit(1),false);
+   assert.equal(await store.admitRequest("emergency",0),false);
+ }finally{await budget.close();}
+ // Startup proof rejects excessive privileges and altered ABI. Existing
+ // admitted port must be closed before any role/config changes in rollout.
+ for(const [add,remove] of [
+   ["grant execute on function ta_testnet.admit_request(text,integer) to "+caller,"revoke execute on function ta_testnet.admit_request(text,integer) from "+caller],
+   ["grant select(encrypted_credentials) on ta_testnet.broker_account to "+caller,"revoke select(encrypted_credentials) on ta_testnet.broker_account from "+caller],
+   ["grant usage on schema ta to "+caller,"revoke usage on schema ta from "+caller],
+   ["alter default privileges for role "+owner+" grant execute on functions to public","alter default privileges for role "+owner+" revoke execute on functions from public"],
+   ["grant ta_paper_operator to "+caller,"revoke ta_paper_operator from "+caller],
+   ["grant execute on function ta_testnet.admit_poll(integer) to public","revoke execute on function ta_testnet.admit_poll(integer) from public"],
+   ["alter function ta_testnet.admit_poll(integer) security invoker","alter function ta_testnet.admit_poll(integer) security definer"]
+ ]){
+   await db.query(add);
+   try{await assert.rejects(createDedicatedPollBudget(env),/Dedicated poll quota unavailable/);}
+   finally{await db.query(remove);}
+ }
+ const restored=await createDedicatedPollBudget(env);await restored.close();
+}
 let db,clients=[];
 try{
   writeFileSync(join(tmp,"pw"),password+"\n",{mode:0o600});
@@ -271,7 +337,26 @@ try{
   execute(process.execPath,["--input-type=module","-e",'import {bootstrap} from "./deploy/gcp/bootstrap.mjs"; await bootstrap(process.argv[1]);',rolesFile],adminEnv);
   db=new Client(config);await db.connect();await db.query("set search_path=pg_catalog");
   assert.equal((await db.query("show data_directory")).rows[0].data_directory,data);
-  assert.equal((await db.query("select max(version) as v from b03_admin.migrations")).rows[0].v,46);
+  assert.equal((await db.query("select max(version) as v from b03_admin.migrations")).rows[0].v,manifest.basesThroughMigration);
+  const {rows:[inert]}=await db.query(`select p.prosecdef,exists(select from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    where a.grantee<>p.proowner) as other_grants,
+    exists(select from pg_roles where rolname in ('ta_paper_poll','ta_paper_poll_definer')) as roles
+    from pg_proc p where p.oid=to_regprocedure('ta_testnet.admit_poll(integer)')`);
+  assert.deepEqual(inert,{prosecdef:false,other_grants:false,roles:false});
+  // Simulate hostile pre-existing default ACL in a rollback-only transaction
+  // on the disposable cluster. Migration must abort, not leave a grant.
+  await db.query("begin");
+  try{
+    await db.query("drop function ta_testnet.admit_poll(integer)");
+    await db.query("alter default privileges grant execute on functions to ta_paper_operator");
+    const sql=readFileSync(join(root,"db/derivative-migrations/047-testnet-poll-port.sql"),"utf8");
+    await assert.rejects(db.query(sql),/unexpected poll ABI privileges/);
+  }finally{await db.query("rollback");}
+  const back=new Client({...config,database:"ta_backtest"});await back.connect();
+  try{
+    assert.equal((await back.query("select max(version) as v from b03_admin.migrations")).rows[0].v,manifest.basesThroughMigration);
+    assert.equal((await back.query("select to_regprocedure('ta_testnet.admit_poll(integer)') as fn")).rows[0].fn,null);
+  }finally{await back.end();}
   const legacy="ta_paper_operator";
   const paperBefore=await inventory(db,legacy,"ta");
   equalInventory(await inventory(db,legacy,"ta_testnet"),manifest.legacyTestnet);
@@ -468,6 +553,7 @@ try{
     assert.equal((await q.query("select ta_testnet.c2b_fixture_admit_poll(1) as ok")).rows[0].ok,false);
     assert.equal(await store.admitRequest("emergency",0),false);
     await assert.rejects(q.query("select ta_testnet.c2b_fixture_admit_poll(86401)"));
+    await dedicatedPollRehearsal(db,legacyPassword,store);
   }finally{await Promise.all([old.close(),store.close()]);}
   // Only this ephemeral cluster simulates revoking legacy TESTNET rights.
   await db.query("revoke all on all tables in schema ta_testnet from ta_paper_operator");
@@ -481,7 +567,7 @@ try{
   assert.equal((await oldClient.query("select mode from ta.environment")).rows[0].mode,"PAPER");
   await deny(oldClient,"select * from ta_testnet.broker_account");
   await deny(oldClient,"select ta_testnet.admit_request('poll',0)");
-  console.log("PASS: disposable PG16 narrow-column executor, scoped fill prototype, identity, shared poll quota, legacy PAPER ACL and denies");
+  console.log("PASS: disposable PG16 inert 047 + dedicated poll port, narrow-column executor, scoped fill, identity, shared quota and legacy PAPER ACL");
 }finally{
   await Promise.allSettled([...clients.map(c=>c.end()),...(db?[db.end()]:[])]);
   const stopped=spawnSync(join(bin,"pg_ctl"),["-D",data,"-m","immediate","-w","stop"],{env:shellEnv,stdio:"ignore",timeout:15000});
