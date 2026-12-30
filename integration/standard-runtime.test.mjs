@@ -106,7 +106,7 @@ test('standard runtime serves nonfixture scoped APIs, worker lifecycle and resta
   // and require normal runtime shutdown to disconnect it.
   await runtime.close();
   const sockets=new Set();
-  const redis=createServer(s=>{sockets.add(s);s.on('close',()=>sockets.delete(s));s.on('error',()=>{});});
+  const redis=createServer(s=>{sockets.add(s);s.on('close',()=>sockets.delete(s));s.on('error',()=>{});s.resume();});
   redis.listen(0,'127.0.0.1');
   await once(redis,'listening');
   try{
