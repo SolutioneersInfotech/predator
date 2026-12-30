@@ -1,0 +1,169 @@
+{
+  "revision": "b29-c2b-offline.1",
+  "basesThroughMigration": 46,
+  "database": "ta_paper",
+  "legacyTestnet": {
+    "tables": {
+      "broker_account": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "bot": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "intent": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "event": [
+        "SELECT",
+        "INSERT"
+      ],
+      "fill": [
+        "SELECT",
+        "INSERT"
+      ],
+      "activity": [
+        "SELECT",
+        "INSERT"
+      ],
+      "command_receipt": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "daily_risk_day": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "retirement": [
+        "SELECT"
+      ],
+      "retirement_admin": [
+        "SELECT"
+      ],
+      "valid_owner_resolution": [
+        "SELECT"
+      ],
+      "request_metrics": [
+        "SELECT"
+      ],
+      "release_admission": [
+        "SELECT"
+      ]
+    },
+    "columns": {
+      "owner_resolution.bot_id": [
+        "SELECT"
+      ]
+    },
+    "sequences": [
+      "activity_sequence_seq",
+      "event_sequence_seq"
+    ],
+    "functions": [
+      "admit_request(text,integer)",
+      "emergency_complete(ta_testnet.bot)",
+      "instrument_blocked(uuid,uuid,text,text)",
+      "release_entry_allowed()",
+      "retire(uuid,uuid,uuid,integer,bigint,text,jsonb)"
+    ]
+  },
+  "executor": {
+    "tables": {
+      "broker_account": [
+        "SELECT",
+        "UPDATE"
+      ],
+      "bot": [
+        "SELECT",
+        "UPDATE"
+      ],
+      "intent": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "event": [
+        "SELECT",
+        "INSERT"
+      ],
+      "fill": [
+        "SELECT",
+        "INSERT"
+      ],
+      "activity": [
+        "SELECT",
+        "INSERT"
+      ],
+      "daily_risk_day": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "retirement": [
+        "SELECT"
+      ],
+      "valid_owner_resolution": [
+        "SELECT"
+      ],
+      "request_metrics": [
+        "SELECT"
+      ],
+      "release_admission": [
+        "SELECT"
+      ]
+    },
+    "columns": {
+      "owner_resolution.bot_id": [
+        "SELECT"
+      ]
+    },
+    "sequences": [
+      "activity_sequence_seq",
+      "event_sequence_seq"
+    ],
+    "functions": [
+      "admit_request(text,integer)",
+      "instrument_blocked(uuid,uuid,text,text)",
+      "release_entry_allowed()"
+    ]
+  },
+  "paperRetainedFunctions": [
+    "tenant_key()",
+    "account_key()",
+    "authorized()",
+    "b10_create(uuid,text,jsonb,jsonb)",
+    "b10_control(text,bigint,bigint)",
+    "b10_status(bigint)",
+    "b11_fence()",
+    "b11_paper(text,uuid,text,jsonb)",
+    "b11_read(text,uuid,timestamp with time zone,uuid,integer)"
+  ],
+  "quota": {
+    "fixtureFunction": "c2b_fixture_admit_poll(integer)",
+    "priority": "poll",
+    "limits": {
+      "poll": 32,
+      "entry": 36,
+      "reconcile": 44,
+      "emergency": 48
+    },
+    "maxCooldownSeconds": 86400
+  },
+  "identity": {
+    "fixtureFunction": "c2b_fixture_bindings(uuid,uuid)",
+    "underlyingFunction": "runtime_bindings(text,text,uuid,uuid)",
+    "scope": "required tenant and member; preserve revoked tombstones"
+  },
+  "baselinePublicTaFunctions": [
+    "intelligence_grant_guard()",
+    "intelligence_step(text)",
+    "linear_journal_boundary()"
+  ]
+}
