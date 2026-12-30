@@ -6,7 +6,7 @@ import { anchor,isMode } from "../../demo/profile.js";
 import { demoCursors } from "../../demo/cursors.js";
 import type { createSessionAuthority,Session } from "../../session/authority.js";
 import { abs,decimal,format,SCALE } from "../../quantitative/decimal.js";
-import { catalogue,references,resolveProfile,variants } from "../futuresProfiles.js";
+import { catalogue,references,resolveProfile,variants,variantLabels } from "../futuresProfiles.js";
 import { policy } from "../futuresSignals.js";
 import { createFuturesRunner,digest,type FuturesEvent } from "../futuresRunner.js";
 import { createFuturesStore,type FuturesMode,type Projection } from "../store.js";
@@ -38,7 +38,6 @@ const ifMatch=(req:Request)=>{
 };
 const mode=(req:Request):FuturesMode=>isMode(req.params.mode)?req.params.mode:fail(404);
 const progress=(s:Status)=>({...s,progressPct:Math.floor(100*Math.min(s.total,s.cursor)/s.total)});
-const familyLabels=["Trend Rider","Channel Breaker","Volatility Shield","Range Master"];
 
 export function catalog(m:FuturesMode,classified=false) {
     return {mode:m,origin:"synthetic",autoAdvance:false,advanceLimit,
@@ -47,7 +46,7 @@ export function catalog(m:FuturesMode,classified=false) {
             contractId:p.revision,market:p.market,label:labels[p.product],kind:p.kind,settlementCurrency:p.settlementCurrency,
             tick:p.tick,lot:p.lot,multiplier:p.multiplier,priceDomain:p.priceDomain,leverage:[1],
             expiry:p.kind==="future"?p.expiry:null,strategies:variants.flatMap((v,i)=>supported(v,p)?[{
-                version:v,label:familyLabels[i],directions:i===2?["long","flat"]:["long","short","flat"],
+                version:v,label:variantLabels[v],directions:i===2?["long","flat"]:["long","short","flat"],
                 parameters:Object.entries(policy).filter(([k])=>!["version","featureVersion"].includes(k))
                     .filter(([k])=>k!=="exitWindow"||i===1)
                     .filter(([k])=>!["entryZ","convergenceZ"].includes(k)||i===3)
