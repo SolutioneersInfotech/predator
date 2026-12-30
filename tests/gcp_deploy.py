@@ -20,7 +20,7 @@ class HelperPins(unittest.TestCase):
     def test_reviewed_helper_installer_hash_pins_match_source(self):
         root=Path(__file__).resolve().parents[1]
         docs=(root/'docs/runtime/GCP-CD.md').read_text()
-        for name in ('activate.py','receive.py'):
+        for name in ('activate.py','receive.py','worker-host.mjs','rolling-worker.conf'):
             matches=re.findall(r'^([a-f0-9]{64})  '+re.escape(name)+r'$',docs,re.MULTILINE)
             self.assertEqual(matches,[hashlib.sha256((root/'deploy/gcp'/name).read_bytes()).hexdigest()])
 
@@ -298,6 +298,50 @@ class Retention(unittest.TestCase):
             with self.assertRaises(ValueError):
                 receive.unpack(archive,self.root/('unpack-'+name),'a'*40)
 
+class Compatibility(unittest.TestCase):
+    def test_restrict_online_changes_and_worker_equivalence(self):
+        with tempfile.TemporaryDirectory() as root:
+            old,new=Path(root)/'a',Path(root)/'b'
+            for path in (old,new):
+                for folder in ('db/migrations','dist/runtime','src/runtime','contracts','node_modules'):
+                    (path/folder).mkdir(parents=True)
+                for f in ('package.json','package-lock.json','dist/runtime/worker.js','db/migrations/001-start.sql'):
+                    (path/f).touch()
+            (new/'dist/runtime/api.js').write_text('different')
+            self.assertTrue(cd.equivalent(old,new))
+            (new/'dist/runtime/worker.js').write_text('changed')
+            cd.equivalent.cache_clear()
+            self.assertFalse(cd.equivalent(old,new))
+            migration=new/'db/migrations/002-online-add-label.sql'
+            migration.write_text('ALTER TABLE ta.example ADD COLUMN label text NULL;')
+            self.assertTrue(cd.online_compatible(old,new))
+            for unsafe in ('ALTER TABLE ta.example ADD COLUMN label text NOT NULL;',
+                           'ALTER TABLE ta.example ADD COLUMN label text NULL; DROP TABLE ta.example;',
+                           'ALTER TABLE ta_testnet.bot ADD COLUMN label text NULL;'):
+                migration.write_text(unsafe)
+                self.assertFalse(cd.online_compatible(old,new))
+
+    def test_stale_receipt_or_two_children_never_confirms_transfer(self):
+        with tempfile.TemporaryDirectory() as temp,patch.object(cd,'run') as journal:
+            root=Path(temp)
+            release=root/('a'*40)
+            release.mkdir()
+            parent=root/'123'
+            (parent/'task/123').mkdir(parents=True)
+            (parent/'cwd').symlink_to(release)
+            (root/'888').mkdir()
+            (root/'888/cwd').symlink_to(release)
+            children=parent/'task/123/children'
+            with patch.object(cd,'BASE',root):
+                journal.return_value='tradeastra_worker_owner '+release.name+' 888'
+                children.write_text('999 888')
+                with self.assertRaises(RuntimeError):cd.worker_owner(parent,'id')
+                children.write_text('888')
+                self.assertEqual(cd.worker_owner(parent,'id'),release)
+                journal.return_value='tradeastra_worker_owner '+release.name+' 999'
+                with self.assertRaises(RuntimeError):cd.worker_owner(parent,'id')
+
+
 class Deployment(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory()
@@ -340,6 +384,112 @@ class Deployment(unittest.TestCase):
                 self.gate=self.new.name;return self.gate
             self.fail("unexpected deployment database query")
         cd.query.side_effect=query
+
+    def rolling_setup(self,change=True):
+        self.install_drain()
+        (self.old/'.cd-managed').write_text(self.old.name)
+        cd.mark_success(self.old)
+        self.enterContext(patch.object(cd,'DROPIN',self.old/'.cd-managed'))
+        for name in ('host_matches','supervised','ensure_supervisor','main_process','host_environment','overlap_capacity'):
+            self.enterContext(patch.object(cd,name,return_value=True))
+        self.enterContext(patch.object(cd,'equivalent',return_value=not change))
+        cd.backup.side_effect=lambda path:(path.mkdir(),(path/'SHA256SUMS').touch())
+
+    def test_first_adoption_requires_flatness_and_never_restarts_api(self):
+        self.rolling_setup()
+        cd.CURRENT.unlink()
+        cd.CURRENT.symlink_to(self.new)
+        (self.new/'.cd-managed').write_text(self.new.name)
+        cd.mark_success(self.new)
+        previous=cd.run.side_effect
+        def unit(*args,**kw):
+            if 'NeedDaemonReload' in args:return 'no'
+            if 'ExecStart' in args:return str(cd.HOST)
+            return previous(*args,**kw)
+        cd.run.side_effect=unit
+        cd.reconcile.side_effect=RuntimeError('nonflat')
+        with self.assertRaisesRegex(RuntimeError,'nonflat'):
+            cd.adopt()
+        self.assertEqual(self.gate,'open')
+        self.assertFalse(any('restart' in c.args for c in cd.run.call_args_list))
+        cd.reconcile.side_effect=None
+        cd.adopt()
+        self.assertEqual([c.args for c in cd.run.call_args_list if 'restart' in c.args],
+                         [('systemctl','restart',cd.UNITS[1])])
+        self.assertTrue(all('handover' not in c.kwargs for c in cd.reconcile.call_args_list))
+        self.assertEqual(self.gate,'open')
+
+    def test_api_only_preserves_worker_and_rechecks_evidence(self):
+        self.rolling_setup(False)
+        cd.deploy(self.new)
+        commands=[c.args for c in cd.run.call_args_list if c.args[0]=='systemctl']
+        self.assertEqual([c for c in commands if c[1]!='cat'],[('systemctl','restart',cd.UNITS[0])])
+        self.assertEqual(cd.reconcile.call_count,3)
+        for call in cd.reconcile.call_args_list:
+            self.assertEqual(call.kwargs,dict(drain=self.new.name,handover=True))
+        self.assertEqual(self.gate,'open')
+        cd.migrate.assert_not_called()
+        cd.deploy(self.new)
+        self.assertTrue(cd.reconcile.call_args.kwargs['handover'])
+
+    def test_failed_successor_rolls_back_under_same_fence(self):
+        self.rolling_setup()
+        checked=[]
+        def ready(release):
+            checked.append(release)
+            self.assertEqual(self.gate,self.new.name)
+            self.assertEqual(cd.CURRENT.resolve(),release)
+            if release==self.new:
+                raise RuntimeError('not ready')
+        with patch.object(cd,'wait_ready',ready),self.assertRaisesRegex(RuntimeError,'not ready'):
+            cd.deploy(self.new)
+        self.assertEqual(checked,[self.new,self.old])
+        self.assertEqual(sum(c.args[:2]==('systemctl','kill') for c in cd.run.call_args_list),2)
+        self.assertFalse((self.new/'cd-success').exists())
+        self.assertEqual(self.gate,'open')
+        self.assertFalse(cd.HOLD.exists())
+
+    def test_closed_gate_survives_failed_rollback_and_retries_exact_target(self):
+        self.rolling_setup()
+        with patch.object(cd,'wait_ready',side_effect=RuntimeError()),self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        self.assertEqual(self.gate,self.new.name)
+        self.assertTrue((cd.BASE/'.rolling').exists())
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.old)
+        cd.deploy(self.new)
+        self.assertEqual(cd.backup.call_count,1)
+        self.assertEqual(self.gate,'open')
+        self.assertFalse((cd.BASE/'.rolling').exists())
+        self.assertTrue((self.new/'cd-success').exists())
+
+    def test_expansion_partial_commit_is_forward_only(self):
+        self.rolling_setup()
+        cd.manifest.side_effect=lambda path:'schema\nmore' if path==self.new else 'schema'
+        def advance(release,online=False):
+            self.assertTrue(online)
+            if cd.migrate.call_count==1:
+                cd.schema.return_value=['schema\nmore','schema']
+                raise RuntimeError('partial')
+            cd.schema.return_value=['schema\nmore']*2
+        cd.migrate.side_effect=advance
+        with patch.object(cd,'online_compatible',return_value=True):
+            with self.assertRaisesRegex(RuntimeError,'partial'):
+                cd.deploy(self.new)
+            self.assertEqual(cd.CURRENT.resolve(),self.old)
+            self.assertEqual(self.gate,self.new.name)
+            cd.deploy(self.new)
+        self.assertEqual(cd.CURRENT.resolve(),self.new)
+        self.assertEqual(self.gate,'open')
+        self.assertEqual(cd.migrate.call_count,2)
+
+    def test_environment_change_stops_before_drain(self):
+        self.rolling_setup()
+        cd.host_environment.side_effect=RuntimeError()
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        cd.backup.assert_not_called()
+        self.assertEqual(self.gate,'open')
 
     def test_drain_running_flat_handoff_keeps_fence_until_post_start_reconciliation(self):
         self.install_drain()

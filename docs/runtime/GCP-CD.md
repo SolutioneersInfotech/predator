@@ -127,6 +127,7 @@ umask 077
 src=$1/deploy/gcp
 test ! -e /opt/tradeastra/maintenance.hold
 test ! -e /opt/tradeastra/.recovery
+test ! -e /opt/tradeastra/.rolling
 test -L /opt/tradeastra/current
 test "$(stat -c %u /opt/tradeastra)" = 0
 test -z "$(find /opt/tradeastra -maxdepth 0 -perm /022 -print)"
@@ -139,8 +140,8 @@ install -m 0600 "$src/receive.py" "$tmp/receive.py"
 install -m 0600 "$src/activate.py" "$tmp/activate.py"
 cd "$tmp"
 sha256sum --check <<'HASH'
-964ad381aa42c157102faebc24a49fad34f18ffda0a2c595fba2384a957c25e8  receive.py
-ea795493e5478ca1dc60af3529d53940c30f3a04113bea3eb11960e7ccd822d4  activate.py
+6950fbec0a000b09bac15b384af56ec14663cb145bf28d172dccee9a3765c3ef  receive.py
+cc553ba4309c33d45607a944f045367449b8c30294e0b72526365504614919fa  activate.py
 HASH
 /usr/bin/python3 -I -m py_compile receive.py activate.py
 install -o root -g root -m 0755 activate.py /usr/local/libexec/.tradeastra-activate.new
@@ -188,7 +189,7 @@ Leave TA_CD_ENABLED absent or false until the owner approves setup. No bootstrap
 * Confirm numeric instance ID and asia-south2-a via Compute description. Both workflow and receiver enforce that zone. Verify instance-level enable-oslogin=TRUE, independent emergency access, IAP-only firewall, deploy account IAM and exact WIF attributes above. Pin the public Ed25519 key from the trusted console without a comment. Verify its fingerprint independently. Do not trust an initial network scan.
 * Before enabling, verify the environment exists, requires an authorized user reviewer, prohibits bypass and permits testing only. The job checks approval history before requesting cloud access. Verify the repository variable directly under Actions settings. An inaccessible setting is unverified. A PR run cannot dispatch this workflow. Until the file exists on the default branch, use the first reviewed testing push with deployment disabled to validate packaging. Manual dispatch requires registration on main and execution on testing. Never change the trusted ref to main to work around dispatch. Review the package and all five validations before approving a subsequent run.
 
-### Gate-aware release drain (TESTNET; no customer bot stop)
+### Standard flat release drain for TESTNET
 
 The first release containing `entry-drain-v1` and migration 038 must still pass
 the existing strict maintenance preflight. After deploying the admission-aware
@@ -218,9 +219,7 @@ rollback or exact verified target recovery reopens it only after health,
 migration parity and reconciliation pass. A replacement approved attempt may
 rebind a stale preflight drain under the exclusive lock only with the unchanged
 active runtime verified and no hold/recovery record. A gate-capable active
-worker cannot be downgraded to an unfenced target. Open exposure requires a
-separately reviewed fenced rolling handoff for zero-interruption releases; until
-then defer safely and retry after natural flatness, never force liquidation.
+worker cannot be downgraded to an unfenced target. For open exposure use the optional B29 handover below or wait for natural flatness. Never force liquidation.
 LIVE remains disabled and PAPER accounting is unchanged.
 
 The ordinary protected workflow remains the only release authorization. Do
@@ -228,6 +227,58 @@ not manually set the admission row, clear the hold, alter bot state or bypass
 the root helper. The disposable PostgreSQL CI rehearsal proves running-flat
 acceptance, nonflat deferral preserving a connected snapshot, unresolved
 intent deferral preserving bot state, and the gate's atomic journal boundary.
+
+### B29 single-VM worker handover
+
+This is opt-in. The first release containing `rolling-v1` must be installed by the existing approved **flat** process. Use the reviewed helper upgrade procedure above with CD disabled, then approve the first release normally. Keep the original systemd template. The VM owner must enable the worker host separately in an approved flat window. This requires an existing managed, successful release and migration 038. No new database migration, secret, network listener or cloud service is required.
+
+**Install once.** Disable CD again and drain other release jobs. Block new ingress mutations for adoption and verify the approved SHA and backups. Use the reviewed checkout at that same SHA. The small supervisor runs under the existing restricted worker identity. Install these files only on a host with the existing systemd namespace and unit limits, Node 24 and util-linux flock. Review memory headroom under realistic load before enabling.
+
+```bash
+set -euo pipefail
+sudo flock -n /run/tradeastra-release.lock /bin/bash -s -- "$(git rev-parse HEAD)" <<'ROOT'
+set -euo pipefail
+cd /opt/tradeastra/current
+test "$(basename "$(pwd -P)")" = "$1"
+test -f cd-success
+test -f deploy/gcp/rolling-v1
+test ! -e ../maintenance.hold
+test ! -e ../.recovery
+test ! -e ../.rolling
+cd deploy/gcp
+sha256sum --check <<'HASH'
+794d4bbcbd5cf32c98bc09f4fcae729a691cdd533d85cee6a3616a93a71a48f2  worker-host.mjs
+efe2869c3c0000d35bbdfcac5fe1e4b912aeaeb0d67f02b1b5c14aee7012ca8f  rolling-worker.conf
+HASH
+/usr/bin/node --check worker-host.mjs
+install -o root -g root -m 0644 worker-host.mjs /usr/local/libexec/tradeastra-worker.mjs
+install -d -m 0755 /etc/systemd/system/tradeastra@worker.service.d
+install -o root -g root -m 0644 rolling-worker.conf /etc/systemd/system/tradeastra@worker.service.d/rolling.conf
+systemctl daemon-reload
+ROOT
+sudo /usr/local/libexec/tradeastra-activate --adopt-worker-host
+sudo systemctl is-active tradeastra@api tradeastra@worker
+sudo journalctl --namespace=tradeastra -u tradeastra@worker -g '^tradeastra_worker_owner ' -n 1 --no-pager
+sudo journalctl -t tradeastra-cd -n 10 --no-pager
+```
+
+Adoption obtains the same deployment lock, verifies the currently active release, closes admission, checks flatness, restarts only the worker and repeats health and flatness checks before reopening. If adoption fails, keep CD disabled, inspect the phase and correct the condition before repeating adoption. A post-restart failure leaves entries held. Never manually edit the gate. Confirm the owner SHA matches the activated SHA at adoption, fresh scans, healthy API, armed TESTNET and disabled LIVE before restoring ingress and normal approvals.
+
+**Subsequent releases.** Keep the existing GitHub environment approval, signed artifact verification, VM lock, two database backups, configuration backup and doctor. Do not edit configuration during a release. The activator checks the running host against the reviewed files and worker environment. Worker configuration or helper changes need a separately reviewed flat service window. A new host does not pick up edited environment files until systemd starts it.
+
+| Approved change | Operational behavior |
+| --- | --- |
+| Identical worker inputs | Restart only the API. Compare the packaged source, compiled files, dependencies, package metadata, contracts and database tree, excluding only the runtime API entry point and its build artifacts. Keep the real worker release during retention. |
+| Worker changes with the same handover protocol | Prepare a standby under the locked systemd host. The standby validates storage without constructing schedulers. After clean physical exit of the old child, grant ownership over private IPC, reconcile on startup and require a successful scan, matching child PID, working directory, journal receipt and fresh GET evidence. |
+| Reviewed online expansion | Only a file named `NNN-online-add-*.sql` in `db/migrations` containing a single statement such as `ALTER TABLE ta.example ADD COLUMN label text NULL;` qualifies. Allowed types are text, integer, bigint and boolean. Review old/new readers, positional inserts and grants. Lock timeout is one second and statement timeout is five seconds. |
+| Other migrations | Existing flat, held maintenance with both services stopped. Changed migration history is rejected. An incompatible supervisor protocol requires operator review. |
+
+Running bots keep their durable state. New TESTNET entries wait throughout backup and verification. Protective exits, emergency handling and reconciliation retain existing authority. The GET-only checks before backup, before switch and after readiness consume the existing shared quota. Working orders, unresolved intents, pending stops, stale snapshots, missing authorization, ambiguous attribution, daily loss or protective thresholds and unverified positions defer handover. Open TESTNET inventory must match one running bot, its generation, venue identity, terminal journal, retained fill history and exact loss calculation. Evidence over the existing history bounds requires flat maintenance. No automatic flattening, cancellation or bot restart command is issued.
+
+This is a single-host continuity improvement. HTTP and WebSocket clients can briefly reconnect during API restart. A worker change has a protection gap between the old child's final pass and successor reconciliation. There is no overlapping execution or promise of uninterrupted protection. Validate that gap on a disposable replica before carrying exposure. The worker cgroup allows a temporary standby within 440 MiB and the existing CPU limit. Handover requires 192 MiB of available system memory. Check cgroup memory events and deployment duration on the 1 GB VM.
+
+**Failure handling.** Read the tradeastra-cd journal and compare current, worker owner and service state. A worker receipt may identify an earlier byte-equivalent release after an API-only update. A preflight deferral keeps the previous runtime. After switching, automatic application rollback requires both histories unchanged, verified previous binaries, health and fresh reconciliation. The workflow still fails for the attempted SHA. An ambiguous handover or partial expansion keeps admission closed and preserves `.rolling` and backup evidence. Reapprove the **same SHA** after correcting the cause. Recovery checks the backup checksum and both migration prefixes and only advances missing history. If the release itself is defective after expansion or systemd has exhausted its restart limit, keep admission held and escalate for reviewed forward repair. Never delete the record, downgrade schema, force process ownership or use offline owner resolution as a deployment shortcut. No activation receipt is issued while recovery remains pending.
+
 
 ### Operator recovery while held
 

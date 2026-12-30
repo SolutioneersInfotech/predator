@@ -535,6 +535,19 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       return result.rowCount===1;
     },
 
+    // Read-only release evidence. A pending day is ambiguous after an
+    // interrupted evaluation, just as beginDailyRiskEvaluation treats it.
+    // Keep legacy halt activity and inconsistent identity evidence denied.
+    async handoverRiskClear(bot: StoredBotRecord, day: string): Promise<boolean> {
+      const {rows:[row]}=await db().query<{clear:boolean}>(`select
+        not exists(select from ta_testnet.daily_risk_day d where d.bot_id=$1 and d.utc_day=$4::date and
+          (d.state<>'clear' or (d.tenant_id,d.member_id) is distinct from ($2::uuid,$3::uuid)))
+        and not exists(select from ta_testnet.activity a where a.bot_id=$1 and
+          a.event='daily_entry_halt' and a.detail=to_char($4::date,'YYYY-MM-DD')) as clear`,
+        [bot.id,bot.tenantId,bot.memberId,day]);
+      return row?.clear===true;
+    },
+
     async botEvidence(bot: StoredBotRecord) {
       const params = [bot.id, bot.tenantId, bot.memberId, bot.instrumentId];
       const scope = "i.bot_id=$1 and i.tenant_id=$2 and i.member_id=$3 and i.instrument_id=$4";
