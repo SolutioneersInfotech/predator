@@ -123,7 +123,7 @@ try{
   await new Promise(resolve=>setTimeout(resolve,1100));reads.length=0;
   await assert.rejects(maintenance(env,null,drainSha),/UNRESOLVED_INTENT/);
   assert.equal(await state(),'running');
-  assert.equal(reads.some(p=>p.includes('/client_order_id/')),false);
+  assert.deepEqual(reads,[]); // unresolved pre-fence intent blocks before any provider snapshot
   await drainDb.query("update ta_testnet.intent set state='observed_canceled' where client_id=$1",[drainClient]);
   nonflat=true;
   await new Promise(resolve=>setTimeout(resolve,1100));

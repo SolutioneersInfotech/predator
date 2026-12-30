@@ -1,4 +1,6 @@
 import io
+import hashlib
+import re
 import json
 import os
 import textwrap
@@ -13,6 +15,15 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'deploy/gcp'))
 import activate as cd
 import receive
+
+class HelperPins(unittest.TestCase):
+    def test_reviewed_helper_installer_hash_pins_match_source(self):
+        root=Path(__file__).resolve().parents[1]
+        docs=(root/'docs/runtime/GCP-CD.md').read_text()
+        for name in ('activate.py','receive.py'):
+            matches=re.findall(r'^([a-f0-9]{64})  '+re.escape(name)+r'$',docs,re.MULTILINE)
+            self.assertEqual(matches,[hashlib.sha256((root/'deploy/gcp'/name).read_bytes()).hexdigest()])
+
 
 class Approval(unittest.TestCase):
     def setUp(self):

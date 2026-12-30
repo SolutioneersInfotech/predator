@@ -140,7 +140,7 @@ install -m 0600 "$src/activate.py" "$tmp/activate.py"
 cd "$tmp"
 sha256sum --check <<'HASH'
 964ad381aa42c157102faebc24a49fad34f18ffda0a2c595fba2384a957c25e8  receive.py
-9159afa23e69d7926bddd8f8fbcc7927aa1a8eba5d6bf06b1e6f55c34c6f24c5  activate.py
+ea795493e5478ca1dc60af3529d53940c30f3a04113bea3eb11960e7ccd822d4  activate.py
 HASH
 /usr/bin/python3 -I -m py_compile receive.py activate.py
 install -o root -g root -m 0755 activate.py /usr/local/libexec/.tradeastra-activate.new
@@ -202,10 +202,12 @@ update serializes with the shared gate check inside the entry-intent journal
 transaction. New entry intents are rejected, even if a signal raced a fast read
 of the old gate. Existing authorized protective reduce-only exits and
 reconciliation are not disabled by this fence. The gate cannot be changed by
-the application/worker role. The maintenance helper accepts the matching drain
+the application/worker role. Credential enrollment, replacement and disconnect also
+share the admission lock during the short drain, preserving the account set.
+User stop/emergency-stop controls remain available. The maintenance helper accepts the matching drain
 SHA only when the persisted gate agrees; fresh identity, venue flatness,
 working-order absence, pending-stop, and unresolved-intent checks remain
-mandatory before stopping services, while held, and after worker readiness.
+mandatory before collecting the drain's fresh flatness proof and before stopping services, while held, and after worker readiness.
 
 If an account has open exposure, a working order, unknown intent or uncertain
 read, activation is deferred. The existing runtime is not stopped or the bot

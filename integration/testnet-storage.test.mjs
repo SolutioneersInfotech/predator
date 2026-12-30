@@ -92,6 +92,9 @@ test("release admission is administrator-fenced and serializes with durable entr
     await adminDb.query("commit");
     await rejected;
     assert.equal(await store.entryAdmissionOpen(),false);
+    assert.equal(await store.upsertBroker({...scope,encryptedCredentials:Buffer.from("fixture"),accountHint:"fixture",
+      venueUserId:"7123419",generation:"0",state:"connected",lastVerifiedAt:null,lastError:null,snapshot:null},"0"),false);
+    await assert.rejects(store.deleteBroker(scope),TestnetDeploymentDrainError);
     assert.deepEqual(await store.listUnresolvedIntents(bot.id),[]);
     await store.beginIntent(intent("close"));
     assert.equal((await store.listUnresolvedIntents(bot.id))[0].terms.action,"close");

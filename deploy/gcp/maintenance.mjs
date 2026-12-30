@@ -72,8 +72,20 @@ try{
  };
  check(!(await pool.query('select from ta_testnet.bot where stop_pending limit 1')).rowCount,'PENDING_STOP');
  if(!ownerScope&&!drainSha)check(!(await pool.query("select from ta_testnet.bot where state='running' limit 1")).rowCount,'RUNNING_BOTS');
+ const outstanding=async(deferred=[])=>{
+  const resolved=(await pool.query("select to_regclass('ta_testnet.valid_owner_resolution') as installed")).rows[0].installed;
+  return (await pool.query("select from ta_testnet.intent where state not in ('observed_filled','observed_canceled','observed_rejected')"+
+   (resolved?' and client_id not in (select client_id from ta_testnet.valid_owner_resolution)':'')+
+   " and not (client_id=any($1::text[]) and state='unknown' and venue_order_id is null"+
+   " and not exists(select from ta_testnet.fill f where f.client_id=ta_testnet.intent.client_id)) limit 1",[deferred])).rowCount;
+ };
+ // After the admission fence is written, a pre-fence order can still fill.
+ // Refuse before reading positions/orders if its disposition is unresolved:
+ // mixed snapshots concurrent with a fill must never establish flatness.
+ if(drainSha)check(!await outstanding(),'UNRESOLVED_INTENT');
  let proof=null;
- for(const scope of await store.listAllConnectedScopes()){
+ const scopes=await store.listAllConnectedScopes();
+ for(const scope of scopes){
   const key=createHash('sha256').update([scope.tenantId,scope.memberId,scope.venueUserId,scope.generation].join(':')).digest('hex');
   if(ownerScope&&key!==ownerScope)continue;
   check(await allowed(scope),'AUTHORITY_DENIED');
@@ -107,12 +119,19 @@ try{
  // any service is stopped, and again after the held/start phases.
  const deferred=drainSha?[]:await service.reconcileOnStartup(allowed);
  check(!await unsafe(),'STATE_CHANGED');
- const resolved=(await pool.query("select to_regclass('ta_testnet.valid_owner_resolution') as installed")).rows[0].installed;
- const outstanding=await pool.query("select from ta_testnet.intent where state not in ('observed_filled','observed_canceled','observed_rejected')"+
-   (resolved?' and client_id not in (select client_id from ta_testnet.valid_owner_resolution)':'')+
-   " and not (client_id=any($1::text[]) and state='unknown' and venue_order_id is null"+
-   " and not exists(select from ta_testnet.fill f where f.client_id=ta_testnet.intent.client_id)) limit 1",[deferred]);
- check(!outstanding.rowCount,'UNRESOLVED_INTENT');
+ check(!await outstanding(deferred),'UNRESOLVED_INTENT');
+ if(drainSha){
+  // Recheck the exact scoped account set and any newer snapshots before
+  // allowing shutdown, even though the admission fence blocks mutations.
+  const current=await store.listAllConnectedScopes();
+  const key=s=>[s.tenantId,s.memberId,s.venueUserId,s.generation].join(':');
+  check(JSON.stringify(current.map(key).sort())===JSON.stringify(scopes.map(key).sort()),'STATE_CHANGED');
+  for(const account of current){
+   check(account.snapshot?.state==='connected'&&!account.snapshot.orders.length&&
+     !account.snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size)),'SNAPSHOT_UNSAFE');
+   check(await allowed(account),'AUTHORITY_CHANGED');
+  }
+ }
  await assertDrain();
 }finally{
  service.close?.();

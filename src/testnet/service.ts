@@ -1208,6 +1208,8 @@ export function createTestnetService(
       scope: TestnetScope,
       input: { apiKey: string; apiSecret: string; accountId?: string },
     ): Promise<TestnetBrokerStatus> {
+      if(!await store.entryAdmissionOpen().catch(()=>false))
+        throw new TestnetError(409,"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
       const previous = await store.getBroker(scope);
       const failed=async(failure:TestnetBrokerStatus)=>{
         const current=await store.getBroker(scope);
@@ -1237,7 +1239,9 @@ export function createTestnetService(
             venueUserId:venueId, generation:previous?.generation??"0",state:"connected",
             lastVerifiedAt:status.lastVerifiedAt,lastError:null,snapshot:status,
           },previous?.generation??"0");
-          if (!saved) throw new TestnetError(409,"TESTNET enrollment changed. Refresh before retrying.");
+          if (!saved) throw new TestnetError(409,await store.entryAdmissionOpen().catch(()=>false)
+            ?"TESTNET enrollment changed. Refresh before retrying."
+            :"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
           void hints.invalidate(scope);
           return view(status);
         },venueId);
@@ -1263,7 +1267,14 @@ export function createTestnetService(
     },
 
     async disconnect(scope: TestnetScope): Promise<TestnetBrokerStatus> {
-      await store.withLock(scope,"disconnect",async () => {await store.deleteBroker(scope);});
+      if(!await store.entryAdmissionOpen().catch(()=>false))
+        throw new TestnetError(409,"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
+      try{await store.withLock(scope,"disconnect",async () => {await store.deleteBroker(scope);});}
+      catch(error){
+        if(error instanceof TestnetDeploymentDrainError)
+          throw new TestnetError(409,"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
+        throw error;
+      }
       void hints.invalidate(scope);
       return emptyStatus("disconnected");
     },

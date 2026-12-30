@@ -35,6 +35,7 @@ function createMemoryStore() {
       return brokers.get(`${scope.tenantId}:${scope.memberId}`) ?? null;
     },
     async upsertBroker(record, generation) {
+      if(drain)return false;
       const key = `${record.tenantId}:${record.memberId}`;
       const previous = brokers.get(key);
       if ((previous?.generation??"0") !== generation) return false;
@@ -51,6 +52,7 @@ function createMemoryStore() {
       return true;
     },
     async deleteBroker(scope) {
+      if(drain)throw new TestnetDeploymentDrainError();
       const row = await store.getBroker(scope);
       brokers.set(`${scope.tenantId}:${scope.memberId}`,{...scope,...row,state:"disconnected",generation:String(Number(row?.generation??0)+1)});
     },
@@ -1146,6 +1148,9 @@ test("deployment drain holds new entries without pausing running bots, then resu
     positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
   const running=await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
   store._debug.setDrain(true);
+  await assert.rejects(svc.enroll(scope,{apiKey:"replacementkey",apiSecret:"replacementsecret"}),error=>error.status===409);
+  await assert.rejects(svc.disconnect(scope),error=>error.status===409);
+  assert.equal((await store.getBroker(scope)).state,"connected");
   await svc.tickAll(async()=>true);
   assert.equal((await store.getBot(scope,bot.id)).state,"running");
   assert.equal(String((await store.getBot(scope,bot.id)).revision),running.bot.revision);
