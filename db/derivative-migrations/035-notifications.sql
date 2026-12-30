@@ -24,7 +24,7 @@ REVOKE ALL ON notice_setting,notice_receipt FROM PUBLIC;
 CREATE FUNCTION notice_emit(src text,k text,r text,g uuid,v bytea,c text,kind_ text,at_ timestamptz,
  rev integer DEFAULT NULL,transition boolean DEFAULT false) RETURNS void LANGUAGE plpgsql
 SET search_path=pg_catalog,ta,pg_temp AS $$
-DECLARE previous notice_receipt;show_ boolean:=true;
+DECLARE previous notice_receipt;last_outcome text;show_ boolean:=true;
 BEGIN
  IF transition THEN
   SELECT * INTO previous FROM notice_receipt WHERE tenant_id=tenant_key() AND account_id=account_key()
@@ -34,7 +34,14 @@ BEGIN
   -- hidden checkpoint so its recovery can still be delivered exactly once.
   IF kind_='LEGACY_FAILURE' THEN kind_:='WORKER_FAILED'; show_:=false; END IF;
   IF kind_='TERMINAL' THEN
-   kind_:=CASE WHEN previous.kind='ORDER_UNCERTAIN' THEN 'RECONCILED' ELSE 'OBSERVED' END;
+   -- Intermediate working/partial observations must not erase unresolved
+   -- uncertainty. Only an explicit terminal outcome closes that cycle.
+   SELECT kind INTO last_outcome FROM notice_receipt
+    WHERE tenant_id=tenant_key() AND account_id=account_key() AND member_id=member_key()
+     AND source=src AND resource=r AND category=c AND venue_hash IS NOT DISTINCT FROM v
+     AND kind IN ('ORDER_UNCERTAIN','RECONCILED','ORDER_CANCELED','ORDER_REJECTED')
+    ORDER BY ordinal DESC LIMIT 1;
+   kind_:=CASE WHEN last_outcome='ORDER_UNCERTAIN' THEN 'RECONCILED' ELSE 'OBSERVED' END;
   END IF;
   IF kind_='FEED_FAILURE' AND (previous.kind IS NULL OR previous.kind='FEED_RECOVERED'
     OR at_>previous.occurred+interval '2 minutes') THEN kind_:='FEED_RETRY'; END IF;
@@ -190,6 +197,7 @@ BEGIN
   key_:='e:'||x.sequence;
   IF x.kind='unknown' THEN
    kind_:='ORDER_UNCERTAIN';
+  ELSIF x.raw='rejected' AND x.state='observed_rejected' THEN kind_:='ORDER_REJECTED';
   ELSIF x.raw IN ('cancelled','canceled') AND x.state='observed_canceled' THEN kind_:='ORDER_CANCELED';
   ELSIF x.raw IN ('closed','filled') AND x.remaining='0' AND x.state='observed_filled' THEN kind_:='TERMINAL';
   ELSIF x.remaining ~ '^[0-9]{1,12}$' AND x.size ~ '^[0-9]{1,12}$'
@@ -221,7 +229,7 @@ CREATE FUNCTION notice_rows(access_ jsonb) RETURNS TABLE(id text,src text,k text
  FROM scope JOIN operational_notice n ON (n.tenant_id,n.account_id,n.member_id)=(t,a,m)
  WHERE access_ ? 'paper' AND pick_recipient(m,n.source_id)
  UNION ALL
- SELECT n.source,n.event_key,CASE WHEN n.category='execution' THEN n.guard_id::text ELSE n.resource END,n.category,n.kind,n.severity,n.occurred,n.revision,n.read
+ SELECT n.source,n.event_key,CASE WHEN n.source='testnet' AND n.category='execution' THEN n.guard_id::text ELSE n.resource END,n.category,n.kind,n.severity,n.occurred,n.revision,n.read
  FROM scope JOIN notice_receipt n ON (n.tenant_id,n.account_id,n.member_id)=(t,a,m)
  WHERE n.visible AND access_ ? n.source AND CASE n.source
   WHEN 'paper' THEN pick_recipient(m,n.guard_id)

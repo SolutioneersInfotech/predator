@@ -12,6 +12,9 @@ export interface VerifiedIssuer {
         Promise<{issuer:string; subject:string; tenantId:string}>;
 }
 
+// Allow time for provider MFA, password recovery and explicit identity linking.
+// This is a bounded one-use attempt, not the lifetime of an application session.
+export const LOGIN_ATTEMPT_TTL_MS = 15 * 60 * 1000;
 export const cookieOptions = {httpOnly:true,secure:true,sameSite:"lax" as const,path:"/"};
 export function cookie(req: Request,name:string):string {
     return readCookie(req.headers.cookie,name);
@@ -22,18 +25,19 @@ export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
     const pending=new Map<string,{state:string;nonce:string;verifier:string;expires:number}>();
     const redirectUri=origin+"/api/v1/auth/callback";
     return {
-        begin(res:Response) {
+        begin(res:Response,interactive=false) {
             if(!issuer) throw Error("unavailable");
             const endpoint=new URL(issuer.authorizationEndpoint);
             if(endpoint.protocol!=="https:" || endpoint.username || endpoint.password) throw Error("unavailable");
             for(const [key,login] of pending) if(login.expires<=Date.now()) pending.delete(key);
             if(pending.size>=1024) throw Error("unavailable");
             const browser=random(),state=random(),nonce=random(),verifier=random();
-            pending.set(browser,{state,nonce,verifier,expires:Date.now()+300000});
+            pending.set(browser,{state,nonce,verifier,expires:Date.now()+LOGIN_ATTEMPT_TTL_MS});
             endpoint.search=new URLSearchParams({response_type:"code",scope:"openid",client_id:issuer.clientId,
                 redirect_uri:redirectUri,state,nonce,code_challenge_method:"S256",
                 code_challenge:createHash("sha256").update(verifier).digest("base64url")}).toString();
-            res.cookie("__Host-ta_login",browser,{...cookieOptions,maxAge:300000}).redirect(303,endpoint.href);
+            if(interactive) endpoint.searchParams.set("prompt","login");
+            res.cookie("__Host-ta_login",browser,{...cookieOptions,maxAge:LOGIN_ATTEMPT_TTL_MS}).redirect(303,endpoint.href);
         },
         async finish(req:Request,res:Response) {
             if(!issuer) throw Error("unavailable");

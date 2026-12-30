@@ -703,10 +703,29 @@ export function createTestnetService(
     intent: StoredIntentRecord,
     cred: { apiKey: string; apiSecret: string },
     priority:Priority="reconcile",
+    deferred?:string[],
   ): Promise<boolean> {
     try {
       const ordRes = await deltaRequest("GET", `/v2/orders/client_order_id/${intent.clientId}`, {}, cred,undefined,undefined,priority);
       if (ordRes.status !== 200 || !ordRes.json || ordRes.json.success === false || !ordRes.json.result) {
+        // A missing lookup alone proves nothing. Require the original POST rejection,
+        // an unambiguous journal and no evidence of an accepted order.
+        if (intent.state==="unknown" && !intent.venueOrderId && intent.terms.candleClose===undefined && intent.terms.action==="open" &&
+            (ordRes.status===400 || ordRes.status===404) && ordRes.json?.success===false && ordRes.json.result==null &&
+            (ordRes.json.error as {code?:unknown}|undefined)?.code==="order_not_found") {
+          const proof=await store.legacyMarginRejection(bot,intent.clientId);
+          if(proof==="verified"){
+            const marginRejectionNotice=await store.recordMarginRejection(bot,intent.clientId,true);
+            if(bot.lastError==="Order submission uncertain/rejected (insufficient_margin); reconciliation required." ||
+               bot.lastError===`Paused on restart: unresolved order ${intent.clientId}.`)
+              bot.lastError=marginRejectionNotice;
+            return true;
+          }
+          if(proof==="pre_migration" && deferred && env.TA_TESTNET_ARMED!=="1"){
+            deferred.push(intent.clientId);
+            return true;
+          }
+        }
         await store.recordEvent(intent.clientId, "unknown", "unknown", { status: ordRes.status });
         return false;
       }
@@ -791,6 +810,7 @@ export function createTestnetService(
     reason: string,
     authorizeScope: AuthorizeScopeFn,
     generation: string,
+    candleClose?: number,
   ): Promise<boolean> {
     const unresolved = await store.listUnresolvedIntents(bot.id);
     for (const u of unresolved) {
@@ -814,7 +834,7 @@ export function createTestnetService(
       .digest("hex")
       .slice(0, 32);
 
-    const terms = { action, product: bot.instrumentId, side, size, limit: null };
+    const terms = { action, product: bot.instrumentId, side, size, limit: null, candleClose };
     if(!await admit(action==="close"?"emergency":"entry",0))return false;
     await store.beginIntent({
       clientId,
@@ -840,9 +860,14 @@ export function createTestnetService(
         client_order_id: clientId,
       });
 
+      if (action==="open" && res.status===400 && res.json?.success===false &&
+          res.json.result==null && res.json.id==null && res.json.order_id==null && (res.json.error as {code?:unknown}|undefined)?.code==="insufficient_margin"){
+        await store.recordMarginRejection(bot,clientId,false);
+        return false;
+      }
       if (res.status < 200 || res.status >= 300 || !res.json || res.json.success === false || !res.json.result) {
         const msg = strOrNull((res.json?.error as Record<string, unknown> | undefined)?.code) ?? `HTTP ${res.status}`;
-        await store.recordEvent(clientId, "unknown", "unknown", { status: res.status, code: msg });
+        await store.recordEvent(clientId, "unknown", "unknown", { status: res.status, code: msg, ambiguous:true });
         bot.lastError = `Order submission uncertain/rejected (${msg}); reconciliation required.`;
         await store.updateBot(bot);
         await store.appendActivity(bot.id, scope, "order_uncertain", bot.lastError);
@@ -973,6 +998,11 @@ export function createTestnetService(
       }
     }
 
+    // The protection loop wakes several times per candle. Only entries consume
+    // the durable bar cursor, including attempts that Delta rejected.
+    const candleClose=latestCandle.time+sec;
+    if(!Number.isSafeInteger(candleClose)||await store.entryRecorded(bot,candleClose))return;
+
     // Retired instruments may still require reconciliation and protective exits.
     if(!status.instruments.some(i=>i.id===bot.instrumentId && i.symbol===bot.symbol))return;
     const latest = latestCandle.close;
@@ -1008,7 +1038,7 @@ export function createTestnetService(
       return;
     }
 
-    await submitJournaledOrder(scope, bot, cred, "open", signal, orderSize, reason, authorizeScope,generation);
+    await submitJournaledOrder(scope, bot, cred, "open", signal, orderSize, reason, authorizeScope,generation,candleClose);
   }
 
   async function processStop(scope: TestnetScope, bot: StoredBotRecord, account: StoredBrokerRecord,
@@ -1080,8 +1110,10 @@ export function createTestnetService(
       const identity=await verifyTestnetIdentity(credential,identityRead,now);
       if(!identity.ok||identity.id!==a.venueUserId)throw new TestnetError(403,"Venue identity could not be verified.");
       const snapshot=await synchronize(scope,true,true);
-      if(!snapshotFresh(snapshot)||snapshot.orders.length||snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size)))
-        throw new TestnetError(409,"Fresh flat TESTNET account with no open orders required.");
+      if(!snapshotFresh(snapshot))throw new RetirementError(409,"refresh_required","Verify the TESTNET account again.");
+      if(snapshot.orders.length)throw new RetirementError(409,"outstanding_orders","Resolve outstanding TESTNET account orders before retirement.");
+      if(snapshot.positions.some(p=>!/^0(?:\.0+)?$/.test(p.size)))
+        throw new RetirementError(409,"account_not_flat","Fresh flat TESTNET account with no open orders required.");
       if(!history)return {fills:[],order:null};
       const deadline=AbortSignal.timeout(12000);
       const result=await accountPages("/v2/fills",{product_ids:bot.instrumentId},credential,"reconcile",deadline);
@@ -1300,7 +1332,8 @@ export function createTestnetService(
       return commit();
     },
 
-    async reconcileOnStartup(authorizeScope?: AuthorizeScopeFn): Promise<void> {
+    async reconcileOnStartup(authorizeScope?: AuthorizeScopeFn): Promise<string[]> {
+      const deferred:string[]=[];
       const scopes = await store.listAllConnectedScopes();
       for (const s of scopes) {
         const scope: TestnetScope = { tenantId: s.tenantId, memberId: s.memberId };
@@ -1324,7 +1357,7 @@ export function createTestnetService(
             if (!unresolved.length) return;
             const cred = unseal(scope, account.encryptedCredentials);
             for (const u of unresolved) {
-              const settled = await reconcileIntent(scope, freshBot, u, cred);
+              const settled = await reconcileIntent(scope, freshBot, u, cred,"reconcile",deferred);
               if (!settled && freshBot.state === "running") {
                 freshBot.state = "paused";
                 freshBot.revision += 1;
@@ -1336,6 +1369,7 @@ export function createTestnetService(
           }).catch(() => {});
         }
       }
+      return deferred;
     },
 
     async tickAll(authorizeScope?: AuthorizeScopeFn): Promise<void> {

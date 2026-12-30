@@ -15,6 +15,19 @@ function problem(res:Response,status:number,code:string) {
     if(status===503||status===429) res.set("Retry-After","1");
     res.status(status).json({code,status,message:"Request could not be completed",retryable:status===503,correlationId:res.get("X-Correlation-Id")??correlationId(),issues:[]});
 }
+function browserLoginFailure(req:Request,res:Response,status:number):boolean {
+    // Preserve the JSON Problem contract for API callers and require an explicit
+    // HTML navigation preference. Never reflect the callback query or provider errors.
+    if(req.path!=="/auth/callback" || !req.get("Accept")?.toLowerCase().includes("text/html") || req.accepts(["json","html"])!=="html") return false;
+    const id=correlationId(res.get("X-Correlation-Id"));
+    res.set({"Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "X-Correlation-Id":id}).vary("Accept").status(status).type("html").send(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in again · TradeAstra</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f8fafc;color:#0f172a;font:16px system-ui,sans-serif;padding:20px;box-sizing:border-box}main{max-width:26rem;padding:28px;border-radius:14px;background:white;box-shadow:0 8px 25px #0f172a14}h1{font-size:1.5rem}p{line-height:1.5}a{display:block;background:#059669;color:white;text-align:center;padding:12px;border-radius:8px;text-decoration:none;font-weight:600}small{display:block;margin-top:18px;overflow-wrap:anywhere;color:#475569}</style></head>
+<body><main><p>TradeAstra</p><h1>Let's try signing in again</h1><p>Your sign-in could not be completed. The sign-in attempt may have expired or the browser session changed. Start a fresh sign-in; your account and data are unchanged.</p>
+<a href="/api/v1/auth/login?prompt=login">Sign in again</a><small>Reference: ${id}</small></main></body></html>`);
+    return true;
+}
 function checked(res:Response,name:string,value:unknown) {
     if(!validateContract(name,value)) throw Error("unavailable");
     res.json(value);
@@ -31,7 +44,7 @@ export function sessionRouter(origin:string,auth:ReturnType<typeof createSession
         next();
     });
     router.use(express.json({limit:"16kb"}));
-    router.get("/auth/login",(_req,res)=>login.begin(res));
+    router.get("/auth/login",(req,res)=>login.begin(res,req.query.prompt==="login"));
     router.get("/auth/callback",(req,res)=>traceCallback(res.get("X-Correlation-Id"),async()=>{
         const identity=await login.finish(req,res);
         loginStage("session_creation");
@@ -102,10 +115,11 @@ export function sessionRouter(origin:string,auth:ReturnType<typeof createSession
         checked(res,"SnapshotPage",await streams.getSnapshotPage(res.locals.token,req.params.snapshotId,req.query.cursor as string|undefined));
     });
     router.use((_req,res)=>problem(res,404,"resource_not_found"));
-    router.use((err:unknown,_req:Request,res:Response,_next:NextFunction)=>{
+    router.use((err:unknown,req:Request,res:Response,_next:NextFunction)=>{
         const key=err instanceof Error?err.message:"";
         const status=err instanceof SyntaxError?400:Object.hasOwn(problems,key)?problems[key]:
             (err && typeof err==="object" && "status" in err && [400,401,403,404,409,410,412,413,422,428,429,503].includes(Number(err.status)))?Number(err.status):503;
+        if((key==="invalid_login"||status===503)&&browserLoginFailure(req,res,status))return;
         problem(res,status,Object.hasOwn(problems,key)?key:status===503?"unavailable":"request_rejected");
     });
     return router;

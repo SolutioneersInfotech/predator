@@ -58,6 +58,7 @@ export type StoredIntentRecord = {
     side: "buy" | "sell";
     size: number;
     limit: string | null;
+    candleClose?: number;
   };
   reservation: string;
   state:
@@ -68,6 +69,7 @@ export type StoredIntentRecord = {
     | "observed_working"
     | "observed_filled"
     | "observed_canceled"
+    | "observed_rejected"
     | "discrepancy";
   venueOrderId: string | null;
 };
@@ -535,9 +537,10 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         exists(select from ta_testnet.activity where bot_id=b.id and event<>'created') as used,
         exists(select from ta_testnet.bot x where x.tenant_id=$1 and x.member_id=$2 and (x.state='running' or x.stop_pending)) as busy,
         exists(select from ta_testnet.intent i where i.tenant_id=$1 and i.member_id=$2
-          and i.state not in ('observed_filled','observed_canceled') and i.client_id not in(select client_id from ta_testnet.valid_owner_resolution)) as pending,
+          and i.state not in ('observed_filled','observed_canceled','observed_rejected') and i.client_id not in(select client_id from ta_testnet.valid_owner_resolution)) as pending,
         exists(select from ta_testnet.intent i where i.tenant_id=$1 and i.member_id=$2 and i.instrument_id=b.instrument_id and i.bot_id<>b.id) as shared,
-        (select jsonb_agg(jsonb_build_object('kind',kind,'at',recorded_at,'generation',generation::text,'venue',venue) order by recorded_at)
+        (select jsonb_agg(jsonb_build_object('kind',kind,'at',recorded_at,'generation',generation::text,'venue',venue,
+             'instrument',instrument,'revision',revision) order by recorded_at)
            from ta_testnet.retirement where bot_id=b.id) as decisions,
         (select jsonb_agg(jsonb_build_object('client',i.client_id,'order',i.venue_order_id,'state',i.state,'terms',i.terms,
            'owned',(i.tenant_id,i.member_id,i.instrument_id)=(b.tenant_id,b.member_id,b.instrument_id)) order by i.client_id)
@@ -579,7 +582,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       const result=await db().query(`select i.bot_id from ta_testnet.intent i join ta_testnet.bot b
         on (b.id,b.tenant_id,b.member_id)=(i.bot_id,i.tenant_id,i.member_id)
         where i.tenant_id=$1 and i.member_id=$2 and not b.stop_pending
-        and i.state not in ('observed_filled','observed_canceled')
+        and i.state not in ('observed_filled','observed_canceled','observed_rejected')
         and not exists(select from ta_testnet.owner_resolution r where r.bot_id=b.id)
         and not exists(select from ta_testnet.retirement r where r.bot_id=b.id)
         group by i.bot_id order by min(i.updated_at),i.bot_id limit 2`,[scope.tenantId,scope.memberId]);
@@ -601,7 +604,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         `select client_id, bot_id::text, tenant_id::text, member_id::text, instrument_id, terms, reservation, state, venue_order_id
            from ta_testnet.intent
           where bot_id = $1
-            and state not in ('observed_filled', 'observed_canceled')
+            and state not in ('observed_filled', 'observed_canceled', 'observed_rejected')
           order by created_at asc`,
         [botId],
       );
@@ -616,6 +619,58 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         state: r.state,
         venueOrderId: r.venue_order_id,
       }));
+    },
+
+    // Called under the venue lock. Old intents predate the candle cursor.
+    async entryRecorded(bot:StoredBotRecord, close:number):Promise<boolean>{
+      return (await db().query(`select 1 from ta_testnet.intent where bot_id=$1 and tenant_id=$2
+        and member_id=$3 and instrument_id=$4 and terms->>'action'='open'
+        and coalesce((terms->>'candleClose')::bigint,floor(extract(epoch from created_at))) >= $5
+        limit 1`,[bot.id,bot.tenantId,bot.memberId,bot.instrumentId,close])).rowCount===1;
+    },
+
+    // Only the original placement response carried a code. Later lookup failures
+    // (status alone) cannot establish a rejection. Never accept contrary evidence.
+    async legacyMarginRejection(bot:StoredBotRecord, client:string){
+      const {rows:[proof]}=await db().query(`select exists(select from pg_constraint where
+          conrelid='ta_testnet.intent'::regclass and conname='intent_outcome_check') as migrated
+        from ta_testnet.intent i where i.client_id=$1 and i.bot_id=$2 and i.tenant_id=$3
+          and i.member_id=$4 and i.instrument_id=$5 and i.state='unknown' and i.venue_order_id is null
+          and i.terms->>'action'='open' and not (i.terms ? 'candleClose') and i.terms->>'product'=i.instrument_id
+          and not exists(select from ta_testnet.fill f where f.client_id=i.client_id)
+          and (select e.kind='submitting' and e.facts=i.terms from ta_testnet.event e
+            where e.client_id=i.client_id order by sequence limit 1)
+          and (select e.kind='unknown' and e.facts='{"status":400,"code":"insufficient_margin"}'::jsonb
+            from ta_testnet.event e where e.client_id=i.client_id order by sequence offset 1 limit 1)
+          and not exists(select from (select kind,facts from ta_testnet.event where client_id=i.client_id
+            order by sequence offset 2) later where (kind='unknown' and
+              facts in ('{"status":400}'::jsonb,'{"status":404}'::jsonb)) is not true)`,
+        [client,bot.id,bot.tenantId,bot.memberId,bot.instrumentId]);
+      return proof ? (proof.migrated ? "verified" : "pre_migration") : null;
+    },
+
+    async recordMarginRejection(bot:StoredBotRecord,client:string,legacy:boolean){
+      const note="Entry rejected by Delta TESTNET (insufficient_margin). Check available margin and position size. Existing exposure is unchanged by this rejection.";
+      const result=await db().query(`with rejected as (
+        update ta_testnet.intent i set state='observed_rejected', updated_at=clock_timestamp()
+        where client_id=$1 and bot_id=$2 and tenant_id=$3 and member_id=$4 and instrument_id=$5
+          and state=$6 and venue_order_id is null and terms->>'action'='open'
+          and not exists(select from ta_testnet.fill f where f.client_id=i.client_id)
+        returning client_id,bot_id,tenant_id,member_id
+      ), evidence as (
+        insert into ta_testnet.event(client_id,kind,facts)
+        select client_id,'observed','{"rawState":"rejected","status":400,"code":"insufficient_margin"}'::jsonb from rejected
+      ), notice as (
+        update ta_testnet.bot b set last_error=$7,updated_at=clock_timestamp() from rejected r
+        where b.id=r.bot_id and b.revision=$8 and not b.stop_pending and b.state<>'emergency_stopped'
+          and ($6='submitting' or b.last_error='Order submission uncertain/rejected (insufficient_margin); reconciliation required.'
+            or b.last_error='Paused on restart: unresolved order '||$1||'.')
+      )
+      insert into ta_testnet.activity(bot_id,tenant_id,member_id,event,detail)
+        select bot_id,tenant_id,member_id,case when $6='unknown' then 'margin_rejection_verified' else 'entry_rejected' end,$7 from rejected`,
+        [client,bot.id,bot.tenantId,bot.memberId,bot.instrumentId,legacy?"unknown":"submitting",note,bot.revision]);
+      if(result.rowCount!==1)throw new TestnetBusyError();
+      return note;
     },
 
     async countIntents(botId: string): Promise<number> {
@@ -673,14 +728,15 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
           "insert into ta_testnet.event (client_id, kind, facts) values ($1, $2, $3)",
           [clientId, kind, facts ? JSON.stringify(facts) : null],
         );
-        await db.query(
+        const updated=await db.query(
           `update ta_testnet.intent
               set state = $2,
                   venue_order_id = coalesce($3, venue_order_id),
                   updated_at = clock_timestamp()
-            where client_id = $1`,
+            where client_id = $1 and state <> 'observed_rejected'`,
           [clientId, nextState, venueOrderId ?? null],
         );
+        if(updated.rowCount!==1)throw new TestnetBusyError();
         await db.query("commit");
       } catch (error) {
         await db.query("rollback").catch(() => {});

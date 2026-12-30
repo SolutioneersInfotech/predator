@@ -107,8 +107,16 @@ function createMemoryStore() {
     async recoveryBots(){return [];},
     async listUnresolvedIntents(botId) {
       return [...intents.values()]
-        .filter((i) => i.botId === botId && !["observed_filled", "observed_canceled"].includes(i.state))
+        .filter((i) => i.botId === botId && !["observed_filled", "observed_canceled","observed_rejected"].includes(i.state))
         .map((i) => structuredClone(i));
+    },
+    async entryRecorded(bot,close) {
+      return [...intents.values()].some(i=>i.botId===bot.id&&i.terms.action==="open"&&i.terms.candleClose>=close);
+    },
+    async legacyMarginRejection(){return null;},
+    async recordMarginRejection(bot,id){
+      await store.recordEvent(id,"observed","observed_rejected");
+      await store.appendActivity(bot.id,bot,"entry_rejected","insufficient_margin");
     },
     async countIntents(botId) {
       return [...intents.values()].filter((i) => i.botId === botId).length;
@@ -858,4 +866,88 @@ test("closing candidates require complete local history and preserve ambiguity",
  assert.deepEqual(read([entry,{...exit,size:19}]).candidates,[]);
  assert.deepEqual(read([entry,exit]).candidates,["123"]);
  assert.deepEqual(read([entry,exit,{...exit,id:"3",order_id:234}]).candidates,["123","234"]);
+});
+
+test("BTCUSD Channel Breaker consumes each closed 5m breakout once across restart; protection still runs",async()=>{
+  const store=createMemoryStore(), scope={tenantId:randomUUID(),memberId:randomUUID()};
+  const base=1700000100;
+  let now=base+39, mark=48000, posts=0;
+  const mock=mockDeltaTransport({
+    position:()=>posts?[{product_id:27,size:-10,entry_price:48000,mark_price:mark}]:[],
+    lookupOrder:cid=>({id:999,client_order_id:cid,product_id:27,side:"sell",size:10,unfilled_size:0,state:"closed",reduce_only:false}),
+    fills:()=>posts?[{id:"abc123",order_id:999,product_id:27,side:"sell",size:10,price:"48000",created_at:base*1e6}]:[]
+  });
+  const transport=async(url,init)=>{
+    if(url.pathname==="/v2/history/candles"){
+      const close=now-now%300;
+      return Response.json({success:true,result:Array.from({length:5},(_,i)=>({
+        time:close-(5-i)*300,high:48200,low:i===4?47999:48050,close:i===4?48000:48100
+      }))});
+    }
+    if(init.method==="POST"){
+      posts++;
+      if(posts===2)return Response.json({success:false,error:{code:"insufficient_margin"}},{status:400});
+    }
+    return mock.fn(url,init);
+  };
+  const service=()=>createTestnetService(SECRET_ENV,store,transport,()=>now*1000);
+  let svc=service();
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-002.futures@1",frame:"5m",
+    positionSize:"10",maxPositionSize:"100",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  const tick=()=>svc.tickAll(async()=>true);
+  await tick();
+  assert.equal(posts,1);
+  now+=75;
+  await tick();
+  assert.equal(await store.netConfirmedLots(bot.id),-10);
+  assert.equal(posts,1);
+  svc.close();
+  svc=service();
+  now+=75;
+  await tick();
+  assert.equal(posts,1);
+  now=base+310;
+  await tick();
+  assert.equal(posts,2);
+  assert.deepEqual([...store._debug.intents.values()].map(i=>i.state),["observed_filled","observed_rejected"]);
+  assert.equal((await store.listUnresolvedIntents(bot.id)).length,0);
+  assert.equal((await store.listActivity(bot.id)).at(-1).event,"entry_rejected");
+  now+=75;
+  await tick();
+  assert.equal(posts,2);
+  assert.equal(await store.netConfirmedLots(bot.id),-10);
+  mark=49200;
+  now+=75;
+  await tick();
+  assert.equal(posts,3);
+  assert.equal(mock.calls.at(-1).body.reduce_only,true);
+  assert.equal(mock.calls.at(-1).body.side,"buy");
+  svc.close();
+});
+
+test("ambiguous margin responses remain unresolved, even after a missing lookup",async()=>{
+ for(const [status,body] of [[500,{success:false}],[400,{success:true,result:{id:123}}],[400,{success:false,result:{id:123}}]]){
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore(),mock=mockDeltaTransport();
+  let writes=0;
+  const svc=createTestnetService(SECRET_ENV,store,async(url,init)=>{
+    if(init.method==="POST"){
+      writes++;
+      return Response.json({...body,error:{code:"insufficient_margin"}},{status});
+    }
+    if(url.pathname.includes("/client_order_id/"))return Response.json({success:false,error:{code:"order_not_found"}},{status:400});
+    return mock.fn(url,init);
+  },()=>1700000000000);
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"1",maxPositionSize:"2",maxDailyLoss:"10",stopLossPct:"2",takeProfitPct:"4"});
+  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  await svc.tickAll(async()=>true);
+  await svc.reconcileOnStartup(async()=>true);
+  assert.equal(writes,1);
+  assert.equal((await store.listUnresolvedIntents(bot.id))[0].state,"unknown");
+  assert.equal(store._debug.fills.size,0);
+  svc.close();
+ }
 });

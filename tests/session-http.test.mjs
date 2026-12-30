@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {randomBytes,randomUUID,createHash} from "node:crypto";
 import express from "express";
 import {sessionRouter} from "../src/session/router.ts";
+import {LOGIN_ATTEMPT_TTL_MS} from "../src/session/login.ts";
 import {validateContract} from "../src/contracts/validation.ts";
 
 test("issuer handoff, session cookies, same-origin scope controls and rotation",async t=>{
@@ -39,6 +40,7 @@ test("issuer handoff, session cookies, same-origin scope controls and rotation",
     const begin=await request("/auth/login");
     assert.equal(begin.status,303);
     authorization=new URL(begin.headers.get("Location"));
+    assert.equal(authorization.searchParams.has("prompt"),false);
     const browser=begin.headers.getSetCookie()[0].split(";")[0];
     const callback="/auth/callback?code=fixture&state="+authorization.searchParams.get("state");
     const missing=await request(callback);
@@ -71,7 +73,14 @@ test("issuer handoff, session cookies, same-origin scope controls and rotation",
     const renewed=await post("/session/renew",{"X-CSRF-Token":session.csrfToken});
     assert.equal(renewed.status,200);assert.equal(revoked,previous);
     assert.equal((await request("/session",{headers:{cookie}})).status,401);
-    assert.equal((await post("/session/revoke",{cookie:renewed.headers.getSetCookie()[0].split(";")[0],"X-CSRF-Token":session.csrfToken})).status,204);
+    const renewedCookie=renewed.headers.getSetCookie()[0].split(";")[0];
+    assert.equal((await post("/session/revoke",{cookie:renewedCookie,"X-CSRF-Token":session.csrfToken})).status,204);
+    assert.equal((await request("/session",{headers:{cookie:renewedCookie}})).status,401);
+    const manual=await request("/auth/login?prompt=login");
+    assert.equal(manual.status,303);
+    assert.equal(new URL(manual.headers.get("Location")).searchParams.get("prompt"),"login");
+    const untrusted=await request("/auth/login?prompt=none");
+    assert.equal(new URL(untrusted.headers.get("Location")).searchParams.has("prompt"),false);
 });
 
 test("both compositions block unsupported private routes before downstream handlers",async t=>{
@@ -114,10 +123,53 @@ test('callback state, expiry, enrollment and session failures stay private',asyn
   const begin=await fetch(base+'/auth/login',{redirect:'manual'});
   const cookie=begin.headers.getSetCookie()[0].split(';')[0];
   const state=new URL(begin.headers.get('location')).searchParams.get('state');
-  if(stage==='pending_expired')offset+=301000;
+  if(stage==='pending_expired')offset+=LOGIN_ATTEMPT_TTL_MS+1000;
   const res=await fetch(base+'/auth/callback?code=private&state='+(stage==='state_mismatch'?'wrong':state),{headers:{cookie}});
   assert.equal(res.status,stage==='session_creation'?503:400);
   assert.deepEqual(events.pop(),{event:'oidc_callback',correlationId:res.headers.get('x-correlation-id'),reason:stage});
   assert.doesNotMatch(await res.text(),/private/);
  }
+});
+
+test('browser login errors offer a fresh interactive sign-in without exposing callback values',async t=>{
+ const events=[];
+ t.mock.method(console,'error',line=>events.push(JSON.parse(line)));
+ let exchanges=0;
+ const issuer={authorizationEndpoint:'https://issuer.invalid/authorize',clientId:'fixture',async exchange(){
+  exchanges++;return {issuer:'fixture',subject:'member',tenantId:'tenant'};
+ }};
+ const app=express();app.use('/api/v1',sessionRouter('https://workspace.invalid',{issue:async()=>({token:'fixture'})},{},issuer));
+ const server=await new Promise(resolve=>{const srv=app.listen(0,'127.0.0.1',()=>resolve(srv));});
+ t.after(()=>server.close());
+ const base='http://127.0.0.1:'+server.address().port+'/api/v1';
+ const browser=await fetch(base+'/auth/callback?code=private&state=private',{headers:{accept:'text/html,application/xhtml+xml'}});
+ assert.equal(browser.status,400);
+ assert.match(browser.headers.get('content-type'),/text\/html/);
+ assert.match(browser.headers.get('content-security-policy'),/default-src 'none'/);
+ assert.equal(browser.headers.get('cache-control'),'no-store');
+ assert.equal(browser.headers.get('referrer-policy'),'no-referrer');
+ const html=await browser.text();
+ assert.match(html,/href="\/api\/v1\/auth\/login\?prompt=login"/);
+ assert.match(html,/Sign in again/);
+ assert.doesNotMatch(html,/private|<script|http-equiv=.*refresh/);
+ assert.match(html,new RegExp(browser.headers.get('x-correlation-id')));
+ assert.deepEqual(events.pop(),{event:'oidc_callback',correlationId:browser.headers.get('x-correlation-id'),reason:'login_cookie_missing'});
+ for(const accept of ['application/json;q=1,text/html;q=0.1','text/html;q=0,application/json;q=1']){
+  const api=await fetch(base+'/auth/callback?code=private&state=private',{headers:{accept}});
+  assert.equal(api.status,400);
+  assert.match(api.headers.get('content-type'),/application\/json/);
+  assert.ok(validateContract('Problem',await api.json()));
+  assert.equal(events.pop().reason,'login_cookie_missing');
+ }
+ const now=Date.now;let offset=0;t.mock.method(Date,'now',()=>now()+offset);
+ const begin=await fetch(base+'/auth/login?prompt=login',{redirect:'manual'});
+ assert.equal(begin.status,303);
+ assert.match(begin.headers.getSetCookie()[0],/Max-Age=900/);
+ const cookie=begin.headers.getSetCookie()[0].split(';')[0];
+ const state=new URL(begin.headers.get('location')).searchParams.get('state');
+ offset=6*60*1000;
+ const finish=await fetch(base+'/auth/callback?code=fixture&state='+state,{redirect:'manual',headers:{cookie}});
+ assert.equal(finish.status,303);assert.equal(exchanges,1);
+ assert.equal((await fetch(base+'/auth/callback?code=fixture&state='+state,{redirect:'manual',headers:{cookie}})).status,400);
+ assert.equal(exchanges,1);
 });

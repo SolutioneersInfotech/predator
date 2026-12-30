@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Version 1.1.0. Select a named schema by JSON Pointer, for example #/$defs/ClientFrame.",
+  "$comment": "Version 1.2.0. Select a named schema by JSON Pointer, for example #/$defs/ClientFrame.",
   "$defs": {
     "Id": {
       "type": "string",

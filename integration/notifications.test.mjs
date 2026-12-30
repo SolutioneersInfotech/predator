@@ -70,6 +70,35 @@ test("committed notifications survive replay, isolate account grants and disting
  assert.deepEqual(execution.items.map(i=>i.type).sort(),["ORDER_CANCELED","ORDER_UNCERTAIN","PARTIAL_FILL"]);
  assert.ok(execution.items.every(i=>i.resourceId===bot&&!i.hypothetical));
  assert.ok(!JSON.stringify(execution).includes(client));
+ // An uncertain order stays unresolved through working and partial-fill
+ // observations until a confirmed terminal fill; restart/replay emits once.
+ const filledClient=randomUUID().replaceAll("-","");
+ await db.query(`insert into ta_testnet.intent(client_id,bot_id,tenant_id,member_id,instrument_id,terms,reservation,state)
+   values($4,$3,$1,$2,'84','{"size":3}','1','observed_working')`,[...keys,bot,filledClient]);
+ const filledEvent=(kind,facts)=>db.query("insert into ta_testnet.event(client_id,kind,facts) values ($1,$2,$3)",[filledClient,kind,facts]);
+ await filledEvent("unknown",{status:503});await project();
+ await filledEvent("observed",{rawState:"open",remaining:3});await project();
+ await db.query("insert into ta_testnet.fill(venue_id,client_id,bot_id,facts) values($1,$2,$3,$4)",[randomUUID(),filledClient,bot,{size:1}]);
+ await filledEvent("observed",{rawState:"open",remaining:2});await project();
+ await store.close();store=createFuturesStore("PAPER",process.env);
+ await db.query("insert into ta_testnet.fill(venue_id,client_id,bot_id,facts) values($1,$2,$3,$4)",[randomUUID(),filledClient,bot,{size:2}]);
+ await db.query("update ta_testnet.intent set state='observed_filled' where client_id=$1",[filledClient]);
+ await filledEvent("observed",{rawState:"filled",remaining:0});await project();
+ await filledEvent("observed",{rawState:"filled",remaining:0});await project();await project();
+ const reconciled=(await get({category:"execution"})).items.filter(i=>i.type==="RECONCILED");
+ assert.equal(reconciled.length,1);assert.equal(reconciled[0].resourceId,bot);
+ assert.ok(!JSON.stringify(reconciled).includes(filledClient));
+ // Migration 034 records a verified negative acknowledgement without
+ // equating it to a cancel/fill; project that exact evidence as a rejection.
+ const rejectedClient=randomUUID().replaceAll("-","");
+ await db.query(`insert into ta_testnet.intent(client_id,bot_id,tenant_id,member_id,instrument_id,terms,reservation,state)
+   values($4,$3,$1,$2,'84','{"size":3,"action":"open"}','1','observed_rejected')`,[...keys,bot,rejectedClient]);
+ await db.query("insert into ta_testnet.event(client_id,kind,facts) values($1,'observed',$2)",
+   [rejectedClient,{rawState:"rejected",status:400,code:"insufficient_margin"}]);
+ await project();await project();
+ const rejection=(await get({category:"execution"})).items.filter(i=>i.type==="ORDER_REJECTED");
+ assert.equal(rejection.length,1);assert.equal(rejection[0].resourceId,bot);
+ assert.ok(!JSON.stringify(rejection).includes(rejectedClient));
  await db.query("update ta_testnet.bot set last_signal=$1 where id=$2",[{at:new Date(Date.now()+1).toISOString()},bot]);
  await project();await project();
  assert.equal((await get({category:"feed"})).items[0].type,"FEED_RECOVERED");
@@ -86,9 +115,14 @@ test("committed notifications survive replay, isolate account grants and disting
  const order=randomUUID();
  await db.query(`insert into ta.outbox values($1,$2,1,$3,'b08b.exit.rejected',1,now(),$4)`,
    [scope.tenantId,scope.accountId,randomUUID(),{orderId:order}]);
+ const rejected=randomUUID(),expired=randomUUID();
+ await db.query(`insert into ta.outbox values($1,$2,2,$3,'b08.observation.recorded',1,now(),$4),
+   ($1,$2,3,$5,'b08.order.expired',1,now(),$6)`,
+   [scope.tenantId,scope.accountId,randomUUID(),{orderId:rejected,state:"rejected"},randomUUID(),{orderId:expired}]);
  await project();
  const simulation=await store.inbox(scope,["paper"],{});
- assert.deepEqual(simulation.items.map(i=>[i.type,i.environment,i.resourceId]),[["PROTECTION_REJECTED","PAPER",order]]);
+ assert.deepEqual(simulation.items.map(i=>[i.type,i.environment,i.resourceId]).sort((a,b)=>a[0].localeCompare(b[0])),[
+   ["ORDER_EXPIRED","PAPER",expired],["ORDER_REJECTED","PAPER",rejected],["PROTECTION_REJECTED","PAPER",order]]);
  await db.query("delete from ta.account_grant where (tenant_id,account_id,user_id)=($1,$2,$3)",[scope.tenantId,scope.accountId,scope.memberId]);
  await assert.rejects(get(),{code:"42501"});
 });

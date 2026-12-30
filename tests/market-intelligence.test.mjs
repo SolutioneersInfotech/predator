@@ -184,6 +184,7 @@ async function catalogueApi(t,policies,settings={},overrides={}){
     return {missing:[],candles:history(frame).candles.map(c=>({...c,product:p}))};
    },close(){}},async url=>{
     calls.news.push(url.searchParams.get("q"));
+    if(overrides.candidate)return Response.json({candidates:[overrides.candidate]});
     if(overrides.news)return new Response(null,{status:503});
     const name=JSON.parse(url.searchParams.get("q"));
     return Response.json({status:"ok",articles:[{...article,title:name+" movement",description:name+" update"}]});
@@ -194,8 +195,9 @@ async function catalogueApi(t,policies,settings={},overrides={}){
  app.use(api.router);
  const server=app.listen(0,"127.0.0.1");t.after(()=>server.close());
  await new Promise(resolve=>server.once("listening",resolve));
- const get=(symbol="ETHUSD",tenant="t",frame="5m")=>fetch("http://127.0.0.1:"+server.address().port+
-  "/intelligence?provider=delta-india&environment=india-testnet&availability=v1&frame="+frame+"&symbol="+symbol,{headers:{tenant}});
+ const get=(symbol="ETHUSD",tenant="t",frame="5m",display)=>fetch("http://127.0.0.1:"+server.address().port+
+  "/intelligence?provider=delta-india&environment=india-testnet&availability="+(display===undefined?"v1":"v2")+
+  "&frame="+frame+"&symbol="+symbol,{headers:{tenant,...(display?{"X-News-Display":"google-search-v1"}:{})}});
  return {get,calls,listings};
 }
 test("tenant entitlement discovers BTC, ETH and new SOL without per-symbol grants; cache respects tenant and frame",async t=>{
@@ -307,4 +309,89 @@ test("5m crypto policy needs no AI keys and preserves authorized NewsAPI fallbac
   }
   assert.equal((await get("ETHUSD","other")).status,403);assert.equal(calls.news.length,configured?2:0);
  }
+});
+
+const searchConfig={TA_NEWS_DISCOVERY_PROVIDER:"gemini",GEMINI_API_KEY:"mock",
+ TA_NEWS_DISCOVERY_MODEL:"gemini-2.5-flash",TA_NEWS_GEMINI_DISPLAY:"google-search-v1",
+ TA_INTELLIGENCE_AI_PER_HOUR:"2"};
+const searchPolicy={...policy,aiProcessing:true,aiProviders:["gemini"]};
+function grounded(){
+ const text="Ethereum rises – market update.";
+ return {finishReason:"STOP",content:{parts:[{text}]},groundingMetadata:{
+  webSearchQueries:["Ethereum news"],
+  searchEntryPoint:{renderedContent:'<div><a href="https://www.google.com/search?q=Ethereum">Ethereum</a></div>'},
+  groundingChunks:[{web:{uri:"https://publisher.invalid/article",
+   title:"Ethereum rises | Published: "+new Date(now-60000).toISOString()}}],
+  groundingSupports:[{segment:{text,endIndex:Buffer.byteLength(text)},groundingChunkIndices:[0]}]
+ }};
+}
+test("standalone search is user initiated, scoped, fully attributed and outside the 900s article cache",async t=>{
+ const {get,calls}=await catalogueApi(t,[searchPolicy],searchConfig,{candidate:grounded()});
+ assert.equal((await get("ETHUSD","other","5m",true)).status,403);
+ assert.equal((await (await get()).json()).availability.news,"no_evidence");
+ assert.equal((await (await get("ETHUSD","t","5m",false)).json()).availability.news,"grounding_display_required");
+ assert.equal(calls.news.length,0);
+ for(let i=0;i<3;i++){
+  const response=await get("ETHUSD","t","5m",true);
+  assert.equal(response.status,200);
+  assert.match(response.headers.get("cache-control"),/no-store/);
+  const result=await response.json();
+  assert.equal(result.technicalState,"fresh");
+  assert.ok(futuresValid("MarketIntelligence",result));
+  if(i===2){
+   assert.equal(result.availability.news,"budget_exhausted");
+   assert.equal(result.news.grounding,undefined);
+   continue;
+  }
+  assert.equal(result.news.grounding.text,grounded().content.parts[0].text);
+  assert.equal(result.news.grounding.suggestionsHtml,grounded().groundingMetadata.searchEntryPoint.renderedContent);
+  assert.equal(result.news.grounding.citations[0].publisher,"publisher.invalid");
+  assert.deepEqual(result.news.items,[]);
+  assert.equal(result.news.overallSentiment,null);
+ }
+ assert.equal(calls.news.length,2);
+ assert.equal(calls.history.length,1);
+});
+
+test("missing, unverifiable or mismatched Gemini metadata never becomes ranked news",async()=>{
+ for(const mutate of [
+  c=>delete c.groundingMetadata.searchEntryPoint,
+  c=>c.groundingMetadata.searchEntryPoint.renderedContent="unusable",
+  ...["<script></script>","<svg/onload=alert(1)>",'<meta http-equiv="refresh">','<img src="https://example.invalid/">',
+   '<a href="https://other.invalid/">unexpected</a>',"<style>@import 'https://other.invalid/';</style>"]
+   .map(html=>c=>c.groundingMetadata.searchEntryPoint.renderedContent+=html),
+  c=>c.groundingMetadata.groundingChunks[0].web.title="Ethereum rises",
+  c=>c.groundingMetadata.groundingChunks[0].web.title="Ethereum | Published: "+new Date(now+100).toISOString(),
+  c=>c.groundingMetadata.groundingChunks[0].web.title="Bitcoin | Published: "+new Date(now-500).toISOString(),
+  c=>c.groundingMetadata.groundingChunks[0].web.uri="https://vertexaisearch.cloud.google.com/grounding-api-redirect/opaque",
+  c=>c.groundingMetadata.groundingSupports[0].groundingChunkIndices=[1],
+  c=>c.groundingMetadata.groundingSupports[0].segment.endIndex--,
+  c=>c.content.parts[0].text+=" Unsupported.",
+  c=>c.finishReason="MAX_TOKENS"
+ ]){
+  const candidate=grounded();mutate(candidate);
+  const news=newsReader(searchConfig,async()=>Response.json({candidates:[candidate]}),()=>now);
+  const result=await news("t/m","Ethereum",true,now+60000,{code:"ETH",kind:"crypto"},["gemini"],true);
+  assert.equal(result.reason,"grounding_evidence_missing");
+  assert.equal(result.grounding,undefined);
+ }
+});
+
+test("Gemini display requires processor permission, and optional independent feeds can supply the date",async()=>{
+ const calls=[];
+ const candidate=grounded();
+ candidate.groundingMetadata.groundingChunks[0].web.title="publisher.invalid";
+ const news=newsReader({...searchConfig,TA_NEWS_PUBLISHER_FEEDS:"https://publisher.invalid/feed.json"},async url=>{
+  calls.push(url.hostname);
+  if(url.hostname==="publisher.invalid")return Response.json({version:"https://jsonfeed.org/version/1.1",items:[
+   {url:"https://publisher.invalid/article",title:"Ethereum rises",date_published:new Date(now-100).toISOString()}]});
+  return Response.json({candidates:[candidate]});
+ },()=>now);
+ const read=providers=>news("t/m","Ethereum",true,now+60000,{code:"ETH",kind:"crypto"},providers,true);
+ assert.equal((await read([])).reason,"permission_denied");
+ assert.equal(calls.length,0);
+ assert.equal((await read(["gemini"])).grounding.citations.length,1);
+ assert.deepEqual(calls,["generativelanguage.googleapis.com","publisher.invalid"]);
+ candidate.groundingMetadata.groundingChunks[0].web.title="Bitcoin rises";
+ assert.equal((await read(["gemini"])).reason,"grounding_evidence_missing");
 });

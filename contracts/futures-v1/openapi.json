@@ -1991,7 +1991,7 @@
     "/market/intelligence": {
       "get": {
         "operationId": "getMarketIntelligence",
-        "description": "Authorized display only. Times are epoch milliseconds except ISO publishedAt. News classifications are model estimates, null when unassessed. News and technical evidence cached up to 900 seconds, bounded by rights expiry and the technical candle cut. asOf is response time. observedAt preserves source timing. Search requires publisher corroboration. source identifies discovery and analyzedBy identifies assessment provider/model. score is an impact-first ranking heuristic, not a probability.",
+        "description": "Authorized display only. Times are epoch milliseconds except ISO publishedAt. News classifications are model estimates, null when unassessed. News and technical evidence cached up to 900 seconds, bounded by rights expiry and the technical candle cut. asOf is response time. observedAt preserves source timing. Search requires publisher corroboration. source identifies discovery and analyzedBy identifies assessment provider/model. score is an impact-first ranking heuristic, not a probability. Optional news.grounding is an uncached display-only answer. Display unchanged with every citation and the supplied Search Suggestions. Never use in article lists, summaries or analytics.",
         "parameters": [
           {
             "name": "provider",
@@ -2047,7 +2047,19 @@
             "schema": {
               "type": "string",
               "enum": [
-                "v1"
+                "v1",
+                "v2"
+              ]
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-News-Display",
+            "description": "Only for a user-initiated search with availability=v2 and complete attribution support. Never poll or cache this response.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "google-search-v1"
               ]
             }
           }
@@ -9657,6 +9669,101 @@
                   "type": "string"
                 },
                 "maxItems": 5
+              },
+              "grounding": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "text",
+                  "suggestionsHtml",
+                  "citations",
+                  "supports"
+                ],
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 5000
+                  },
+                  "suggestionsHtml": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 65536,
+                    "description": "Untrusted Google Search Suggestions. Render unchanged in a security-isolated document only."
+                  },
+                  "citations": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 5,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "title",
+                        "url",
+                        "publisher",
+                        "publishedAt"
+                      ],
+                      "properties": {
+                        "title": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 300
+                        },
+                        "url": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 2048,
+                          "pattern": "^https://"
+                        },
+                        "publisher": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 253
+                        },
+                        "publishedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      }
+                    }
+                  },
+                  "supports": {
+                    "description": "UTF-8 byte ranges [start,end) in the original answer and zero-based indices into citations.",
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 40,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "start",
+                        "end",
+                        "indices"
+                      ],
+                      "properties": {
+                        "start": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "end": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "indices": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 5,
+                          "items": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 4
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
               }
             }
           },
@@ -9690,7 +9797,9 @@
                   "budget_exhausted",
                   "insufficient_candles",
                   "upstream_failure",
-                  "no_evidence"
+                  "no_evidence",
+                  "grounding_display_required",
+                  "grounding_evidence_missing"
                 ]
               },
               "ai": {

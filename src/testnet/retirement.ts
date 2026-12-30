@@ -6,8 +6,8 @@ import type {TestnetScope,TestnetBrokerStatus} from "./service.js";
 type Row=Record<string,unknown>;
 type Facts={
   emergency_complete:boolean;admin:boolean;legacy:boolean;valid:boolean;used:boolean;busy:boolean;pending:boolean;shared:boolean;
-  decisions:{kind:string;at:string;generation:string;venue:string}[]|null;
-  intents:{client:string;order:string;state:string;terms:Row;owned:boolean}[]|null;
+  decisions:{kind:string;at:string;generation:string;venue:string;revision:number;instrument:string}[]|null;
+  intents:{client:string;order:string|null;state:string;terms:Row;owned:boolean}[]|null;
   fills:{id:string;client:string;facts:Row}[]|null;
 };
 type Action="discover"|"archive"|"delete"|"preview"|"confirm";
@@ -28,6 +28,11 @@ function inventory(f:Facts,b:StoredBotRecord){
   let net=0n;
   for(const i of intents){
     const size=lots(i.terms.size);
+    if(i.state==="observed_rejected"){
+      if(!i.owned||!size||i.order!==null||i.terms.action!=="open"||i.terms.product!==b.instrumentId||
+         fills.some(x=>x.client===i.client))return null;
+      continue;
+    }
     if(!i.owned||!size||!i.order||String(i.terms.product)!==b.instrumentId||
        !["buy","sell"].includes(String(i.terms.side)))return null;
     let total=0n;
@@ -50,11 +55,12 @@ function describe(b:StoredBotRecord,a:StoredBrokerRecord|null,f:Facts,fresh:bool
   const resolved=history.find(d=>d.kind==="manual_close"||d.kind==="quarantine");
   const quarantined=f.legacy||resolved?.kind==="quarantine";
   const net=inventory(f,b);
-  const flat=fresh&&a?.snapshot&&!a.snapshot.orders.length&&a.snapshot.positions.every(p=>/^0(?:\.0+)?$/.test(p.size));
+  const flat=fresh&&a?.snapshot&&a.snapshot.positions.every(p=>/^0(?:\.0+)?$/.test(p.size));
   const reason=archived?"archived":!stopped(b,f)?(b.state==="emergency_stopped"?"emergency_pending":"not_stopped"):f.busy?"account_busy":
-    !fresh?"refresh_required":!flat?"account_not_flat":f.pending?"pending_execution":
-    f.legacy&&!f.valid||resolved&&(resolved.generation!==a?.generation||resolved.venue!==a?.venueUserId)?"invalid_disposition":
-    quarantined&&!f.admin?"administrative_grant_required":quarantined?"quarantined":
+    !fresh?"refresh_required":a?.snapshot?.orders.length?"outstanding_orders":!flat?"account_not_flat":
+    (f.legacy&&!f.valid)||(resolved&&(resolved.generation!==a?.generation||resolved.venue!==a?.venueUserId||
+      resolved.revision!==b.revision||resolved.instrument!==b.instrumentId))?"invalid_disposition":
+    f.pending?"pending_execution":quarantined?"quarantined":
     resolved?"manual_close":net===null?"incomplete_inventory":net!==0n?"inventory_mismatch":"flat";
   const actions:string[]=[];
   if(["flat","manual_close","quarantined"].includes(reason))actions.push("archive");
@@ -122,7 +128,8 @@ export function retirement(store:TestnetStore,now:()=>number,key:Buffer,
   fresh:(s?:TestnetBrokerStatus|null)=>boolean,
   inspect:(scope:TestnetScope,a:StoredBrokerRecord,b:StoredBotRecord,history:boolean,order?:string|((fills:Row[])=>string|undefined))=>Promise<Evidence>,
   micros:(v:unknown)=>number|null){
-  const visible=(a:StoredBrokerRecord|null)=>a?.state==="connected"&&fresh(a.snapshot);
+  const visible=(a:StoredBrokerRecord|null)=>a?.state==="connected"&&!!a.venueUserId&&
+    !!a.lastVerifiedAt&&a.lastVerifiedAt===a.snapshot?.lastVerifiedAt&&fresh(a.snapshot);
   return {
     async list(scope:TestnetScope,filter:"active"|"archived"|"all"){
       const account=await store.getBroker(scope),items=[];
