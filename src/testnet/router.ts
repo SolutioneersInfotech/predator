@@ -95,6 +95,14 @@ export function testnetRouter(service: ReturnType<typeof createTestnetService>,a
 
   router.get("/execution", (_req,res) => res.set("Cache-Control","no-store").json({armed:service.executionArmed()}));
 
+  router.get("/performance",async(req,res)=>{
+    res.set("Cache-Control","private, no-store");
+    const session=res.locals.session as Session;
+    if(Object.keys(req.query).length)return handleError(res,new TestnetError(422,"Invalid performance request."));
+    try{return sendChecked(res,"TestnetPerformance",await service.performance({tenantId:session.tenantId,memberId:session.userId}));}
+    catch(error){return handleError(res,error);}
+  });
+
   router.get("/broker", async (_req, res) => {
     const session = res.locals.session as Session;
     try {

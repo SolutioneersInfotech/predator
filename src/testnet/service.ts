@@ -1,5 +1,6 @@
 import { candleSignal, candleStrategies, type Candle } from "../strategy/candleSignals.js";
 import { numeric } from "../marketData/delta/wire.js";
+import {accountPerformance,botPerformance,noBot,verifyBotHistory,type AccountPerformance,type BotPerformance} from "./performance.js";
 import { dailyLossLimit, evaluateDailyLoss, replayProtectiveLosses, qualifiedProduct, type AdmissionEvidence, type ProductTerms, type Journal } from "./dailyLoss.js";
 import {privateHints,type Listen} from "./privateHints.js";
 import {retirement,RetirementError} from "./retirement.js";
@@ -69,7 +70,7 @@ export type TestnetFill = {
 };
 
 export type TestnetBrokerStatus = {
-  sync?: {metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; riskVenueUserId?: string};
+  sync?: {metadataAt:number; retryAt:number; failures:number; attemptedAt:number; riskProducts?: Record<string,ProductTerms>; riskVenueUserId?: string; performance?: ReturnType<typeof accountPerformance>};
   provider: "delta-india";
   environment: "india-testnet";
   mode: "TESTNET";
@@ -264,8 +265,9 @@ export function createTestnetService(
   }
   function view(status:TestnetBrokerStatus){
     const {sync,...visible}=status;
+    const safePnl=sync?.performance&&snapshotFresh(status)?visible.pnl:{unrealized:null,realized:null,currency:null};
     return status.state==="connected"&&!snapshotFresh(status)
-      ? {...visible,state:"error" as const,lastError:"Stale TESTNET snapshot. Refresh required."}:visible;
+      ? {...visible,pnl:safePnl,state:"error" as const,lastError:"Stale TESTNET snapshot. Refresh required."}:{...visible,pnl:safePnl};
   }
   function seal(scope: TestnetScope, payload: { apiKey: string; apiSecret: string; accountId?: string }): Buffer {
     const iv = randomBytes(12);
@@ -641,14 +643,10 @@ export function createTestnetService(
     // Bound only the display history. Execution evidence remains in PostgreSQL.
     const fills=[...incoming,...previous.filter(f=>!seen.has(f.id))].slice(0,1000);
 
-    let unrealizedSum = 0;
-    let hasUnrealized = false;
-    for (const p of positions) {
-      if (p.unrealizedPnl !== null && Number.isFinite(Number(p.unrealizedPnl))) {
-        unrealizedSum += Number(p.unrealizedPnl);
-        hasUnrealized = true;
-      }
-    }
+    const performance=accountPerformance(posRes.json!.result as unknown[],instruments,riskProducts);
+    // Old clients retain the existing response shape and account-total
+    // semantics. Do not represent open-position realized as lifetime realized.
+    const single=performance.unknownCurrency||performance.byCurrency.length!==1?null:performance.byCurrency[0]!;
 
     return {
       provider: "delta-india",
@@ -658,7 +656,7 @@ export function createTestnetService(
       enrolled: true,
       accountHint,
       lastVerifiedAt: new Date(now()).toISOString(),
-      sync:{metadataAt:renew?now():metadataAt,retryAt:0,failures:0,attemptedAt:now(),riskProducts,riskVenueUserId},
+      sync:{metadataAt:renew?now():metadataAt,retryAt:0,failures:0,attemptedAt:now(),riskProducts,riskVenueUserId,performance},
       lastError: null,
       balances,
       positions,
@@ -666,9 +664,9 @@ export function createTestnetService(
       fills,
       instruments,
       pnl: {
-        unrealized: hasUnrealized ? unrealizedSum.toFixed(4) : null,
+        unrealized: single?.unrealized.value??null,
         realized: null,
-        currency: balances[0]?.asset ?? null,
+        currency: single?.currency??null,
       },
     };
   }
@@ -1444,6 +1442,58 @@ export function createTestnetService(
       }
       void hints.invalidate(scope);
       return emptyStatus("disconnected");
+    },
+
+    async performance(scope:TestnetScope) {
+      const watermark=await store.watermark(scope);
+      const acct=await store.getBroker(scope),snapshot=acct?.snapshot;
+      const bots=await store.listBots(scope);
+      const blank=(reason:"snapshot_unavailable"|"incomplete_journal"="snapshot_unavailable")=>({
+        mode:"TESTNET" as const,observedAt:null,account:{state:"unavailable" as const,byCurrency:[] as AccountPerformance[]},
+        historicalRealized:{value:null,reason:"historical_account_evidence_unavailable" as const},
+        bots:bots.map(b=>noBot(b.id,String(b.revision),reason))
+      });
+      if(!acct?.venueUserId||acct.state!=="connected"||!snapshotFresh(snapshot)||
+        snapshot?.sync?.riskVenueUserId!==acct.venueUserId||!snapshot.sync.performance)return blank();
+      const performance=snapshot.sync.performance;
+      const allBots=await store.listBots(scope,"all");
+      if(bots.some(b=>!allBots.some(a=>a.id===b.id&&a.revision===b.revision)))return blank();
+      // Never synthesize a flat-account lifetime number. With a complete
+      // positions response, no open positions means no open P&L.
+      const flat= snapshot.positions.every(p=>/^0(?:\.0+)?$/.test(p.size));
+      const assets=[...new Set(snapshot.balances.map(b=>b.asset).filter(a=>/^[A-Z0-9]{1,12}$/.test(a)))];
+      const account={state:performance.unknownCurrency?"unverified_currency" as const:flat?"flat" as const:"open_positions" as const,
+        byCurrency: flat&&assets.length===1?[{currency:assets[0]!,realizedOpen:{value:"0",reason:"available" as const},unrealized:{value:"0",reason:"available" as const}}]:performance.byCurrency};
+      // Bounded, sequential read-only journal work; avoid a DB burst on other
+      // API and risk workloads. Large workspaces remain explicitly unavailable.
+      const results:BotPerformance[]=[];
+      const limit=32;
+      for(const b of bots.slice(0,limit)){
+        try{
+          if(await store.hasDisposition(b.id)||await store.isQuarantined(b.id))throw Error("unavailable");
+          const journal=await store.dailyLossJournal(b);
+          const positions=snapshot.positions.filter(p=>p.productId===b.instrumentId);
+          const exclusive=allBots.filter(x=>x.instrumentId===b.instrumentId).length===1&&positions.length===1&&
+            !snapshot.orders.some(o=>o.productId===b.instrumentId);
+          results.push(botPerformance({id:b.id,revision:String(b.revision),product:b.instrumentId,
+            terms:snapshot.sync.riskProducts?.[b.instrumentId],venueUserId:acct.venueUserId,now:Date.parse(snapshot.lastVerifiedAt!),journal,
+            position:positions[0]??null,exclusive,historyVerified:verifyBotHistory(journal,b.instrumentId,snapshot.fills,fillMicros,Date.parse(snapshot.lastVerifiedAt!)),micros:fillMicros}));
+        }catch{results.push(noBot(b.id,String(b.revision),"incomplete_journal"));}
+      }
+      results.push(...bots.slice(limit).map(b=>noBot(b.id,String(b.revision),"incomplete_journal")));
+      const latest=await store.getBroker(scope);
+      if((await store.watermark(scope))!==watermark||latest?.generation!==acct.generation||latest.venueUserId!==acct.venueUserId||
+         latest.lastVerifiedAt!==acct.lastVerifiedAt||latest.state!=="connected"||!snapshotFresh(snapshot))return blank();
+      const latestBots=await store.listBots(scope,"all"),latestActive=await store.listBots(scope);
+      const sameBots=(a:StoredBotRecord[],b:StoredBotRecord[])=>a.length===b.length&&a.every(x=>b.some(y=>x.id===y.id&&x.revision===y.revision));
+      if(!sameBots(latestBots,allBots)||!sameBots(latestActive,bots))return blank();
+      for(let i=0;i<results.length&&i<limit;i++){
+        const item=results[i]!;
+        if(await store.hasDisposition(item.id)||await store.isQuarantined(item.id))results[i]=noBot(item.id,item.revision,"incomplete_journal");
+      }
+      if((await store.watermark(scope))!==watermark||!snapshotFresh(snapshot))return blank();
+      return {mode:"TESTNET" as const,observedAt:snapshot.lastVerifiedAt,account,
+        historicalRealized:{value:null,reason:"historical_account_evidence_unavailable" as const},bots:results};
     },
 
     async board(scope: TestnetScope): Promise<TestnetBotBoard> {

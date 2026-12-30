@@ -1552,3 +1552,46 @@ test("TESTNET candle strategies fail closed on invalid responses and expiration 
     }
   }
 });
+
+test("GET TESTNET performance presents scoped confirmed account and bot evidence without exchange calls",async(t)=>{
+ const store=createMemoryStore(),now=1700000000000;
+ let clock=now;
+ const mock=mockDeltaTransport({position:[{product_id:27,size:"2",entry_price:"95000",mark_price:"95100",realized_pnl:"0.125"}],
+   fills:()=>[{id:"historical-fill",order_id:"777",product_id:27,product_symbol:"BTCUSD",side:"buy",size:"2",price:"95000",commission:"0.05",created_at:String((now-500)*1000)}]});
+ let changed=false;
+ store.watermark=async()=>String(store._debug.fills.size)+(changed?"-new":"");
+ const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>clock);
+ const scope={tenantId:randomUUID(),memberId:randomUUID()},other={tenantId:randomUUID(),memberId:randomUUID()};
+ await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+ const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",positionSize:"1",
+   maxPositionSize:"5",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+ await seedQualifiedEntry(store,scope,bot,now,2);
+ let identity=scope,permissions=["bot.manage","audit.read","account.read"];
+ const app=express();app.use((_req,res,next)=>{res.locals.session={tenantId:identity.tenantId,userId:identity.memberId,permissions};next();});
+ app.use("/testnet",testnetRouter(svc));
+ const srv=await new Promise(r=>{const s=app.listen(0,"127.0.0.1",()=>r(s));});t.after(()=>new Promise(r=>srv.close(r)));
+ const base="http://127.0.0.1:"+srv.address().port+"/testnet";
+ const before=mock.calls.length;
+ const response=await fetch(base+"/performance");assert.equal(response.status,200);
+ assert.equal(response.headers.get("cache-control"),"private, no-store");
+ const value=await response.json();assert.ok(futuresValid("TestnetPerformance",value));
+ assert.equal(value.account.byCurrency[0].unrealized.value,"0.2");
+ assert.equal(value.account.byCurrency[0].realizedOpen.value,"0.125");
+ assert.equal(value.historicalRealized.value,null);
+ assert.deepEqual(value.bots.map(x=>[x.id,x.realized.value,x.unrealized.value,x.fees.value]),[[bot.id,"-0.05","0.2","0.05"]]);
+ const legacy=await (await fetch(base+"/broker")).json();assert.ok(futuresValid("TestnetBrokerStatus",legacy));
+ assert.deepEqual(legacy.pnl,{realized:null,unrealized:"0.2",currency:"USD"});assert.equal(legacy.sync,undefined);
+ const originalJournal=store.dailyLossJournal;
+ store.dailyLossJournal=async b=>{const j=await originalJournal(b);changed=true;return j;};
+ const raced=await (await fetch(base+"/performance")).json();assert.equal(raced.account.state,"unavailable");assert.equal(raced.bots[0].realized.value,null);
+ store.dailyLossJournal=originalJournal;changed=false;
+ const prior=await (await fetch(base+"/bots")).json();assert.ok(futuresValid("TestnetBotBoard",prior));
+ assert.deepEqual(prior.items[0].pnl,{realized:null,unrealized:null});
+ permissions=["account.read"];assert.equal((await fetch(base+"/performance")).status,403);
+ permissions=["bot.manage","audit.read","account.read"];identity=other;
+ const isolated=await (await fetch(base+"/performance")).json();assert.equal(isolated.account.state,"unavailable");assert.deepEqual(isolated.bots,[]);
+ identity=scope;assert.equal((await fetch(base+"/performance?tenantId="+other.tenantId)).status,422);
+ clock+=16000;
+ const stale=await (await fetch(base+"/performance")).json();assert.equal(stale.account.state,"unavailable");assert.equal(stale.bots[0].unrealized.value,null);
+ assert.equal(mock.calls.length,before);
+});
