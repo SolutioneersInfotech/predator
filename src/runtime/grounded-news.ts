@@ -1,10 +1,11 @@
 import type {Identity} from "./news-providers.js";
 
 export type GroundedDisplay={
+    mode?:"native";
     text:string;
     suggestionsHtml:string;
     supports:{start:number;end:number;indices:number[]}[];
-    citations:{title:string;url:string;publisher:string;publishedAt:string}[];
+    citations:{title:string;url:string;publisher:string;publishedAt:string|null}[];
 };
 
 // Recognize a restricted widget shape, never rewrite or "sanitize" Google's markup.
@@ -53,7 +54,7 @@ function supportedWidget(html:string){
 
 // The date must be independently present in publisher evidence. A supported
 // model sentence is still generated text, not a publisher's publication time.
-export function verifyDisplay(candidate:any,asset:Identity,records:unknown[]):GroundedDisplay|undefined{
+export function verifyDisplay(candidate:any,asset:Identity,records:unknown[],native=false):GroundedDisplay|undefined{
     const meta=candidate?.groundingMetadata;
     const parts=candidate?.content?.parts;
     const text=parts?.[0]?.text;
@@ -81,10 +82,10 @@ export function verifyDisplay(candidate:any,asset:Identity,records:unknown[]):Gr
     }
     let covered=0;
     for(const span of spans.sort((a,b)=>a.start-b.start)){
-        if(bytes.subarray(covered,span.start).toString().trim())return;
+        if(!native&&bytes.subarray(covered,span.start).toString().trim())return;
         covered=Math.max(covered,span.end);
     }
-    if(bytes.subarray(covered).toString().trim()||used.size!==meta.groundingChunks.length)return;
+    if((!native&&bytes.subarray(covered).toString().trim())||used.size!==meta.groundingChunks.length)return;
     const citations:GroundedDisplay["citations"]=[];
     for(const chunk of meta.groundingChunks){
         const {uri,title}=chunk?.web??{};
@@ -93,8 +94,16 @@ export function verifyDisplay(candidate:any,asset:Identity,records:unknown[]):Gr
         let url:URL;
         try{url=new URL(uri);}catch{return;}
         if(url.protocol!=="https:"||url.username||url.password||url.port||url.hostname.length>253||url.pathname==="/"||
-            !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(url.hostname)||
-            /(^|\.)(google\.[a-z.]+|googleapis\.com|googleusercontent\.com|goo\.gl)$/.test(url.hostname))return;
+            !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(url.hostname))return;
+        // Google commonly returns opaque redirect URLs and source-domain titles.
+        // Only the explicitly negotiated native display may present these as
+        // citations, without claiming a verified publisher or publication date.
+        if(native&&url.origin==="https://vertexaisearch.cloud.google.com"&&
+           /^\/grounding-api-redirect\/[A-Za-z0-9_=%.-]+$/.test(url.pathname)&&!url.search&&!url.hash){
+            citations.push({url:uri,title,publisher:url.hostname,publishedAt:null});
+            continue;
+        }
+        if(url.pathname.startsWith("/grounding-api-redirect/")||/(^|\.)(google\.[a-z.]+|googleapis\.com|googleusercontent\.com|goo\.gl)$/.test(url.hostname))return;
         const matched=records.filter((r:any)=>r?.url===uri) as {title:string;date_published:string}[];
         if(matched.length>1)return;
         // Standard web chunks supply uri/title only. Accept a date only when
@@ -102,12 +111,16 @@ export function verifyDisplay(candidate:any,asset:Identity,records:unknown[]):Gr
         const times=[...title.matchAll(/\bpublished(?: at)?\s*:?\s+(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))(?=$|[\s|)])/gi)];
         const publishedAt=matched.length?matched[0]?.date_published:times[0]?.[1];
         const headline=matched.length?matched[0]?.title:title;
+        if(native&&publishedAt===undefined&&!matched.length&&!times.length){
+            citations.push({url:uri,title,publisher:url.hostname,publishedAt:null});
+            continue;
+        }
         if(typeof publishedAt!=="string"||times.length>1||(times.length&&times[0]?.[1]!==publishedAt)||
            typeof headline!=="string"||headline.length>300||!mentions(headline,asset.name))return;
         if(matched.length&&title!==headline&&title.toLowerCase()!==url.hostname)return;
         citations.push({url:uri,title,publisher:url.hostname,publishedAt});
     }
-    return {text,suggestionsHtml,citations,supports:spans};
+    return {...(native?{mode:"native" as const}:{}),text,suggestionsHtml,citations,supports:spans};
 }
 
 function mentions(text:string,name:string){

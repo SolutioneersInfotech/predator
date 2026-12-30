@@ -197,7 +197,7 @@ async function catalogueApi(t,policies,settings={},overrides={}){
  await new Promise(resolve=>server.once("listening",resolve));
  const get=(symbol="ETHUSD",tenant="t",frame="5m",display)=>fetch("http://127.0.0.1:"+server.address().port+
   "/intelligence?provider=delta-india&environment=india-testnet&availability="+(display===undefined?"v1":"v2")+
-  "&frame="+frame+"&symbol="+symbol,{headers:{tenant,...(display?{"X-News-Display":"google-search-v1"}:{})}});
+  "&frame="+frame+"&symbol="+symbol,{headers:{tenant,...(display?{"X-News-Display":typeof display==="string"?display:"google-search-v1"}:{})}});
  return {get,calls,listings};
 }
 test("tenant entitlement discovers BTC, ETH and new SOL without per-symbol grants; cache respects tenant and frame",async t=>{
@@ -394,4 +394,56 @@ test("Gemini display requires processor permission, and optional independent fee
  assert.deepEqual(calls,["generativelanguage.googleapis.com","publisher.invalid"]);
  candidate.groundingMetadata.groundingChunks[0].web.title="Bitcoin rises";
  assert.equal((await read(["gemini"])).reason,"grounding_evidence_missing");
+});
+
+test("native Google citations are opt-in display only, with no fabricated publication dates",async()=>{
+ const candidate=grounded();
+ const text="Ethereum rises – market update.\nContext.";
+ candidate.content.parts=[{text}];
+ candidate.groundingMetadata.groundingChunks=[{web:{
+  uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/opaque_123",title:"publisher.invalid"}}];
+ const cited="Ethereum rises – market update.";
+ candidate.groundingMetadata.groundingSupports=[{segment:{text:cited,endIndex:Buffer.byteLength(cited)},groundingChunkIndices:[0]}];
+ const config={...searchConfig,TA_NEWS_DISCOVERY_MODEL:"gemini-3.5-flash-lite",TA_NEWS_GEMINI_DISPLAY:"google-search-v2",TA_INTELLIGENCE_AI_PER_HOUR:"5"};
+ let calls=0;
+ const reader=newsReader(config,async()=>{calls++;return Response.json({candidates:[candidate]});},()=>now);
+ const read=display=>reader("t/m","Ethereum",true,now+60000,{code:"ETH",kind:"crypto"},["gemini"],display);
+ assert.equal((await read(false)).reason,"grounding_display_required");
+ assert.equal(calls,0);
+ assert.equal((await read(true)).reason,"grounding_evidence_missing");
+ const result=await read("google-search-v2");
+ assert.equal(result.state,"available");
+ assert.equal(result.grounding.mode,"native");
+ assert.equal(result.grounding.text,text);
+ assert.equal(result.grounding.citations[0].publishedAt,null);
+ assert.equal(result.grounding.citations[0].url,candidate.groundingMetadata.groundingChunks[0].web.uri);
+ assert.deepEqual(result.items,[]);
+ assert.equal(result.overallSentiment,null);
+ assert.equal((await read("google-search-v2")).state,"available");
+ assert.equal(calls,3);
+ for(const uri of ["https://vertexaisearch.cloud.google.com.evil.invalid/grounding-api-redirect/opaque","https://vertexaisearch.cloud.google.com/other/opaque","javascript:alert(1)"]){
+   const bad=grounded();
+   bad.groundingMetadata.groundingChunks[0].web.uri=uri;
+   const r=newsReader(config,async()=>Response.json({candidates:[bad]}),()=>now);
+   const answer=await r("t/m","Ethereum",true,now+60000,{code:"ETH",kind:"crypto"},["gemini"],"google-search-v2");
+   assert.equal(answer.reason,"grounding_evidence_missing");
+ }
+});
+
+test("native header is negotiated at HTTP boundary, legacy callers never see unverified date",async t=>{
+ const candidate=grounded();
+ candidate.groundingMetadata.groundingChunks[0].web={uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/opaque",title:"publisher.invalid"};
+ const {get,calls}=await catalogueApi(t,[searchPolicy],{...searchConfig,TA_NEWS_GEMINI_DISPLAY:"google-search-v2",TA_INTELLIGENCE_AI_PER_HOUR:"4"},{candidate});
+ assert.equal((await get("ETHUSD","other","5m","google-search-v2")).status,403);
+ assert.equal((await (await get()).json()).news.grounding,undefined);
+ assert.equal(calls.news.length,0);
+ assert.equal((await (await get("ETHUSD","t","5m",true)).json()).availability.news,"grounding_evidence_missing");
+ const r=await get("ETHUSD","t","5m","google-search-v2");
+ assert.equal(r.status,200);
+ assert.match(r.headers.get("cache-control"),/no-store/);
+ const body=await r.json();
+ assert.ok(futuresValid("MarketIntelligence",body));
+ assert.equal(body.news.grounding.mode,"native");
+ assert.equal(body.news.grounding.citations[0].publishedAt,null);
+ assert.deepEqual(body.news.items,[]);
 });

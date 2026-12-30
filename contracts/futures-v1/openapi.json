@@ -2055,11 +2055,12 @@
           {
             "in": "header",
             "name": "X-News-Display",
-            "description": "Only for a user-initiated search with availability=v2 and complete attribution support. Never poll or cache this response.",
+            "description": "Only for a user-initiated search with availability=v2 and complete attribution support. Never poll or cache this response. v2 permits native Google citations with unverified publication dates (null); v1 retains strict dated publisher evidence.",
             "schema": {
               "type": "string",
               "enum": [
-                "google-search-v1"
+                "google-search-v1",
+                "google-search-v2"
               ]
             }
           }
@@ -9722,8 +9723,12 @@
                           "maxLength": 253
                         },
                         "publishedAt": {
-                          "type": "string",
-                          "format": "date-time"
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "Null only for explicitly negotiated native Google Search display; publication time not independently verified."
                         }
                       }
                     }
@@ -9762,6 +9767,13 @@
                         }
                       }
                     }
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "native"
+                    ],
+                    "description": "Native Google Search overview, not independently verified article records. Only returned for google-search-v2."
                   }
                 }
               }

@@ -113,7 +113,8 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
         const session=res.locals.session;
         if(!session?.permissions.includes("account.read"))return reject("account_read_required");
         const {symbol,frame}=req.query,v2=req.query.availability==="v2",details=v2||req.query.availability==="v1";
-        const display=v2&&req.get("X-News-Display")==="google-search-v1";
+        const header=req.get("X-News-Display");
+        const display=v2&&header==="google-search-v2"?"google-search-v2":v2&&header==="google-search-v1";
         if(req.query.provider!==provider||req.query.environment!==environment||Object.keys(req.query).length!==(details?5:4)||
             typeof symbol!=="string"||!symbolPattern.test(symbol)||typeof frame!=="string"||!Object.hasOwn(intervals,frame))
             return res.sendStatus(422);
