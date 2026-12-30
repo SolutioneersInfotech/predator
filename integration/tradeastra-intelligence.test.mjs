@@ -1,0 +1,80 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import pg from "pg";
+import {randomUUID,randomBytes} from "node:crypto";
+import {admin} from "../db/scripts/admin.mjs";
+import {intelligenceStore} from "../src/picks/intelligence/store.ts";
+import {computeIntelligence,readIntelligence} from "../src/picks/intelligence/scheduler.ts";
+import {bars as fixture} from "../tests/fixtures/market-window.mjs";
+
+test("real-source operator grant is empty by default, lease fenced and inaccessible to BACKTEST",{timeout:95000},async t=>{
+ const env={...process.env,TA_INTELLIGENCE_PICKS:"1"};
+ const db=await admin("ta_paper"),a=intelligenceStore(env),b=intelligenceStore(env);
+ const linear=new pg.Client({host:env.B03_HOST,port:Number(env.B03_PORT),database:"ta_paper",user:"ta_paper_linear",password:env.B12_LINEAR_PAPER_PASSWORD});
+ const backtest=new pg.Client({host:env.B03_HOST,port:Number(env.B03_PORT),database:"ta_backtest",user:"ta_backtest_linear",password:env.B12_LINEAR_BACKTEST_PASSWORD});
+ await linear.connect();await backtest.connect();t.after(()=>Promise.all([db.end(),a.close(),b.close(),linear.end(),backtest.end()]));
+ const initial=await readIntelligence(env,a);
+ assert.equal(initial.reason,"licensed_source_required");assert.deepEqual(initial.items,[]);
+ assert.deepEqual(await a.claim(),{});
+ await assert.rejects(linear.query("select * from ta.intelligence_scan"),{code:"42501"});
+ await assert.rejects(backtest.query("select ta.intelligence_job('read','{}')"),{code:"42501"});
+ const id=randomUUID(),id2=randomUUID(),hash=()=>randomBytes(32).toString("hex");
+ const terms={provider:"mock-data",environment:"india-testnet",instrumentKey:hash(),revision:hash(),resolution:"5m",strategyUse:true,
+  derivedDisplay:true,permanentRetention:true,allAuthenticated:true,reference:"disposable fixture, never a real right",costEvidence:"mock fee evidence",
+  minPrice:"1",maxPrice:"100000",researchEquityUSD:"1000000",feeCeilingPerLot:"0.0001",maxLots:5};
+ await db.query("insert into ta.intelligence_scan(id,terms,valid_from,valid_until) values($1,$2,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes')",[id,JSON.stringify(terms)]);
+ t.after(async()=>{const cleanup=await admin("ta_paper");try{await cleanup.query("delete from ta.intelligence_outcome where scan_id=ANY($1::uuid[])",[[id,id2]]);await cleanup.query("delete from ta.intelligence_scan where id=ANY($1::uuid[])",[[id,id2]]);}finally{await cleanup.end();}});
+ assert.deepEqual(await a.claim(),{});assert.equal((await readIntelligence(env,a)).reason,"licensed_source_required");
+ await assert.rejects(linear.query("update ta.intelligence_scan set enabled=true where id=$1",[id]),{code:"42501"});
+ await db.query("update ta.intelligence_scan set enabled=true where id=$1",[id]);
+ assert.equal((await readIntelligence({},a)).reason,"scanner_disabled");
+ // Near a candle boundary the scheduler deliberately defers. Wait only for
+ // the next completed, grace-qualified cut, never manipulate server clocks.
+ let claims;
+ for(let i=0;i<65;i++){
+  claims=await Promise.all([a.claim(),b.claim()]);
+  if(claims.some(c=>c.lease))break;
+  await new Promise(r=>setTimeout(r,1000));
+ }
+ const c=claims.find(c=>c.lease);assert.ok(c);assert.equal(claims.filter(x=>x.lease).length,1);
+ assert.equal(c.id,id);assert.equal(await a.valid(c),true);
+ const receipt={id,lease:c.lease};
+ const snapshot={cut:c.cut,health:"ready",item:null,outcome:null,state:{policy:"tradeastra-consensus.1",cut:c.cut,buy:{sample:0,success:0,missing:0},sell:{sample:0,success:0,missing:0},pending:null}};
+ await assert.rejects(a.commit(receipt,{...snapshot,cut:c.cut-300000}),{code:"22023"});
+ await db.query("update ta.intelligence_scan set lease_until=clock_timestamp()-interval '1 second' where id=$1",[id]);
+ assert.equal(await a.valid(receipt),false);
+ const replacement=await b.claim();
+ assert.ok(replacement.lease);assert.notEqual(replacement.lease,c.lease);assert.equal(replacement.cut,c.cut);
+ await assert.rejects(a.commit(receipt,snapshot),{code:"42501"});
+ const calculate=async claimed=>{
+  const now=Date.now(),step=300000,cut=claimed.cut;
+  const bars=fixture(1).map((b,i)=>({...b,product:{...b.product,provider:claimed.terms.provider,segment:"products",executionEligible:false,
+   instrumentKey:claimed.terms.instrumentKey,revision:claimed.terms.revision},resolution:"5m",opensAt:cut-(192-i)*step,
+   closesAt:cut-(191-i)*step,availableAt:now,receivedAt:now}));
+  return computeIntelligence(claimed,bars,now,new AbortController().signal);
+ };
+ const actual=await calculate(replacement);
+ assert.ok(actual.item);assert.ok(actual.state.pending);assert.equal(actual.item.confidence.confidencePct,null);
+ assert.equal(await b.commit({id,lease:replacement.lease},actual),true);
+ const ready=await readIntelligence(env,a);assert.equal(ready.status,"ready");assert.equal(ready.sourceCount,1);assert.equal(ready.healthyCount,1);
+ assert.equal(ready.asOf,c.cut);assert.equal(ready.items.length,1);assert.equal(ready.items[0].id,actual.item.id);
+ assert.ok(ready.items[0].publishedAt>=actual.item.publishedAt);assert.deepEqual(await a.claim(),{});
+ // Simulate a previously admitted prediction in an isolated fixture, then
+ // exercise the real commit path for its mature observation/receipt.
+ const newTerms={...terms,instrumentKey:hash(),revision:hash()};
+ const priorCut=c.cut-300000,priorState={policy:"tradeastra-consensus.1",cut:priorCut,
+  buy:{sample:0,success:0,missing:0},sell:{sample:0,success:0,missing:0},pending:{direction:"BUY",
+    entryOpenAt:c.cut-5*300000,exitCut:c.cut,costPerUnit:actual.item.costPerUnit,manifest:hash()}};
+ await db.query("insert into ta.intelligence_scan(id,terms,valid_from,valid_until,enabled,cut,last_success,state) values($1,$2,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes',true,$3,clock_timestamp(),$4)",[id2,JSON.stringify(newTerms),priorCut,JSON.stringify(priorState)]);
+ const m=await a.claim();assert.equal(m.id,id2);
+ const outcome=await calculate(m);assert.ok(outcome.outcome);assert.equal(outcome.outcome.direction,"BUY");
+ const mReceipt={id:id2,lease:m.lease};
+ await assert.rejects(a.commit(mReceipt,{...outcome,outcome:{...outcome.outcome,kind:"missing"}}),{code:"22023"});
+ assert.equal(await a.commit(mReceipt,outcome),true);
+ const saved=(await db.query("select manifest,kind,entry_price,exit_price,observation_hash from ta.intelligence_outcome where scan_id=$1",[id2])).rows;
+ assert.equal(saved.length,1);assert.equal(saved[0].manifest,priorState.pending.manifest);assert.equal(saved[0].kind,outcome.outcome.kind);
+ await assert.rejects(linear.query("select * from ta.intelligence_outcome"),{code:"42501"});
+ await assert.rejects(db.query("update ta.intelligence_scan set terms=terms||'{\"reference\":\"changed\"}'::jsonb where id=$1",[id]),{code:"42501"});
+ await db.query("update ta.intelligence_scan set revoked=true where id=ANY($1::uuid[])",[[id,id2]]);
+ assert.deepEqual(await readIntelligence(env,a),initial);assert.deepEqual(await a.claim(),{});
+});

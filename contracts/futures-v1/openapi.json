@@ -3917,6 +3917,38 @@
         },
         "description": "Read-only demat holdings and INR unallocated balance. No trading."
       }
+    },
+    "/expert-picks/intelligence": {
+      "get": {
+        "operationId": "getTradeAstraPicks",
+        "summary": "Read shared licensed real-source TradeAstra research picks for active authenticated memberships",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Licensed research board or explicit unavailable state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TradeAstraPickBoard"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable, denied or invalid request"
+          }
+        },
+        "description": "Shared read-only, licensed real-source TradeAstra research board. No private broker account, synthetic fallback, or execution authority."
+      }
     }
   },
   "components": {
@@ -14422,6 +14454,373 @@
           "stream",
           "data"
         ]
+      },
+      "TradeAstraPickConfidence": {
+        "type": "object",
+        "required": [
+          "kind",
+          "samples",
+          "successes",
+          "missing",
+          "ratePct",
+          "confidencePct",
+          "intervalPct",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "prospective_net_directional_frequency"
+            ]
+          },
+          "samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "successes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "missing": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ratePct": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "confidencePct": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "intervalPct": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "insufficient_prospective_samples",
+                  "insufficient_observation_coverage"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "TradeAstraPick": {
+        "type": "object",
+        "required": [
+          "id",
+          "model",
+          "provider",
+          "environment",
+          "instrumentKey",
+          "productRevision",
+          "symbol",
+          "quoteCurrency",
+          "timeframe",
+          "cut",
+          "publishedAt",
+          "expiresAt",
+          "direction",
+          "votes",
+          "entryRange",
+          "stop",
+          "targets",
+          "costPerUnit",
+          "confidence",
+          "leverageSuggestion",
+          "leverageReason",
+          "llmValidation",
+          "hypothetical",
+          "executionAuthority"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "model": {
+            "type": "string",
+            "enum": [
+              "tradeastra-consensus.1"
+            ]
+          },
+          "provider": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{1,40}$"
+          },
+          "environment": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{1,40}$"
+          },
+          "instrumentKey": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "productRevision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "symbol": {
+            "type": "string",
+            "pattern": "^[.A-Z0-9][.A-Z0-9_-]{0,63}$"
+          },
+          "quoteCurrency": {
+            "type": "string",
+            "enum": [
+              "USD"
+            ]
+          },
+          "timeframe": {
+            "type": "string",
+            "enum": [
+              "5m",
+              "15m",
+              "30m",
+              "1h",
+              "1d"
+            ]
+          },
+          "cut": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "publishedAt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "BUY",
+              "SELL"
+            ]
+          },
+          "votes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "strategy",
+                "direction",
+                "reason"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "strategy": {
+                  "type": "string",
+                  "enum": [
+                    "TA-001.futures@1",
+                    "TA-002.futures@1",
+                    "TA-003.futures@1",
+                    "TA-004.futures@1"
+                  ]
+                },
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "BUY",
+                    "SELL",
+                    "NONE"
+                  ]
+                },
+                "reason": {
+                  "type": "string",
+                  "pattern": "^[a-z_]{1,48}$"
+                }
+              }
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "entryRange": {
+            "type": "object",
+            "required": [
+              "low",
+              "high"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "low": {
+                "type": "string",
+                "pattern": "^(0|[1-9]\\d{0,19})(\\.\\d{1,18})?$",
+                "maxLength": 39
+              },
+              "high": {
+                "type": "string",
+                "pattern": "^(0|[1-9]\\d{0,19})(\\.\\d{1,18})?$",
+                "maxLength": 39
+              }
+            }
+          },
+          "stop": {
+            "type": "string",
+            "pattern": "^(0|[1-9]\\d{0,19})(\\.\\d{1,18})?$",
+            "maxLength": 39
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(0|[1-9]\\d{0,19})(\\.\\d{1,18})?$",
+              "maxLength": 39
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "costPerUnit": {
+            "type": "string",
+            "pattern": "^(0|[1-9]\\d{0,19})(\\.\\d{1,18})?$",
+            "maxLength": 39
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/TradeAstraPickConfidence"
+          },
+          "leverageSuggestion": {
+            "type": "null"
+          },
+          "leverageReason": {
+            "type": "string",
+            "enum": [
+              "venue_margin_and_liquidation_model_required"
+            ]
+          },
+          "llmValidation": {
+            "type": "string",
+            "enum": [
+              "disabled"
+            ]
+          },
+          "hypothetical": {
+            "type": "boolean",
+            "const": true
+          },
+          "executionAuthority": {
+            "type": "string",
+            "enum": [
+              "NONE"
+            ]
+          }
+        }
+      },
+      "TradeAstraPickBoard": {
+        "type": "object",
+        "required": [
+          "source",
+          "status",
+          "reason",
+          "sourceCount",
+          "healthyCount",
+          "asOf",
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "tradeastra"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "unavailable",
+              "warming",
+              "ready",
+              "degraded"
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "licensed_source_required",
+                  "scanner_disabled",
+                  "source_degraded",
+                  "source_warming",
+                  "capacity_configuration_invalid"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sourceCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4
+          },
+          "healthyCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4
+          },
+          "asOf": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TradeAstraPick"
+            },
+            "minItems": 0,
+            "maxItems": 4
+          }
+        }
       }
     },
     "securitySchemes": {
