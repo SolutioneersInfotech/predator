@@ -16,6 +16,13 @@ const currency=(x:unknown):string|null=>typeof x==="string"&&/^[A-Z0-9]{1,12}$/.
 const text=(x:unknown)=>typeof x==="string"?x:typeof x==="number"&&Number.isSafeInteger(x)?String(x):null;
 function amount(x:unknown):bigint|null{try{return decimal(text(x)??"");}catch{return null;}}
 const positive=(x:unknown)=>{const v=amount(x);return v!==null&&v>0n?v:null;};
+// Persisted catalogue lot and qualified multiplier must be the same exact, positive
+// decimal in source units. Do not accept malformed values or silently coerce numbers.
+export function samePositionMultiplier(a:unknown,b:unknown){
+    if(typeof a!=="string"||typeof b!=="string")return false;
+    const first=positive(a);
+    return first!==null&&first===positive(b);
+}
 const lots=(x:unknown)=>{const v=text(x);return v&&/^-?(0|[1-9]\d{0,14})$/.test(v)?BigInt(v):null;};
 function money(v:bigint|null):Value{if(v===null)return absent("missing_evidence");try{return present(format(v));}catch{return absent("missing_evidence");}}
 const noBot=(id:string,revision:string,reason:Reason):BotPerformance=>({id,revision,currency:null,realized:absent(reason),unrealized:absent(reason),fees:absent(reason)});
@@ -53,7 +60,7 @@ function consistentPositionFacts(p:Row,id:string,symbol:string,unit:string,t:Pro
 // Margined positions contain *open-position* realized results, not historical
 // account realized returns. Do not replace absent provider fields with zero or
 // sum unrelated currencies. Product metadata may qualify a linear mark fallback.
-export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlementCurrency:string|null;symbol?:string}[],terms:Record<string,ProductTerms>,venueUserId?:string){
+export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlementCurrency:string|null;symbol?:string;lot?:string}[],terms:Record<string,ProductTerms>,venueUserId?:string){
     const buckets=new Map<string,{realized:bigint|null;unrealized:bigint|null;markMissing:boolean}>();
     let unknownCurrency=false;
     const products=new Set<string>();
@@ -96,7 +103,7 @@ export function snapshotPerformance(raw:unknown[],instruments:{id:string;settlem
                 // ambiguous or unsupported product metadata.
                 const t=terms[id],symbol=catalogRows[0]?.symbol;
                 if(/^[1-9]\d{0,19}$/.test(id)&&catalogRows.length===1&&catalogCurrency===unit&&typeof symbol==="string"&&symbol.length>0&&symbol.length<=64&&
-                   t?.currency===unit&&positive(t.multiplier)!==null&&consistentPositionFacts(p,id,symbol,unit,t,venueUserId))
+                   t?.currency===unit&&samePositionMultiplier(catalogRows[0]?.lot,t.multiplier)&&consistentPositionFacts(p,id,symbol,unit,t,venueUserId))
                     positionPnlFacts.set(id,{productId:id,size:size.toString(),amount:value,currency:unit,method,symbol,multiplier:t.multiplier});
             }
         }

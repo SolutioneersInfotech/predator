@@ -1647,6 +1647,20 @@ test("position P&L proof is opt-in, snapshot-bound, currency-qualified and never
  for(const mutate of [r=>{const p=r.snapshot.sync.positionPnlProof;p.facts.push({...p.facts[0]});},r=>r.snapshot.positions.push({...r.snapshot.positions[0]}),r=>r.snapshot.sync.positionPnlProof.facts[0].size="3",r=>r.snapshot.sync.positionPnlProof.facts[0].amount="99",r=>r.snapshot.sync.positionPnlProof.facts[0].currency="EUR",r=>r.snapshot.sync.positionPnlProof.facts[0].method="unsupported",r=>delete r.snapshot.sync.riskProducts["27"],r=>r.snapshot.instruments.find(i=>i.id==="27").settlementCurrency="EUR",r=>r.snapshot.instruments.push({...r.snapshot.instruments.find(i=>i.id==="27")}),r=>r.snapshot.positions[0].symbol="ETHINR",r=>r.snapshot.sync.positionPnlProof.facts[0].symbol="ETHINR",r=>r.snapshot.instruments.find(i=>i.id==="27").symbol="ETHINR",r=>r.snapshot.sync.riskProducts["27"].multiplier="0.01",r=>r.snapshot.sync.positionPnlProof.facts[0].multiplier="NaN"]) {
    const x=await change(mutate);assert.ok(x.positions.filter(p=>p.productId==="27").every(p=>!Object.hasOwn(p,"unrealizedPnlEvidence")));assert.deepEqual(x.positions.find(p=>p.productId==="28").unrealizedPnlEvidence,explicit.positions[1].unrealizedPnlEvidence);
  }
+ // A persisted catalogue row may contradict the qualified risk terms and proof.
+ for(const lot of ["0.01","0","-0.001","NaN","1e-3","0.0010000000000000001"]){
+   const x=await change(r=>r.snapshot.instruments.find(i=>i.id==="27").lot=lot);
+   assert.equal(x.positions[0].unrealizedPnlEvidence,undefined,lot);
+   assert.equal(x.positions[0].unrealizedPnl,legacy.positions[0].unrealizedPnl);
+   assert.deepEqual(x.pnl,legacy.pnl);
+   assert.deepEqual(x.positions[1].unrealizedPnlEvidence,explicit.positions[1].unrealizedPnlEvidence);
+ }
+ const equivalent=await change(r=>{
+   r.snapshot.instruments.find(i=>i.id==="27").lot="0.001000";
+   r.snapshot.sync.riskProducts["27"].multiplier="0.0010";
+   r.snapshot.sync.positionPnlProof.facts[0].multiplier="0.00100";
+ });
+ assert.deepEqual(proofs(equivalent),proofs(explicit));
  assert.equal(await store.refreshBroker(original),true);identity=other;noProof(await json(read(suffix)));assert.equal((await json(read(suffix))).positions.length,0);identity=scope;permissions=["account.read"];assert.equal((await read(suffix)).status,403);permissions=["bot.manage","audit.read","account.read"];
  clock+=15000;const stale=await json(read(suffix));assert.equal(stale.state,"error");noProof(stale);assert.equal(stale.positions[0].unrealizedPnl,null);assert.equal(mock.calls.length,before);
  // Same ordinary refresh budget: one wallet, one position, orders and fills,

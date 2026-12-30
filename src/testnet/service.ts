@@ -1,6 +1,6 @@
 import { candleSignal, candleStrategies, type Candle } from "../strategy/candleSignals.js";
 import { numeric } from "../marketData/delta/wire.js";
-import {snapshotPerformance,botPerformance,noBot,verifyBotHistory,positionPnlRevision,type PositionPnlFact,type PositionPnlEvidence,type AccountPerformance,type BotPerformance} from "./performance.js";
+import {snapshotPerformance,botPerformance,noBot,verifyBotHistory,positionPnlRevision,samePositionMultiplier,type PositionPnlFact,type PositionPnlEvidence,type AccountPerformance,type BotPerformance} from "./performance.js";
 import { dailyLossLimit, evaluateDailyLoss, replayProtectiveLosses, qualifiedProduct, type AdmissionEvidence, type ProductTerms, type Journal } from "./dailyLoss.js";
 import {privateHints,type Listen} from "./privateHints.js";
 import {retirement,RetirementError} from "./retirement.js";
@@ -274,10 +274,10 @@ export function createTestnetService(
       proof?.revision===positionPnlRevision&&proof.observedAt===observedAt&&typeof observedAt==="string"&&
       /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(observedAt)&&new Date(observedAt).toISOString()===observedAt&&typeof sync?.metadataAt==="number"&&
       metadataAge>=0&&metadataAge<300000&&Array.isArray(proof.facts);
-    const products=new Map<string,number>(),facts=new Map<string,PositionPnlFact|null>(),catalog=new Map<string,{symbol:string;currency:string|null}|null>();
+    const products=new Map<string,number>(),facts=new Map<string,PositionPnlFact|null>(),catalog=new Map<string,{symbol:string;currency:string|null;lot:string}|null>();
     if(eligible){
       for(const p of visible.positions)products.set(p.productId,(products.get(p.productId)??0)+1);
-      for(const i of visible.instruments)catalog.set(i.id,catalog.has(i.id)?null:{symbol:i.symbol,currency:i.settlementCurrency});
+      for(const i of visible.instruments)catalog.set(i.id,catalog.has(i.id)?null:{symbol:i.symbol,currency:i.settlementCurrency,lot:i.lot});
     }
     if(eligible)for(const f of proof!.facts){
       if(f&&typeof f.productId==="string")facts.set(f.productId,facts.has(f.productId)?null:f);
@@ -292,7 +292,7 @@ export function createTestnetService(
          !/^[1-9]\d{0,19}$/.test(p.productId)||!/^-?[1-9]\d{0,14}$/.test(p.size))return p;
       if(typeof f.amount!=="string"||!/^-?(?:0|[1-9]\d*)(?:\.\d{1,18})?$/.test(f.amount)||f.amount.length>64||
         typeof f.currency!=="string"||!/^[A-Z0-9]{1,12}$/.test(f.currency)||terms?.currency!==f.currency||instrument?.currency!==f.currency||typeof f.symbol!=="string"||f.symbol!==p.symbol||instrument?.symbol!==f.symbol||
-        typeof f.multiplier!=="string"||terms?.multiplier!==f.multiplier||
+        !samePositionMultiplier(terms?.multiplier,f.multiplier)||!samePositionMultiplier(instrument?.lot,f.multiplier)||
         !["venue_reported","linear_mark"].includes(f.method)||!observedAt)return p;
       return {...p,unrealizedPnlEvidence:{revision:positionPnlRevision,productId:f.productId,size:f.size,amount:f.amount,currency:f.currency,method:f.method,observedAt}};
     });
