@@ -30,8 +30,14 @@ export async function verifyExposure(store,account){
  const bots=await store.listBots(account);
  const positions=snapshot.positions.filter(p=>!/^0(?:\.0+)?$/.test(p.size));
  const valid=ok=>check(ok,'EXPOSURE_UNVERIFIED');
+ const day=new Date(asOf).toISOString().slice(0,10);
+ const owners=[];
  valid(new Set(snapshot.positions.map(p=>p.productId)).size===snapshot.positions.length);
  valid(bots.length<=100 && positions.length<=bots.length);
+ // A configuration can remain stopped and unarchived on a product. It is
+ // not the owner of an open position if its complete journal proves zero
+ // inventory. Never ignore a competing or ambiguous inventory attribution.
+ valid(positions.every(p=>bots.filter(b=>b.instrumentId===p.productId&&b.state==='running').length===1));
  for(const bot of bots){
   const rows=positions.filter(p=>p.productId===bot.instrumentId);
   if(!rows.length){
@@ -39,7 +45,21 @@ export async function verifyExposure(store,account){
    continue;
   }
   const pos=rows[0];
-  valid(rows.length===1 && bot.state==='running' && !bot.stopPending && (!bot.lastError||bot.lastError===drainNotice) &&
+  if(bot.state!=='running'){
+   try{
+    valid(rows.length===1&&!bot.stopPending&&!await store.hasDisposition(bot.id)&&!await store.isQuarantined(bot.id)
+      &&await store.netConfirmedLots(bot.id)===0);
+    const journal=await store.dailyLossJournal(bot);
+    // Net zero from an incomplete journal is not sufficient. Use the
+    // existing terminal-order/fill/basis proof, without assigning the
+    // current venue position to this inactive configuration.
+    evaluateDailyLoss({journal,product:bot.instrumentId,venueUserId:account.venueUserId,
+      terms:snapshot.sync.riskProducts[bot.instrumentId],currentSize:0,mark:null,entryPrice:null,
+      maxLoss:bot.maxDailyLoss,now:asOf,micros:fillMicros});
+   }catch{throw new Blocked('EXPOSURE_UNVERIFIED');}
+   continue;
+  }
+  valid(rows.length===1 && !bot.stopPending && (!bot.lastError||bot.lastError===drainNotice) &&
    await store.mayDispatch(account,bot.id,account.generation) &&
    bot.symbol===pos.symbol && Number(bot.stopLossPct)>0 && Number(bot.takeProfitPct)>0 &&
    !await store.hasDisposition(bot.id) && !await store.isQuarantined(bot.id));
@@ -54,13 +74,19 @@ export async function verifyExposure(store,account){
     terms:snapshot.sync.riskProducts[bot.instrumentId],currentSize:size,mark:pos.markPrice,
     entryPrice:pos.entryPrice,maxLoss:bot.maxDailyLoss,now:asOf,micros:fillMicros};
    const replay=replayProtectiveLosses(input);
-   valid(!replay.unavailable&&!replay.breached&&!evaluateDailyLoss(input).breached);
+   valid(!replay.unavailable&&!replay.breached&&!evaluateDailyLoss(input).breached&&await store.handoverRiskClear(bot,day));
    const move=protectionMove(Number(pos.entryPrice),Number(pos.markPrice),size);
    valid(move > -Number(bot.stopLossPct) && move < Number(bot.takeProfitPct));
+   owners.push(bot);
   }catch{throw new Blocked('EXPOSURE_UNVERIFIED');}
  }
- valid(positions.every(p=>bots.filter(b=>b.instrumentId===p.productId).length===1));
  return async()=>{
+  check(before===await store.watermark(account),'STATE_CHANGED');
+  fresh();
+  if(owners.length)check(new Date(Date.now()).toISOString().slice(0,10)===day,'STATE_CHANGED');
+  for(const bot of owners)check(await store.handoverRiskClear(bot,day),'STATE_CHANGED');
+  // Risk-day changes aren't included in the projection watermark; a second
+  // watermark check also detects other committed changes during this proof.
   check(before===await store.watermark(account),'STATE_CHANGED');
   fresh();
  };

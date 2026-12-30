@@ -16,11 +16,20 @@ await assert.rejects(bootstrap(path),/not fresh/);
 await db.query('drop table public.existing');
 await db.end();
 const previous=process.env.TA_PRE_CD_FIXTURE;
+const prior43=process.env.TA_PRE_CD_SCHEMA_43==='1';
+assert.ok(!prior43||previous,"Explicit schema-43 fixture required");
 if(previous||process.env.TA_029_FIXTURE){
  const prior=await import((previous||process.env.TA_029_FIXTURE)+'/deploy/gcp/bootstrap.mjs');
  await prior.bootstrap(path);
 }else await bootstrap(path);
 await assert.rejects(bootstrap(path),/not fresh/);
+if(prior43){
+ for(const mode of modes){
+  const check=await admin('ta_'+mode.toLowerCase());
+  try{assert.equal((await check.query('select max(version) v from b03_admin.migrations')).rows[0].v,43);}
+  finally{await check.end();}
+ }
+}
 if(process.env.TA_029_FIXTURE){
  const check=await admin('ta_paper');
  assert.equal((await check.query('select max(version) v from b03_admin.migrations')).rows[0].v,29);
@@ -78,7 +87,7 @@ try{
  assert.equal((await service.enroll(scope,{apiKey:crypto.randomUUID(),apiSecret:crypto.randomUUID()})).state,'connected');
  reads.length=0;
  if(previous){
-  assert.equal(service.maintenanceSnapshot,undefined);
+  assert.equal(typeof service.maintenanceSnapshot,prior43?'function':'undefined');
   if(store.admitRequest){
    await service.refresh(scope);
    assert.equal(reads.length,0);
@@ -100,6 +109,15 @@ try{
   process.chdir(root);
   for(const mode of modes)await migrate(mode,await migrations());
  });
+ if(prior43){
+  const expected=(await migrations()).length;
+  assert.equal(expected,44);
+  for(const mode of modes){
+   const check=await admin('ta_'+mode.toLowerCase());
+   try{assert.equal((await check.query('select max(version) v from b03_admin.migrations')).rows[0].v,expected);}
+   finally{await check.end();}
+  }
+ }
  reads.length=0;
  await maintenance(env);
  for(const p of ['/v2/orders','/v2/fills'])assert.equal(reads.filter(r=>r===p).length,2);
@@ -153,6 +171,13 @@ try{
   await drainDb.query(`insert into ta_testnet.event(client_id,kind,facts) values ($1,'submitting',$2),($1,'observed',$3)`,
     [client,terms,{venueId:'801',riskVenueUserId:'834110',remaining:'0',rawState:'closed'}]);
   await drainDb.query(`insert into ta_testnet.fill(venue_id,client_id,bot_id,facts) values('800',$1,$2,$3)`,[client,openBot,venueFill]);
+  // An additional stopped, unarchived configuration with no inventory
+  // is not the verified running owner, even on the same instrument.
+  const inactiveBot=crypto.randomUUID();
+  await drainDb.query(`insert into ta_testnet.bot(id,tenant_id,member_id,revision,state,instrument_id,symbol,strategy_id,
+    frame,position_size,max_position_size,max_daily_loss,stop_loss_pct,take_profit_pct,leverage)
+    values($1,$2,$3,1,'stopped','84','BTCUSD','TA-001.futures@1','5m','1','2','100','2','4','1')`,
+    [inactiveBot,scope.tenantId,scope.memberId]);
   await new Promise(resolve=>setTimeout(resolve,1100));
   await handover();
   const staged=await import('../../dist/testnet/service.js');
@@ -169,10 +194,57 @@ try{
    await assert.rejects(badSnapshot({positions:[
      {...account.snapshot.positions[0],size:'0'},...account.snapshot.positions]}),/EXPOSURE_UNVERIFIED/);
    await assert.rejects(badSnapshot({lastVerifiedAt:new Date(Date.now()-16000).toISOString()}),/FRESH_READS_REQUIRED/);
+   assert.equal(await active.netConfirmedLots(inactiveBot),0);
+   // Database enforces at most one running/paused owner, and an ambiguous
+   // projection must independently fail closed.
+   await assert.rejects(drainDb.query("update ta_testnet.bot set state='running' where id=$1",[inactiveBot]),{code:"23505"});
+   await assert.rejects(probe.verifyExposure({...active,listBots:async scope=>
+     (await active.listBots(scope)).map(b=>b.id===inactiveBot?{...b,state:"running"}:b)},account),/EXPOSURE_UNVERIFIED/);
    const confirm=await probe.verifyExposure(active,account);
    await confirm();
-   await drainDb.query("update ta_testnet.bot set state='paused',updated_at=clock_timestamp() where id=$1",[openBot]);
+   const day=new Date(account.snapshot.lastVerifiedAt).toISOString().slice(0,10);
+   const riskState=async state=>{
+    const result=await drainDb.query("update ta_testnet.daily_risk_day set state=$3 where bot_id=$1 and utc_day=$2::date",[openBot,day,state]);
+    assert.equal(result.rowCount,1);
+   };
+   // Real persisted state changes alone (no bot or journal update) invalidate
+   // both a new proof and an already prepared proof.
+   await riskState("pending");
+   await assert.rejects(probe.verifyExposure(active,account),/EXPOSURE_UNVERIFIED/);
    await assert.rejects(confirm(),/STATE_CHANGED/);
+   await riskState("halted");
+   await assert.rejects(probe.verifyExposure(active,account),/EXPOSURE_UNVERIFIED/);
+   await riskState("clear");
+   const restored=await probe.verifyExposure(active,account);
+   await restored();
+   await drainDb.query("update ta_testnet.bot set state='paused',updated_at=clock_timestamp() where id=$1",[openBot]);
+   await assert.rejects(restored(),/STATE_CHANGED/);
+   await drainDb.query("update ta_testnet.bot set state='running',updated_at=clock_timestamp() where id=$1",[openBot]);
+
+   // Legacy halt evidence remains denied even if there is no daily-risk row.
+   const inactive=await active.getBot(scope,inactiveBot);
+   assert.equal(await active.handoverRiskClear(inactive,day),true);
+   await active.appendActivity(inactiveBot,scope,"daily_entry_halt",day);
+   assert.equal(await active.handoverRiskClear(inactive,day),false);
+   // The halt on a stopped flat configuration does not revoke the running
+   // owner's proof. The stopped config's *inventory* is the relevant guard.
+   await (await probe.verifyExposure(active,account))();
+
+   // An apparently net-zero configuration with a terminal intent but absent
+   // fill/receipt proof is unknown, not safely flat. Then a confirmed
+   // nonzero journal also blocks. All data below is disposable DB evidence.
+   const competitor=crypto.randomUUID().replaceAll('-','');
+   await drainDb.query(`insert into ta_testnet.intent(client_id,bot_id,tenant_id,member_id,instrument_id,terms,reservation,state,venue_order_id)
+    values($1,$2,$3,$4,'84',$5,'1','observed_filled','802')`,[competitor,inactiveBot,scope.tenantId,scope.memberId,terms]);
+   assert.equal(await active.netConfirmedLots(inactiveBot),0);
+   await assert.rejects(probe.verifyExposure(active,account),/EXPOSURE_UNVERIFIED/);
+   const competingFill={...venueFill,id:'803',order_id:'802'};
+   await drainDb.query(`insert into ta_testnet.event(client_id,kind,facts) values ($1,'submitting',$2),($1,'observed',$3)`,
+    [competitor,terms,{venueId:'802',riskVenueUserId:'834110',remaining:'0',rawState:'closed'}]);
+   await drainDb.query(`insert into ta_testnet.fill(venue_id,client_id,bot_id,facts) values('803',$1,$2,$3)`,[competitor,inactiveBot,competingFill]);
+   assert.equal(await active.netConfirmedLots(inactiveBot),1);
+   await assert.rejects(probe.verifyExposure(active,account),/EXPOSURE_UNVERIFIED/);
+   await drainDb.query("update ta_testnet.bot set state='paused',updated_at=clock_timestamp() where id=$1",[openBot]);
   }finally{await running.close();await active.close();}
 
   await new Promise(resolve=>setTimeout(resolve,1100));
