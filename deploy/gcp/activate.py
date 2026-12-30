@@ -334,8 +334,14 @@ def host_environment(process):
         const values=Object.assign({},...files.map(f=>parseEnv(fs.readFileSync(f,'utf8'))));
         const active=Object.fromEntries(fs.readFileSync(proc,'utf8').split('\0').filter(Boolean)
           .map(v=>[v.slice(0,v.indexOf('=')),v.slice(v.indexOf('=')+1)]));
+        // LogNamespace=tradeastra injects LOG_NAMESPACE into the unit.
+        // Accept only this pinned namespace, not an arbitrary system value.
+        // An explicit config value must agree with that same active value.
+        if(active.LOG_NAMESPACE!=='tradeastra'||
+           (Object.hasOwn(values,'LOG_NAMESPACE')&&values.LOG_NAMESPACE!==active.LOG_NAMESPACE))process.exit(1);
         const system=/^(INVOCATION_ID|USER|HOME|LOGNAME|SHELL|PATH|LANG|LC_[A-Z_]+|JOURNAL_STREAM|SYSTEMD_EXEC_PID|MEMORY_PRESSURE_[A-Z_]+)$/;
         for(const k of new Set([...Object.keys(values),...Object.keys(active)])){
+          if(k==='LOG_NAMESPACE')continue;
           if((Object.hasOwn(values,k)||!system.test(k))&&active[k]!==values[k])process.exit(1);
         }
     """,process/'environ',*files,env={'PATH':'/usr/bin:/bin'})
@@ -821,15 +827,20 @@ def adopt():
     require(host_matches(active) and not HOLD.exists() and not (BASE/'.recovery').exists())
     require(run('systemctl','show','-p','NeedDaemonReload','--value',UNITS[1])=='no')
     require(str(HOST) in run('systemctl','show','-p','ExecStart','--value',UNITS[1]))
-    require(schema()==[manifest(active)]*2 and drain_state() in ('open',active.name))
+    initial_gate=drain_state()
+    require(schema()==[manifest(active)]*2 and initial_gate in ('open',active.name))
     doctor(active)
     drain=begin_drain(active,active)
     require(drain==active.name)
     try:
         check_release(active,active,drain)
     except Exception:
-        health(active)
-        clear_drain(drain)
+        # A first preflight deferral may restore the unchanged open runtime.
+        # An adoption retry after any post-restart failure entered with the
+        # same release's closed gate. Never reopen it on a failed retry.
+        if initial_gate=='open':
+            health(active)
+            clear_drain(drain)
         raise
     phase='adopt-worker-restart'
     run('systemctl','restart',UNITS[1])
