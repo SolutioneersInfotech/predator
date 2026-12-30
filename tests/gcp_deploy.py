@@ -382,6 +382,33 @@ class Deployment(unittest.TestCase):
         self.assertFalse(cd.HOLD.exists())
         self.assertEqual(self.gate,'open')
 
+    def test_043_failed_target_health_never_starts_incompatible_previous_worker(self):
+        self.install_drain()
+        old_schema='042'
+        new_schema='042\n043-local-abort'
+        cd.schema.return_value=[old_schema]*2
+        cd.manifest.side_effect=lambda release:old_schema if release==self.old else new_schema
+        cd.migrate.side_effect=lambda release:setattr(cd.schema,'return_value',[new_schema]*2)
+        # Old health succeeds for drain establishment. Target health fails
+        # after systemd start; migration is already committed.
+        cd.health.side_effect=[None]+[RuntimeError()]*12
+        with self.assertRaises(RuntimeError):
+            cd.deploy(self.new)
+        self.assertTrue(cd.HOLD.exists())
+        self.assertEqual(cd.CURRENT.resolve(),self.new)
+        self.assertEqual(self.gate,self.new.name)
+        self.assertEqual(cd.health.call_args_list[0].args,(self.old,))
+        self.assertTrue(all(call.args[0]==self.new for call in cd.health.call_args_list[1:]))
+        cd.health.side_effect=None
+        with self.assertRaises(RuntimeError):
+            cd.recover('previous')
+        self.assertTrue(cd.HOLD.exists())
+        self.assertEqual(self.gate,self.new.name)
+        cd.recover('target')
+        self.assertFalse(cd.HOLD.exists())
+        self.assertEqual(cd.CURRENT.resolve(),self.new)
+        self.assertEqual(self.gate,'open')
+
     def test_drain_compatible_rollback_reopens_only_after_old_health(self):
         self.install_drain()
         cd.health.side_effect=[None]+[RuntimeError()]*12+[None]

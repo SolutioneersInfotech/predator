@@ -8,7 +8,7 @@ type Row=Record<string,unknown>;
 type Facts={
   emergency_complete:boolean;admin:boolean;legacy:boolean;valid:boolean;used:boolean;busy:boolean;pending:boolean;shared:boolean;
   decisions:{kind:string;at:string;generation:string;venue:string;revision:number;instrument:string}[]|null;
-  intents:{client:string;order:string|null;state:string;terms:Row;owned:boolean}[]|null;
+  intents:{client:string;order:string|null;state:string;terms:Row;owned:boolean;localAbort?:Row|null}[]|null;
   fills:{id:string;client:string;facts:Row}[]|null;
 };
 type Action="discover"|"archive"|"delete"|"preview"|"confirm";
@@ -29,6 +29,14 @@ function inventory(f:Facts,b:StoredBotRecord){
   let net=0n;
   for(const i of intents){
     const size=lots(i.terms.size);
+    if(i.state==="not_dispatched"){
+      if(!i.owned||!size||i.order!==null||!["open","close"].includes(String(i.terms.action))||
+         i.terms.product!==b.instrumentId||!Number.isSafeInteger(i.terms.candleClose)||
+         i.localAbort?.localOutcome!=="not_dispatched"||
+         !["expired_before_dispatch","authorization_revoked"].includes(String(i.localAbort?.reason))||
+         fills.some(x=>x.client===i.client))return null;
+      continue;
+    }
     if(i.state==="observed_rejected"){
       if(!i.owned||!size||i.order!==null||i.terms.action!=="open"||i.terms.product!==b.instrumentId||
          fills.some(x=>x.client===i.client))return null;

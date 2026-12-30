@@ -894,12 +894,13 @@ export function createTestnetService(
 
     try {
       if (!(await authorizeScope(scope))) {
-        await store.recordEvent(clientId, "unknown", "unknown", { reason: "authorization_revoked" });
+        if(Number.isFinite(expiresAt))await store.recordNotDispatched(bot,clientId,"authorization_revoked");
+        else await store.recordEvent(clientId, "unknown", "unknown", { reason: "authorization_revoked" });
         return false;
       }
       if (now()>=expiresAt) {
-        await store.recordEvent(clientId,"unknown","unknown",{reason:"expired_before_dispatch"});
-        bot.lastError="Candle expired during admission. Dispatch withheld pending reconciliation.";
+        await store.recordNotDispatched(bot,clientId,"expired_before_dispatch");
+        bot.lastError="Candle expired during admission. No order was dispatched.";
         await store.updateBot(bot);
         return false;
       }
@@ -1553,7 +1554,8 @@ export function createTestnetService(
           lastSignal: null,
           lastError: null,
         };
-        await store.insertBot(bot);
+        try{await store.insertBot(bot);}
+        catch(error){if(error instanceof TestnetDeploymentDrainError)throw new TestnetError(409,"Deployment maintenance is holding new TESTNET strategies. Retry after the release.");throw error;}
         await store.appendActivity(bot.id, scope, "created", `Configured ${instrument.symbol} (${cmd.strategyId})`);
         return { bot: await toReport(bot, acct.snapshot), board: await buildBoard(scope) };
       }

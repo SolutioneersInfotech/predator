@@ -74,7 +74,7 @@ try{
  if(!ownerScope&&!drainSha)check(!(await pool.query("select from ta_testnet.bot where state='running' limit 1")).rowCount,'RUNNING_BOTS');
  const outstanding=async(deferred=[])=>{
   const resolved=(await pool.query("select to_regclass('ta_testnet.valid_owner_resolution') as installed")).rows[0].installed;
-  return (await pool.query("select from ta_testnet.intent where state not in ('observed_filled','observed_canceled','observed_rejected')"+
+  return (await pool.query("select from ta_testnet.intent where state not in ('observed_filled','observed_canceled','observed_rejected','not_dispatched')"+
    (resolved?' and client_id not in (select client_id from ta_testnet.valid_owner_resolution)':'')+
    " and not (client_id=any($1::text[]) and state='unknown' and venue_order_id is null"+
    " and not exists(select from ta_testnet.fill f where f.client_id=ta_testnet.intent.client_id)) limit 1",[deferred])).rowCount;

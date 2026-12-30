@@ -106,6 +106,7 @@ function createMemoryStore() {
       return structuredClone(b);
     },
     async insertBot(bot) {
+      if(drain&&["grid.futures@1","donchian.futures@1","bands.futures@1"].includes(bot.strategyId))throw new TestnetDeploymentDrainError();
       bots.set(bot.id, structuredClone(bot));
     },
     async updateBot(bot, expectedRevision) {
@@ -150,13 +151,18 @@ function createMemoryStore() {
     async recoveryBots(){return [];},
     async listUnresolvedIntents(botId) {
       return [...intents.values()]
-        .filter((i) => i.botId === botId && !["observed_filled", "observed_canceled","observed_rejected"].includes(i.state))
+        .filter((i) => i.botId === botId && !["observed_filled", "observed_canceled","observed_rejected","not_dispatched"].includes(i.state))
         .map((i) => structuredClone(i));
     },
     async entryRecorded(bot,close,includeExits=false) {
       return [...intents.values()].some(i=>i.botId===bot.id&&(includeExits||i.terms.action==="open")&&i.terms.candleClose>=close);
     },
     async legacyMarginRejection(){return null;},
+    async recordNotDispatched(bot,id,reason){
+      const i=intents.get(id);
+      assert.equal(i?.state,"submitting");assert.equal(i.botId,bot.id);
+      await store.recordEvent(id,"not_dispatched","not_dispatched",{localOutcome:"not_dispatched",reason});
+    },
     async recordMarginRejection(bot,id){
       await store.recordEvent(id,"observed","observed_rejected",{rawState:"rejected",status:400,code:"insufficient_margin"});
       await store.appendActivity(bot.id,bot,"entry_rejected","insufficient_margin");
@@ -1547,7 +1553,8 @@ test("TESTNET candle strategies fail closed on invalid responses and expiration 
     assert.equal(posts,0,failure);
     assert.equal(store._debug.intents.size,failure==="expiry"?1:0,failure);
     if(failure==="expiry"){
-      assert.equal((await store.listUnresolvedIntents(bot.id))[0].state,"unknown");
+      assert.equal((await store.listUnresolvedIntents(bot.id)).length,0);
+      assert.equal([...store._debug.intents.values()][0].state,"not_dispatched");
       assert.match((await store.getBot(scope,bot.id)).lastError,/expired during admission/);
     }
   }
@@ -1594,4 +1601,62 @@ test("GET TESTNET performance presents scoped confirmed account and bot evidence
  clock+=16000;
  const stale=await (await fetch(base+"/performance")).json();assert.equal(stale.account.state,"unavailable");assert.equal(stale.bots[0].unrealized.value,null);
  assert.equal(mock.calls.length,before);
+});
+
+test("expired Grid layer is terminal local non-dispatch; restart protects confirmed inventory",async t=>{
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+  let now=1800000005,price=99000,position=0,expireLayer=false,posts=0,lookups=0;
+  const fills=[],orders=new Map();
+  const mock=mockDeltaTransport({position:()=>position?[{product_id:27,size:position,entry_price:99000,mark_price:price}]:[],
+    lookupOrder:cid=>{lookups++;return orders.get(cid);},fills:()=>fills});
+  const transport=async(url,init)=>{
+    if(url.pathname==="/v2/history/candles"){
+      const end=now-now%300;
+      return Response.json({success:true,result:Array.from({length:22},(_,i)=>{
+        const close=i===21?price:100000;return {time:end-(22-i)*300,high:close,low:close,close};
+      })});
+    }
+    if(init.method==="POST"){
+      posts++;const body=JSON.parse(init.body),id=String(500+orders.size);
+      orders.set(body.client_order_id,{...body,id,unfilled_size:0,state:"closed"});
+      fills.push(qualifiedFill({id:"fill"+id,order_id:id,product_id:"27",side:body.side,
+        price:String(price),size:String(body.size),created_at:String(now*1e6)}));
+      position+=body.side==="buy"?body.size:-body.size;
+      return Response.json({success:true,result:orders.get(body.client_order_id)});
+    }
+    return mock.fn(url,init);
+  };
+  const insert=store.beginIntent;
+  store.beginIntent=async(...args)=>{await insert(...args);if(expireLayer)now=now-now%300+300;};
+  const service=()=>createTestnetService(SECRET_ENV,store,transport,()=>now*1000);
+  let svc=service();t.after(()=>svc.close());
+  await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"grid.futures@1",frame:"5m",
+    positionSize:"1",maxPositionSize:"3",maxDailyLoss:"100000",stopLossPct:"5",takeProfitPct:"5"});
+  await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+  await svc.tickAll(async()=>true);assert.equal(position,1);assert.equal(posts,1);
+  now=1800000592;price=98000;expireLayer=true;
+  await svc.tickAll(async()=>true);
+  assert.equal(position,1);assert.equal(posts,1);
+  assert.deepEqual([...store._debug.intents.values()].map(i=>i.state),["observed_filled","not_dispatched"]);
+  assert.equal((await store.listUnresolvedIntents(bot.id)).length,0);
+  const before=lookups;await svc.close();svc=service();expireLayer=false;
+  now+=80;price=90000;
+  await svc.tickAll(async()=>true);
+  assert.equal(position,0);assert.equal(posts,2);
+  assert.equal(lookups,before,"local abort must not require a venue order lookup");
+  assert.equal([...orders.values()].at(-1).reduce_only,true);
+  assert.equal([...orders.values()].at(-1).size,1);
+});
+
+test("experimental strategy creation remains fenced until the release drain reopens",async t=>{
+ const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore(),mock=mockDeltaTransport();
+ const svc=createTestnetService(SECRET_ENV,store,mock.fn);t.after(()=>svc.close());
+ await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+ const command={action:"create",instrumentId:"27",strategyId:"grid.futures@1",frame:"5m",positionSize:"1",maxPositionSize:"3",maxDailyLoss:"100",stopLossPct:"5",takeProfitPct:"5"};
+ store._debug.setDrain(true);
+ await assert.rejects(svc.command(scope,command),/Deployment maintenance is holding new TESTNET strategies/);
+ assert.equal((await store.listBots(scope)).length,0);
+ store._debug.setDrain(false);
+ assert.equal((await svc.command(scope,command)).bot.state,"stopped");
 });

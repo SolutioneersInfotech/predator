@@ -1,5 +1,5 @@
 import { abs, decimal, format, round, SCALE } from "../quantitative/decimal.js";
-import { qualifiedProduct, type Journal, type ProductTerms } from "./dailyLoss.js";
+import { qualifiedProduct, provenLocalAbort, type Journal, type ProductTerms } from "./dailyLoss.js";
 
 type Row=Record<string,unknown>;
 type Reason="available"|"snapshot_unavailable"|"missing_evidence"|"unverified_currency"|"missing_mark"|"inventory_mismatch"|"incomplete_journal";
@@ -85,6 +85,10 @@ export function botPerformance(input:BotInput):BotPerformance{
         byClient.delete(i.clientId);
         const size=lots(t.size);
         if(t.product!==product||!size||size<0n||!["buy","sell"].includes(String(t.side))||!["open","close"].includes(String(t.action)))return invalid();
+        if(i.state==="not_dispatched"){
+            if(!provenLocalAbort(i,matched))return invalid();
+            continue;
+        }
         if(i.state==="observed_rejected"){
             if(i.venueOrderId||matched.length||last.rawState!=="rejected"||last.status!==400||last.code!=="insufficient_margin")return invalid();
             continue;
@@ -169,7 +173,11 @@ export {noBot};
 // conflict may be manual activity and invalidates current mark attribution.
 export function verifyBotHistory(journal:Journal,product:string,history:{id:string;productId:string;side:string|null;size:string;price:string;createdAt:string|null}[],micros:(x:unknown)=>number|null,asOf:number):boolean{
     if(history.length>=1000||journal.fills.length>10000||journal.intents.length>10000)return false;
-    const genesis=journal.intents.find(i=>row(row(i.submitting).riskBasis).flatGenesis===true);
+    // A local non-send is never the start of actual venue history; reject
+    // contradictory proof before looking for the first dispatched genesis.
+    const filledClients=new Set(journal.fills.map(f=>f.clientId));
+    if(journal.intents.some(i=>i.state==="not_dispatched"&&(filledClients.has(i.clientId)||!provenLocalAbort(i,[]))))return false;
+    const genesis=journal.intents.find(i=>i.state!=="not_dispatched"&&row(row(i.submitting).riskBasis).flatGenesis===true);
     const admitted=row(row(genesis?.submitting).riskBasis).admittedAt;
     if(typeof admitted!=="number"||!Number.isSafeInteger(admitted)||admitted<=0||admitted>asOf)return false;
     const expected=new Map(journal.fills.map(f=>[f.venueId,row(f.facts)]));
