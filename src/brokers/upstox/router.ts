@@ -77,6 +77,9 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
     const deltaEnabled=delta&&runtimeAllowed(environment)&&access?.deltaProductionRead===true&&access.ready;
     const retailEnabled=retail&&runtimeAllowed(environment)&&access?.ready===true&&retailReadAllowed(environment,access.retailProductionRead);
     const dormant=(delta&&!deltaEnabled)||(retail&&!retailEnabled);
+    // Vault and router must agree; refuse save and decrypt too if either
+    // production activation boundary is missing/off. This method only denies.
+    if(dormant)access?.disableProductionProfile(environment);
     const load=(session:Session)=>access?.load(session,runtimeAllowed);
     const provisioned=accountOnly||dhan||angel||!!crypto;
     const route=crypto??(sandbox?"dhan-sandbox":provider);

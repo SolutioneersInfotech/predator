@@ -66,7 +66,12 @@ function credentials(b:Record<string,unknown>,environment:string):Credentials{
 
 export function workspaceAccess(directory:Directory,auth:Auth,material:string|undefined,deltaProductionRead=false,retailFlags:RetailReadFlags={}){
  const retailProductionRead=Object.freeze({groww:retailFlags.groww===true,breeze:retailFlags.breeze===true});
- const productionReadAllowed=(environment:string)=>environment==="india-production"?deltaProductionRead===true:retailReadAllowed(environment,retailProductionRead);
+ // A missing or mismatched runtime adapter is an additional deny-only fence.
+ // It cannot turn a flag on; enabling requires a new, consistently configured
+ // runtime. Register before serving the directory or accepting credentials.
+ const unavailableProduction=new Set<string>();
+ const productionReadAllowed=(environment:string)=>!unavailableProduction.has(environment)&&
+   (environment==="india-production"?deltaProductionRead===true:retailReadAllowed(environment,retailProductionRead));
  const router=express.Router();
  const derive=(context:string)=>{
    if(!material||material.length<32)throw new Unavailable(503,"protected_storage_required");
@@ -151,6 +156,9 @@ export function workspaceAccess(directory:Directory,auth:Auth,material:string|un
    res.status(status).json({code:e instanceof Unavailable&&e.reason==="broker_profile_unavailable"?"broker_profile_unavailable":status===403?"workspace_access_denied":status===409?"workspace_conflict":status===422?"invalid_workspace_request":"workspace_unavailable"});
  });
  return {router,ready,deltaProductionRead,retailProductionRead,slots,conflicts,
+   disableProductionProfile(environment:string){
+     if(["india-production","groww-read","breeze-read"].includes(environment))unavailableProduction.add(environment);
+   },
    sessionKey:()=>derive("session").toString("hex"),
    async load(s:Session,permitted:(environment:string)=>boolean=()=>true){
      const values=new Map<string,Personal>();

@@ -176,18 +176,35 @@ test("router and vault must both allow a retail flag; runtime-disabled stale rec
     const origin="https://terminal.invalid",sessionId=randomBytes(32).toString("hex");
     const user={tenantId:"org",userId:"member",sessionRevision:"1",permissions:["catalog.read","account.read"],csrfToken:"csrf",expiresAt:new Date(Date.now()+3600000).toISOString()};
     const auth={read:async()=>user,withSession:async(_,s,fn)=>{assert.equal(s,user);return fn();}};
-    const rows=[{environment:"groww-read",revision:"01234567-89ab-4def-8901-23456789abcd",sealed:"opaque unreadable fixture"}];
-    const access=workspaceAccess({control:async(_,__,op)=>{assert.equal(op,"load");return rows;}},auth,randomBytes(32).toString("hex"),false,{groww:true});
+    const revision="01234567-89ab-4def-8901-23456789abcd";
+    let rows=[{environment:"groww-read",revision,sealed:"opaque unreadable fixture"}],writes=[];
+    const access=workspaceAccess({control:async(tenant,member,op,p)=>{
+        assert.equal(tenant,user.tenantId);assert.equal(member,user.userId);
+        if(op==="load")return rows;
+        if(op==="forget"){assert.equal(p.environment,"groww-read");assert.equal(p.previous,revision);rows=[];writes.push(op);return {};}
+        throw Error("Unexpected operation: "+op);
+    }},auth,randomBytes(32).toString("hex"),false,{groww:true});
     const never=async()=>assert.fail("disabled provider outbound");
     // Simulate a mistakenly different runtime/router and vault config. Neither
     // retail profile has matching enablement; the Groww opaque record is not used.
     const broker=brokerConnections({TA_BREEZE_PRODUCTION_READ:"1"},origin,auth,never,Date.now,undefined,access,never);
-    const app=express(),extension=express.Router();extension.use("/broker-connections",broker.router);
+    const app=express(),extension=express.Router();extension.use("/workspace-access",access.router);extension.use("/broker-connections",broker.router);
     app.use("/api/v1",sessionRouter(origin,auth,{},undefined,extension));
     const server=app.listen(0,"127.0.0.1");t.after(()=>{server.close();broker.close()});await once(server,"listening");
-    const base="http://127.0.0.1:"+server.address().port+"/api/v1/broker-connections";
-    const res=await fetch(base,{headers:{origin,cookie:"__Host-ta_session="+sessionId}});assert.equal(res.status,200);
+    const base="http://127.0.0.1:"+server.address().port+"/api/v1";
+    const request=(path,body)=>fetch(base+path,{method:body?"POST":"GET",headers:{origin,cookie:"__Host-ta_session="+sessionId,"X-CSRF-Token":"csrf","Content-Type":"application/json"},body:JSON.stringify(body)});
+    const res=await request("/broker-connections");assert.equal(res.status,200);
     assert.ok(!(await res.json()).items.some(p=>p.environment==="groww-read"||p.environment==="breeze-read"));
+    assert.deepEqual([...(await access.load(user))],[]); // both deny even the direct vault load
+    for(const environment of ["groww-read","breeze-read"]){
+        const provider=environment.split("-")[0];
+        for(const [path,body] of [["/workspace-access",{action:"save",environment,previous:null}],["/broker-connections/"+provider+"/connect",{environment}],
+            ["/broker-connections/"+provider+"/read?resource=account",undefined]]){
+            const r=await request(path,body);assert.equal(r.status,403);assert.deepEqual(await r.json(),{code:"broker_profile_unavailable"});
+        }
+    }
+    assert.equal((await request("/workspace-access",{action:"forget",environment:"groww-read",previous:revision})).status,200);
+    assert.deepEqual(rows,[]);assert.deepEqual(writes,["forget"]);
 });
 
 test("Breeze accepts only the official grouped ASCII ISIN format and deduplicates canonical holdings",async()=>{
