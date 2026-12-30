@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 import fcntl
+from functools import lru_cache
 import uuid
 import getpass
 import hashlib
@@ -51,11 +52,12 @@ def manifest(release):
     require(files)
     return '\n'.join(f'{i}:{p.name}:{hashlib.sha256(p.read_bytes()).hexdigest()}' for i,p in enumerate(files,1))
 
-def reconcile(release,runner,owner=None,drain=None):
+def reconcile(release,runner,owner=None,drain=None,handover=False):
+    require(not handover or drain)
     require(not owner or not drain)
     if drain is not None:
         require(re.fullmatch('[a-f0-9]{40}',drain))
-    arguments=[owner] if owner else (['--drain='+drain] if drain else [])
+    arguments=[owner] if owner else ([('--handover=' if handover else '--drain=')+drain] if drain else [])
     try:
         return run('systemd-run','--wait','--quiet','--collect','--pipe','-p','User=tradeastra',
         '-p','RuntimeMaxSec=100','-p','NoNewPrivileges=yes','-p','MemoryMax=220M',
@@ -67,7 +69,7 @@ def reconcile(release,runner,owner=None,drain=None):
         if code not in {b'MAINTENANCE_'+name.encode() for name in (
           'PROFILE_INVALID','DATABASE_PROFILE','QUOTA_SCHEMA_MISMATCH','PENDING_STOP','RUNNING_BOTS',
           'AUTHORITY_DENIED','IDENTITY_UNVERIFIED','FLATNESS_UNVERIFIED','FRESH_READS_REQUIRED',
-          'SNAPSHOT_UNSAFE','AUTHORITY_CHANGED','OWNER_SCOPE_MISSING','UNSAFE_ACCOUNT','STATE_CHANGED','UNRESOLVED_INTENT')}:
+          'EXPOSURE_UNVERIFIED','SNAPSHOT_UNSAFE','AUTHORITY_CHANGED','OWNER_SCOPE_MISSING','UNSAFE_ACCOUNT','STATE_CHANGED','UNRESOLVED_INTENT')}:
             code=b'MAINTENANCE_CHECK_FAILED'
         record(runner.name,code.decode())
         print(code.decode(),file=sys.stderr)
@@ -146,10 +148,12 @@ def backup(dest):
     (dest/'SHA256SUMS').write_text(run('sha256sum',*files,cwd=dest)+'\n')
     run('sha256sum','-c','SHA256SUMS',cwd=dest)
 
-def migrate(release):
+def migrate(release,online=False):
     db=admin()
     env=dict(PATH=db['PATH'],B03_HOST=db['PGHOST'],B03_PORT=db['PGPORT'],
              B03_ADMIN_USER=db['PGUSER'],B03_ADMIN_PASSWORD=db['PGPASSWORD'])
+    if online:
+        env['B03_ONLINE_EXPANSION']='1'
     run('node','db/scripts/admin.mjs','migrate',cwd=release,env=env,timeout=300)
     require(schema()==[manifest(release)]*2)
 
@@ -175,10 +179,15 @@ def stop():
 def health(release,legacy=False):
     for unit in UNITS:
         require(run('systemctl','is-active',unit)=='active')
-        pid=run('systemctl','show','-p','MainPID','--value',unit)
-        require((Path('/proc')/pid/'cwd').resolve()==release)
+        process=main_process(unit)
+        if unit==UNITS[0] or not supervised(process):
+            require((process/'cwd').resolve(strict=True)==release)
     invocation=run('systemctl','show','-p','InvocationID','--value',UNITS[1])
     require(re.fullmatch('[a-f0-9]{32}',invocation))
+    if supervised(process):
+        owner=worker_owner(process,invocation)
+        require(host_matches(release) and host_matches(owner) and equivalent(owner,release))
+        require(main_process(UNITS[1])==process)
     if legacy:
         # Explicit owner recovery only. Process stability is not scan readiness.
         time.sleep(15)
@@ -247,6 +256,10 @@ def category(path):
 
 def retain(target,old,dest):
     releases={target,old,CURRENT.resolve(strict=True)}
+    if host_matches(target):
+        # An API-only cut can leave the worker several releases behind.
+        process=main_process(UNITS[1])
+        releases.add((process/'cwd').resolve(strict=True))
     backups={dest}
     # Owner resume preserves the prior attempt independently of .recovery.
     for record_path in BACKUPS.glob('before-owner-resume-*.json'):
@@ -283,6 +296,233 @@ def record(sha,stage):
         phase=stage
     run('logger','-t','tradeastra-cd','--',sha+' '+stage)
 
+HOST=Path('/usr/local/libexec/tradeastra-worker.mjs')
+DROPIN=Path('/etc/systemd/system/tradeastra@worker.service.d/rolling.conf')
+
+def host_matches(release):
+    folder=release/'deploy/gcp'
+    marker=folder/'rolling-v1'
+    return (drain_capable(release) and trusted_file(marker)
+            and marker.read_text()=='single-host-worker-v1\n'
+            and all(trusted_file(path) and trusted_file(folder/name)
+                    and path.read_bytes()==(folder/name).read_bytes()
+                    for path,name in [(HOST,'worker-host.mjs'),(DROPIN,'rolling-worker.conf')]))
+
+def main_process(unit):
+    pid=run('systemctl','show','-p','MainPID','--value',unit)
+    require(re.fullmatch('[1-9][0-9]*',pid))
+    return Path('/proc')/pid
+
+def supervised(process):
+    return (process/'cmdline').read_bytes().split(b'\0')==[b'/usr/bin/node',os.fsencode(HOST),b'']
+
+def host_environment(process):
+    # Compare inside an isolated local process. Neither environment, diff,
+    # secret hashes nor variable values may appear in argv or diagnostics.
+    require(supervised(process))
+    # util-linux flock -F keeps the locked inode through exec. Reject a
+    # replaced host script until the unit has been deliberately restarted.
+    require(any(fd.resolve()==HOST for fd in (process/'fd').iterdir()))
+    files=[ETC/'runtime.env',ETC/'roles.env']
+    if (ETC/'worker.env').exists():
+        files.append(ETC/'worker.env')
+    for path in files:
+        require(trusted_file(path) and not path.stat().st_mode&0o077)
+    run('/usr/bin/node','-e',r"""
+        const fs=require('node:fs'),{parseEnv}=require('node:util');
+        const [proc,...files]=process.argv.slice(1);
+        const values=Object.assign({},...files.map(f=>parseEnv(fs.readFileSync(f,'utf8'))));
+        const active=Object.fromEntries(fs.readFileSync(proc,'utf8').split('\0').filter(Boolean)
+          .map(v=>[v.slice(0,v.indexOf('=')),v.slice(v.indexOf('=')+1)]));
+        const system=/^(INVOCATION_ID|USER|HOME|LOGNAME|SHELL|PATH|LANG|LC_[A-Z_]+|JOURNAL_STREAM|SYSTEMD_EXEC_PID|MEMORY_PRESSURE_[A-Z_]+)$/;
+        for(const k of new Set([...Object.keys(values),...Object.keys(active)])){
+          if((Object.hasOwn(values,k)||!system.test(k))&&active[k]!==values[k])process.exit(1);
+        }
+    """,process/'environ',*files,env={'PATH':'/usr/bin:/bin'})
+
+def ensure_supervisor():
+    # A successor crash can put Restart=always in auto-restart for 15s.
+    # Start only an inactive/failed pinned unit, never kill an active owner.
+    for attempt in range(21):
+        state=run('systemctl','show','-p','ActiveState','--value',UNITS[1])
+        if state=='active':
+            process=main_process(UNITS[1])
+            if supervised(process):
+                host_environment(process)
+                return
+        elif state in ('inactive','failed') and attempt==0:
+            require(run('systemctl','show','-p','NeedDaemonReload','--value',UNITS[1])=='no')
+            require(str(HOST) in run('systemctl','show','-p','ExecStart','--value',UNITS[1]))
+            run('systemctl','start',UNITS[1])
+        time.sleep(1)
+    require(False)
+
+
+def worker_owner(process,invocation):
+    # SIGUSR2 preserves InvocationID. A ready line from the predecessor
+    # alone is insufficient. Require exactly one surviving, ready child.
+    owner=(process/'cwd').resolve(strict=True)
+    require(owner.parent==BASE and re.fullmatch('[a-f0-9]{40}',owner.name))
+    line=run('journalctl','--namespace=tradeastra','--no-pager','-o','cat','-n','1',
+             '_SYSTEMD_INVOCATION_ID='+invocation,'--grep=^tradeastra_worker_owner ')
+    children=(process/'task'/process.name/'children').read_text().split()
+    require(len(children)==1 and children[0].isdecimal())
+    require(line=='tradeastra_worker_owner '+owner.name+' '+children[0])
+    require((process.parent/children[0]/'cwd').resolve(strict=True)==owner)
+    return owner
+
+@lru_cache(maxsize=8)
+def equivalent(left,right):
+    if left==right:
+        return True
+    # All non-API code, dependencies and resources must be byte-identical.
+    # Never classify by a commit message or by an operator-supplied flag.
+    def tree(root):
+        result={}
+        for name in ('dist','src','db','contracts','node_modules','package.json','package-lock.json'):
+            path=root/name
+            require(path.exists() and not path.is_symlink())
+            for p in path.rglob('*') if path.is_dir() else [path]:
+                require(not p.is_symlink())
+                rel=p.relative_to(root).as_posix()
+                if p.is_dir() or rel in ('src/runtime/api.ts','dist/runtime/api.js',
+                        'dist/runtime/api.js.map','dist/runtime/api.d.ts','dist/runtime/api.d.ts.map'):
+                    continue
+                require(p.is_file())
+                with p.open('rb') as f:
+                    result[rel]=hashlib.file_digest(f,'sha256').digest()
+        return result
+    return tree(left)==tree(right)
+
+def online_compatible(old,target):
+    # Explicit opt-in by migration author. Accept just one nullable column
+    # per migration in ta, no defaults, backfills, grants or executable SQL.
+    prior=manifest(old)
+    after=manifest(target)
+    if prior==after:
+        return True
+    if not after.startswith(prior+'\n'):
+        return False
+    for row in after[len(prior)+1:].splitlines():
+        version,name,digest=row.split(':')
+        if not re.fullmatch('[0-9]{3}-online-add-[a-z0-9-]+[.]sql',name):
+            return False
+        path=target/'db/migrations'/name
+        if not trusted_file(path) or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
+            return False
+        if not re.fullmatch(r'ALTER TABLE ta\.[a-z][a-z0-9_]* ADD COLUMN [a-z][a-z0-9_]* (text|integer|bigint|boolean) NULL;',path.read_text().strip()):
+            return False
+    return True
+
+def wait_ready(release):
+    for attempt in range(31):
+        try:
+            health(release)
+            require(CURRENT.resolve(strict=True)==release)
+            return
+        except Exception:
+            if attempt==30:
+                raise
+            time.sleep(3)
+
+def transfer(release,worker_change):
+    if CURRENT.resolve(strict=True)!=release:
+        switch(release)
+    if worker_change:
+        ensure_supervisor()
+        run('systemctl','kill','--kill-whom=main','--signal=SIGUSR2',UNITS[1])
+    run('systemctl','restart',UNITS[0])
+    wait_ready(release)
+    require(schema()==[manifest(release)]*2)
+
+def overlap_capacity():
+    # Swap alone does not keep a protection loop responsive.
+    available=re.search(r'^MemAvailable:\s+([0-9]+) kB$',Path('/proc/meminfo').read_text(),re.M)
+    require(available and int(available[1])>=192*1024)
+
+def rolling(old,target,dest,resuming):
+    global phase
+    pending=BASE/'.rolling'
+    drain=target.name
+    original=manifest(old)
+    final=manifest(target)
+    phase='rolling-prerequisites'
+    require(host_matches(old) and host_matches(target) and online_compatible(old,target))
+    worker_change=not equivalent(old,target)
+    if worker_change:
+        overlap_capacity()
+    record(drain,'worker-handover' if worker_change else 'api-only')
+    if resuming:
+        phase='rolling-recovery-checksum'
+        require(dest.parent==BACKUPS and dest.resolve(strict=True)==dest and trusted_file(dest/'SHA256SUMS'))
+        run('sha256sum','-c','SHA256SUMS',cwd=dest)
+        state=drain_state()
+        require(state in ('open',drain))
+        ensure_supervisor()
+        if state=='open':
+            # Interrupted after final gate opening. Revalidate under a new
+            # exact gate before issuing a receipt.
+            begin_drain(CURRENT.resolve(strict=True),target)
+        else:
+            require(state==drain)
+    else:
+        phase='rolling-worker-environment'
+        host_environment(main_process(UNITS[1]))
+        require(begin_drain(old,target)==drain)
+    try:
+        phase='rolling-evidence'
+        reconcile(CURRENT.resolve(strict=True),target,drain=drain,handover=True)
+        if not resuming:
+            phase='rolling-backup'
+            backup(dest)
+            tmp=BASE/'.rolling.tmp'
+            tmp.write_text(json.dumps([old.name,drain,dest.name]))
+            tmp.replace(pending)
+        if schema()!=[final]*2:
+            phase='online-expansion'
+            require(original!=final)
+            migrate(target,online=True)
+        phase='rolling-doctor'
+        doctor(target)
+        phase='rolling-before-switch'
+        require(drain_state()==drain and schema()==[final]*2)
+        reconcile(CURRENT.resolve(strict=True),target,drain=drain,handover=True)
+        phase='rolling-handover'
+        if worker_change:
+            overlap_capacity()
+        host_environment(main_process(UNITS[1]))
+        transfer(target,worker_change)
+        phase='rolling-verification'
+        health(target)
+        host_environment(main_process(UNITS[1]))
+        reconcile(target,target,drain=drain,handover=True)
+    except BaseException:
+        failed=phase
+        phase='rolling-admission-closed'
+        if not resuming and schema()==[original]*2 and not HOLD.exists() and not (BASE/'.recovery').exists():
+            if CURRENT.resolve(strict=True)!=old:
+                require(CURRENT.resolve(strict=True)==target and drain_state()==drain)
+                doctor(old)
+                transfer(old,worker_change)
+                reconcile(old,target,drain=drain,handover=True)
+            health(old)
+            clear_drain(drain)
+            pending.unlink(missing_ok=True)
+            phase=failed+'-previous-verified'
+        record(drain,phase)
+        raise
+    phase='rolling-finalize'
+    clear_drain(drain)
+    mark_success(target)
+    mark_success(dest)
+    pending.unlink()
+    record(drain,'rolling-success')
+    try:
+        retain(target,old,dest)
+    except Exception:
+        record(drain,'retention-review-required')
+
+
 def deploy(target,held_resume=False):
     global phase
     phase='release-paths'
@@ -295,15 +535,32 @@ def deploy(target,held_resume=False):
         held()
     else:
         require(not HOLD.exists() and not (BASE/'.recovery').exists())
+    pending=BASE/'.rolling'
+    require(not pending.is_symlink())
+    resuming=pending.exists()
+    if resuming:
+        phase='rolling-recovery-identity'
+        require(not held_resume and trusted_file(pending))
+        previous,attempt,backup_name=json.loads(pending.read_text())
+        require(attempt==target.name and re.fullmatch('[a-f0-9]{40}',previous) and previous!=attempt)
+        require(re.fullmatch('[0-9]+-'+attempt,backup_name) and old in (BASE/previous,target))
+        old=BASE/previous
+        require(old.resolve(strict=True)==old and category(old)=='managed-release')
     if target==old:
         require(not held_resume)
         phase='active-health'
         health(old)
         require(schema()==[manifest(old)]*2)
+        if DROPIN.exists():
+            require(host_matches(old))
+            host_environment(main_process(UNITS[1]))
         # An idempotent retry still verifies the exact active release.
         drain=begin_drain(old,target)
         try:
-            check_release(old,target,drain)
+            if host_matches(old) and supervised(main_process(UNITS[1])):
+                reconcile(old,target,drain=drain,handover=True)
+            else:
+                check_release(old,target,drain)
         finally:
             if drain:
                 health(old)
@@ -315,7 +572,7 @@ def deploy(target,held_resume=False):
     # Preserve failed recovery evidence. Require operator review instead of
     # filling the disk or silently deleting a potentially required backup.
     phase='backup-capacity-review-three-incomplete'
-    require(sum(category(p)=='incomplete-backup' for p in BACKUPS.iterdir())<3)
+    require(resuming or sum(category(p)=='incomplete-backup' for p in BACKUPS.iterdir())<3)
     dest=BACKUPS/(str(time.time_ns())+'-'+target.name)
     phase='backup-disk-check-two-db-copies-plus-1-GiB'
     size=sum(int(query(db,'select pg_database_size(current_database())')) for db in DATABASES)
@@ -332,12 +589,24 @@ def deploy(target,held_resume=False):
         require('ConditionPathExists=!/opt/tradeastra/maintenance.hold' in run('systemctl','cat',unit))
     phase='schema-history-prefix'
     before=schema()
-    require(before==[manifest(old)]*2)
+    if resuming:
+        require(all((s+'\n').startswith(manifest(old)+'\n') for s in before))
+    else:
+        require(before==[manifest(old)]*2)
     require(all((manifest(target)+'\n').startswith(s+'\n') for s in before))
     phase='maintenance-preflight'
     record(target.name,'preflight')
     require((target/'deploy/gcp/maintenance.mjs').is_file())
     require('tradeastra_worker_ready' in (target/'dist/runtime/worker.js').read_text())
+    if resuming:
+        return rolling(old,target,BACKUPS/backup_name,True)
+    if not held_resume and DROPIN.exists():
+        require(host_matches(old) and supervised(main_process(UNITS[1])))
+        phase='rolling-version-check'
+        require(host_matches(target))
+        if online_compatible(old,target):
+            require(category(old)=='managed-release')
+            return rolling(old,target,dest,False)
     # Keep compatibility with a supervised legacy owner-resume: it already
     # has the units held and cannot prove the active worker supports drain.
     if held_resume:
@@ -542,18 +811,51 @@ def owner_action(choice,sha):
     print('Owner disposition committed. Services remain held.')
 
 
+def adopt():
+    # Local root only. Changes the process host on the already activated
+    # release, never picks a target, installs code, or migrates a database.
+    global phase
+    phase='adopt-supervisor'
+    active=CURRENT.resolve(strict=True)
+    require(CURRENT.is_symlink() and active.parent==BASE and category(active)=='managed-release')
+    require(host_matches(active) and not HOLD.exists() and not (BASE/'.recovery').exists())
+    require(run('systemctl','show','-p','NeedDaemonReload','--value',UNITS[1])=='no')
+    require(str(HOST) in run('systemctl','show','-p','ExecStart','--value',UNITS[1]))
+    require(schema()==[manifest(active)]*2 and drain_state() in ('open',active.name))
+    doctor(active)
+    drain=begin_drain(active,active)
+    require(drain==active.name)
+    try:
+        check_release(active,active,drain)
+    except Exception:
+        health(active)
+        clear_drain(drain)
+        raise
+    phase='adopt-worker-restart'
+    run('systemctl','restart',UNITS[1])
+    wait_ready(active)
+    host_environment(main_process(UNITS[1]))
+    require(schema()==[manifest(active)]*2)
+    check_release(active,active,drain)
+    clear_drain(drain)
+    record(active.name,'worker-host-installed')
+
+
 def main():
     global phase
     os.umask(0o077)
     require(os.geteuid()==0 and len(sys.argv) in (2,3))
     command=sys.argv[1]
-    if command in ('--recover','--owner-resolve','--resume-held'):
-        require(len(sys.argv)==3)
+    if command in ('--recover','--owner-resolve','--resume-held','--adopt-worker-host'):
+        require(len(sys.argv)==(2 if command=='--adopt-worker-host' else 3))
         phase='exclusive-lock'
         with open('/run/tradeastra-release.lock','a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            require(not (BASE/'.rolling').exists())
             phase='recovery-history-backup-and-authority'
-            if command=='--recover':
+            if command=='--adopt-worker-host':
+                adopt()
+            elif command=='--recover':
                 recover(sys.argv[2])
             else:
                 owner_action(command,sys.argv[2])
