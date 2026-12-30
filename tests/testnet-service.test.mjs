@@ -1311,3 +1311,43 @@ test("legacy accounting evidence blocks entries without pausing, and qualified e
     await svc.close();
   }
 });
+
+test("legacy display fill overlap does not become a conflict on numerically equivalent wire JSON",async()=>{
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+  let now=1700000100000, price="12.34";
+  const createdAt=String(now*1000);
+  const mock=mockDeltaTransport();
+  const transport=async(url,init)=>{
+    if(url.pathname==="/v2/fills"){
+      // A persisted pre-upgrade snapshot contains ordinary JSON-decoded
+      // numeric price. Repeated venue serialization may add trailing zeros.
+      return new Response(`{"success":true,"meta":{"after":null},"result":[{"id":"overlap","order_id":123,"product_id":27,"side":"buy","size":1,"price":${price},"created_at":"${createdAt}"}]}`,
+        {headers:{"content-type":"application/json"}});
+    }
+    return mock.fn(url,init);
+  };
+  const svc=createTestnetService(SECRET_ENV,store,transport,()=>now);
+  const enrolled=await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+  assert.equal(enrolled.fills[0].price,"12.34");
+  price="12.3400";now+=20000;
+  const refreshed=await svc.refresh(scope);
+  assert.equal(refreshed.state,"connected");
+  assert.equal(refreshed.fills[0].price,"12.34");
+  assert.equal(mock.calls.filter(c=>c.method!=="GET").length,0);
+  await svc.close();
+});
+
+test("manual close retirement preserves legacy proof and accepts exact equivalent new-format decimals",async()=>{
+  const {proveClose}=await import("../src/testnet/retirement.ts");
+  const bot={instrumentId:"27"};
+  const tracked={id:"tracked",order_id:"123",product_id:"27",side:"buy",size:"1",price:"12.3400",created_at:"1000"};
+  const close={id:"closed",order_id:"124",product_id:"27",side:"sell",size:"1",price:"12.10",created_at:"2000"};
+  const order={id:"124",product_id:"27",state:"closed",reduce_only:true,client_order_id:null,unfilled_size:"0",side:"sell",size:"1"};
+  const facts={shared:false,fills:[{id:"tracked",client:"entry",facts:tracked}],intents:[{client:"entry",terms:{}}]};
+  const check=(f,price)=>proveClose(bot,f,1n,{order,fills:[{...tracked,price},close]},"124",3,Number);
+  assert.deepEqual(check(facts,"12.3400"),{orderId:"124",fillIds:["closed"],lots:"1",side:"sell"});
+  assert.throws(()=>check(facts,"12.34"),/history conflict/); // legacy comparison unchanged
+  const exact={...facts,intents:[{client:"entry",terms:{riskBasis:{currency:"USD"}}}]};
+  assert.deepEqual(check(exact,"12.34"),{orderId:"124",fillIds:["closed"],lots:"1",side:"sell"});
+  assert.throws(()=>check(exact,"12.340000000000000001"),/history conflict/);
+});

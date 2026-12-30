@@ -73,3 +73,39 @@ Primary documentation:
 [Wallet transactions](https://docs.delta.exchange/#get-wallet-transactions),
 [Delta realized P&L](https://www.delta.exchange/support/solutions?articleId=80001179464),
 [Delta India USD/INR guide](https://guides.delta.exchange/delta-exchange-india-user-guide/account-setup/usd-inr-rate).
+
+## Release and historical compatibility
+
+Before activation, an owner-authorized, repeatable-read/read-only SQL preflight
+must report **counts only** by bot state and evidence disposition (already
+retired/quarantined, stop pending, disconnected/unverified, unresolved,
+nonrejected legacy intent, inconsistent scope/fill, proved rejected-only,
+or no intent). Do not select or print user identifiers, credential columns,
+raw fill facts, position details, balance or snapshot payloads. Use a short
+statement/lock timeout and no row or advisory locks. Repeat immediately
+before activation; a running bot can create new legacy history between
+checks. Running legacy-filled/canceled bots must not be unexpectedly held
+by release; obtain an independently reviewed recovery plan or explicit
+owner release approval first. No automatic stop, archive, or order is
+part of preflight or recovery.
+
+If historical recovery becomes necessary, a separately authorized workflow
+must verify the account, all terminal client/order IDs and complete signed
+lossless venue history; establish an independently proved flat genesis
+predating first bot fill (not merely a currently flat snapshot); qualify
+historical contract and fee units; and compare replay with attributed
+inventory and basis. If certifiable, preserve original historical records
+and append evidence bound to bot scope, venue, generation/revision and
+local journal/receipt digests. A missing genesis, ambiguity, external
+unattributed trade, conflicting old numeric receipt or unavailable venue
+history is not permission to synthesize zero or rewrite old facts. This
+PR deliberately does not implement a historical backfill.
+
+Legacy display/incremental fill overlap retains its existing JSON decoding
+and duplicate behavior, independent of lossless accounting. Legacy-only
+manual-close retirement retains its existing wire/proof behavior. When a bot
+has new-format risk-basis evidence, retirement rereads venue history
+losslessly and compares equivalent decimal price text exactly, neither
+rounding a difference away nor rejecting insignificant trailing zeros.
+Retirement state transitions, authorization, quarantine and archival rules
+are unchanged.

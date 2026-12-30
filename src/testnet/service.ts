@@ -587,7 +587,7 @@ export function createTestnetService(
     const [posRes, ordRes, fillRes] = await Promise.all([
       snapshotRead("/v2/positions/margined", {}, cred),
       accountPages("/v2/orders",{state:"open,pending"},cred,priority,deadline),
-      accountPages("/v2/fills",fillQuery,cred,priority,deadline,true),
+      accountPages("/v2/fills",fillQuery,cred,priority,deadline),
     ]);
 
     // Fail closed: never interpret failed position, order, or fill calls as empty.
@@ -1229,7 +1229,7 @@ export function createTestnetService(
   }
 
   return {
-    retirement:retirement(store,now,aesKey,snapshotFresh,async(scope,a,bot,history,orderId)=>{
+    retirement:retirement(store,now,aesKey,snapshotFresh,async(scope,a,bot,history,orderId,exact)=>{
       const credential=unseal(scope,a.encryptedCredentials);
       const identity=await verifyTestnetIdentity(credential,identityRead,now);
       if(!identity.ok||identity.id!==a.venueUserId)throw new TestnetError(403,"Venue identity could not be verified.");
@@ -1240,14 +1240,14 @@ export function createTestnetService(
         throw new RetirementError(409,"account_not_flat","Fresh flat TESTNET account with no open orders required.");
       if(!history)return {fills:[],order:null};
       const deadline=AbortSignal.timeout(12000);
-      const result=await accountPages("/v2/fills",{product_ids:bot.instrumentId},credential,"reconcile",deadline);
+      const result=await accountPages("/v2/fills",{product_ids:bot.instrumentId},credential,"reconcile",deadline,exact);
       if(result.status!==200||result.json?.success!==true||!Array.isArray(result.json.result))
         throw new RetirementError(409,"incomplete_close_history","Cannot verify complete TESTNET fill history.");
       let order=null;
       if(typeof orderId==="function")orderId=orderId(result.json.result);
       if(orderId){
         if(!/^[1-9][0-9]{0,14}$/.test(orderId))throw new TestnetError(422,"Invalid closing order ID.");
-        const reply=await deltaRequest("GET","/v2/orders/"+orderId,{},credential,undefined,deadline,"reconcile");
+        const reply=await deltaRequest("GET","/v2/orders/"+orderId,{},credential,undefined,deadline,"reconcile",exact);
         if(reply.status!==200||reply.json?.success!==true||!reply.json.result)
           throw new RetirementError(409,"manual_order_unverified","Closing order not verified.");
         order=reply.json.result as Record<string,unknown>;
