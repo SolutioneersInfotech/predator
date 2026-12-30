@@ -1,0 +1,98 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {accountPerformance,botPerformance,verifyBotHistory} from "../src/testnet/performance.ts";
+import {futuresValid} from "../src/derivatives/api/validation.ts";
+const terms={currency:"USD",multiplier:"0.001"},instruments=[{id:"27",settlementCurrency:"USD"}];
+const product={id:"27",contract_type:"perpetual_futures",notional_type:"vanilla",underlying_asset:{symbol:"BTC"},
+ quoting_asset:{symbol:"USD"},settling_asset:{symbol:"USD"},contract_unit_currency:"BTC",contract_value:terms.multiplier};
+const base={product_id:"27",size:"-10",entry_price:"100",mark_price:"90",realized_pnl:"0.000000000000000001"};
+test("account snapshot P&L uses exact decimal and verified settlement currency, not first wallet",()=>{
+ const p=accountPerformance([base],instruments,{"27":terms});
+ assert.deepEqual(p,{unknownCurrency:false,byCurrency:[{currency:"USD",realizedOpen:{value:"0.000000000000000001",reason:"available"},unrealized:{value:"0.1",reason:"available"}}]});
+ const native=accountPerformance([{...base,unrealized_pnl:"-0.000000000000000001"}],instruments,{"27":terms});
+ assert.equal(native.byCurrency[0].unrealized.value,"-0.000000000000000001");
+ const missing=accountPerformance([{...base,mark_price:null}],instruments,{"27":terms});
+ assert.deepEqual(missing.byCurrency[0].unrealized,{value:null,reason:"missing_mark"});
+ const mixed=accountPerformance([base,{product_id:"28",size:"1",realized_pnl:"3",unrealized_pnl:"4"}],
+   [...instruments,{id:"28",settlementCurrency:"INR"}],{"27":terms});
+ assert.deepEqual(mixed.byCurrency.map(x=>[x.currency,x.unrealized.value]),[["INR","4"],["USD","0.1"]]);
+ const partial=accountPerformance([base,{product_id:"28",size:"1",realized_pnl:null,unrealized_pnl:null}],
+   [...instruments,{id:"28",settlementCurrency:"USD"}],{"27":terms});
+ assert.equal(partial.byCurrency[0].unrealized.value,null);assert.equal(partial.byCurrency[0].realizedOpen.value,null);
+ const unknown=accountPerformance([base,{product_id:"999",size:"1",unrealized_pnl:"2"}],instruments,{"27":terms});
+ assert.equal(unknown.unknownCurrency,true);assert.equal(unknown.byCurrency[0].unrealized.reason,"unverified_currency");
+ assert.equal(accountPerformance([base,base],instruments,{"27":terms}).unknownCurrency,true);
+ assert.equal(accountPerformance([{...base,product:{id:"88",settling_asset:{symbol:"USD"}}}],instruments,{"27":terms}).unknownCurrency,true);
+ assert.equal(accountPerformance([{...base,mark_price:"90",unrealized_pnl:"NaN"}],instruments,{"27":terms}).byCurrency[0].unrealized.value,null);
+});
+const current=1700000000000;
+function fixture({short=false,missingFee=false}={}){
+ const journal={intents:[],fills:[]};
+ const open=short?"sell":"buy",close=short?"buy":"sell";
+ const add=(id,action,side,size,price,fee,offset,remaining=0,genesis=false)=>{
+   const terms0={product:"27",action,side,size,riskBasis:{...terms,venueUserId:"42",generation:"1",admittedAt:current-10000+offset,flatGenesis:genesis}};
+   journal.intents.push({clientId:id,venueOrderId:id+"-order",state:remaining?"observed_canceled":"observed_filled",terms:terms0,submitting:terms0,
+     observed:{venueId:id+"-order",riskVenueUserId:"42",rawState:remaining?"canceled":"closed",remaining}});
+   journal.fills.push({venueId:id+"-fill",clientId:id,facts:{id:id+"-fill",order_id:id+"-order",product_id:"27",product,
+     side,size:String(size-remaining),price,settling_asset_symbol:"USD",meta_data:{total_commission_in_settling_asset:fee},
+     created_at:String((current-9000+offset)*1000),fill_type:"normal"}});
+ };
+ add("a","open",open,3,"100","0.001",1000,0,true);
+ add("b","open",open,2,"110","0.002",2000,1);
+ add("c","close",close,2,short?"90":"120",missingFee?null:"0.003",3000);
+ return {id:"bot",revision:"1",product:"27",terms,venueUserId:"42",now:current,journal,
+   position:{size:short?"-2":"2",markPrice:short?"95":"125",entryPrice:"102.5"},exclusive:true,historyVerified:true,micros:Number};
+}
+test("bot confirmed FIFO partial fills, commissions, long and short, and no account total reuse",()=>{
+ const a=botPerformance(fixture());
+ assert.deepEqual(a.realized,{value:"0.034",reason:"available"});assert.equal(a.fees.value,"0.006");
+ assert.equal(a.unrealized.value,"0.04");
+ const b=botPerformance(fixture({short:true}));assert.equal(b.realized.value,"0.014");assert.equal(b.unrealized.value,"0.02");
+ const missing=botPerformance(fixture({missingFee:true}));assert.equal(missing.realized.value,null);assert.equal(missing.fees.value,null);assert.equal(missing.unrealized.value,"0.04");
+ const shared=botPerformance({...fixture(),exclusive:false});assert.equal(shared.realized.value,"0.034");assert.equal(shared.unrealized.reason,"inventory_mismatch");
+ const replaced=botPerformance({...fixture(),position:{size:"2",markPrice:"210",entryPrice:"200"}});assert.equal(replaced.unrealized.reason,"inventory_mismatch");
+ const extra=botPerformance({...fixture(),historyVerified:false});assert.equal(extra.unrealized.reason,"inventory_mismatch");
+ const neg=fixture();neg.journal.fills[0].facts.meta_data.total_commission_in_settling_asset="-0.001";assert.equal(botPerformance(neg).realized.value,null);assert.equal(botPerformance(neg).fees.value,null);
+ const mark=botPerformance({...fixture(),position:{size:"2",markPrice:null,entryPrice:"102.5"}});assert.equal(mark.unrealized.reason,"missing_mark");
+});
+test("bot fail closed on legacy, ambiguity, incomplete terminal quantity, wrong currency and identity",()=>{
+ for(const mutate of [
+   x=>delete x.journal.intents[0].submitting.riskBasis,
+   x=>x.journal.intents[0].state="observed_working",
+   x=>x.journal.intents[0].observed.riskVenueUserId="999",
+   x=>x.journal.fills[0].facts.settling_asset_symbol="INR",
+   x=>x.journal.fills[0].facts.size="1",
+   x=>x.journal.fills.push(x.journal.fills[0]),
+   x=>x.journal.fills[1].facts.created_at=x.journal.fills[0].facts.created_at,
+   x=>x.journal.fills[0].facts.fill_type="liquidation"
+ ]){const x=fixture();mutate(x);assert.equal(botPerformance(x).realized.reason,"incomplete_journal");}
+ const empty=botPerformance({...fixture(),journal:{intents:[],fills:[]},position:null});assert.equal(empty.realized.value,"0");assert.equal(empty.unrealized.value,"0");
+});
+test("new contract rejects contradictory availability reason and unexpected fields",()=>{
+ assert.equal(futuresValid("TestnetPerformanceValue",{value:"0",reason:"available"}),true);
+ for(const bad of [{value:null,reason:"available"},{value:"0",reason:"missing_mark"},{value:"0",reason:"available",extra:1}])assert.equal(futuresValid("TestnetPerformanceValue",bad),false);
+});
+
+test("retained venue history must match every fill since genesis, not merely the current position size",()=>{
+ const x=fixture();
+ const history=x.journal.fills.map(f=>({id:f.venueId,productId:"27",side:f.facts.side,size:f.facts.size,price:f.facts.price,createdAt:f.facts.created_at}));
+ assert.equal(verifyBotHistory(x.journal,"27",history,Number,current),true);
+ assert.equal(verifyBotHistory(x.journal,"27",history.slice(1),Number,current),false);
+ assert.equal(verifyBotHistory(x.journal,"27",[...history,{...history[0],id:"manual"}],Number,current),false);
+ assert.equal(verifyBotHistory(x.journal,"27",[...history,...Array.from({length:1000},(_,i)=>({...history[0],id:String(i),productId:"999"}))],Number,current),false);
+});
+
+test("net amount is rounded ties-to-even once, after deducting exact commission",()=>{
+ const x=fixture();x.terms={currency:"USD",multiplier:"0.000000000000000001"};
+ x.journal.intents=x.journal.intents.filter(i=>i.clientId!=="b");
+ x.journal.fills=x.journal.fills.filter(f=>f.clientId!=="b");
+ for(const i of x.journal.intents){i.terms.size=1;i.submitting.riskBasis.multiplier=x.terms.multiplier;}
+ for(const f of x.journal.fills){
+   f.facts.product={...product,contract_value:x.terms.multiplier};f.facts.size="1";
+   f.facts.price=f.clientId==="a"?"1":"1.5";
+   f.facts.meta_data.total_commission_in_settling_asset=f.clientId==="a"?"0.000000000000000001":"0";
+ }
+ const value=botPerformance(x);
+ assert.equal(value.fees.value,"0.000000000000000001");
+ assert.equal(value.realized.value,"0");
+});
