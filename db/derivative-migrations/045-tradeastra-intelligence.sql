@@ -3,9 +3,10 @@ SET LOCAL search_path=ta,pg_catalog;
 CREATE TABLE intelligence_scan (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  terms jsonb NOT NULL CHECK(coalesce(jsonb_typeof(terms)='object' AND pg_column_size(terms)<=8192
-   AND terms @> '{"strategyUse":true,"derivedDisplay":true,"permanentRetention":true,"allAuthenticated":true}'
+   AND terms @> '{"strategyUse":true,"derivedDisplay":true,"permanentRetention":true,"allAuthenticated":true,"metadataUse":true,"linearPayoff":true}'
    AND coalesce(length(trim(terms->>'reference')),0) BETWEEN 1 AND 128
    AND coalesce(length(trim(terms->>'costEvidence')),0) BETWEEN 1 AND 128
+   AND terms->>'linearTermsHash' ~ '^[a-f0-9]{64}$'
    AND terms->>'instrumentKey' ~ '^[a-f0-9]{64}$' AND terms->>'revision' ~ '^[a-f0-9]{64}$'
    AND terms->>'provider' ~ '^[a-z0-9-]{1,40}$' AND terms->>'provider'<>'fixture'
    AND terms->>'environment' ~ '^[a-z0-9-]{1,40}$' AND terms->>'environment'<>'simulation'
@@ -124,6 +125,9 @@ BEGIN
   IF o IS DISTINCT FROM 'null'::jsonb THEN RAISE invalid_parameter_value; END IF;
  ELSE
   IF jsonb_typeof(o) IS DISTINCT FROM 'object' OR (SELECT count(*) FROM jsonb_object_keys(o))<>10
+    OR jsonb_typeof(o->'manifest') IS DISTINCT FROM 'string'
+    OR jsonb_typeof(o->'direction') IS DISTINCT FROM 'string'
+    OR jsonb_typeof(o->'costPerUnit') IS DISTINCT FROM 'string'
     OR o->>'manifest' IS DISTINCT FROM job.state->'pending'->>'manifest'
     OR o->>'direction' IS DISTINCT FROM job.state->'pending'->>'direction'
     OR o->>'entryOpenAt' IS DISTINCT FROM job.state->'pending'->>'entryOpenAt'
@@ -140,6 +144,8 @@ BEGIN
      OR o->'observationHash' IS DISTINCT FROM 'null'::jsonb THEN RAISE invalid_parameter_value; END IF;
   ELSE
    IF ds<>1 OR dm<>0 OR dw<>(CASE WHEN o->>'kind'='success' THEN 1 ELSE 0 END)
+       OR jsonb_typeof(o->'entry') IS DISTINCT FROM 'string' OR jsonb_typeof(o->'exit') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(o->'observationHash') IS DISTINCT FROM 'string'
        OR coalesce(o->>'entry','') !~ '^[0-9]{1,20}(\.[0-9]{1,18})?$' OR coalesce(o->>'exit','') !~ '^[0-9]{1,20}(\.[0-9]{1,18})?$'
        OR coalesce(o->>'costPerUnit','') !~ '^[0-9]{1,20}(\.[0-9]{1,18})?$'
        OR coalesce(o->>'observationHash','') !~ '^[a-f0-9]{64}$'
@@ -169,6 +175,9 @@ BEGIN
      OR NOT (new_pending ?& ARRAY['manifest','direction','entryOpenAt','exitCut','costPerUnit'])
      OR jsonb_typeof(new_pending->'entryOpenAt') IS DISTINCT FROM 'number'
      OR jsonb_typeof(new_pending->'exitCut') IS DISTINCT FROM 'number'
+     OR jsonb_typeof(new_pending->'manifest') IS DISTINCT FROM 'string'
+     OR jsonb_typeof(new_pending->'direction') IS DISTINCT FROM 'string'
+     OR jsonb_typeof(new_pending->'costPerUnit') IS DISTINCT FROM 'string'
      OR coalesce(new_pending->>'manifest','') !~ '^[a-f0-9]{64}$'
      OR coalesce(new_pending->>'direction','') NOT IN ('BUY','SELL')
      OR coalesce(new_pending->>'costPerUnit','') !~ '^[0-9]{1,20}(\.[0-9]{1,18})?$'

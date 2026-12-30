@@ -5,6 +5,7 @@ import {randomUUID,randomBytes} from "node:crypto";
 import {admin} from "../db/scripts/admin.mjs";
 import {intelligenceStore} from "../src/picks/intelligence/store.ts";
 import {computeIntelligence,readIntelligence} from "../src/picks/intelligence/scheduler.ts";
+import {mockProduct,mockProof} from "../tests/fixtures/intelligence-linear.mjs";
 import {bars as fixture} from "../tests/fixtures/market-window.mjs";
 
 test("real-source operator grant is empty by default, lease fenced and inaccessible to BACKTEST",{timeout:150000},async t=>{
@@ -19,9 +20,12 @@ test("real-source operator grant is empty by default, lease fenced and inaccessi
  await assert.rejects(linear.query("select * from ta.intelligence_scan"),{code:"42501"});
  await assert.rejects(backtest.query("select ta.intelligence_job('read','{}')"),{code:"42501"});
  const id=randomUUID(),id2=randomUUID(),id3=randomUUID(),hash=()=>randomBytes(32).toString("hex");
- const terms={provider:"mock-data",environment:"india-testnet",instrumentKey:hash(),revision:hash(),resolution:"5m",strategyUse:true,
-  derivedDisplay:true,permanentRetention:true,allAuthenticated:true,reference:"disposable fixture, never a real right",costEvidence:"mock fee evidence",
+ const terms={provider:"delta-india",environment:"india-testnet",instrumentKey:hash(),revision:hash(),resolution:"5m",strategyUse:true,
+  derivedDisplay:true,permanentRetention:true,allAuthenticated:true,metadataUse:true,linearPayoff:true,reference:"disposable fixture, never a real right",costEvidence:"mock fee evidence",
   minPrice:"1",maxPrice:"100000",researchEquityUSD:"1000000",feeCeilingPerLot:"0.0001",maxLots:5};
+ const productFor=terms=>({...mockProduct(fixture(1)[0].product),instrumentKey:terms.instrumentKey,revision:terms.revision});
+ const bind=terms=>({...terms,linearTermsHash:mockProof(productFor(terms)).evidence});
+ Object.assign(terms,bind(terms));
  await db.query("insert into ta.intelligence_scan(id,terms,valid_from,valid_until) values($1,$2,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes')",[id,JSON.stringify(terms)]);
  t.after(async()=>{const cleanup=await admin("ta_paper");try{await cleanup.query("delete from ta.intelligence_outcome where scan_id=ANY($1::uuid[])",[[id,id2,id3]]);await cleanup.query("delete from ta.intelligence_scan where id=ANY($1::uuid[])",[[id,id2,id3]]);}finally{await cleanup.end();}});
  assert.deepEqual(await a.claim(),{});assert.equal((await readIntelligence(env,a)).reason,"licensed_source_required");
@@ -53,16 +57,16 @@ test("real-source operator grant is empty by default, lease fenced and inaccessi
  await assert.rejects(a.commit(receipt,snapshot),{code:"42501"});
  const calculate=async claimed=>{
   const now=Date.now(),step=300000,cut=claimed.cut;
-  const bars=fixture(1).map((b,i)=>({...b,product:{...b.product,provider:claimed.terms.provider,segment:"products",executionEligible:false,
-   instrumentKey:claimed.terms.instrumentKey,revision:claimed.terms.revision},resolution:"5m",opensAt:cut-(192-i)*step,
+  const product=productFor(claimed.terms);
+  const bars=fixture(1).map((b,i)=>({...b,product,resolution:"5m",opensAt:cut-(192-i)*step,
    closesAt:cut-(191-i)*step,availableAt:now,receivedAt:now}));
-  return computeIntelligence(claimed,bars,now,new AbortController().signal);
+  return computeIntelligence(claimed,bars,now,new AbortController().signal,mockProof(product));
  };
  const actual=await calculate(replacement);
  assert.ok(actual.item);assert.ok(actual.state.pending);assert.equal(actual.item.confidence.confidencePct,null);
  const replacementReceipt={id,lease:replacement.lease};
  await assert.rejects(b.commit(replacementReceipt,{...actual,state:{...actual.state,pending:null}}),{code:"22023"});
- for(const patch of [{direction:actual.item.direction==="BUY"?"SELL":"BUY"},{costPerUnit:"999"},{extra:true}]){
+ for(const patch of [{direction:actual.item.direction==="BUY"?"SELL":"BUY"},{costPerUnit:"999"},{costPerUnit:Number(actual.item.costPerUnit)},{extra:true}]){
   await assert.rejects(b.commit(replacementReceipt,{...actual,state:{...actual.state,pending:{...actual.state.pending,...patch}}}),{code:"22023"});
  }
  await assert.rejects(b.commit(replacementReceipt,{...actual,item:{...actual.item,confidence:{...actual.item.confidence,samples:30,successes:30}}}),{code:"22023"});
@@ -72,7 +76,7 @@ test("real-source operator grant is empty by default, lease fenced and inaccessi
  assert.ok(ready.items[0].publishedAt>=actual.item.publishedAt);assert.deepEqual(await a.claim(),{});
  // Simulate a previously admitted prediction in an isolated fixture, then
  // exercise the real commit path for its mature observation/receipt.
- const newTerms={...terms,instrumentKey:hash(),revision:hash()};
+ const newTerms=bind({...terms,instrumentKey:hash(),revision:hash()});
  const priorCut=c.cut-300000,priorState={policy:"tradeastra-consensus.1",cut:priorCut,
   buy:{sample:0,success:0,missing:0},sell:{sample:0,success:0,missing:0},pending:{direction:"BUY",
     entryOpenAt:c.cut-5*300000,exitCut:c.cut,costPerUnit:actual.item.costPerUnit,manifest:hash()}};
@@ -90,7 +94,7 @@ test("real-source operator grant is empty by default, lease fenced and inaccessi
  // Non-mature, frozen pending evidence may not be discarded or replaced
  // (even by another well-formed future prediction) without a receipt.
  const waiting={...priorState,pending:{...priorState.pending,entryOpenAt:c.cut+300000,exitCut:c.cut+6*300000}};
- const another={...newTerms,instrumentKey:hash(),revision:hash()};
+ const another=bind({...newTerms,instrumentKey:hash(),revision:hash()});
  await db.query("insert into ta.intelligence_scan(id,terms,valid_from,valid_until,enabled,cut,last_success,state) values($1,$2,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes',true,$3,clock_timestamp(),$4)",[id3,JSON.stringify(another),priorCut,JSON.stringify(waiting)]);
  const w=await b.claim();assert.equal(w.id,id3);
  const wr={id:id3,lease:w.lease},waitingSnapshot={cut:w.cut,health:"ready",item:null,outcome:null,state:{...waiting,cut:w.cut}};

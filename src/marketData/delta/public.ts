@@ -30,6 +30,7 @@ export type PerpetualObservation=Readonly<{product:Listed;sourceMicros:string;re
     ({kind:"mark"|"index";price:string}|{kind:"funding_indication";venueRate:string;intervalSeconds:number;nextMicros:string});
 type DeltaPublic=MarketDataProvider & {
     productTerms(input:Listed):Promise<Record<string,unknown>>;
+    intelligenceTerms(input:Listed):Promise<Record<string,unknown>>;
     perpetualObservations(input:Listed,index:Listed,receive:(event:Observation<PerpetualObservation>)=>void):()=>void;
 };
 export function deltaPublic(environment:DeltaEnvironment,transport:Transport=deltaPublicTransport()):DeltaPublic {
@@ -175,6 +176,16 @@ export function deltaPublic(environment:DeltaEnvironment,transport:Transport=del
                 throw Error("Unsupported market PAPER discovery");
             const terms=object((await request(`/v2/products/${product.venueId}`)).result);
             if(terms.id!==product.venueId||terms.symbol!==product.symbol)throw Error("Delta funding or product identity mismatch");
+            return terms;
+        },
+        // Additional read-only detail method for the rights-gated
+        // intelligence registry. Never relax existing market PAPER scope.
+        async intelligenceTerms(input){
+            const product=bound(input,"history");
+            if(product.kind!=="perpetual"||product.market!=="crypto"||!/^[1-9]\d{0,13}$/.test(product.venueId))
+                throw Error("Unsupported intelligence product");
+            const terms=object((await request(`/v2/products/${product.venueId}`)).result);
+            if(terms.id!==product.venueId||terms.symbol!==product.symbol)throw Error("Delta intelligence identity mismatch");
             return terms;
         },
         quotes(input,receive){

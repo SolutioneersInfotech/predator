@@ -1,3 +1,4 @@
+import {qualifyDeltaLinear,type LinearProof} from "./linear.js";
 import {Worker} from "node:worker_threads";
 import {deltaPublic,deltaPublicTransport} from "../../marketData/delta/public.js";
 import {intervals,type MarketDataProvider,type Candle} from "../../marketData/public/provider.js";
@@ -7,24 +8,26 @@ import {futuresValid} from "../../derivatives/api/validation.js";
 import {qualify,confidence,window,model,type Job,type Snapshot} from "./model.js";
 import {intelligenceStore,type Board} from "./store.js";
 type Guard=()=>Promise<void>;
-type SourceFactory=(guard:Guard,budget:(cooldown:number)=>Promise<boolean>)=>MarketDataProvider;
+type QualifiedSource=MarketDataProvider&{proveLinear(product:ReturnType<MarketDataProvider["resolve"]>):Promise<LinearProof>};
+type SourceFactory=(guard:Guard,budget:(cooldown:number)=>Promise<boolean>)=>QualifiedSource;
 export type Registry=ReadonlyMap<string,SourceFactory>;
 export const sourceKey=(provider:string,environment:string)=>provider+"/"+environment;
 const sourceRegistry:Registry=new Map((["india-testnet","india-production"] as const).map(environment=>[sourceKey("delta-india",environment),(guard,budget)=>{
  const transport=deltaPublicTransport();
- return deltaPublic(environment,{...transport,fetch:async(url,options)=>{
+ const provider=deltaPublic(environment,{...transport,fetch:async(url,options)=>{
   await guard();if(!await budget(0))throw Error("Intelligence data budget");
   await guard();const response=await transport.fetch(url,options);
   if(response.status===429)await budget(retrySeconds(response.headers.get("retry-after"),transport.clock.now()));
   try{await guard();return response;}catch(error){void response.body?.cancel().catch(()=>{});throw error;}
  }});
+ return {...provider,proveLinear:async product=>qualifyDeltaLinear(product,await provider.intelligenceTerms(product))};
 }]));
 // Pure compute in an isolated worker. No inherited credentials or provider calls.
-export async function computeIntelligence(job:Job,bars:readonly Candle[],now:number,signal:AbortSignal):Promise<Snapshot>{
+export async function computeIntelligence(job:Job,bars:readonly Candle[],now:number,signal:AbortSignal,proof:LinearProof):Promise<Snapshot>{
  if(signal.aborted)throw Error("Intelligence stopped");
  const dev=import.meta.url.endsWith(".ts"),url=new URL(dev?"./compute.ts":"./compute.js",import.meta.url);
  const bootstrap='import("tsx/esm/api").then(({register})=>{register();return import('+JSON.stringify(url.href)+')})';
- const worker=new Worker(dev?bootstrap:url,{workerData:{job,bars,now},env:{},execArgv:[],resourceLimits:{maxOldGenerationSizeMb:64},...(dev?{eval:true}:{})});
+ const worker=new Worker(dev?bootstrap:url,{workerData:{job,bars,now,proof},env:{},execArgv:[],resourceLimits:{maxOldGenerationSizeMb:64},...(dev?{eval:true}:{})});
  let timer:ReturnType<typeof setTimeout>|undefined,stop=()=>{};
  try{return await new Promise((resolve,reject)=>{
   stop=()=>reject(Error("Intelligence stopped"));signal.addEventListener("abort",stop,{once:true});
@@ -64,7 +67,7 @@ export async function readIntelligence(env:NodeJS.ProcessEnv,store:Pick<ReturnTy
 export function intelligenceScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,budget:(cooldown:number)=>Promise<boolean>,
  registry:Registry=sourceRegistry,compute=computeIntelligence,store=intelligenceStore(env),now=Date.now){
  let pending:Promise<void>|undefined,guard:Guard|undefined,next=0;
- const sources=new Map<string,MarketDataProvider>();
+ const sources=new Map<string,QualifiedSource>();
  async function run(){
   const claimed=await store.claim();if(!claimed.id)return;
   const job=claimed as Job,receipt={id:job.id,lease:job.lease};
@@ -79,10 +82,12 @@ export function intelligenceScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,b
    if(source.provider!==job.terms.provider||source.environment!==job.terms.environment)throw Error("Source mismatch");
    await source.discover();await guard();
    const product=source.resolve(job.terms.instrumentKey,job.terms.revision);
+   const proof=await source.proveLinear(product);await guard();
+   if(proof.evidence!==job.terms.linearTermsHash)throw Error("Unapproved linear terms revision");
    const history=await source.history(product,job.terms.resolution,job.cut-window*step,job.cut);
    await guard();
    if(history.missing.length||history.candles.length!==window)throw Error("Incomplete closed window");
-   const result=await compute(job,history.candles,now(),signal);
+   const result=await compute(job,history.candles,now(),signal,proof);
    if(result.cut!==job.cut||result.health!=="ready"||result.state.cut!==job.cut||
      !futuresValid("TradeAstraPickBoard",{source:"tradeastra",status:"ready",reason:null,sourceCount:1,healthyCount:1,asOf:result.cut,items:result.item?[result.item]:[]}))
        throw Error("Invalid computed intelligence");
