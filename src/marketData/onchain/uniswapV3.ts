@@ -1,5 +1,6 @@
 // Read-only finalized EVM pool data. Never a broker, execution or USD-perpetual source.
 import {createHash} from "node:crypto";
+import {compoundPoolEvidence,verifyPoolCreation,type PoolCreatedAttestation} from "./poolCreation.js";
 import {abs,decimal,format,round,SCALE} from "../../quantitative/decimal.js";
 
 const sha=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
@@ -41,15 +42,16 @@ export function spotSourceIdentity(chainId:ChainId,pool:string){
  must(typeof pool==="string"&&address.test(pool)&&pool!=="0x"+"0".repeat(40));
  return sha([spotIdentity(chainId),pool]);
 }
-export const MAX_BLOCKS=10_000,MAX_LOGS=1000,MAX_LOG_BLOCKS=128,MAX_REQUESTS=MAX_LOG_BLOCKS+10;
+export const MAX_BLOCKS=10_000,MAX_LOGS=1000,MAX_LOG_BLOCKS=128,MAX_REQUESTS=MAX_LOG_BLOCKS+13;
 
 // Port must be bound by a protected operator to the reviewed host with no redirects,
 // bounded response bytes, timeout and the shared distributed provider quota.
 // The local adapter cannot authenticate legal permission or RPC completeness itself.
-export type ReadRpc=(method:"eth_chainId"|"eth_getBlockByNumber"|"eth_getLogs"|"eth_call",params:readonly unknown[])=>Promise<unknown>;
+export type ReadRpc=(method:"eth_chainId"|"eth_getBlockByNumber"|"eth_getLogs"|"eth_call"|"eth_getTransactionReceipt",params:readonly unknown[])=>Promise<unknown>;
 export type SpotAuthorization=Readonly<{
  chainId:ChainId;pool:string;termsEvidenceHash:string;poolEvidenceHash:string;reviewedAt:number;validUntil:number;
  automatedRead:true;derivedDisplay:true;internalRetention:true;authenticatedAudience:true;completenessReviewed:true;
+ poolCreation?:PoolCreatedAttestation;
 }>;
 type Guard=()=>Promise<void>;
 export type Block=Readonly<{number:number;hash:string;parentHash:string;timestamp:number}>;
@@ -63,6 +65,7 @@ function authorized(a:SpotAuthorization,now:number){
  must(a&&(a.chainId===1||a.chainId===8453)&&address.test(a.pool)&&a.pool!=="0x"+"0".repeat(40)&&digest.test(a.termsEvidenceHash)&&digest.test(a.poolEvidenceHash)&&
   integer(now)&&integer(a.reviewedAt)&&integer(a.validUntil)&&a.reviewedAt<=now&&now-a.reviewedAt<30*86400000&&now<a.validUntil&&
   a.automatedRead===true&&a.derivedDisplay===true&&a.internalRetention===true&&a.authenticatedAudience===true&&a.completenessReviewed===true);
+ if(a.poolCreation!==undefined)must(compoundPoolEvidence(spotIdentity(a.chainId),a.pool,a.poolCreation)===a.poolEvidenceHash);
 }
 function block(raw:unknown,expected?:number):Block {
  const r=obj(raw),number=hex(r.number),timestamp=hex(r.timestamp)*1000;
@@ -89,7 +92,7 @@ function swap(raw:unknown,pool:string,b:Block,chainId:ChainId):Swap {
 
 /** A single bounded, unregistered read. No default endpoint, retries, credentials or writes. */
 export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,last:number,rpc:ReadRpc,guard:Guard,consume:()=>Promise<boolean>,now=Date.now):Promise<Chunk>{
- a=Object.freeze({...a});authorized(a,now());
+ a=Object.freeze({...a,...(a.poolCreation===undefined?{}:{poolCreation:Object.freeze({...a.poolCreation})})});authorized(a,now());
  must(integer(first)&&integer(last)&&first>0&&last>=first&&last-first<MAX_BLOCKS);
  let requests=0;
  async function read(method:Parameters<ReadRpc>[0],params:readonly unknown[]){
@@ -108,10 +111,11 @@ export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,la
  }
  const start=await header(first),end=await header(last);
  must(start.timestamp<=end.timestamp&&(end.number!==finalized.number||end.hash===finalized.hash));
- // Verify real factory mapping and exact decimals at the pinned last block. EIP-1898 canonical hash.
- // Factory mapping is immutable for a created pool; qualify at current finalized
- // hash instead of requiring archive state at every historical chunk.
- const at={blockHash:finalized.hash,requireCanonical:true};
+ // Explicit alternative proof: canonical creation event + receipt predating the
+ // scan. Current latest metadata is not claimed as historical or finalized state.
+ // If this qualifier fails, do not retry through another source/block or silently fall back.
+ if(a.poolCreation!==undefined)await verifyPoolCreation(market,a.pool,a.poolCreation,a.poolEvidenceHash,start,finalized,read);
+ const at=a.poolCreation===undefined?{blockHash:finalized.hash,requireCanonical:true}:"latest";
  const call=async(to:string,data:string)=>wordResult(await read("eth_call",[{to,data},at]));
  const [token0,token1]=[market.baseToken,market.quoteToken].sort();
  const mapping=await call(market.factory,"0x1698ee82"+token0!.slice(2).padStart(64,"0")+token1!.slice(2).padStart(64,"0")+w(market.feeTier));

@@ -136,3 +136,83 @@ test("spot-only model emits a descriptive observation, no execution, leverage, t
  assert.throws(()=>evaluateSpotConsensus(bars.map(b=>({...b,chainId:56})),policy,now));
  assert.throws(()=>evaluateSpotConsensus(bars.map(b=>({...b,pool:"0x"+"0".repeat(40)})),policy,now));
 });
+
+test("explicit canonical creation attestation qualifies latest metadata without downgrading pinned-state mode",async()=>{
+ const {POOL_CREATED_TOPIC,poolCreationVersion,poolCreationLogVersion,poolCreationEventDigest,compoundPoolEvidence}=await import("../src/marketData/onchain/poolCreation.ts");
+ const chainId=8453,id=spotIdentity(chainId),creationBlock=1,creationTimestamp=timestamps.get(1),creationHash=hash(1),transactionHash=hash(1000);
+ const input={version:poolCreationVersion,creationBlock,creationTimestamp,creationHash,transactionHash,transactionIndex:3,logIndex:7};
+ const proof={...input,creationEvidenceHash:poolCreationEventDigest(id,pool,input),tokenProvenanceHash:"b".repeat(64)};
+ const qualified={...auth(chainId),poolCreation:proof,poolEvidenceHash:compoundPoolEvidence(id,pool,proof)};
+ const log={address:id.factory,removed:false,topics:[POOL_CREATED_TOPIC,"0x"+id.baseToken.slice(2).padStart(64,"0"),"0x"+id.quoteToken.slice(2).padStart(64,"0"),"0x"+word(500)],
+  data:"0x"+word(10)+pool.slice(2).padStart(64,"0"),blockNumber:qty(creationBlock),blockHash:creationHash,transactionHash,transactionIndex:qty(3),logIndex:qty(7)};
+ const receipt={transactionHash,blockHash:creationHash,blockNumber:qty(creationBlock),transactionIndex:qty(3),status:"0x1",logs:[log]};
+ const current=fixture(chainId,[globalLog()]);
+ function globalLog(){return {address:pool,removed:false,blockNumber:qty(3),blockHash:hash(3),transactionHash:hash(103),transactionIndex:"0x0",logIndex:"0x0",
+  topics:[SWAP_TOPIC,hash(111),hash(112)],data:"0x"+[10n**18n,-2000n*10n**6n,2n**96n,123n,0n].map(word).join("")};}
+ const calls=[];
+ const rpc=async(method,params)=>{
+  calls.push({method,params});
+  if(method==="eth_getLogs"&&params[0].address===id.factory){
+   assert.deepEqual(params[0],{address:id.factory,topics:log.topics,fromBlock:"0x1",toBlock:"0x1"});return [log];
+  }
+  if(method==="eth_getTransactionReceipt"){assert.deepEqual(params,[transactionHash]);return receipt;}
+  if(method==="eth_call"){
+   assert.equal(params[1],"latest");return current.rpc(method,[params[0],{blockHash:hash(5),requireCanonical:true}]);
+  }
+  return current.rpc(method,params);
+ };
+ const chunk=await readFinalizedSwapChunk(qualified,2,4,rpc,guard,consume,clock);
+ assert.equal(chunk.poolEvidenceHash,qualified.poolEvidenceHash);assert.equal(chunk.swaps[0].price,"2000");
+ assert.equal(calls.filter(c=>c.method==="eth_getTransactionReceipt").length,1);
+ const eventInput={...input,version:poolCreationLogVersion};
+ const eventProof={...eventInput,creationEvidenceHash:poolCreationEventDigest(id,pool,eventInput),tokenProvenanceHash:proof.tokenProvenanceHash};
+ const eventQualified={...qualified,poolCreation:eventProof,poolEvidenceHash:compoundPoolEvidence(id,pool,eventProof)};
+ assert.notEqual(eventQualified.poolEvidenceHash,qualified.poolEvidenceHash);
+ const eventHeader={...block(1),transactions:[hash(301),hash(302),hash(303),transactionHash]};
+ let receiptCalls=0;
+ const eventRpc=async(m,p)=>{
+  if(m==="eth_getTransactionReceipt"){receiptCalls++;throw Error("receipt unavailable");}
+  if(m==="eth_getBlockByNumber"&&p[0]==="0x1")return eventHeader;
+  return rpc(m,p);
+ };
+ const checked=await readFinalizedSwapChunk(eventQualified,2,4,eventRpc,guard,consume,clock);
+ assert.equal(checked.poolEvidenceHash,eventQualified.poolEvidenceHash);
+ assert.equal(receiptCalls,0);
+ const badHeaders=[{...eventHeader,transactions:[]},{...eventHeader,transactions:[transactionHash,hash(302),hash(303),hash(304)]},
+  {...eventHeader,transactions:[hash(301),transactionHash,hash(303),transactionHash]},{...eventHeader,transactions:[hash(301),hash(302),hash(303),hash(304)]}];
+ for(const bad of badHeaders)await assert.rejects(readFinalizedSwapChunk(eventQualified,2,4,
+  (m,p)=>m==="eth_getBlockByNumber"&&p[0]==="0x1"?Promise.resolve(bad):eventRpc(m,p),guard,consume,clock));
+ assert.equal(receiptCalls,0);
+ // Explicit receipt mode never silently migrates to the event-only qualifier.
+ await assert.rejects(readFinalizedSwapChunk(qualified,2,4,eventRpc,guard,consume,clock));
+ assert.equal(receiptCalls,1);
+ const bads=[
+  {...qualified,poolEvidenceHash:"f".repeat(64)}, {...qualified,poolCreation:{...proof,version:"unknown"}},
+  {...qualified,poolCreation:{...proof,creationEvidenceHash:"c".repeat(64)}},
+  {...qualified,poolCreation:{...proof,tokenProvenanceHash:"c".repeat(64)}}
+ ];
+ for(const bad of bads)await assert.rejects(readFinalizedSwapChunk(bad,2,4,rpc,guard,consume,clock));
+ await assert.rejects(readFinalizedSwapChunk(qualified,1,4,rpc,guard,consume,clock)); // must predate first range
+ const badEvents=[{...log,removed:true},{...log,address:pool},{...log,topics:[...log.topics.slice(0,3),"0x"+word(3000)]},
+  {...log,data:"0x"+word(60)+pool.slice(2).padStart(64,"0")},{...log,blockHash:hash(8)},{...log,transactionHash:hash(8)},
+  {...log,logIndex:qty(8)},{...log,data:"0x"+word(10)+"0".repeat(64)}];
+ for(const event of badEvents){
+  await assert.rejects(readFinalizedSwapChunk(qualified,2,4,
+   (m,p)=>m==="eth_getLogs"&&p[0].address===id.factory?Promise.resolve([event]):rpc(m,p),guard,consume,clock));
+ }
+ for(const broken of [{...receipt,status:"0x0"},{...receipt,blockHash:hash(9)},{...receipt,logs:[]},{...receipt,logs:[log,log]}]){
+  await assert.rejects(readFinalizedSwapChunk(qualified,2,4,
+   (m,p)=>m==="eth_getTransactionReceipt"?Promise.resolve(broken):rpc(m,p),guard,consume,clock));
+ }
+ const before=calls.length;
+ await assert.rejects(readFinalizedSwapChunk(qualified,2,4,
+  (m,p)=>m==="eth_getBlockByNumber"&&p[0]==="0x1"?Promise.resolve({...block(1),hash:hash(9)}):rpc(m,p),guard,consume,clock));
+ assert.equal(calls.slice(before).filter(c=>c.method==="eth_call").length,0);
+ // Pinned-state path is unchanged and won't retry a failed state call as latest.
+ const original=fixture(chainId);let attempted=0;
+ await assert.rejects(readFinalizedSwapChunk(auth(chainId),1,4,async(m,p)=>{
+  if(m==="eth_call"){attempted++;assert.deepEqual(p[1],{blockHash:hash(5),requireCanonical:true});throw Error("archive unavailable");}
+  return original.rpc(m,p);
+ },guard,consume,clock));
+ assert.equal(attempted,1);
+});
