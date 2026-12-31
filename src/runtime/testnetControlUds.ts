@@ -6,6 +6,7 @@ import {basename,dirname,isAbsolute,resolve} from "node:path";
 import {readMaxRequest,readMaxReply,readMaxAge,readProtocol,encodeControlRead,decodeControlRead,type ReadRequest} from "./testnetControlReadV2.js";
 
 import {commandProtocol,encodeCommand,decodeCommandReply,type CommandRequest,type CommandReply,type createCommandDispatcher} from "./testnetControlCommand.js";
+import {retirementProtocol,retirementMaxAge,encodeRetirement,decodeRetirementReply,type RetirementRequest,type RetirementReply,type createRetirementDispatcher} from "./testnetControlRetirement.js";
 
 type LocalPeer={path:string;ownerUid:number;ca:Buffer;cert:Buffer;key:Buffer;peerFingerprint256:string};
 const pins=/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/;
@@ -92,7 +93,8 @@ function receiveFrame(socket:TLSSocket,limit:number):Promise<Buffer>{
         socket.on("data",data);socket.once("end",ended);socket.once("close",ended);socket.once("error",ended);
     });
 }
-async function startPrivateServer(config:LocalPeer,dispatch:(frame:Buffer)=>Promise<Buffer>){
+type Dispatch=(frame:Buffer,signal?:AbortSignal)=>Promise<Buffer>;
+async function startPrivateServer(config:LocalPeer,dispatch:Dispatch,lifetime=readMaxAge,connectionsLimit=maxConnections){
     // Reject stale/existing sockets; never unlink an unverified target.
     try{validatePrivateReadPath(config,"directory");try{lstatSync(config.path);throw unavailable();}catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")throw unavailable();}}
     catch{throw unavailable();}
@@ -102,18 +104,22 @@ async function startPrivateServer(config:LocalPeer,dispatch:(frame:Buffer)=>Prom
     try{server=tls.createServer({...options(endpoint),requestCert:true,handshakeTimeout:handshakeMs},socket=>{
         socket.on("error",()=>{});
         if(!verified(socket,endpoint)){socket.destroy();return;}
+        const disconnected=new AbortController();
+        socket.once("close",()=>disconnected.abort());
+        socket.once("end",()=>disconnected.abort());
+        socket.once("error",()=>disconnected.abort());
         void (async()=>{
             try{
                 const frame=await receiveFrame(socket,readMaxRequest);
-                const response=await dispatch(frame);
+                const response=await dispatch(frame,disconnected.signal);
                 if(!socket.destroyed)socket.end(framed(response,readMaxReply));
             }catch{socket.destroy();}
         })();
     });}catch{throw unavailable();}
-    server.maxConnections=maxConnections;
+    server.maxConnections=connectionsLimit;
     server.on("connection",socket=>{
         connections.add(socket);
-        const timer=setTimeout(()=>socket.destroy(),readMaxAge);
+        const timer=setTimeout(()=>socket.destroy(),lifetime);
         timer.unref();
         socket.once("close",()=>{clearTimeout(timer);connections.delete(socket);});
         socket.on("error",()=>{});
@@ -156,39 +162,44 @@ async function startPrivateServer(config:LocalPeer,dispatch:(frame:Buffer)=>Prom
 // Fixed protocol admission at the socket boundary, independent of the
 // structurally similar injected dispatcher. A mispaired dispatcher cannot see
 // a frame for the other capability; no client-selected protocol negotiation.
-function bindPrivateProtocol(expected:typeof readProtocol|typeof commandProtocol,dispatch:(frame:Buffer)=>Promise<Buffer>){
-    return async(frame:Buffer)=>{
+function bindPrivateProtocol(expected:typeof readProtocol|typeof commandProtocol|typeof retirementProtocol,dispatch:Dispatch){
+    return async(frame:Buffer,signal?:AbortSignal)=>{
         try{
             if(!Buffer.isBuffer(frame)||frame.length<2||frame.length>readMaxRequest)throw unavailable();
             const text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(frame),v:unknown=JSON.parse(text);
             if(!v||typeof v!=="object"||Array.isArray(v)||JSON.stringify(v)!==text||
                (v as {protocol?:unknown}).protocol!==expected)throw unavailable();
         }catch{
-            return Buffer.from(JSON.stringify({protocol:expected,...(expected===commandProtocol?{operation:"bot-lifecycle"}:{}),
+            return Buffer.from(JSON.stringify({protocol:expected,...(expected===commandProtocol?{operation:"bot-lifecycle"}:expected===retirementProtocol?{operation:"retirement",action:null}:{}),
                 requestId:null,ok:false,code:"invalid_request"}),"utf8");
         }
-        return dispatch(frame);
+        return dispatch(frame,signal);
     };
 }
 export function bindPrivateReadProtocol(dispatch:(frame:Buffer)=>Promise<Buffer>){return bindPrivateProtocol(readProtocol,dispatch);}
 export function bindPrivateCommandProtocol(dispatch:ReturnType<typeof createCommandDispatcher>){return bindPrivateProtocol(commandProtocol,dispatch);}
+export function bindPrivateRetirementProtocol(dispatch:ReturnType<typeof createRetirementDispatcher>){return bindPrivateProtocol(retirementProtocol,dispatch);}
 export function startPrivateReadServer(config:LocalPeer,dispatch:(frame:Buffer)=>Promise<Buffer>){
-    if(basename(config.path)==="command.sock")return Promise.reject(unavailable());
+    if(["command.sock","retirement.sock"].includes(basename(config.path)))return Promise.reject(unavailable());
     return startPrivateServer(config,bindPrivateReadProtocol(dispatch));
 }
 export function startPrivateCommandServer(config:LocalPeer,dispatch:ReturnType<typeof createCommandDispatcher>){
     if(basename(config.path)!=="command.sock")return Promise.reject(unavailable());
     return startPrivateServer(config,bindPrivateCommandProtocol(dispatch));
 }
-function privateClient(config:LocalPeer){
+export function startPrivateRetirementServer(config:LocalPeer,dispatch:ReturnType<typeof createRetirementDispatcher>){
+    if(basename(config.path)!=="retirement.sock")return Promise.reject(unavailable());
+    return startPrivateServer(config,bindPrivateRetirementProtocol(dispatch),retirementMaxAge,4);
+}
+function privateClient(config:LocalPeer,lifetime=readMaxAge){
     try{validatePrivateReadPath(config,"ready");}catch{throw unavailable();}
     const endpoint={...config,ca:Buffer.from(config.ca),cert:Buffer.from(config.cert),key:Buffer.from(config.key)};
     return async<R extends {sentAt:number},T>(request:R,encode:(request:R)=>Buffer,decode:(frame:Buffer,request:R)=>T,command=false):Promise<T>=>{
         let accepted:R,wire:Buffer;
         try{accepted=structuredClone(request);validatePrivateReadPath(endpoint,"ready");wire=framed(encode(accepted),readMaxRequest);}
         catch{throw unavailable();}
-        const deadline=accepted.sentAt+readMaxAge,remaining=deadline-Date.now();
-        if(remaining<=0||remaining>readMaxAge)throw unavailable();
+        const deadline=accepted.sentAt+lifetime,remaining=deadline-Date.now();
+        if(remaining<=0||remaining>lifetime)throw unavailable();
         // Certificate CA validation plus exact leaf pin, independent of UDS
         // host name. No ambient trust store, TCP, address negotiation or retry.
         let socket:TLSSocket;
@@ -214,7 +225,7 @@ function privateClient(config:LocalPeer){
 }
 
 export function createPrivateReadClient(config:LocalPeer){
-    if(basename(config.path)==="command.sock")throw unavailable();
+    if(["command.sock","retirement.sock"].includes(basename(config.path)))throw unavailable();
     const call=privateClient(config);
     return <O extends ReadRequest["operation"]>(request:ReadRequest&{operation:O})=>
       call(request,(input:typeof request)=>encodeControlRead(input),(reply,expected)=>decodeControlRead<O>(reply,expected));
@@ -223,4 +234,10 @@ export function createPrivateCommandClient(config:LocalPeer){
     if(basename(config.path)!=="command.sock")throw unavailable();
     const call=privateClient(config);
     return (request:CommandRequest):Promise<CommandReply>=>call(request,encodeCommand,decodeCommandReply,true);
+}
+
+export function createPrivateRetirementClient(config:LocalPeer){
+    if(basename(config.path)!=="retirement.sock")throw unavailable();
+    const call=privateClient(config,retirementMaxAge);
+    return (request:RetirementRequest):Promise<RetirementReply>=>call(request,encodeRetirement,decodeRetirementReply,true);
 }
