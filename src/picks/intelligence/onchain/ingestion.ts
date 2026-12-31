@@ -12,6 +12,7 @@ function must(ok:unknown):asserts ok{if(!ok)throw Error("Invalid spot cursor or 
 export type GrantTerms=Readonly<Omit<SpotAuthorization,"validUntil">&{
  identity:string;endpoint:"base-publicnode-keyless.1";budgetEvidenceHash:string;
  maxRequestsPer5m:number;maxRequestsPerDay:number;
+ anchorBlock:number;anchorHash:string;anchorAt:number;startHour:number;anchorEvidenceHash:string;
 }>;
 export type Partial=Readonly<{opensAt:number;receivedAt:number;receipt:string;trades:number;
  open:string|null;high:string|null;low:string|null;close:string|null;baseAtoms:string;quoteAtoms:string}>;
@@ -22,11 +23,12 @@ export type Commit={firstBlock:number;firstParentHash:string;firstAt:number;last
 export function qualifySpotGrant(t:GrantTerms,until:number,now:number){
  must(t&&t.chainId===8453&&t.pool==="0xd0b53d9277642d899df5c87a3966a349a798f224"&&
   t.identity===spotSourceIdentity(t.chainId,t.pool)&&t.endpoint==="base-publicnode-keyless.1"&&
-  hash.test(t.termsEvidenceHash)&&hash.test(t.poolEvidenceHash)&&hash.test(t.budgetEvidenceHash)&&
-  int(t.reviewedAt)&&t.reviewedAt<=now&&now-t.reviewedAt<30*24*HOUR&&int(until)&&until>now&&
+  hash.test(t.termsEvidenceHash)&&hash.test(t.poolEvidenceHash)&&hash.test(t.budgetEvidenceHash)&&hash.test(t.anchorEvidenceHash)&&blockHash.test(t.anchorHash)&&
+  int(t.anchorBlock)&&int(t.anchorAt)&&int(t.startHour)&&t.startHour%HOUR===0&&t.anchorAt<t.startHour&&
+  int(t.reviewedAt)&&t.reviewedAt<=now&&now-t.reviewedAt<30*24*HOUR&&int(until)&&until>now&&until<=t.reviewedAt+30*24*HOUR&&
   t.automatedRead===true&&t.derivedDisplay===true&&t.internalRetention===true&&
-  t.authenticatedAudience===true&&t.completenessReviewed===true&&int(t.maxRequestsPer5m)&&t.maxRequestsPer5m>=1&&t.maxRequestsPer5m<=138&&
-  int(t.maxRequestsPerDay)&&t.maxRequestsPerDay>=1&&t.maxRequestsPerDay<=3000);
+  t.authenticatedAudience===true&&t.completenessReviewed===true&&int(t.maxRequestsPer5m)&&t.maxRequestsPer5m>=16&&t.maxRequestsPer5m<=142&&
+  int(t.maxRequestsPerDay)&&t.maxRequestsPerDay>=t.maxRequestsPer5m&&t.maxRequestsPerDay<=3000);
 }
 const empty=(hour:number,t:GrantTerms,priorHash:string):Partial=>({opensAt:hour,receivedAt:0,trades:0,
  receipt:sha(["spot-hour-coverage.1",t.identity,t.termsEvidenceHash,t.poolEvidenceHash,hour,priorHash]),
