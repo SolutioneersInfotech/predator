@@ -1,7 +1,7 @@
 // Staged private read transport only; no production listener or caller.
 // Fixed UDS endpoint and independently pinned mutual TLS identities.
 import tls,{type TLSSocket} from "node:tls";
-import {lstatSync,realpathSync,chmodSync} from "node:fs";
+import {lstatSync,realpathSync,chmodSync,type Stats} from "node:fs";
 import {dirname,isAbsolute,resolve} from "node:path";
 import {readMaxRequest,readMaxReply,readMaxAge,encodeControlRead,decodeControlRead,type ReadRequest} from "./testnetControlReadV2.js";
 
@@ -9,16 +9,36 @@ type LocalPeer={path:string;ownerUid:number;ca:Buffer;cert:Buffer;key:Buffer;pee
 const pins=/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/;
 const unavailable=()=>Error("testnet_control_unavailable");
 const maxConnections=8,handshakeMs=3000;
-function localPath(config:LocalPeer,socket:boolean){
-    const path=config.path,dir=dirname(path);
-    if(!isAbsolute(path)||resolve(path)!==path||Buffer.byteLength(path)>100||!pins.test(config.peerFingerprint256)||
-       !Number.isSafeInteger(config.ownerUid)||config.ownerUid<0)throw unavailable();
-    const parent=lstatSync(dir);
-    if(!parent.isDirectory()||parent.uid!==config.ownerUid||(parent.mode&0o777)!==0o700||realpathSync(dir)!==dir)throw unavailable();
-    if(socket){
+type PathPhase="directory"|"bound"|"ready";
+// Same-UID fixture trust only. Every ancestor is owned by root or the
+// configured effective UID, non-writable by other UIDs; the sole exception
+// is root-owned sticky /tmp with a directly owned 0700 child. No external
+// owner, group-writable ancestor, symlink or privileged chmod indirection.
+export function validatePrivateReadPath(config:Pick<LocalPeer,"path"|"ownerUid"|"peerFingerprint256">,phase:PathPhase):Stats|undefined{
+    try{
+        const path=config.path,dir=dirname(path),uid=process.geteuid?.();
+        if(!isAbsolute(path)||resolve(path)!==path||Buffer.byteLength(path)>100||!pins.test(config.peerFingerprint256)||
+           !Number.isSafeInteger(config.ownerUid)||config.ownerUid<0||uid!==config.ownerUid||
+           !["directory","bound","ready"].includes(phase)||realpathSync(dir)!==dir)throw unavailable();
+        let child:Stats|undefined;
+        for(let current=dir;;current=dirname(current)){
+            const item=lstatSync(current);
+            if(!item.isDirectory()||(item.uid!==0&&item.uid!==uid))throw unavailable();
+            if(current===dir&&(item.uid!==uid||(item.mode&0o7777)!==0o700))throw unavailable();
+            const stickyFixture=current==="/tmp"&&item.uid===0&&(item.mode&0o1000)!==0&&
+              child?.uid===uid&&(child.mode&0o7777)===0o700;
+            if((item.mode&0o022)!==0&&!stickyFixture)throw unavailable();
+            if(current===dirname(current))break;
+            child=item;
+        }
+        if(phase==="directory")return undefined;
         const file=lstatSync(path);
-        if(!file.isSocket()||file.uid!==config.ownerUid||(file.mode&0o777)!==0o600)throw unavailable();
-    }
+        if(!file.isSocket()||file.uid!==uid||phase==="ready"&&(file.mode&0o7777)!==0o600)throw unavailable();
+        return file;
+    }catch{throw unavailable();}
+}
+function sameSocket(a:Stats|undefined,b:Stats|undefined){
+    return !!a&&!!b&&a.dev===b.dev&&a.ino===b.ino;
 }
 function verified(socket:TLSSocket,config:LocalPeer){
     return socket.authorized&&socket.getPeerCertificate().fingerprint256===config.peerFingerprint256;
@@ -72,7 +92,7 @@ function receiveFrame(socket:TLSSocket,limit:number):Promise<Buffer>{
 }
 export async function startPrivateReadServer(config:LocalPeer,dispatch:(frame:Buffer)=>Promise<Buffer>){
     // Reject stale/existing sockets; never unlink an unverified target.
-    try{localPath(config,false);try{lstatSync(config.path);throw unavailable();}catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")throw unavailable();}}
+    try{validatePrivateReadPath(config,"directory");try{lstatSync(config.path);throw unavailable();}catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")throw unavailable();}}
     catch{throw unavailable();}
     const endpoint={...config,ca:Buffer.from(config.ca),cert:Buffer.from(config.cert),key:Buffer.from(config.key)};
     const connections=new Set<import("node:net").Socket>();
@@ -97,13 +117,20 @@ export async function startPrivateReadServer(config:LocalPeer,dispatch:(frame:Bu
         socket.on("error",()=>{});
     });
     server.on("tlsClientError",()=>{});
+    let bound:Stats|undefined;
     try{
         await new Promise<void>((accept,reject)=>{
             server.once("error",reject);
             server.listen(endpoint.path,()=>{
                 server.removeListener("error",reject);
-                try{chmodSync(endpoint.path,0o600);localPath(endpoint,true);accept();}
-                catch{reject(unavailable());}
+                try{
+                    // Check exact type/owner/ancestry before touching mode.
+                    // The trusted same-UID directory excludes other UIDs.
+                    bound=validatePrivateReadPath(endpoint,"bound");
+                    chmodSync(endpoint.path,0o600);
+                    if(!sameSocket(bound,validatePrivateReadPath(endpoint,"ready")))throw unavailable();
+                    accept();
+                }catch{reject(unavailable());}
             });
         });
     }catch{
@@ -114,16 +141,22 @@ export async function startPrivateReadServer(config:LocalPeer,dispatch:(frame:Bu
     server.on("error",()=>{for(const socket of connections)socket.destroy();});
     let closing:Promise<void>|undefined;
     return {close:()=>closing??=(async()=>{
+        let certain=false;
+        try{certain=sameSocket(bound,validatePrivateReadPath(endpoint,"ready"));}catch{/* refuse uncertainty */}
         for(const socket of connections)socket.destroy();
+        // Never chmod or manually unlink a discovered/replacement path.
+        // Node owns cleanup of the bound listener; same-UID/root path
+        // mutation is outside this fixture trust boundary.
         await new Promise<void>(accept=>server.close(()=>accept()));
+        if(!certain)throw unavailable();
     })()};
 }
 export function createPrivateReadClient(config:LocalPeer){
-    try{localPath(config,true);}catch{throw unavailable();}
+    try{validatePrivateReadPath(config,"ready");}catch{throw unavailable();}
     const endpoint={...config,ca:Buffer.from(config.ca),cert:Buffer.from(config.cert),key:Buffer.from(config.key)};
     return async<O extends ReadRequest["operation"]>(request:ReadRequest&{operation:O})=>{
         let accepted:typeof request,wire:Buffer;
-        try{accepted=structuredClone(request);localPath(endpoint,true);wire=framed(encodeControlRead(accepted),readMaxRequest);}
+        try{accepted=structuredClone(request);validatePrivateReadPath(endpoint,"ready");wire=framed(encodeControlRead(accepted),readMaxRequest);}
         catch{throw unavailable();}
         const deadline=accepted.sentAt+readMaxAge,remaining=deadline-Date.now();
         if(remaining<=0||remaining>readMaxAge)throw unavailable();

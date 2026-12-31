@@ -63,3 +63,35 @@ test("read reply opt-out cannot leak additive account, bot or position evidence 
    }
  }
 });
+
+test("private endpoint path trust rejects mismatched euid, writable ancestors, preexisting file and symlink before chmod",async t=>{
+ const {mkdtempSync,chmodSync,mkdirSync,writeFileSync,symlinkSync,lstatSync,rmSync}=await import("node:fs");
+ const {join}=await import("node:path");
+ const {validatePrivateReadPath,startPrivateReadServer}=await import("../src/runtime/testnetControlUds.ts");
+ const root=mkdtempSync("/tmp/b29-path-");chmodSync(root,0o700);
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const ownerUid=process.geteuid(),peerFingerprint256="AA:".repeat(31)+"AA";
+ const path=join(root,"control.sock"),base={path,ownerUid,peerFingerprint256};
+ assert.equal(validatePrivateReadPath(base,"directory"),undefined);
+ assert.throws(()=>validatePrivateReadPath({...base,ownerUid:ownerUid+1},"directory"),/testnet_control_unavailable/);
+ assert.throws(()=>validatePrivateReadPath({...base,path:"relative.sock"},"directory"));
+ assert.throws(()=>validatePrivateReadPath({...base,path:join(root,"../control.sock")+"/../x.sock"},"directory"));
+ writeFileSync(path,"synthetic target",{mode:0o644});chmodSync(path,0o644);
+ for(const phase of ["bound","ready"])assert.throws(()=>validatePrivateReadPath(base,phase));
+ await assert.rejects(startPrivateReadServer({...base,key:Buffer.alloc(0),cert:Buffer.alloc(0),ca:Buffer.alloc(0)},()=>assert.fail("must not bind")),/testnet_control_unavailable/);
+ assert.equal(lstatSync(path).mode&0o777,0o644);
+ const alias=join(root,"alias.sock");symlinkSync(path,alias);
+ for(const phase of ["bound","ready"])assert.throws(()=>validatePrivateReadPath({...base,path:alias},phase));
+ await assert.rejects(startPrivateReadServer({...base,path:alias,key:Buffer.alloc(0),cert:Buffer.alloc(0),ca:Buffer.alloc(0)},()=>assert.fail("must not bind")));
+ assert.equal(lstatSync(path).mode&0o777,0o644);
+ const child=join(root,"secure");mkdirSync(child,{mode:0o700});
+ const nested={...base,path:join(child,"control.sock")};
+ assert.equal(validatePrivateReadPath(nested,"directory"),undefined);
+ // The secure leaf itself does not suffice if a protected ancestor
+ // becomes writable to other identities.
+ chmodSync(root,0o777);assert.throws(()=>validatePrivateReadPath(nested,"directory"));
+ chmodSync(root,0o700);
+ const aliasDir=join(root,"directory-alias");symlinkSync(child,aliasDir);
+ assert.throws(()=>validatePrivateReadPath({...base,path:join(aliasDir,"control.sock")},"directory"));
+ chmodSync(root,0o755);assert.throws(()=>validatePrivateReadPath(base,"directory"));
+});
