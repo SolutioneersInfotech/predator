@@ -5,6 +5,7 @@ import type {Block,ReadRpc} from "./uniswapV3.js";
 
 export const POOL_CREATED_TOPIC="0x783cca1c0412dd0d695e784568c96da2e9c22ff989357a2e8b1d9b2b4e6b7118";
 export const poolCreationVersion="pool-created.1" as const;
+export const poolCreationLogVersion="pool-created-log.1" as const;
 const sha=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const hash=/^0x[0-9a-f]{64}$/;
 const digest=/^[0-9a-f]{64}$/;
@@ -25,7 +26,7 @@ const officialWeth="0x4200000000000000000000000000000000000006";
 const officialUsdc="0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 const tickSpacing=10;
 export type PoolCreatedAttestation=Readonly<{
- version:typeof poolCreationVersion;creationBlock:number;creationTimestamp:number;creationHash:string;
+ version:typeof poolCreationVersion|typeof poolCreationLogVersion;creationBlock:number;creationTimestamp:number;creationHash:string;
  transactionHash:string;transactionIndex:number;logIndex:number;creationEvidenceHash:string;tokenProvenanceHash:string;
 }>;
 function validateMarket(m:BaseTerms,pool:string){
@@ -35,15 +36,15 @@ function validateMarket(m:BaseTerms,pool:string){
 const attestationFields=["version","creationBlock","creationTimestamp","creationHash","transactionHash","transactionIndex","logIndex","creationEvidenceHash","tokenProvenanceHash"].sort();
 export function poolCreationEventDigest(m:BaseTerms,pool:string,a:Omit<PoolCreatedAttestation,"creationEvidenceHash"|"tokenProvenanceHash">):string {
  validateMarket(m,pool);
- must(a.version===poolCreationVersion&&integer(a.creationBlock)&&a.creationBlock>0&&integer(a.creationTimestamp)&&a.creationTimestamp%1000===0&&
+ must((a.version===poolCreationVersion||a.version===poolCreationLogVersion)&&integer(a.creationBlock)&&a.creationBlock>0&&integer(a.creationTimestamp)&&a.creationTimestamp%1000===0&&
   hash.test(a.creationHash)&&hash.test(a.transactionHash)&&integer(a.transactionIndex)&&integer(a.logIndex));
- return sha([poolCreationVersion,m.chainId,m.factory,m.baseToken,m.quoteToken,m.feeTier,tickSpacing,pool,
+ return sha([a.version,m.chainId,m.factory,m.baseToken,m.quoteToken,m.feeTier,tickSpacing,pool,
   a.creationBlock,a.creationTimestamp,a.creationHash,a.transactionHash,a.transactionIndex,a.logIndex]);
 }
 export function compoundPoolEvidence(m:BaseTerms,pool:string,a:PoolCreatedAttestation):string {
  must(a&&JSON.stringify(Object.keys(a).sort())===JSON.stringify(attestationFields)&&digest.test(a.creationEvidenceHash)&&digest.test(a.tokenProvenanceHash)&&
   a.creationEvidenceHash===poolCreationEventDigest(m,pool,a));
- return sha([poolCreationVersion,a.creationEvidenceHash,a.tokenProvenanceHash]);
+ return sha([a.version,a.creationEvidenceHash,a.tokenProvenanceHash]);
 }
 
 function exactLog(raw:unknown,m:BaseTerms,pool:string,a:PoolCreatedAttestation){
@@ -57,9 +58,11 @@ function exactLog(raw:unknown,m:BaseTerms,pool:string,a:PoolCreatedAttestation){
  return topics;
 }
 
-/** Three bounded reads of a single explicitly reviewed historical creation block.
- *  The parent caller guards and budgets each call. Both log and transaction receipt
- *  must match the canonical block returned by the finalized-capable endpoint.
+/** Two or three bounded reads of a single explicitly reviewed historical creation block.
+ *  The parent caller guards and budgets each call. The explicitly selected event-only
+ *  qualifier also verifies the event transaction index against the block's complete
+ *  transaction hash list. The receipt qualifier additionally checks receipt inclusion.
+ *  Neither qualifier is a trustless cryptographic proof of RPC honesty.
  */
 export async function verifyPoolCreation(m:BaseTerms,pool:string,a:PoolCreatedAttestation,poolEvidenceHash:string,
  first:Block,finalized:Block,read:ReadRpc):Promise<void>{
@@ -72,6 +75,14 @@ export async function verifyPoolCreation(m:BaseTerms,pool:string,a:PoolCreatedAt
   fromBlock:quantity(a.creationBlock),toBlock:quantity(a.creationBlock)}]);
  must(Array.isArray(logs)&&logs.length===1);
  exactLog(logs[0],m,pool,a);
+ if(a.version===poolCreationLogVersion){
+  // Standard eth_getBlockByNumber(false) returns the transaction hashes, not
+  // receipts. Bind event transaction position to that canonical block list.
+  must(Array.isArray(header.transactions)&&header.transactions.length>0&&header.transactions.length<=20000&&
+   header.transactions.every(t=>typeof t==="string"&&hash.test(t))&&
+   new Set(header.transactions).size===header.transactions.length&&header.transactions[a.transactionIndex]===a.transactionHash);
+  return;
+ }
  const receipt=obj(await read("eth_getTransactionReceipt",[a.transactionHash]));
  must(receipt.transactionHash===a.transactionHash&&receipt.blockHash===a.creationHash&&number(receipt.blockNumber)===a.creationBlock&&
   number(receipt.transactionIndex)===a.transactionIndex&&receipt.status==="0x1"&&Array.isArray(receipt.logs)&&receipt.logs.length<=10000);

@@ -138,7 +138,7 @@ test("spot-only model emits a descriptive observation, no execution, leverage, t
 });
 
 test("explicit canonical creation attestation qualifies latest metadata without downgrading pinned-state mode",async()=>{
- const {POOL_CREATED_TOPIC,poolCreationVersion,poolCreationEventDigest,compoundPoolEvidence}=await import("../src/marketData/onchain/poolCreation.ts");
+ const {POOL_CREATED_TOPIC,poolCreationVersion,poolCreationLogVersion,poolCreationEventDigest,compoundPoolEvidence}=await import("../src/marketData/onchain/poolCreation.ts");
  const chainId=8453,id=spotIdentity(chainId),creationBlock=1,creationTimestamp=timestamps.get(1),creationHash=hash(1),transactionHash=hash(1000);
  const input={version:poolCreationVersion,creationBlock,creationTimestamp,creationHash,transactionHash,transactionIndex:3,logIndex:7};
  const proof={...input,creationEvidenceHash:poolCreationEventDigest(id,pool,input),tokenProvenanceHash:"b".repeat(64)};
@@ -164,6 +164,28 @@ test("explicit canonical creation attestation qualifies latest metadata without 
  const chunk=await readFinalizedSwapChunk(qualified,2,4,rpc,guard,consume,clock);
  assert.equal(chunk.poolEvidenceHash,qualified.poolEvidenceHash);assert.equal(chunk.swaps[0].price,"2000");
  assert.equal(calls.filter(c=>c.method==="eth_getTransactionReceipt").length,1);
+ const eventInput={...input,version:poolCreationLogVersion};
+ const eventProof={...eventInput,creationEvidenceHash:poolCreationEventDigest(id,pool,eventInput),tokenProvenanceHash:proof.tokenProvenanceHash};
+ const eventQualified={...qualified,poolCreation:eventProof,poolEvidenceHash:compoundPoolEvidence(id,pool,eventProof)};
+ assert.notEqual(eventQualified.poolEvidenceHash,qualified.poolEvidenceHash);
+ const eventHeader={...block(1),transactions:[hash(301),hash(302),hash(303),transactionHash]};
+ let receiptCalls=0;
+ const eventRpc=async(m,p)=>{
+  if(m==="eth_getTransactionReceipt"){receiptCalls++;throw Error("receipt unavailable");}
+  if(m==="eth_getBlockByNumber"&&p[0]==="0x1")return eventHeader;
+  return rpc(m,p);
+ };
+ const checked=await readFinalizedSwapChunk(eventQualified,2,4,eventRpc,guard,consume,clock);
+ assert.equal(checked.poolEvidenceHash,eventQualified.poolEvidenceHash);
+ assert.equal(receiptCalls,0);
+ const badHeaders=[{...eventHeader,transactions:[]},{...eventHeader,transactions:[transactionHash,hash(302),hash(303),hash(304)]},
+  {...eventHeader,transactions:[hash(301),transactionHash,hash(303),transactionHash]},{...eventHeader,transactions:[hash(301),hash(302),hash(303),hash(304)]}];
+ for(const bad of badHeaders)await assert.rejects(readFinalizedSwapChunk(eventQualified,2,4,
+  (m,p)=>m==="eth_getBlockByNumber"&&p[0]==="0x1"?Promise.resolve(bad):eventRpc(m,p),guard,consume,clock));
+ assert.equal(receiptCalls,0);
+ // Explicit receipt mode never silently migrates to the event-only qualifier.
+ await assert.rejects(readFinalizedSwapChunk(qualified,2,4,eventRpc,guard,consume,clock));
+ assert.equal(receiptCalls,1);
  const bads=[
   {...qualified,poolEvidenceHash:"f".repeat(64)}, {...qualified,poolCreation:{...proof,version:"unknown"}},
   {...qualified,poolCreation:{...proof,creationEvidenceHash:"c".repeat(64)}},
