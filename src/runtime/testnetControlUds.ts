@@ -2,8 +2,10 @@
 // Fixed UDS endpoint and independently pinned mutual TLS identities.
 import tls,{type TLSSocket} from "node:tls";
 import {lstatSync,realpathSync,chmodSync,type Stats} from "node:fs";
-import {dirname,isAbsolute,resolve} from "node:path";
-import {readMaxRequest,readMaxReply,readMaxAge,encodeControlRead,decodeControlRead,type ReadRequest} from "./testnetControlReadV2.js";
+import {basename,dirname,isAbsolute,resolve} from "node:path";
+import {readMaxRequest,readMaxReply,readMaxAge,readProtocol,encodeControlRead,decodeControlRead,type ReadRequest} from "./testnetControlReadV2.js";
+
+import {commandProtocol,encodeCommand,decodeCommandReply,type CommandRequest,type CommandReply,type createCommandDispatcher} from "./testnetControlCommand.js";
 
 type LocalPeer={path:string;ownerUid:number;ca:Buffer;cert:Buffer;key:Buffer;peerFingerprint256:string};
 const pins=/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/;
@@ -90,7 +92,7 @@ function receiveFrame(socket:TLSSocket,limit:number):Promise<Buffer>{
         socket.on("data",data);socket.once("end",ended);socket.once("close",ended);socket.once("error",ended);
     });
 }
-export async function startPrivateReadServer(config:LocalPeer,dispatch:(frame:Buffer)=>Promise<Buffer>){
+async function startPrivateServer(config:LocalPeer,dispatch:(frame:Buffer)=>Promise<Buffer>){
     // Reject stale/existing sockets; never unlink an unverified target.
     try{validatePrivateReadPath(config,"directory");try{lstatSync(config.path);throw unavailable();}catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")throw unavailable();}}
     catch{throw unavailable();}
@@ -151,12 +153,39 @@ export async function startPrivateReadServer(config:LocalPeer,dispatch:(frame:Bu
         if(!certain)throw unavailable();
     })()};
 }
-export function createPrivateReadClient(config:LocalPeer){
+// Fixed protocol admission at the socket boundary, independent of the
+// structurally similar injected dispatcher. A mispaired dispatcher cannot see
+// a frame for the other capability; no client-selected protocol negotiation.
+function bindPrivateProtocol(expected:typeof readProtocol|typeof commandProtocol,dispatch:(frame:Buffer)=>Promise<Buffer>){
+    return async(frame:Buffer)=>{
+        try{
+            if(!Buffer.isBuffer(frame)||frame.length<2||frame.length>readMaxRequest)throw unavailable();
+            const text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(frame),v:unknown=JSON.parse(text);
+            if(!v||typeof v!=="object"||Array.isArray(v)||JSON.stringify(v)!==text||
+               (v as {protocol?:unknown}).protocol!==expected)throw unavailable();
+        }catch{
+            return Buffer.from(JSON.stringify({protocol:expected,...(expected===commandProtocol?{operation:"bot-lifecycle"}:{}),
+                requestId:null,ok:false,code:"invalid_request"}),"utf8");
+        }
+        return dispatch(frame);
+    };
+}
+export function bindPrivateReadProtocol(dispatch:(frame:Buffer)=>Promise<Buffer>){return bindPrivateProtocol(readProtocol,dispatch);}
+export function bindPrivateCommandProtocol(dispatch:ReturnType<typeof createCommandDispatcher>){return bindPrivateProtocol(commandProtocol,dispatch);}
+export function startPrivateReadServer(config:LocalPeer,dispatch:(frame:Buffer)=>Promise<Buffer>){
+    if(basename(config.path)==="command.sock")return Promise.reject(unavailable());
+    return startPrivateServer(config,bindPrivateReadProtocol(dispatch));
+}
+export function startPrivateCommandServer(config:LocalPeer,dispatch:ReturnType<typeof createCommandDispatcher>){
+    if(basename(config.path)!=="command.sock")return Promise.reject(unavailable());
+    return startPrivateServer(config,bindPrivateCommandProtocol(dispatch));
+}
+function privateClient(config:LocalPeer){
     try{validatePrivateReadPath(config,"ready");}catch{throw unavailable();}
     const endpoint={...config,ca:Buffer.from(config.ca),cert:Buffer.from(config.cert),key:Buffer.from(config.key)};
-    return async<O extends ReadRequest["operation"]>(request:ReadRequest&{operation:O})=>{
-        let accepted:typeof request,wire:Buffer;
-        try{accepted=structuredClone(request);validatePrivateReadPath(endpoint,"ready");wire=framed(encodeControlRead(accepted),readMaxRequest);}
+    return async<R extends {sentAt:number},T>(request:R,encode:(request:R)=>Buffer,decode:(frame:Buffer,request:R)=>T,command=false):Promise<T>=>{
+        let accepted:R,wire:Buffer;
+        try{accepted=structuredClone(request);validatePrivateReadPath(endpoint,"ready");wire=framed(encode(accepted),readMaxRequest);}
         catch{throw unavailable();}
         const deadline=accepted.sentAt+readMaxAge,remaining=deadline-Date.now();
         if(remaining<=0||remaining>readMaxAge)throw unavailable();
@@ -168,6 +197,7 @@ export function createPrivateReadClient(config:LocalPeer){
         socket.on("error",()=>{});
         const timer=setTimeout(()=>socket.destroy(),remaining);
         timer.unref();
+        let sent=false;
         try{
             await new Promise<void>((accept,reject)=>{
                 socket.once("secureConnect",()=>verified(socket,endpoint)?accept():reject(unavailable()));
@@ -175,9 +205,22 @@ export function createPrivateReadClient(config:LocalPeer){
             });
             if(Date.now()>=deadline)throw unavailable();
             const result=receiveFrame(socket,readMaxReply);
+            sent=true;
             socket.write(wire);
-            return decodeControlRead<O>(await result,accepted);
-        }catch{throw unavailable();}
+            return decode(await result,accepted);
+        }catch{throw command&&sent?Error("testnet_command_outcome_unknown"):unavailable();}
         finally{clearTimeout(timer);socket.destroy();}
     };
+}
+
+export function createPrivateReadClient(config:LocalPeer){
+    if(basename(config.path)==="command.sock")throw unavailable();
+    const call=privateClient(config);
+    return <O extends ReadRequest["operation"]>(request:ReadRequest&{operation:O})=>
+      call(request,(input:typeof request)=>encodeControlRead(input),(reply,expected)=>decodeControlRead<O>(reply,expected));
+}
+export function createPrivateCommandClient(config:LocalPeer){
+    if(basename(config.path)!=="command.sock")throw unavailable();
+    const call=privateClient(config);
+    return (request:CommandRequest):Promise<CommandReply>=>call(request,encodeCommand,decodeCommandReply,true);
 }
