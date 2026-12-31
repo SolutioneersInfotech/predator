@@ -1,19 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID,createHash} from "node:crypto";
-import {mkdtemp,writeFile,readFile,rm} from "node:fs/promises";
+import {mkdtemp,writeFile,readFile,rm,mkdir,symlink} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {admin} from "../db/scripts/admin.mjs";
 import {fixtureTerms,header,meta,hash} from "../tests/fixtures/onchain-prospective.mjs";
 import {hourSliceVersion,hourSlicePolicyDigest} from "../src/marketData/onchain/hourSlice.ts";
-import {prepareManifest,manageSpot} from "../db/scripts/configure-onchain-spot.mjs";
+import {onchainSpotStore} from "../src/picks/intelligence/onchain/store.ts";
+import {onchainSpotScheduler} from "../src/picks/intelligence/onchain/scheduler.ts";
+import {prepareManifest,manageSpot,verifyDeployedOperator} from "../db/scripts/configure-onchain-spot.mjs";
 const H=3600000,sha=b=>createHash("sha256").update(b).digest("hex");
 test("protected operator manifest, readonly dry run, exact approval, and revoke",{timeout:60000},async t=>{
- const dir=await mkdtemp(join(tmpdir(),"spot-operator-fixture-")),db=await admin("ta_paper"),sourceId=randomUUID(),qualityId=randomUUID();
+ const dir=await mkdtemp(join(tmpdir(),"spot-operator-fixture-")),db=await admin("ta_paper"),sourceId=randomUUID(),replacementId=randomUUID(),qualityId=randomUUID();
  t.after(async()=>{try{
   await db.query("delete from ta.onchain_spot_quality where scan_id=$1",[sourceId]);
-  await db.query("delete from ta.onchain_spot_bar where scan_id=$1",[sourceId]);await db.query("delete from ta.onchain_spot_scan where id=$1",[sourceId]);
+  await db.query("delete from ta.onchain_spot_bar where scan_id=$1",[sourceId]);await db.query("delete from ta.onchain_spot_scan where id in ($1,$2)",[sourceId,replacementId]);
  }finally{await db.end();await rm(dir,{recursive:true,force:true});}});
  const now=Date.now(),cut=Math.floor(now/H)*H,from=cut-2*H,terms=fixtureTerms(from,142,3000),identity=terms.identity,pool=terms.pool;
  // Keep a full future UTC hour even when test starts at the exact boundary.
@@ -49,6 +51,8 @@ test("protected operator manifest, readonly dry run, exact approval, and revoke"
    await assert.rejects(prepareManifest({...p,evidence:{...evidence,sample1024:wrong}},dir,now),{message:"SAMPLE_NOT_QUALIFIED"});
  }
  await assert.rejects(prepareManifest(p,dir,cut+H));
+ const replacement={...p,sourceId:replacementId},replacementPrepared=await prepareManifest(replacement,dir,now),
+   replacementDigest=sha(JSON.stringify(replacement)),replacementPreview=await manageSpot(db,replacement,replacementPrepared,replacementDigest);
  const manifestDigest=sha(JSON.stringify(p)),dry=await manageSpot(db,p,prepared,manifestDigest);assert.equal(dry.dryRun,true);
  assert.equal((await db.query("select count(*)::int n from ta.onchain_spot_scan where id=$1",[sourceId])).rows[0].n,0);
  await assert.rejects(manageSpot(db,p,prepared,manifestDigest,"0".repeat(64)));
@@ -62,7 +66,30 @@ test("protected operator manifest, readonly dry run, exact approval, and revoke"
  const q=await prepareManifest(badQuality,dir,now);await assert.rejects(manageSpot(db,badQuality,q,sha(JSON.stringify(badQuality))));
  const revoke={version:p.version,action:"revoke-source",sourceId,identity,sourceTermsDigest:applied.sourceTermsDigest,reason:"operator-revoked"};
  const r=await prepareManifest(revoke,dir,now),rd=sha(JSON.stringify(revoke)),preview=await manageSpot(db,revoke,r,rd);
- await manageSpot(db,revoke,r,rd,preview.approvalDigest);
+ // A crash leaves the protected root config marker present. Simulate actual
+ // source temporarily disabled (prior approved exact scope remains immutable).
+ const markerPath=join(dir,".spot-config"),release="a".repeat(40);
+ const marker={version:1,release,source:sourceId,terms:applied.sourceTermsDigest,backup:"1-"+release,
+   old:"1".repeat(64),new:"2".repeat(64),old_flag:"0",prior_source_enabled:true,stage:"backup-verified"};
+ await writeFile(markerPath,JSON.stringify(marker),{mode:0o600});
+ await db.query("update ta.onchain_spot_scan set enabled=false where id=$1",[sourceId]);
+ // Even an approval acquired before the marker cannot be used after it.
+ await assert.rejects(manageSpot(db,p,prepared,manifestDigest,dry.approvalDigest,markerPath),{message:"CONFIG_RELOAD_PENDING"});
+ await assert.rejects(manageSpot(db,revoke,r,rd,preview.approvalDigest,markerPath),{message:"APPROVAL_OR_STATE_CHANGED"});
+ // Emergency exact revoke is independently approved with marker bytes.
+ const emergency=await manageSpot(db,revoke,r,rd,null,markerPath);assert.equal(emergency.configFence,sha(JSON.stringify(marker)));
+ await manageSpot(db,revoke,r,rd,emergency.approvalDigest,markerPath);
+ await assert.rejects(manageSpot(db,replacement,replacementPrepared,replacementDigest,replacementPreview.approvalDigest,markerPath),{message:"CONFIG_RELOAD_PENDING"});
+ await assert.rejects(manageSpot(db,replacement,replacementPrepared,replacementDigest,null,markerPath),{message:"CONFIG_RELOAD_PENDING"});
+ const {n}=(await db.query("select count(*)::int n from ta.onchain_spot_scan where enabled and not revoked")).rows[0];
+ assert.equal(n,0);
+ const store=onchainSpotStore(process.env);let rpcConstructed=0;
+ try{
+   assert.deepEqual(await store.claim(),{});
+   const scheduler=onchainSpotScheduler({TA_ONCHAIN_SPOT_PICKS:"1"},new AbortController().signal,store,()=>{rpcConstructed++;throw Error("unexpected source");});
+   await scheduler.poll();assert.equal(rpcConstructed,0);
+ }finally{await store.close();}
+
  assert.equal((await db.query("select revoked,enabled from ta.onchain_spot_scan where id=$1",[sourceId])).rows[0].revoked,true);
 });
 test("quality approval binds 192 real fixture window even when stringent threshold fails, renewal and revoke purge",{timeout:60000},async t=>{
@@ -102,4 +129,16 @@ test("quality approval binds 192 real fixture window even when stringent thresho
  await manageSpot(db,revoke,r,rd,rp.approvalDigest);
  assert.equal((await db.query("select count(*)::int n from ta.onchain_spot_bar where scan_id=$1",[sourceId])).rows[0].n,0);
  assert.equal((await db.query("select revoked from ta.onchain_spot_quality where id=$1",[renewalId])).rows[0].revoked,true);
+});
+
+// A retained prior script file cannot satisfy the exact deployed path check.
+test("operator rejects a retained older release artifact",async t=>{
+ const dir=await mkdtemp(join(tmpdir(),"spot-operator-release-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const old=join(dir,"old","db","scripts"),active=join(dir,"active","db","scripts");
+ await mkdir(old,{recursive:true});await mkdir(active,{recursive:true});
+ const name="configure-onchain-spot.mjs",current=join(dir,"current");
+ await writeFile(join(old,name),"// old",{mode:0o600});await writeFile(join(active,name),"// current",{mode:0o600});
+ await symlink(join(dir,"active"),current);
+ await assert.rejects(verifyDeployedOperator(join(old,name),current),{message:"DEPLOYED_OPERATOR_REQUIRED"});
+ await verifyDeployedOperator(join(active,name),current);
 });

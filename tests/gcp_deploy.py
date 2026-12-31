@@ -864,5 +864,218 @@ class Deployment(unittest.TestCase):
             receive.unpack(archive,self.new,self.new.name)
         self.assertFalse((cd.BASE/'escape').exists())
 
+_real_verify_spot_runtime=cd.verify_spot_runtime
+
+class SpotConfiguration(unittest.TestCase):
+    """Service/gate fixture: real private marker, exact env bytes and backup archive."""
+    SOURCE='0bab5388-8044-4ba0-98b9-958a5ad50712'
+    TERMS='d'*64
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        self.etc=self.root/'etc';self.etc.mkdir(mode=0o700)
+        self.backups=self.root/'backups';self.backups.mkdir(mode=0o700)
+        self.active=self.root/('a'*40);self.active.mkdir(mode=0o700)
+        self.current=self.root/'current';self.current.symlink_to(self.active)
+        self.hold=self.root/'maintenance.hold'
+        self.runtime=self.etc/'runtime.env'
+        self.original=b'TA_PROFILE=gcp-loopback\nPRIVATE_FIXTURE=never-print\nTA_ONCHAIN_SPOT_PICKS=0\n'
+        self.runtime.write_bytes(self.original);self.runtime.chmod(0o600)
+        (self.etc/'roles.env').write_text('PRIVATE_ROLE=never-print\n');(self.etc/'roles.env').chmod(0o600)
+        self.events=[];self.gate='open';self.source_enabled=True;self.source_expired=False
+        self.effective='0';self.running=True;self.fail=None
+        self.enterContext(patch.multiple(cd,BASE=self.root,CURRENT=self.current,ETC=self.etc,BACKUPS=self.backups,HOLD=self.hold))
+        self.enterContext(patch.object(cd,'spot_release',return_value=self.active))
+        self.enterContext(patch.object(cd,'drain_state',side_effect=lambda:self.gate))
+        self.enterContext(patch.object(cd,'begin_drain',side_effect=self.begin))
+        self.enterContext(patch.object(cd,'clear_drain',side_effect=self.clear))
+        self.enterContext(patch.object(cd,'check_release',side_effect=self.check_flat))
+        self.enterContext(patch.object(cd,'backup',side_effect=self.backup))
+        self.enterContext(patch.object(cd,'stop',side_effect=self.stop))
+        self.enterContext(patch.object(cd,'doctor',side_effect=lambda *_:self.events.append('doctor')))
+        self.enterContext(patch.object(cd,'start',side_effect=self.start))
+        self.enterContext(patch.object(cd,'verify_spot_runtime',side_effect=self.verify))
+        self.enterContext(patch.object(cd,'spot_runtime_identity',return_value=('verified-process-identity',)))
+        self.enterContext(patch.object(cd,'spot_file_flag',side_effect=self.flag))
+        self.enterContext(patch.object(cd,'spot_source_ready',side_effect=self.source_ready))
+        self.enterContext(patch.object(cd,'spot_source_fence',side_effect=self.source_fence))
+        self.enterContext(patch.object(cd,'spot_source_enable',side_effect=self.source_enable))
+        self.enterContext(patch.object(cd,'spot_source_restore',side_effect=self.source_restore))
+        self.enterContext(patch.object(cd,'spot_source_recovery_fence',side_effect=self.source_recovery_fence))
+        self.enterContext(patch.object(cd,'query',return_value='1'))
+        self.enterContext(patch.object(cd,'record'))
+        self.enterContext(patch.object(cd.shutil,'disk_usage',return_value=type('Disk',(),{'free':10*1024**3})()))
+        self.enterContext(patch.object(cd,'run',side_effect=self.run_command))
+    def run_command(self,*args,**kwargs):
+        self.assertEqual(args[:2],('sha256sum','-c'))
+        return subprocess.run(args,cwd=kwargs['cwd'],check=True,capture_output=True,text=True).stdout
+    def flag(self,path):
+        values=[line.split(b'=',1)[1].decode() for line in path.read_bytes().splitlines() if line.startswith(b'TA_ONCHAIN_SPOT_PICKS=')]
+        if len(values)>1: raise RuntimeError('ambiguous')
+        return values[0] if values else 'unset'
+    def begin(self,*args):
+        self.assertEqual(self.gate,'open');self.assertTrue(cd.spot_marker_present())
+        self.events.append('drain');self.gate=self.active.name;return self.gate
+    def clear(self,gate):
+        self.assertEqual(gate,self.gate);self.events.append('clear');self.gate='open'
+    def check_flat(self,*args):
+        self.events.append('check-flat')
+        if self.fail=='nonflat': raise RuntimeError('nonflat')
+    def backup(self,path):
+        self.assertFalse(self.source_enabled);path.mkdir(mode=0o700)
+        (path/'.cd-managed').write_text(path.name);(path/'.cd-managed').chmod(0o600)
+        with tarfile.open(path/'config.tar','w') as archive:
+            archive.add(self.runtime,arcname='./runtime.env')
+        (path/'config.tar').chmod(0o600)
+        (path/'SHA256SUMS').write_text(hashlib.sha256((path/'config.tar').read_bytes()).hexdigest()+'  config.tar\n')
+        (path/'SHA256SUMS').chmod(0o600)
+        self.events.append('backup')
+        if self.fail=='backup': raise RuntimeError('backup')
+    def stop(self):
+        self.assertFalse(self.source_enabled);self.events.append('stop')
+        self.hold.touch();self.running=False
+    def start(self,*args,**kwargs):
+        self.assertFalse(self.source_enabled);self.events.append('start')
+        self.hold.unlink();self.running=True;self.effective=self.flag(self.runtime)
+        if self.fail=='start': raise RuntimeError('start failed after flag')
+    def verify(self,active,expected,digest,exact_owner=False,drain=None):
+        self.assertEqual(active,self.active);self.assertTrue(self.running)
+        self.assertEqual(self.effective,expected);self.assertEqual(self.flag(self.runtime),expected)
+        self.assertEqual(hashlib.sha256(self.runtime.read_bytes()).hexdigest(),digest)
+        self.events.append('verify-'+expected)
+        if expected=='1':
+            if self.fail=='verify': raise RuntimeError('verification fail')
+            if self.fail=='expired': self.source_expired=True
+        return ('verified-process-identity',)
+    def source_ready(self,source,terms,stage='active'):
+        self.assertEqual((source,terms),(self.SOURCE,self.TERMS))
+        if self.source_expired: raise RuntimeError('expired')
+        if stage in ('fenced','activate','restore'): self.assertFalse(self.source_enabled)
+        else: self.assertTrue(self.source_enabled)
+    def source_fence(self,source,terms):
+        self.source_ready(source,terms,'initial')
+        self.source_enabled=False;self.events.append('source-fenced')
+    def source_enable(self,source,terms,stage):
+        self.source_ready(source,terms,stage)
+        self.assertEqual(stage,'activate');self.assertIn('verify-1',self.events)
+        self.source_enabled=True;self.events.append('source-enabled')
+        if self.fail=='restart-during-enable':self.fail='verify'
+    def source_restore(self,marker):
+        self.assertEqual(self.effective,'0')
+        if self.source_expired: raise RuntimeError('expired')
+        self.source_enabled=True;self.events.append('source-restored')
+    def source_recovery_fence(self,marker):
+        self.source_enabled=False;self.events.append('source-fenced-recovery')
+    def invoke(self):
+        with patch('sys.stdout',new_callable=io.StringIO) as out:
+            cd.configure_onchain_spot(self.SOURCE+':'+self.TERMS)
+            self.assertNotIn('never-print',out.getvalue())
+    def recover_config(self):
+        with patch('sys.stdout',new_callable=io.StringIO) as out:
+            cd.recover_onchain_spot();self.assertNotIn('never-print',out.getvalue())
+    def test_exact_narrow_flag_and_no_source_provider_until_verified(self):
+        self.invoke()
+        self.assertEqual(self.runtime.read_bytes(),self.original.replace(b'PICKS=0',b'PICKS=1'))
+        self.assertEqual(self.events,['verify-0','drain','check-flat','source-fenced','backup','stop',
+                        'check-flat','doctor','start','verify-1','source-enabled','verify-1','clear'])
+        self.assertTrue(self.source_enabled);self.assertEqual(self.gate,'open');self.assertFalse(cd.spot_marker_present())
+        self.invoke() # exact enabled idempotent, no stop
+        self.assertEqual(self.events[-1],'verify-1');self.assertEqual(self.events.count('stop'),1)
+    def test_preflight_nonflat_never_stops_or_mutates_source_or_flag(self):
+        self.fail='nonflat'
+        with self.assertRaises(RuntimeError):self.invoke()
+        self.assertEqual(self.runtime.read_bytes(),self.original);self.assertTrue(self.source_enabled)
+        self.assertEqual(self.gate,'open');self.assertFalse(cd.spot_marker_present())
+        self.assertNotIn('stop',self.events);self.assertNotIn('source-fenced',self.events)
+    def test_conflicting_override_or_ambiguous_flag_fails_before_gate(self):
+        (self.etc/'api.env').write_text('TA_ONCHAIN_SPOT_PICKS=0\n');(self.etc/'api.env').chmod(0o600)
+        with self.assertRaises(RuntimeError):self.invoke()
+        self.assertEqual(self.gate,'open');self.assertEqual(self.events,[])
+        (self.etc/'api.env').unlink()
+        for data in (b'TA_ONCHAIN_SPOT_PICKS=0\nTA_ONCHAIN_SPOT_PICKS=0\n',b'export TA_ONCHAIN_SPOT_PICKS=0\n'):
+            with self.assertRaises(RuntimeError):cd.enable_spot_bytes(data,'0')
+        self.assertEqual(cd.enable_spot_bytes(b'EXAMPLE=value','unset'),b'EXAMPLE=value\nTA_ONCHAIN_SPOT_PICKS=1\n')
+    def test_failure_after_config_change_remains_fenced_and_explicit_recovery_restores_only_original(self):
+        self.fail='verify'
+        with self.assertRaises(RuntimeError):self.invoke()
+        self.assertEqual(self.gate,self.active.name);self.assertFalse(self.source_enabled)
+        self.assertEqual(cd.read_spot_marker()['stage'],'backup-verified')
+        self.assertEqual(self.effective,'1');self.assertNotIn('source-enabled',self.events)
+        self.fail=None
+        self.recover_config()
+        self.assertTrue(self.source_enabled);self.assertEqual(self.runtime.read_bytes(),self.original)
+        self.assertEqual(self.effective,'0');self.assertEqual(self.gate,'open');self.assertFalse(cd.spot_marker_present())
+        self.assertLess(self.events.index('verify-0',self.events.index('source-fenced-recovery')),self.events.index('source-restored'))
+    def test_expired_after_verification_never_enables_and_recovery_fails_closed(self):
+        self.fail='expired'
+        with self.assertRaises(RuntimeError):self.invoke()
+        self.assertFalse(self.source_enabled);self.assertNotIn('source-enabled',self.events)
+        self.assertEqual(self.gate,self.active.name);self.assertTrue(cd.spot_marker_present())
+        self.fail=None
+        with self.assertRaises(RuntimeError):self.recover_config()
+        self.assertFalse(self.source_enabled);self.assertEqual(self.gate,self.active.name);self.assertTrue(cd.spot_marker_present())
+    def test_corrupted_backup_and_changed_config_reject_recovery(self):
+        self.fail='start'
+        with self.assertRaises(RuntimeError):self.invoke()
+        marker=cd.read_spot_marker()
+        b=self.backups/marker['backup']/'config.tar';saved=b.read_bytes();b.write_bytes(b'corrupt')
+        self.fail=None
+        with self.assertRaises(subprocess.CalledProcessError):self.recover_config()
+        self.assertEqual(self.gate,self.active.name);self.assertFalse(self.source_enabled)
+        b.write_bytes(saved)
+        self.runtime.write_bytes(b'TA_ONCHAIN_SPOT_PICKS=1\nUNREVIEWED=x\n')
+        with self.assertRaises(RuntimeError):self.recover_config()
+        self.assertFalse(self.source_enabled);self.assertTrue(cd.spot_marker_present())
+    def test_restart_during_sql_enable_rechecks_under_closed_gate_and_fences(self):
+        self.fail='restart-during-enable'
+        with self.assertRaises(RuntimeError):self.invoke()
+        self.assertIn('source-enabled',self.events)
+        self.assertEqual(self.events[-2:],['verify-1','source-fenced-recovery'])
+        self.assertFalse(self.source_enabled);self.assertEqual(self.gate,self.active.name)
+        self.assertTrue(cd.spot_marker_present());self.assertNotIn('clear',self.events)
+
+    def test_crash_after_fence_before_backup_recovers_exact_original(self):
+        self.fail='backup'
+        with self.assertRaises(RuntimeError):self.invoke()
+        self.assertEqual(cd.read_spot_marker()['stage'],'intent');self.assertFalse(self.source_enabled)
+        self.assertEqual(self.runtime.read_bytes(),self.original);self.assertNotIn('stop',self.events)
+        self.fail=None;self.recover_config()
+        self.assertTrue(self.source_enabled);self.assertEqual(self.gate,'open');self.assertFalse(cd.spot_marker_present())
+    def test_crash_after_gate_open_receipt_recovery_does_not_restart(self):
+        self.invoke()
+        marker=dict(version=1,release=self.active.name,source=self.SOURCE,terms=self.TERMS,backup='1-'+self.active.name,
+                    old=hashlib.sha256(self.original).hexdigest(),new=hashlib.sha256(self.runtime.read_bytes()).hexdigest(),
+                    old_flag='0',prior_source_enabled=True,stage='enabled-verified')
+        cd.write_spot_marker(marker)
+        self.recover_config()
+        self.assertEqual(self.events.count('stop'),1);self.assertFalse(cd.spot_marker_present())
+    def test_receiver_blocks_marker_even_with_open_gate(self):
+        cd.spot_marker().touch()
+        with patch.object(receive,'ROOT',self.root),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command:
+            with self.assertRaisesRegex(SystemExit,'unresolved recovery'):receive.activate(self.active.name,None)
+            command.assert_not_called()
+
+
+    def test_process_restart_during_health_or_reconciliation_rejects_exact_verification(self):
+        for during in ('health','reconcile'):
+            with self.subTest(during=during):
+                original=('api-pid','api-inv','api-start','worker','worker-inv','worker-start','child','child-start',self.active)
+                restarted=('replacement-api-pid','replacement-inv','replacement-start',*original[3:])
+                with (patch.object(cd,'spot_runtime_identity',side_effect=[original,restarted]),
+                      patch.object(cd,'schema',return_value=['schema']*2),patch.object(cd,'manifest',return_value='schema'),
+                      patch.object(cd,'health'),patch.object(cd,'host_environment'),patch.object(cd,'effective_spot_flag'),
+                      patch.object(cd,'check_release'),patch.object(cd,'drain_state',return_value=self.active.name)):
+                    # Replacement has the same effective flags but is a different invocation.
+                    with self.assertRaises(RuntimeError):
+                        _real_verify_spot_runtime(self.active,'0',hashlib.sha256(self.original).hexdigest(),True,self.active.name)
+
+    def test_restart_between_health_verification_and_final_enable_keeps_source_fenced(self):
+        with patch.object(cd,'spot_runtime_identity',return_value=('replacement-invocation',)):
+            with self.assertRaises(RuntimeError):self.invoke()
+        self.assertFalse(self.source_enabled);self.assertTrue(cd.spot_marker_present())
+        self.assertEqual(self.gate,self.active.name);self.assertNotIn('source-enabled',self.events)
+
+
 if __name__=='__main__':
     unittest.main()

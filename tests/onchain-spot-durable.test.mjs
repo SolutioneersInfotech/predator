@@ -103,3 +103,21 @@ test("prospective mode rejects missing metadata, stale valid observation substit
  assert.equal(valid.metadataEvidenceHash,c.metadataObservation.evidenceHash);
  assert.throws(()=>qualifySpotGrant({...terms,proofMode:"pool-created.1"},now+H,now)); // durable mode validated before reads
 });
+
+test("GCP deployment gate unavailable/closed blocks claim, transport and every further guarded source read",async()=>{
+ const ctl=new AbortController(),env={TA_PROFILE:"gcp-loopback",TA_ONCHAIN_SPOT_PICKS:"1"};
+ for(const admission of [undefined,async()=>false,async()=>{throw Error("unavailable gate");}]){
+   const m=mockStore();let constructed=0;
+   const runner=onchainSpotScheduler(env,ctl.signal,m.store,()=>{constructed++;throw Error("unexpected RPC");},undefined,()=>now,fixtureCapacity,undefined,admission);
+   await runner.poll();assert.equal(constructed,0);assert.deepEqual(m.events,[]);await runner.close();
+ }
+ // Gate closes while claiming, before transport, or after construction but
+ // before quota/guarded request. Defer lease rather than mark provider failure.
+ for(const denyOn of [2,3,5]){
+   const m=mockStore();let calls=0,constructed=0,checks=0;
+   const runner=onchainSpotScheduler(env,ctl.signal,m.store,()=>{constructed++;return async()=>{calls++;throw Error("unexpected RPC");};},
+     undefined,()=>now,fixtureCapacity,undefined,async()=>++checks<denyOn);
+   await runner.poll();assert.equal(calls,0);assert.equal(constructed,denyOn===5?1:0);
+   assert.deepEqual(m.events,["claim","defer"]);await runner.close();
+ }
+});

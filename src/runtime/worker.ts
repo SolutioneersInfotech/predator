@@ -1,5 +1,5 @@
 import {spotEvaluationScheduler} from "../picks/intelligence/onchain/evaluation.js";
-import {onchainSpotScheduler} from "../picks/intelligence/onchain/scheduler.js";
+import {deploymentGatedSpotScheduler} from "../picks/intelligence/onchain/scheduler.js";
 import {intelligenceScheduler} from "../picks/intelligence/scheduler.js";
 import {strategyDailyScheduler} from "../strategyDaily/schedule.js";
 import {labScanner,type LabScope} from "../picks/labScanner.js";
@@ -66,7 +66,18 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
    return await budgetStore.admitRequest("poll",cooldown);
   }catch{return false;}
  }):undefined;
- const spot=env.TA_ONCHAIN_SPOT_PICKS==="1"?onchainSpotScheduler(env,signal):undefined;
+ // Read only the existing platform deployment admission gate. This is
+ // infrastructure, not a broker connection/entitlement. Reuse the restricted
+ // SELECT-capable operator store or lazily open one when no broker key exists.
+ let spotAdmissionStore:ReturnType<typeof createPostgresTestnetStore>|undefined;
+ const spotAdmissionOpen=async()=>{
+  if(env.TA_PROFILE!=="gcp-loopback")return true;
+  try{
+   const gate=quota??(spotAdmissionStore??=createPostgresTestnetStore(createTestnetPool(env)));
+   return await gate.entryAdmissionOpen();
+  }catch{return false;}
+ };
+ const spot=env.TA_ONCHAIN_SPOT_PICKS==="1"?deploymentGatedSpotScheduler(env,signal,spotAdmissionOpen):undefined;
  const spotEvaluation=env.TA_ONCHAIN_SPOT_PICKS==="1"?spotEvaluationScheduler(env,signal):undefined;
  // Dedicated deterministic LAB scheduling neither depends on TESTNET reconciliation
  // nor uses its quota or public/private feed. Only primary persisted bindings.
@@ -119,7 +130,7 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
 
   if(scanned()&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");if(supervised)process.send!("ready");announced=true;}
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
- }}finally{labStop.abort();kernel?.stop();strategyStop.abort();await strategySync;await strategyDaily?.close();await labSync;await lab?.close();await dispatcher.close();await kernel?.join();await scanner?.close();await intelligence?.close();await spot?.close();await spotEvaluation?.close();await intelligenceQuota?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
+ }}finally{labStop.abort();kernel?.stop();strategyStop.abort();await strategySync;await strategyDaily?.close();await labSync;await lab?.close();await dispatcher.close();await kernel?.join();await scanner?.close();await intelligence?.close();await spot?.close();await spotEvaluation?.close();await spotAdmissionStore?.close();await intelligenceQuota?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();
 if(process.env.TA_WORKER_HOST==="1")process.once("disconnect",()=>c.abort());

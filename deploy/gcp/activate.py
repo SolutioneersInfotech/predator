@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import time
+import tarfile
+import tempfile
 
 BASE=Path('/opt/tradeastra')
 CURRENT=BASE/'current'
@@ -531,6 +533,7 @@ def rolling(old,target,dest,resuming):
 
 def deploy(target,held_resume=False):
     global phase
+    require(not spot_marker_present())
     phase='release-paths'
     old=CURRENT.resolve(strict=True)
     require(CURRENT.is_symlink() and old.parent==BASE and target.parent==BASE and target.resolve(strict=True)==target)
@@ -852,17 +855,448 @@ def adopt():
     record(active.name,'worker-host-installed')
 
 
+# Root-only, same-release, narrowly scoped research flag reload. The receiver
+# cannot invoke it. All existing venue checks are GET-only; no bot lifecycle commands.
+SPOT_FLAG='TA_ONCHAIN_SPOT_PICKS'
+SPOT_IDENTITY='917ffcbec0424fe891c81c0430dbf13d0b264bf6ce506256f205ebe6453102f0'
+
+def spot_marker():
+    return BASE/'.spot-config'
+
+def spot_marker_present():
+    p=spot_marker()
+    return p.exists() or p.is_symlink()
+
+def protected_spot_file(path):
+    require(trusted_file(path) and not path.stat().st_mode&0o077 and path.stat().st_size<=1024**2)
+    return path.read_bytes()
+
+def sha_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+def atomic_protected(path,data):
+    # No persistent temporary inode, no symlink-following, no config output.
+    if path.exists() or path.is_symlink():
+        protected_spot_file(path)
+    fd,tmp=tempfile.mkstemp(prefix='.'+path.name+'-',dir=path.parent)
+    try:
+        with os.fdopen(fd,'wb') as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp,path)
+        sync_directory(path.parent)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+def sync_directory(directory):
+    fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def write_spot_marker(marker):
+    atomic_protected(spot_marker(),json.dumps(marker,sort_keys=True,separators=(',',':')).encode())
+
+def remove_spot_marker():
+    protected_spot_file(spot_marker())
+    spot_marker().unlink()
+    sync_directory(BASE)
+
+def read_spot_marker():
+    marker=json.loads(protected_spot_file(spot_marker()))
+    require(isinstance(marker,dict) and set(marker)=={'version','release','source','terms','backup','old','new','old_flag','prior_source_enabled','stage'})
+    require(marker['version']==1 and re.fullmatch('[a-f0-9]{40}',marker['release'])
+            and re.fullmatch('[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}',marker['source'])
+            and all(re.fullmatch('[a-f0-9]{64}',marker[k]) for k in ('terms','old','new'))
+            and marker['old']!=marker['new'] and marker['old_flag'] in ('unset','0') and marker['prior_source_enabled'] is True
+            and re.fullmatch('[0-9]+-'+marker['release'],marker['backup'])
+            and marker['stage'] in ('intent','backup-verified','enabled-verified','rollback-verified'))
+    return marker
+
+def spot_release():
+    active=CURRENT.resolve(strict=True)
+    require(CURRENT.is_symlink() and active.parent==BASE and category(active)=='managed-release')
+    require(host_matches(active) and not (BASE/'.rolling').exists() and not (BASE/'.rolling').is_symlink()
+            and not (BASE/'.recovery').exists() and not (BASE/'.recovery').is_symlink()
+            and not HOLD.is_symlink())
+    # Both separately adopted root helpers must match this deployed artifact.
+    for installed,name in ((Path(__file__).resolve(),'activate.py'),(Path('/usr/local/sbin/tradeastra-release'),'receive.py')):
+        bundled=active/'deploy/gcp'/name
+        require(trusted_file(installed) and trusted_file(bundled) and installed.read_bytes()==bundled.read_bytes())
+    expected=manifest(active)
+    require(re.search(r'^49:049-onchain-spot-read-board[.]sql:[a-f0-9]{64}$',expected,re.M)
+            and schema()==[expected]*2)
+    return active
+
+def spot_source_condition(source,terms,stage):
+    require(re.fullmatch('[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}',source)
+            and re.fullmatch('[a-f0-9]{64}',terms))
+    require(stage in ('initial','fenced','activate','restore','active','recovery-active','recovery-fenced'))
+    clauses={
+        'initial':"enabled and lease is null and lease_until is null and last_success is null and partial is null "
+                  "and (terms->>'startHour')::bigint>floor(extract(epoch from clock_timestamp()+interval '15 minutes')*1000) "
+                  "and not exists(select 1 from ta.onchain_spot_quality q where q.scan_id=onchain_spot_scan.id and not q.revoked)",
+        'fenced':"not enabled and lease is null and lease_until is null",
+        'activate':"not enabled and lease is null and lease_until is null and "
+                   "(terms->>'startHour')::bigint>floor(extract(epoch from clock_timestamp())*1000)",
+        'restore':"not enabled and lease is null and lease_until is null",
+        'active':"enabled",
+        'recovery-active':"enabled",
+        'recovery-fenced':"not enabled and lease is null and lease_until is null",
+    }
+    # Recovery may safely DISABLE the same exact grant even after it expires
+    # or degrades; it still cannot re-enable a non-current grant.
+    current="" if stage.startswith("recovery-") else """and valid_from<=clock_timestamp() and valid_until>clock_timestamp()
+        and health in ('warming','ready') and reason is null
+        and (terms->>'reviewedAt')::bigint<=floor(extract(epoch from clock_timestamp())*1000)
+        and (terms->>'reviewedAt')::bigint>floor(extract(epoch from clock_timestamp())*1000)-2592000000
+        and valid_until>=to_timestamp(((terms->>'startHour')::bigint+193*3600000::bigint)/1000.0)"""
+    return f"""id='{source}'::uuid and not revoked {current}
+        and terms->>'identity'='{SPOT_IDENTITY}'
+        and terms->>'wireMode'='base-finalized-hour-slice.1'
+        and (select count(*) from ta.onchain_spot_scan where not revoked)=1
+        and encode(sha256(convert_to(terms::text,'UTF8')),'hex')='{terms}'
+        and ({clauses[stage]})"""
+
+def spot_source_ready(source,terms,stage='active'):
+    condition=spot_source_condition(source,terms,stage)
+    require(query('ta_paper',"select count(*)=1 from ta.onchain_spot_scan where "+condition)=='t')
+
+def spot_source_change_sql(condition,enabled):
+    # Every mutation uses the same transaction-scoped admission lock as the
+    # protected source/quality operator. Separate statements give UPDATE a
+    # fresh snapshot after lock acquisition. Never hold this lock across
+    # service startup or provider calls; the durable marker blocks replacements.
+    value='true' if enabled else 'false'
+    return ("begin; set local lock_timeout='1s'; set local statement_timeout='5s'; select pg_advisory_xact_lock(42104859); "
+            "with changed as (update ta.onchain_spot_scan set enabled="+value+" where "+condition+
+            " returning id) select count(*)=1 from changed; commit;")
+
+def spot_source_fence(source,terms):
+    condition=spot_source_condition(source,terms,'initial')
+    require(query('ta_paper',spot_source_change_sql(condition,False))=='t')
+    # The existing immutable grant trigger clears lease and private projection.
+    spot_source_ready(source,terms,'fenced')
+
+def spot_source_enable(source,terms,stage):
+    require(stage in ('activate','restore'))
+    condition=spot_source_condition(source,terms,stage)
+    require(query('ta_paper',spot_source_change_sql(condition,True))=='t')
+    spot_source_ready(source,terms,'active')
+
+def spot_source_revoked(marker):
+    # Emergency operator revocation of exactly the pending source is safe:
+    # old authority can never be restored and replacement is forbidden.
+    source,terms=marker['source'],marker['terms']
+    require(re.fullmatch('[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}',source)
+            and re.fullmatch('[a-f0-9]{64}',terms))
+    return query('ta_paper',f"""select count(*)=1 from ta.onchain_spot_scan
+        where id='{source}'::uuid and revoked and not enabled and lease is null and lease_until is null
+          and (select count(*) from ta.onchain_spot_scan where not revoked)=0
+          and encode(sha256(convert_to(terms::text,'UTF8')),'hex')='{terms}'""")=='t'
+
+def spot_source_restore(marker):
+    # Called only after proven original effective flag off. If the original
+    # approved grant is already enabled, no mutation. Changed/revoked/expired
+    # grant cannot be re-enabled, and uncertainty leaves marker and gate.
+    if spot_source_revoked(marker):
+        return
+    source,terms=marker['source'],marker['terms']
+    condition=spot_source_condition(source,terms,'active')
+    if query('ta_paper',"select count(*)=1 from ta.onchain_spot_scan where "+condition)=='t':
+        return
+    spot_source_enable(source,terms,'restore')
+
+def spot_source_recovery_fence(marker):
+    # May have crashed after both flags were verified and source reenabled.
+    # Under exact closed gate, fence the same approved grant first. The
+    # existing trigger invalidates a lease even if one guarded read was begun.
+    if spot_source_revoked(marker):
+        return
+    source,terms=marker['source'],marker['terms']
+    condition=spot_source_condition(source,terms,'recovery-active')
+    if query('ta_paper',"select count(*)=1 from ta.onchain_spot_scan where "+condition)=='t':
+        require(query('ta_paper',spot_source_change_sql(condition,False))=='t')
+    spot_source_ready(source,terms,'recovery-fenced')
+
+def spot_file_flag(path):
+    protected_spot_file(path)
+    value=run('/usr/bin/node','-e',r"""
+      const fs=require('node:fs'),{parseEnv}=require('node:util');
+      const v=parseEnv(fs.readFileSync(process.argv[1],'utf8')).TA_ONCHAIN_SPOT_PICKS;
+      if(v===undefined)process.stdout.write('unset');
+      else if(v==='0'||v==='1')process.stdout.write(v);
+      else process.exit(1);
+    """,path,env={'PATH':'/usr/bin:/bin'})
+    require(value in ('unset','0','1'))
+    return value
+
+def spot_config_state():
+    runtime=ETC/'runtime.env'
+    raw=protected_spot_file(runtime)
+    require((ETC/'roles.env').exists())
+    for name in ('roles.env','api.env','worker.env'):
+        path=ETC/name
+        if path.exists() or path.is_symlink():
+            # Require all overrides absent, including a presently equal one.
+            require(spot_file_flag(path)=='unset')
+    value=spot_file_flag(runtime)
+    return raw,value
+
+def enable_spot_bytes(raw,value):
+    # Only one simple assignment, or an absent key. Preserve every other byte.
+    # Ambiguous quoting/export/multiline/duplicate key rejects rather than edits.
+    require(value in ('unset','0'))
+    lines=raw.splitlines(keepends=True)
+    matches=[i for i,line in enumerate(lines) if re.match(rb'^\s*(?:export\s+)?TA_ONCHAIN_SPOT_PICKS\s*=',line)]
+    if value=='0':
+        require(len(matches)==1 and lines[matches[0]] in (b'TA_ONCHAIN_SPOT_PICKS=0\n',b'TA_ONCHAIN_SPOT_PICKS=0\r\n',b'TA_ONCHAIN_SPOT_PICKS=0'))
+        i=matches[0]
+        lines[i]=lines[i].replace(b'TA_ONCHAIN_SPOT_PICKS=0',b'TA_ONCHAIN_SPOT_PICKS=1')
+        return b''.join(lines)
+    require(not matches)
+    return raw+(b'' if raw.endswith(b'\n') or not raw else b'\n')+b'TA_ONCHAIN_SPOT_PICKS=1\n'
+
+def effective_spot_flag(proc,expected):
+    values=[v.split(b'=',1)[1] for v in (proc/'environ').read_bytes().split(b'\0') if v.startswith(b'TA_ONCHAIN_SPOT_PICKS=')]
+    require(values==([] if expected=='unset' else [expected.encode()]))
+
+def process_starttime(proc):
+    # /proc/PID/stat field 22 follows the parenthesized executable name.
+    # A reused numeric PID must not count as the verified process.
+    fields=(proc/'stat').read_text().rsplit(')',1)[1].split()
+    require(len(fields)>19 and fields[19].isdecimal())
+    return fields[19]
+
+def spot_runtime_identity(active,exact_owner=False):
+    api=main_process(UNITS[0])
+    worker=main_process(UNITS[1])
+    api_inv=run('systemctl','show','-p','InvocationID','--value',UNITS[0])
+    worker_inv=run('systemctl','show','-p','InvocationID','--value',UNITS[1])
+    require(all(re.fullmatch('[a-f0-9]{32}',v) for v in (api_inv,worker_inv)))
+    require((api/'cwd').resolve(strict=True)==active)
+    owner=worker_owner(worker,worker_inv)
+    require(owner==active if exact_owner else equivalent(owner,active))
+    children=(worker/'task'/worker.name/'children').read_text().split()
+    require(len(children)==1 and children[0].isdecimal())
+    child=worker.parent/children[0]
+    require((child/'cwd').resolve(strict=True)==owner)
+    return (api,api_inv,process_starttime(api),worker,worker_inv,process_starttime(worker),
+            child,process_starttime(child),owner)
+
+def verify_spot_runtime(active,expected,digest,exact_owner=False,drain=None):
+    require(CURRENT.resolve(strict=True)==active and schema()==[manifest(active)]*2)
+    data,flag=spot_config_state()
+    require(sha_bytes(data)==digest and flag==expected)
+    # Freeze all process identities BEFORE health/reconciliation, not after it.
+    identity=spot_runtime_identity(active,exact_owner)
+    api,_,_,worker,_,_,child,_,_=identity
+    health(active)
+    host_environment(worker)
+    for process in (api,worker,child):
+        effective_spot_flag(process,expected)
+    if drain is not None:
+        require(drain_state()==drain)
+        check_release(active,active,drain)
+    require(spot_runtime_identity(active,exact_owner)==identity and CURRENT.resolve(strict=True)==active
+            and schema()==[manifest(active)]*2 and (drain is None or drain_state()==drain))
+    return identity
+
+def spot_backup_runtime(marker):
+    dest=BACKUPS/marker['backup']
+    require(dest.parent==BACKUPS and dest.resolve(strict=True)==dest and dest.stat().st_uid==os.geteuid()
+            and not dest.stat().st_mode&0o077 and trusted_file(dest/'SHA256SUMS'))
+    require(trusted_file(dest/'.cd-managed') and (dest/'.cd-managed').read_text()==dest.name)
+    run('sha256sum','-c','SHA256SUMS',cwd=dest)
+    config=dest/'config.tar'
+    require(trusted_file(config))
+    # Read exactly the one root-owned private member into memory, not extract
+    # paths or restore unrelated settings/credentials.
+    with tarfile.open(config,'r:') as archive:
+        members=[m for m in archive.getmembers() if m.name in ('./runtime.env','runtime.env')]
+        require(len(members)==1)
+        m=members[0]
+        require(m.isfile() and m.uid==os.geteuid() and not m.mode&0o077 and 0<m.size<=1024**2)
+        raw=archive.extractfile(m).read()
+    require(sha_bytes(raw)==marker['old'])
+    return raw
+
+def finish_spot(marker,stage):
+    # Persist the independently verified result before opening admission.
+    marker['stage']=stage
+    write_spot_marker(marker)
+    clear_drain(marker['release'])
+    remove_spot_marker()
+    record(marker['release'],'spot-config-'+stage)
+
+def configure_onchain_spot(arg):
+    # The exact protected source dry-run/apply precedes this separately
+    # approved service-window operation. Only enable is permitted.
+    global phase
+    phase='spot-config-prerequisites'
+    require(not spot_marker_present() and not HOLD.exists() and drain_state()=='open')
+    source,terms=arg.split(':')
+    active=spot_release()
+    raw,old_flag=spot_config_state()
+    verify_spot_runtime(active,old_flag,sha_bytes(raw))
+    if old_flag=='1':
+        spot_source_ready(source,terms,'active')
+        record(active.name,'spot-config-already-enabled')
+        print('spot config already enabled')
+        return
+    spot_source_ready(source,terms,'initial')
+    updated=enable_spot_bytes(raw,old_flag)
+    BACKUPS.mkdir(mode=0o700,parents=True,exist_ok=True)
+    require(not BACKUPS.is_symlink() and BACKUPS.stat().st_uid==os.geteuid() and not BACKUPS.stat().st_mode&0o077
+            and sum(category(p)=='incomplete-backup' for p in BACKUPS.iterdir())<3)
+    size=sum(int(query(db,'select pg_database_size(current_database())')) for db in DATABASES)
+    require(shutil.disk_usage(BACKUPS).free>2*size+1024**3)
+    marker=dict(version=1,release=active.name,source=source,terms=terms,backup=str(time.time_ns())+'-'+active.name,
+                old=sha_bytes(raw),new=sha_bytes(updated),old_flag=old_flag,prior_source_enabled=True,stage='intent')
+    # Intent exists BEFORE any gate mutation, so even a killed operator blocks
+    # all regular deployment/adoption until explicit recovery.
+    write_spot_marker(marker)
+    phase='spot-config-flat-preflight'
+    try:
+        drain=begin_drain(active,active)
+        require(drain==active.name)
+        check_release(active,active,drain)
+    except Exception:
+        # Standard release semantics: restore exact unchanged healthy runtime
+        # only when no configuration or service change occurred.
+        verify_spot_runtime(active,old_flag,marker['old'])
+        require(drain_state() in ('open',active.name) and not HOLD.exists())
+        if drain_state()==active.name:
+            clear_drain(active.name)
+        remove_spot_marker()
+        raise
+    phase='spot-config-source-fence'
+    spot_source_fence(source,terms)
+    phase='spot-config-backup'
+    backup(BACKUPS/marker['backup'])
+    require(spot_backup_runtime(marker)==raw)
+    marker['stage']='backup-verified'
+    write_spot_marker(marker)
+    phase='spot-config-stop-flat'
+    require(drain_state()==active.name)
+    stop()
+    check_release(active,active,drain)
+    require(spot_config_state()==(raw,old_flag))
+    spot_source_ready(source,terms,'activate')
+    phase='spot-config-atomic-flag'
+    atomic_protected(ETC/'runtime.env',updated)
+    require(spot_config_state()==(updated,'1'))
+    phase='spot-config-doctor'
+    doctor(active)
+    phase='spot-config-start'
+    start(active,drain=drain)
+    phase='spot-config-verify'
+    identity=verify_spot_runtime(active,'1',marker['new'],True,drain)
+    # No provider read until the exact verified API/worker/child are still
+    # present immediately before bounded advisory-locked enable.
+    require(spot_runtime_identity(active,True)==identity and drain_state()==drain)
+    spot_source_enable(source,terms,'activate')
+    # The gated scanner cannot claim/read while this exact deployment gate
+    # remains closed. Re-prove the same processes through the SQL enable.
+    try:
+        require(drain_state()==drain)
+        post=verify_spot_runtime(active,'1',marker['new'],True,drain)
+        require(post==identity and spot_runtime_identity(active,True)==identity and drain_state()==drain)
+        spot_source_ready(source,terms,'active')
+    except Exception:
+        # Do not reopen admission or pretend a replacement PID was verified.
+        # Exact revoke may already have fenced the source; never reenable it.
+        require(drain_state()==drain)
+        spot_source_recovery_fence(marker)
+        raise
+    require(drain_state()==drain)
+    mark_success(BACKUPS/marker['backup'])
+    finish_spot(marker,'enabled-verified')
+    print('spot config enabled')
+
+def recover_onchain_spot():
+    # Explicit local admin with reviewed marker. No blind retry or gate
+    # clearing. A pending backup-stage operation recovers original config.
+    global phase
+    phase='spot-config-recovery-marker'
+    marker=read_spot_marker()
+    active=spot_release()
+    require(active.name==marker['release'])
+    gate=drain_state()
+    require(gate in ('open',active.name))
+    stage=marker['stage']
+    if stage=='intent':
+        # An interrupted preflight cannot have changed config/services.
+        require(not HOLD.exists())
+        verify_spot_runtime(active,marker['old_flag'],marker['old'])
+        spot_source_restore(marker)
+        if gate==active.name:
+            clear_drain(gate)
+        remove_spot_marker()
+        record(active.name,'spot-config-preflight-recovered')
+        return
+    if gate=='open':
+        # Opening admission happens only after verified status persisted.
+        # Do not stop a live bot or mutate configuration in this branch.
+        require(stage in ('enabled-verified','rollback-verified') and not HOLD.exists())
+        expected='1' if stage=='enabled-verified' else marker['old_flag']
+        verify_spot_runtime(active,expected,marker['new'] if expected=='1' else marker['old'],True)
+        remove_spot_marker()
+        record(active.name,'spot-config-receipt-recovered')
+        return
+    if stage=='rollback-verified':
+        require(not HOLD.exists())
+        verify_spot_runtime(active,marker['old_flag'],marker['old'],True,gate)
+        spot_source_restore(marker)
+        finish_spot(marker,'rollback-verified')
+        return
+    phase='spot-config-recovery-backup'
+    previous=spot_backup_runtime(marker)
+    current,flag=spot_config_state()
+    require(sha_bytes(current) in (marker['old'],marker['new'])
+            and flag in (marker['old_flag'],'1') and drain_state()==active.name)
+    # Re-prove flatness before touching any process, including after a crash.
+    check_release(active,active,gate)
+    spot_source_recovery_fence(marker)
+    phase='spot-config-recovery-stop'
+    stop()
+    check_release(active,active,gate)
+    phase='spot-config-recovery-original'
+    atomic_protected(ETC/'runtime.env',previous)
+    require(spot_config_state()==(previous,marker['old_flag']))
+    doctor(active)
+    start(active,drain=gate)
+    verify_spot_runtime(active,marker['old_flag'],marker['old'],True,gate)
+    spot_source_restore(marker)
+    require(drain_state()==gate)
+    finish_spot(marker,'rollback-verified')
+    print('spot config original restored')
+
+
 def main():
     global phase
     os.umask(0o077)
     require(os.geteuid()==0 and len(sys.argv) in (2,3))
     command=sys.argv[1]
+    if command in ('--configure-onchain-spot','--recover-spot-config'):
+        require(len(sys.argv)==(3 if command=='--configure-onchain-spot' else 2))
+        phase='exclusive-lock'
+        with open('/run/tradeastra-release.lock','a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            if command=='--configure-onchain-spot':
+                configure_onchain_spot(sys.argv[2])
+            else:
+                recover_onchain_spot()
+        return
+    require(not spot_marker_present())
     if command in ('--recover','--owner-resolve','--resume-held','--adopt-worker-host'):
         require(len(sys.argv)==(2 if command=='--adopt-worker-host' else 3))
         phase='exclusive-lock'
         with open('/run/tradeastra-release.lock','a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            require(not (BASE/'.rolling').exists())
+            require(not spot_marker_present() and not (BASE/'.rolling').exists())
             phase='recovery-history-backup-and-authority'
             if command=='--adopt-worker-host':
                 adopt()
