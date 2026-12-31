@@ -1,5 +1,7 @@
 // Read-only finalized EVM pool data. Never a broker, execution or USD-perpetual source.
 import {createHash} from "node:crypto";
+import {compoundProspectiveEvidence,observeProspectivePool,validateProspectiveObservation,verifyProspectiveRange,type ProspectivePoolObservation,type ProspectivePoolAttestation} from "./prospectivePool.js";
+import {compoundPoolEvidence,verifyPoolCreation,type PoolCreatedAttestation} from "./poolCreation.js";
 import {abs,decimal,format,round,SCALE} from "../../quantitative/decimal.js";
 
 const sha=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
@@ -41,28 +43,41 @@ export function spotSourceIdentity(chainId:ChainId,pool:string){
  must(typeof pool==="string"&&address.test(pool)&&pool!=="0x"+"0".repeat(40));
  return sha([spotIdentity(chainId),pool]);
 }
-export const MAX_BLOCKS=10_000,MAX_LOGS=1000,MAX_LOG_BLOCKS=128,MAX_REQUESTS=MAX_LOG_BLOCKS+10;
+export const MAX_BLOCKS=10_000,MAX_LOGS=1000,MAX_LOG_BLOCKS=128,MAX_REQUESTS=MAX_LOG_BLOCKS+13;
 
 // Port must be bound by a protected operator to the reviewed host with no redirects,
 // bounded response bytes, timeout and the shared distributed provider quota.
 // The local adapter cannot authenticate legal permission or RPC completeness itself.
-export type ReadRpc=(method:"eth_chainId"|"eth_getBlockByNumber"|"eth_getLogs"|"eth_call",params:readonly unknown[])=>Promise<unknown>;
+export type ReadRpc=(method:"eth_chainId"|"eth_getBlockByNumber"|"eth_getLogs"|"eth_call"|"eth_getTransactionReceipt",params:readonly unknown[])=>Promise<unknown>;
 export type SpotAuthorization=Readonly<{
  chainId:ChainId;pool:string;termsEvidenceHash:string;poolEvidenceHash:string;reviewedAt:number;validUntil:number;
  automatedRead:true;derivedDisplay:true;internalRetention:true;authenticatedAudience:true;completenessReviewed:true;
+ poolCreation?:PoolCreatedAttestation;
+ poolProspective?:ProspectivePoolAttestation;
 }>;
 type Guard=()=>Promise<void>;
 export type Block=Readonly<{number:number;hash:string;parentHash:string;timestamp:number}>;
 export type Swap=Readonly<{block:number;blockHash:string;logIndex:number;time:number;price:string;baseAtoms:string;quoteAtoms:string}>;
 export type Chunk=Readonly<{
  identity:string;chainId:ChainId;pool:string;termsEvidenceHash:string;poolEvidenceHash:string;first:Block;last:Block;finalized:Block;
- receivedAt:number;swaps:readonly Swap[];
+ receivedAt:number;swaps:readonly Swap[];metadataObservation?:ProspectivePoolObservation;
 }>;
 
-function authorized(a:SpotAuthorization,now:number){
+export function validateSpotAuthorization(a:SpotAuthorization,now:number){
  must(a&&(a.chainId===1||a.chainId===8453)&&address.test(a.pool)&&a.pool!=="0x"+"0".repeat(40)&&digest.test(a.termsEvidenceHash)&&digest.test(a.poolEvidenceHash)&&
   integer(now)&&integer(a.reviewedAt)&&integer(a.validUntil)&&a.reviewedAt<=now&&now-a.reviewedAt<30*86400000&&now<a.validUntil&&
   a.automatedRead===true&&a.derivedDisplay===true&&a.internalRetention===true&&a.authenticatedAudience===true&&a.completenessReviewed===true);
+ must(a.poolCreation===undefined||a.poolProspective===undefined);
+ if(a.poolCreation!==undefined)must(compoundPoolEvidence(spotIdentity(a.chainId),a.pool,a.poolCreation)===a.poolEvidenceHash);
+ if(a.poolProspective!==undefined)must(compoundProspectiveEvidence(spotIdentity(a.chainId),a.pool,a.poolProspective)===a.poolEvidenceHash&&a.poolProspective.confirmedAt<=now);
+}
+export function validateCurrentSpotMetadata(chainId:ChainId,pool:string,metadata:ProspectivePoolObservation,finalized:Block,receivedAt:number){
+ validateProspectiveObservation(spotIdentity(chainId),pool,metadata);
+ must(integer(receivedAt)&&integer(finalized.number)&&integer(finalized.timestamp)&&hash.test(finalized.hash)&&hash.test(finalized.parentHash)&&
+  metadata.observedAt<=receivedAt&&metadata.block.number>=finalized.number&&
+  metadata.block.timestamp>=finalized.timestamp&&
+  (metadata.block.number!==finalized.number||
+   metadata.block.hash===finalized.hash&&metadata.block.parentHash===finalized.parentHash&&metadata.block.timestamp===finalized.timestamp));
 }
 function block(raw:unknown,expected?:number):Block {
  const r=obj(raw),number=hex(r.number),timestamp=hex(r.timestamp)*1000;
@@ -70,10 +85,12 @@ function block(raw:unknown,expected?:number):Block {
  return {number,hash:checkedHash(r.hash),parentHash:checkedHash(r.parentHash),timestamp};
 }
 function wordResult(r:unknown):string {must(typeof r==="string"&&/^0x[0-9a-f]{64}$/.test(r));return r.slice(2);}
-function swap(raw:unknown,pool:string,b:Block,chainId:ChainId):Swap {
+export type DecodedPoolSwap=Readonly<{block:number;blockHash:string;transactionIndex:number;logIndex:number;price:string;baseAtoms:string;quoteAtoms:string}>;
+export function decodePoolSwapLog(raw:unknown,pool:string,chainId:ChainId):DecodedPoolSwap {
  const r=obj(raw);
- must(r.removed===false&&r.address===pool&&hex(r.blockNumber)===b.number&&r.blockHash===b.hash);
- checkedHash(r.transactionHash);hex(r.transactionIndex);
+ must((chainId===1||chainId===8453)&&r.removed===false&&r.address===pool);
+ const block=hex(r.blockNumber),blockHash=checkedHash(r.blockHash),transactionIndex=hex(r.transactionIndex);
+ checkedHash(r.transactionHash);
  must(Array.isArray(r.topics)&&r.topics.length===3&&r.topics[0]===SWAP_TOPIC&&r.topics.slice(1).every(t=>typeof t==="string"&&/^0x0{24}[0-9a-f]{40}$/.test(t)));
  must(typeof r.data==="string"&&/^0x[0-9a-f]{320}$/.test(r.data));
  const words=r.data.slice(2).match(/.{64}/g)!;
@@ -84,17 +101,23 @@ function swap(raw:unknown,pool:string,b:Block,chainId:ChainId):Swap {
  const quoteAtoms=abs(quote),baseAtoms=abs(base);
  const price=round(quoteAtoms*10n**18n*SCALE,baseAtoms*10n**6n);
  must(price>0n);
- return {block:b.number,blockHash:b.hash,logIndex:hex(r.logIndex),time:b.timestamp,price:format(price),baseAtoms:String(baseAtoms),quoteAtoms:String(quoteAtoms)};
+ return {block,blockHash,transactionIndex,logIndex:hex(r.logIndex),price:format(price),baseAtoms:String(baseAtoms),quoteAtoms:String(quoteAtoms)};
+}
+function swap(raw:unknown,pool:string,b:Block,chainId:ChainId):Swap {
+ const {transactionIndex:_,...value}=decodePoolSwapLog(raw,pool,chainId);
+ must(value.block===b.number&&value.blockHash===b.hash);
+ return {...value,time:b.timestamp};
 }
 
 /** A single bounded, unregistered read. No default endpoint, retries, credentials or writes. */
-export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,last:number,rpc:ReadRpc,guard:Guard,consume:()=>Promise<boolean>,now=Date.now):Promise<Chunk>{
- a=Object.freeze({...a});authorized(a,now());
+export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,last:number,rpc:ReadRpc,guard:Guard,consume:()=>Promise<boolean>,now=Date.now,expectedParentHash?:string):Promise<Chunk>{
+ a=structuredClone(a);validateSpotAuthorization(a,now());
  must(integer(first)&&integer(last)&&first>0&&last>=first&&last-first<MAX_BLOCKS);
+ if(a.poolProspective!==undefined)must(first>a.poolProspective.observation.block.number&&typeof expectedParentHash==="string"&&hash.test(expectedParentHash));
  let requests=0;
  async function read(method:Parameters<ReadRpc>[0],params:readonly unknown[]){
-  authorized(a,now());await guard();must(++requests<=MAX_REQUESTS&&await consume());
-  authorized(a,now());await guard();const result=await rpc(method,params);await guard();authorized(a,now());
+  validateSpotAuthorization(a,now());await guard();must(++requests<=MAX_REQUESTS&&await consume());
+  validateSpotAuthorization(a,now());await guard();const result=await rpc(method,params);await guard();validateSpotAuthorization(a,now());
   return result;
  }
  const market=spotIdentity(a.chainId);
@@ -108,15 +131,23 @@ export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,la
  }
  const start=await header(first),end=await header(last);
  must(start.timestamp<=end.timestamp&&(end.number!==finalized.number||end.hash===finalized.hash));
- // Verify real factory mapping and exact decimals at the pinned last block. EIP-1898 canonical hash.
- // Factory mapping is immutable for a created pool; qualify at current finalized
- // hash instead of requiring archive state at every historical chunk.
- const at={blockHash:finalized.hash,requireCanonical:true};
- const call=async(to:string,data:string)=>wordResult(await read("eth_call",[{to,data},at]));
- const [token0,token1]=[market.baseToken,market.quoteToken].sort();
- const mapping=await call(market.factory,"0x1698ee82"+token0!.slice(2).padStart(64,"0")+token1!.slice(2).padStart(64,"0")+w(market.feeTier));
- must(mapping==="0".repeat(24)+a.pool.slice(2));
- must(uint(await call(market.quoteToken,"0x313ce567"))===6n&&uint(await call(market.baseToken,"0x313ce567"))===18n);
+ let metadataObservation:ProspectivePoolObservation|undefined;
+ if(a.poolProspective!==undefined){
+  verifyProspectiveRange(market,a.pool,a.poolProspective,a.poolEvidenceHash,start,finalized,expectedParentHash,now());
+  // Requalify current metadata against a recent canonical state, not the
+  // increasingly old historical anchor. Stable original evidence remains bound.
+  metadataObservation=await observeProspectivePool(market,a.pool,read,now);
+  validateCurrentSpotMetadata(a.chainId,a.pool,metadataObservation,finalized,now());
+ }else{
+  // Explicit historical alternative: never silently fall back to latest.
+  if(a.poolCreation!==undefined)await verifyPoolCreation(market,a.pool,a.poolCreation,a.poolEvidenceHash,start,finalized,read);
+  const at=a.poolCreation===undefined?{blockHash:finalized.hash,requireCanonical:true}:"latest";
+  const call=async(to:string,data:string)=>wordResult(await read("eth_call",[{to,data},at]));
+  const [token0,token1]=[market.baseToken,market.quoteToken].sort();
+  const mapping=await call(market.factory,"0x1698ee82"+token0!.slice(2).padStart(64,"0")+token1!.slice(2).padStart(64,"0")+w(market.feeTier));
+  must(mapping==="0".repeat(24)+a.pool.slice(2));
+  must(uint(await call(market.quoteToken,"0x313ce567"))===6n&&uint(await call(market.baseToken,"0x313ce567"))===18n);
+ }
  const raw=await read("eth_getLogs",[{address:a.pool,topics:[SWAP_TOPIC],fromBlock:h(first),toBlock:h(last)}]);
  // Exact reviewed provider must guarantee completeness below this local limit. At/over limit reject rather than truncate.
  must(Array.isArray(raw)&&raw.length<MAX_LOGS);
@@ -141,8 +172,8 @@ export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,la
  const newFinal=block(await read("eth_getBlockByNumber",["finalized",false]));
  must(newFinal.number>=finalized.number&&newFinal.timestamp>=finalized.timestamp&&newFinal.timestamp<=now()&&
   (newFinal.number!==finalized.number||newFinal.hash===finalized.hash));
- await guard();const receivedAt=now();authorized(a,receivedAt);
- return {identity:spotSourceIdentity(a.chainId,a.pool),chainId:a.chainId,pool:a.pool,termsEvidenceHash:a.termsEvidenceHash,poolEvidenceHash:a.poolEvidenceHash,first:start,last:end,finalized,receivedAt,swaps};
+ await guard();const receivedAt=now();validateSpotAuthorization(a,receivedAt);
+ return {identity:spotSourceIdentity(a.chainId,a.pool),chainId:a.chainId,pool:a.pool,termsEvidenceHash:a.termsEvidenceHash,poolEvidenceHash:a.poolEvidenceHash,first:start,last:end,finalized,receivedAt,swaps,...(metadataObservation?{metadataObservation}:{})};
 }
 
 export const HOUR=3600000;
@@ -163,6 +194,10 @@ export function hourlySpotBars(chunks:readonly Chunk[],from:number,to:number):{c
    c.termsEvidenceHash===first.termsEvidenceHash&&digest.test(c.poolEvidenceHash)&&c.poolEvidenceHash===first.poolEvidenceHash&&integer(c.receivedAt)&&c.receivedAt>=c.finalized.timestamp&&
    c.first.number<=c.last.number&&c.last.number<=c.finalized.number&&c.first.timestamp<=c.last.timestamp&&c.last.timestamp<=c.finalized.timestamp&&
    (!prior||prior.last.number+1===c.first.number&&prior.last.hash===c.first.parentHash&&prior.last.timestamp<=c.first.timestamp));
+  if(c.metadataObservation!==undefined){
+   validateCurrentSpotMetadata(c.chainId,c.pool,c.metadataObservation,c.finalized,c.receivedAt);
+  }
+  must((c.metadataObservation===undefined)===(first.metadataObservation===undefined));
   count+=c.swaps.length;must(count<=100000);
   let previous:Swap|undefined;
   for(const s of c.swaps){
@@ -187,7 +222,7 @@ export function hourlySpotBars(chunks:readonly Chunk[],from:number,to:number):{c
   for(let i=0;i<trades.length;i++){const p=prices[i]!;if(p<low)low=p;if(p>high)high=p;const s=trades[i]!;base+=BigInt(s.baseAtoms);quote+=BigInt(s.quoteAtoms);}
   candles.push({identity:first.identity,termsEvidenceHash:first.termsEvidenceHash,poolEvidenceHash:first.poolEvidenceHash,opensAt:t,closesAt:t+HOUR,availableAt,
    open:trades[0]!.price,high:format(high),low:format(low),close:trades.at(-1)!.price,volume:format(base),quoteVolume:format(quote*10n**12n),trades:trades.length,
-   receipt:sha([first.identity,first.poolEvidenceHash,first.termsEvidenceHash,t,trades.map(s=>[s.blockHash,s.logIndex,s.price,s.baseAtoms,s.quoteAtoms])]),
+   receipt:sha([first.identity,first.poolEvidenceHash,first.termsEvidenceHash,t,...(first.metadataObservation?[chunks.map(c=>c.metadataObservation!.evidenceHash)]:[]),trades.map(s=>[s.blockHash,s.logIndex,s.price,s.baseAtoms,s.quoteAtoms])]),
    chainId:first.chainId,pool:first.pool,base:"WETH",quote:"USDC",basis:"finalized_pool_swap_average",executionAuthority:"NONE"});
  }
  return {candles,missing};

@@ -3,11 +3,11 @@ import {privatePaperConnection} from "../../../staging/database.js";
 import type {Commit,Cursor,GrantTerms,Sealed} from "./ingestion.js";
 export type Lease=Cursor&{id:string;lease:string;until:number;leaseUntil:number;terms:GrantTerms;chunkBlocks:number};
 export type Receipt=Pick<Lease,"id"|"lease">;
-export type Status={health:"unavailable"|"warming"|"ready"|"degraded";sourceCount:number;lastSuccess:number|null;lastSealedCut:number|null;reason:"minimum_chunk_budget_insufficient"|null};
+export type Status={health:"unavailable"|"warming"|"ready"|"degraded";sourceCount:number;lastSuccess:number|null;lastSealedCut:number|null;reason:"minimum_chunk_budget_insufficient"|"source_capacity_insufficient"|null};
 export interface SpotStore {
  claim:()=>Promise<Lease|Record<string,never>>; valid:(r:Receipt)=>Promise<boolean>;consume:(r:Receipt)=>Promise<boolean>;
  commit:(r:Receipt,b:Commit)=>Promise<boolean>;fail:(r:Receipt,delayMs:number,shrink:boolean,terminal:boolean)=>Promise<boolean>;
- defer:(r:Receipt)=>Promise<boolean>;status:()=>Promise<Status>;window:(r:Receipt)=>Promise<Sealed[]>;close:()=>Promise<void>;
+ defer:(r:Receipt)=>Promise<boolean>;blockCapacity:(r:Receipt)=>Promise<boolean>;status:()=>Promise<Status>;window:(r:Receipt)=>Promise<Sealed[]>;close:()=>Promise<void>;
 }
 export function onchainSpotStore(env:NodeJS.ProcessEnv):SpotStore {
  const remote=privatePaperConnection(env),password=env.B12_LINEAR_PAPER_PASSWORD,port=Number(env.B03_PORT);
@@ -18,5 +18,5 @@ export function onchainSpotStore(env:NodeJS.ProcessEnv):SpotStore {
  const call=async<T>(op:string,p:object={})=>(await pool.query<{value:T}>("select ta.onchain_spot_job($1,$2) as value",[op,JSON.stringify(p)])).rows[0]!.value;
  return {claim:()=>call("claim"),valid:r=>call("valid",r),consume:r=>call("consume",r),status:()=>call("status"),
    window:r=>call("window",r),commit:(r,b)=>call("commit",{...r,...b}),fail:(r,delayMs,shrink,terminal)=>call("fail",{...r,delayMs,shrink,terminal}),
-   defer:r=>call("defer",r),close:()=>pool.end()};
+   defer:r=>call("defer",r),blockCapacity:r=>call("block_capacity",r),close:()=>pool.end()};
 }
