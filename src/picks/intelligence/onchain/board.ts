@@ -5,9 +5,9 @@ import {decimal} from "../../../quantitative/decimal.js";
 export type SpotObservation=Omit<SpotConsensus,"identity"|"termsEvidenceHash"|"poolEvidenceHash"|"qualityEvidenceHash"|"receipt">;
 export type SpotBoard={
  source:"tradeastra-spot";status:"disabled"|"unconfigured"|"warming"|"ready"|"healthy-empty"|"degraded"|"stale";
- reason:"feature_disabled"|"source_unconfigured"|"source_degraded"|"minimum_chunk_budget_insufficient"|"waiting_for_complete_hours"|
+ reason:"feature_disabled"|"source_unconfigured"|"source_degraded"|"minimum_chunk_budget_insufficient"|"source_capacity_insufficient"|"waiting_for_complete_hours"|
   "quality_policy_required"|"insufficient_quality"|"awaiting_evaluation"|"finalized_data_stale"|"evaluation_failed"|null;
- sourceCount:0|1;instrument:{chainId:8453;pool:string;identity:string;base:"WETH";quote:"USDC";basis:"finalized_pool_swap_average";timeframe:"1h"}|null;
+ sourceCount:0|1;instrument:{chainId:8453;pool:string;identity:string;base:"WETH";quote:"USDC";basis:"finalized_pool_swap_average";timeframe:"1h";evidence:"finalized-hour-range-sampled-hashes"|"finalized-per-swap-block-headers"}|null;
  observation:SpotObservation|null;historyAvailable:false;validUntil:number|null;
  coverage:{completeHours:number;missingHours:number;unscannedHours:number;qualifiedHours:number|null;requiredHours:192;lastSealedCut:number|null;lastIngestionAt:number|null};
 };
@@ -21,7 +21,7 @@ export function finalizeSpotBoard(e:SpotEnvelope,now=Date.now):SpotBoard{
  const b=e.board,stamp=now();
  if(e.sourceValidUntil!==null&&e.sourceValidUntil<=stamp)return unconfigured();
  if(e.qualityValidUntil!==null&&e.qualityValidUntil<=stamp){
-  const reason=b.coverage.completeHours===192&&b.status!=="stale"&&b.reason!=="source_degraded"&&b.reason!=="minimum_chunk_budget_insufficient"?"quality_policy_required":b.reason;
+  const reason=b.coverage.completeHours===192&&b.status!=="stale"&&b.reason!=="source_degraded"&&b.reason!=="minimum_chunk_budget_insufficient"&&b.reason!=="source_capacity_insufficient"?"quality_policy_required":b.reason;
   return {...b,status:reason==="quality_policy_required"?"warming":b.status,reason,
    observation:null,validUntil:null,coverage:{...b.coverage,qualifiedHours:null}};
  }
@@ -41,7 +41,7 @@ export async function readSpotEnvelope(env:NodeJS.ProcessEnv,store:{read:()=>Pro
  const c=b.coverage,o=b.observation,i=b.instrument,shown=b.status==="ready"||b.status==="healthy-empty";
  const reasons:Record<SpotBoard["status"],readonly SpotBoard["reason"][]>={disabled:["feature_disabled"],unconfigured:["source_unconfigured"],
   warming:["waiting_for_complete_hours","quality_policy_required","awaiting_evaluation"],
-  degraded:["source_degraded","minimum_chunk_budget_insufficient","insufficient_quality","evaluation_failed"],stale:["finalized_data_stale"],
+  degraded:["source_degraded","minimum_chunk_budget_insufficient","source_capacity_insufficient","insufficient_quality","evaluation_failed"],stale:["finalized_data_stale"],
   "healthy-empty":[null],ready:[null]};
  if(!reasons[b.status].includes(b.reason)||c.completeHours+c.missingHours+c.unscannedHours!==192||c.qualifiedHours!==null&&c.qualifiedHours>c.completeHours||
     c.lastSealedCut===null&&c.completeHours+c.missingHours!==0||

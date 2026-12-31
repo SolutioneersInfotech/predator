@@ -15839,7 +15839,8 @@
           "base",
           "quote",
           "basis",
-          "timeframe"
+          "timeframe",
+          "evidence"
         ],
         "additionalProperties": false,
         "properties": {
@@ -15882,6 +15883,14 @@
             "enum": [
               "1h"
             ]
+          },
+          "evidence": {
+            "type": "string",
+            "enum": [
+              "finalized-hour-range-sampled-hashes",
+              "finalized-per-swap-block-headers"
+            ],
+            "description": "Actual source verification mode; sampled hour-range evidence has no per-swap timestamps and does not independently verify every log."
           }
         }
       },
@@ -16060,6 +16069,7 @@
                   "source_unconfigured",
                   "source_degraded",
                   "minimum_chunk_budget_insufficient",
+                  "source_capacity_insufficient",
                   "waiting_for_complete_hours",
                   "quality_policy_required",
                   "insufficient_quality",

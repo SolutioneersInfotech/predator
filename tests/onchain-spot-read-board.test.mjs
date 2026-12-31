@@ -10,7 +10,7 @@ import {spotEvaluationScheduler} from "../src/picks/intelligence/onchain/evaluat
 const H=3600000,cut=1800000000000,now=cut+1000,pool="0xd0b53d9277642d899df5c87a3966a349a798f224",env={TA_ONCHAIN_SPOT_PICKS:"1"};
 const active={source:"tradeastra-spot",status:"ready",reason:null,sourceCount:1,
  coverage:{completeHours:192,missingHours:0,unscannedHours:0,qualifiedHours:192,requiredHours:192,lastSealedCut:cut,lastIngestionAt:now},
- instrument:{chainId:8453,pool,identity:spotSourceIdentity(8453,pool),base:"WETH",quote:"USDC",basis:"finalized_pool_swap_average",timeframe:"1h"},
+ instrument:{chainId:8453,pool,identity:spotSourceIdentity(8453,pool),base:"WETH",quote:"USDC",basis:"finalized_pool_swap_average",timeframe:"1h",evidence:"finalized-hour-range-sampled-hashes"},
  observation:{model:"tradeastra-spot-consensus.1",cut,asOf:now,market:"on-chain-spot",base:"WETH",quote:"USDC",direction:"bullish",
   votes:{trend:1,momentum:1,channel:0},referencePrice:"2000",confidencePct:null,confidenceReason:"prospective_calibration_required",
  takeProfit:null,stopLoss:null,levelsReason:"reviewed_spot_cost_and_liquidity_model_required",leverageSuggestion:null,executionAuthority:"NONE",hypothetical:true},
@@ -28,7 +28,11 @@ test("disabled board makes no DB read, old or unauthorized observation never emi
  assert.equal(expired.status,"unconfigured");assert.equal(expired.instrument,null);
  const expiredQuality=finalizeSpotBoard({board:active,sourceValidUntil:now+H,qualityValidUntil:now+1},()=>now+2);
  assert.equal(expiredQuality.status,"warming");assert.equal(expiredQuality.observation,null);assert.equal(expiredQuality.coverage.qualifiedHours,null);
- for(const patch of [{observation:{...active.observation,confidencePct:90}},{coverage:{...active.coverage,qualifiedHours:191}},
+ const capacity={...active,status:"degraded",reason:"source_capacity_insufficient",observation:null,validUntil:null};
+ assert.deepEqual(await readSpotBoard(env,{read:async()=>stored(capacity)},()=>now),capacity);
+ const expiredCapacity=finalizeSpotBoard({board:capacity,sourceValidUntil:now+H,qualityValidUntil:now+1},()=>now+2);
+ assert.equal(expiredCapacity.status,"degraded");assert.equal(expiredCapacity.reason,"source_capacity_insufficient");assert.equal(expiredCapacity.coverage.qualifiedHours,null);
+ for(const patch of [{instrument:{...active.instrument,evidence:"verified-every-trade"}},{observation:{...active.observation,confidencePct:90}},{coverage:{...active.coverage,qualifiedHours:191}},
   {instrument:{...active.instrument,identity:"b".repeat(64)}},{observation:{...active.observation,termsEvidenceHash:"x"}},{status:"unconfigured"},{status:"warming",observation:null,validUntil:null,reason:"feature_disabled"}])
   await assert.rejects(readSpotBoard(env,{read:async()=>stored({...active,...patch})},()=>now));
 });
