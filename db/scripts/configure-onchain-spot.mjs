@@ -2,9 +2,9 @@
 // Run from the exact built deployed release. Manifest review + approval are separate.
 import {createHash} from "node:crypto";
 import {open,realpath,stat,lstat} from "node:fs/promises";
-import {constants} from "node:fs";
+import {constants,realpathSync} from "node:fs";
 import {dirname,resolve} from "node:path";
-import {fileURLToPath,pathToFileURL} from "node:url";
+import {fileURLToPath} from "node:url";
 import {admin,migrations} from "./admin.mjs";
 import {qualifySpotGrant} from "../../dist/picks/intelligence/onchain/ingestion.js";
 import {hourSliceVersion,hourSlicePolicyDigest,validateBaseSlotPhase} from "../../dist/marketData/onchain/hourSlice.js";
@@ -247,5 +247,13 @@ async function main(){
  const db=await admin("ta_paper");
  try{console.log(JSON.stringify(await manageSpot(db,p,prepared,sha(raw),apply?approval:null,profile==="gcp-loopback"?"/opt/tradeastra/.spot-config":null,deploymentGuard)));}finally{await db.end();}
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)
+// Native entry detection was added in Node 24.2. Older supported Node 24
+// patches use the exact same realpath comparison, not lexical symlink paths.
+// The independent deployed root/realpath guard in main still governs access.
+function directEntry(){
+ if(typeof import.meta.main==="boolean")return import.meta.main;
+ if(!process.argv[1])return false;
+ try{return realpathSync(process.argv[1])===realpathSync(fileURLToPath(import.meta.url));}catch{return false;}
+}
+if(directEntry())
  main().catch(()=>{console.error("Spot operator action rejected; verify reviewed evidence, exact manifest, migration/role state and approval digest.");process.exitCode=1;});

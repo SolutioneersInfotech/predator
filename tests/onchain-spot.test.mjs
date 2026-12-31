@@ -104,9 +104,10 @@ test("Base transport fixed host, response ID, RPC allowlist, bounded failures",a
  });
  assert.equal(await rpc("eth_chainId",[]),"0x2105");
  await assert.rejects(rpc("eth_sendRawTransaction",[]));assert.equal(calls,1);
- for(const response of [new Response("ignored",{status:429}),new Response(JSON.stringify({jsonrpc:"2.0",id:999,result:1})),new Response("a".repeat(1024*1024+1))]){
-  await assert.rejects(basePublicNodeRpc(signal,async()=>response)("eth_chainId",[]));
+ for(const [response,category] of [[new Response("private-payload",{status:429}),"rate_limited"],[new Response("private-payload",{status:403}),"access_denied"],[new Response("private-payload",{status:503}),"http_unavailable"],[new Response(JSON.stringify({jsonrpc:"2.0",id:999,result:1})),"response_invalid"],[new Response("a".repeat(1024*1024+1)),"response_size"]]){
+  await assert.rejects(basePublicNodeRpc(signal,async()=>response)("eth_chainId",[]),error=>error.category===category&&!error.message.includes("private-payload"));
  }
+ await assert.rejects(basePublicNodeRpc(signal,async()=>{throw Error("private-payload");})("eth_chainId",[]),error=>error.category==="request_unavailable"&&!error.message.includes("private-payload"));
 });
 test("spot-only model emits a descriptive observation, no execution, leverage, target or fabricated confidence",()=>{
  const cut=to,identity=spotSourceIdentity(8453,pool),termsEvidenceHash="a".repeat(64),poolEvidenceHash="b".repeat(64);

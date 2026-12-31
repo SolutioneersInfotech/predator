@@ -4,6 +4,8 @@ import {randomUUID,createHash} from "node:crypto";
 import {mkdtemp,writeFile,readFile,rm,mkdir,symlink} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {fileURLToPath,pathToFileURL} from "node:url";
+import {spawnSync} from "node:child_process";
 import {admin} from "../db/scripts/admin.mjs";
 import {fixtureTerms,header,meta,hash} from "../tests/fixtures/onchain-prospective.mjs";
 import {hourSliceVersion,hourSlicePolicyDigest} from "../src/marketData/onchain/hourSlice.ts";
@@ -141,4 +143,21 @@ test("operator rejects a retained older release artifact",async t=>{
  await symlink(join(dir,"active"),current);
  await assert.rejects(verifyDeployedOperator(join(old,name),current),{message:"DEPLOYED_OPERATOR_REQUIRED"});
  await verifyDeployedOperator(join(active,name),current);
+});
+
+// Exact documented current/db/scripts path must enter main even through a
+// symlink. Invalid profile intentionally stops before credentials or DB.
+test("operator CLI symlink entry invokes main and module import stays inert",async t=>{
+ const dir=await mkdtemp(join(tmpdir(),"spot-operator-cli-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const release=fileURLToPath(new URL("../",import.meta.url)),current=join(dir,"current");
+ await symlink(release,current,"junction");
+ const cli=join(current,"db","scripts","configure-onchain-spot.mjs");
+ const env={PATH:process.env.PATH,TA_SPOT_OPERATOR_PROFILE:"invalid-entry-test"};
+ for(const argv of [[cli],[cli,"--apply"]]){
+  const proc=spawnSync(process.execPath,argv,{env,encoding:"utf8",timeout:10000});
+  assert.equal(proc.status,1);assert.equal(proc.stdout,"");
+  assert.match(proc.stderr,/^Spot operator action rejected; verify reviewed evidence, exact manifest, migration\/role state and approval digest\./);
+ }
+ const imported=spawnSync(process.execPath,["--input-type=module","-e","await import("+JSON.stringify(pathToFileURL(cli).href)+")"],{env,encoding:"utf8",timeout:10000});
+ assert.equal(imported.status,0);assert.equal(imported.stdout,"");assert.equal(imported.stderr,"");
 });
