@@ -1,7 +1,7 @@
 import type {ReadRpc} from "./uniswapV3.js";
 
 export const basePublicNodeEndpoint="https://base-rpc.publicnode.com";
-const allowed=new Set(["eth_chainId","eth_getBlockByNumber","eth_getLogs","eth_call"]);
+const allowed=new Set(["eth_chainId","eth_getBlockByNumber","eth_getLogs","eth_call","eth_getTransactionReceipt"]);
 const MAX_BYTES=1024*1024;
 
 /**
