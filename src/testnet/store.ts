@@ -116,6 +116,9 @@ export class TestnetCommandConflict extends Error {}
 export class TestnetFillScopeError extends Error {
   constructor(){super("testnet_fill_scope_mismatch");}
 }
+export class TestnetEventScopeError extends Error { constructor(){super("testnet_event_scope_mismatch");} }
+export class TestnetEventStaleError extends Error { constructor(){super("testnet_event_stale");} }
+export type ScopedEventState="unknown"|"discrepancy"|"acknowledged"|"observed_working"|"observed_filled"|"observed_canceled";
 export class TestnetDeploymentDrainError extends Error {
   constructor(){super("TESTNET entry admission is paused for deployment.");}
 }
@@ -857,6 +860,38 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       if(result.rowCount!==1)throw new TestnetBusyError();
     },
 
+    // Runtime journal observation: exact scope plus expected prior receipt
+    // under the existing venue lock. Never regress a terminal result after
+    // a lost commit ACK or let a stale callback mutate another intent.
+    async recordScopedEvent(scope:TestnetScope,botId:string,product:string,clientId:string,
+      expectedState:StoredIntentRecord["state"],expectedVenueOrderId:string|null,
+      kind:"unknown"|"observed",nextState:ScopedEventState,facts?:unknown,venueOrderId?:string|null):Promise<void>{
+      if(!(kind==="unknown"&&["unknown","discrepancy"].includes(nextState)||
+           kind==="observed"&&["acknowledged","observed_working","observed_filled","observed_canceled"].includes(nextState)))
+        throw Error("testnet_event_invalid_transition");
+      const {rows:[result]}=await db().query<{bound:boolean;inserted:boolean}>(`with bound as materialized (
+        select i.client_id from ta_testnet.intent i join ta_testnet.bot b
+          on (b.id,b.tenant_id,b.member_id,b.instrument_id)=(i.bot_id,i.tenant_id,i.member_id,i.instrument_id)
+        where (i.client_id,i.bot_id,i.tenant_id,i.member_id,i.instrument_id)=($1,$2,$3,$4,$5)
+          and i.terms->>'product'=$5 for update of i for share of b
+      ), changed as (
+        update ta_testnet.intent i set state=$9,venue_order_id=coalesce($11,i.venue_order_id),
+          updated_at=clock_timestamp() from bound where i.client_id=bound.client_id
+          and i.state=$6 and i.venue_order_id is not distinct from $7
+          and ($11::text is null or i.venue_order_id is null or i.venue_order_id=$11)
+          and i.state not in ('observed_filled','observed_canceled','observed_rejected','not_dispatched')
+          returning i.client_id
+      ), appended as (
+        insert into ta_testnet.event(client_id,kind,facts)
+        select client_id,$8,$10::jsonb from changed returning 1
+      ) select exists(select from bound) as bound,exists(select from appended) as inserted`,
+        [clientId,botId,scope.tenantId,scope.memberId,product,expectedState,expectedVenueOrderId,kind,nextState,
+          facts ? JSON.stringify(facts):null,venueOrderId??null]);
+      if(!result?.bound)throw new TestnetEventScopeError();
+      if(!result.inserted)throw new TestnetEventStaleError();
+    },
+
+    // Historical fixture seam; live reconciliation and submit use scoped CAS.
     async recordEvent(
       clientId: string,
       kind: "submitting" | "canceling" | "unknown" | "observed",
