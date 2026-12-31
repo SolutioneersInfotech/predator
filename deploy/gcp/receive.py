@@ -171,7 +171,7 @@ def activate(sha,lock):
     global phase
     phase='activation-helper'
     print('verified-staged '+sha,file=sys.stderr,flush=True)
-    if (ROOT/'maintenance.hold').is_symlink() or (ROOT/'.recovery').is_symlink():
+    if (ROOT/'.spot-config').is_symlink() or (ROOT/'maintenance.hold').is_symlink() or (ROOT/'.recovery').is_symlink():
         reject('staged-only-unsafe-metadata','failed staged-only unsafe maintenance metadata')
     if (ROOT/'maintenance.hold').exists():
         phase='hold-service-state'
@@ -181,7 +181,7 @@ def activate(sha,lock):
         status='maintenance-held' if stopped else 'failed hold-present-check-service-state'
         reject('maintenance-held' if stopped else 'hold-state-unverified',
                status+' staged-only '+sha+' inspect hold and recovery record before resuming')
-    if (ROOT/'.recovery').exists():
+    if (ROOT/'.spot-config').exists() or (ROOT/'.recovery').exists():
         reject('staged-only-unresolved-recovery','failed staged-only '+sha+' unresolved recovery record requires owner review')
     result=subprocess.run(['/usr/local/libexec/tradeastra-activate',sha],stdout=subprocess.PIPE,
         env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},pass_fds=(lock.fileno(),))
@@ -190,7 +190,8 @@ def activate(sha,lock):
     phase='activation-receipt'
     require(result.stdout==('activated '+sha+'\n').encode() and (ROOT/'current').is_symlink()
             and (ROOT/'current').resolve(strict=True)==ROOT/sha and not (ROOT/'maintenance.hold').exists()
-            and not (ROOT/'.recovery').exists() and not (ROOT/'.rolling').exists())
+            and not (ROOT/'.recovery').exists() and not (ROOT/'.rolling').exists()
+            and not (ROOT/'.spot-config').exists() and not (ROOT/'.spot-config').is_symlink())
     log_phase('activated')
     print('activated '+sha)
 

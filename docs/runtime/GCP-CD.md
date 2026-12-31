@@ -140,8 +140,8 @@ install -m 0600 "$src/receive.py" "$tmp/receive.py"
 install -m 0600 "$src/activate.py" "$tmp/activate.py"
 cd "$tmp"
 sha256sum --check <<'HASH'
-0b54cf222a5dd02a0b13996c8de16582b87bfb891aa30edaee27034d5facb8a6  receive.py
-17db68f5d525bc05f7b48f4870f2f8e105ac0e3d7257f40d5f45d86700af72ed  activate.py
+226fa0a2f777a5d890713153ab099548aad9a91643cd026185fd7d58c74a6149  receive.py
+a9da72800bc57a942076197c436c3ea0a2d4fe0a71f309f4233b4c530829a31d  activate.py
 HASH
 /usr/bin/python3 -I -m py_compile receive.py activate.py
 install -o root -g root -m 0755 activate.py /usr/local/libexec/.tradeastra-activate.new
@@ -431,3 +431,27 @@ SQL
 Resume is scoped to the same UID, member, tenant and release. Migration 028 installs quotas where missing. Migration 029 adopts the existing evidence. Retain the extra protected owner backup and any previous recovery record. Recheck the worker readiness marker, TESTNET flatness, disabled LIVE and stopped bots before restoring ingress. Do not restart the quarantined bot. New events, fills or broker binding changes invalidate the exception. Escalate any inconsistent attribution to a separate financial review.
 
 On failure inspect the protected tradeastra-cd journal. PENDING_STOP and RUNNING_BOTS require operator review. IDENTITY_UNVERIFIED, AUTHORITY_DENIED and AUTHORITY_CHANGED require identity and grant checks. FLATNESS_UNVERIFIED, SNAPSHOT_UNSAFE and FRESH_READS_REQUIRED require fresh complete exchange evidence after any cooldown. UNRESOLVED_INTENT blocks activation until every exception is valid. CHECK_FAILED includes transport, service and storage failures. Never suppress a failed check. If an owner transaction committed, do not repeat it. If migrations advanced, use the forward recovery rules above and never downgrade history.
+
+## Explicit independent spot research flag reload (root-only configuration maintenance)
+
+The ordinary rolling host inherits its existing process environment and checks it against protected files; a same-SHA retry does not reload either service. Do **not** use worker-host adoption as a general flag reload. The separately reviewed `--configure-onchain-spot` command is local-root-only (not available to the signed-release deploy identity). Adopt the reviewed receiver/activator pair through the existing CD-R4 helper upgrade (with exact reviewed hashes), then deploy the exact reviewed release including both helpers. Do not invoke against a different active release or unreconciled schema. Disable new CD dispatches, drain pending releases, review verified backups/capacity, and obtain approval for the flat service window. User bots must already be safely idle, no active exposure/working orders/unresolved intents; failed flatness defers the unchanged runtime rather than stopping users' bots or submitting/canceling orders. This procedure never instructs any bot to stop.
+
+First follow `onchain-spot-operator.md`: install **only** the qualified source using exact manifest-bound dry run/apply after schema 049 and its reviewed operator tool are deployed. Keep both service flags OFF. The expected source must be the only nonrevoked grant, exact UUID and terms digest, current valid qualified prospective identity, no leases/partial/history/quality yet, future aligned hour more than 15 minutes away, and expiry sufficient for 193h of coverage. If the time window expires before reload, do not backdate approval or start; retain the flag off and obtain a fresh reviewed source procedure.
+
+After separate owner/operator approval of this exact source and service window, run (replace placeholders only with exact approved source UUID and protected dry-run/apply sourceTermsDigest):
+
+```bash
+sudo /usr/local/libexec/tradeastra-activate --configure-onchain-spot '<source UUID>:<sourceTermsDigest>'
+```
+
+The helper acquires the same exclusive release lock; verifies exact deployed schema, active release and adopted helper pair; original effective API/worker/worker-child flags and protected runtime config; absence of override in roles/api/worker env; no prior pending recovery; open gate; exact current source scope. Before closing the gate, it persists a root-private/fsynced `.spot-config` intent marker. Under that gate proves flat GET-only reconciliation; conditionally fences only the already approved exact source by disabling it (immutable terms unchanged, lease invalidated by existing trigger), verifies backups and exact runtime bytes; then existing stop/check/doctor/start functions change only that flag under the same lock. Both effective API and host/ready child worker flags, readiness, LIVE disabled, exact schema and post-start flat reconciliation must pass while the source is fenced. Only then re-enable the same unexpired qualified source with future reviewed start, and clear the exact admission gate after persisting verified state. No provider research reads can occur during the reload; start only after verification. An already-enabled exact healthy configuration is idempotent and does not restart. Never enable a different grant or alter terms.
+
+Failure after preflight cannot be recovered by blindly re-running normal deployment or manually removing markers. Receipt ambiguity stays pending. The existing receiver and activator reject normal rollout/recovery while `.spot-config` exists. Inspect sanitized phase in tradeastra-cd journal, current/held service state and marker metadata without printing protected files. Use the explicit separately reviewed local recovery only:
+
+```bash
+sudo /usr/local/libexec/tradeastra-activate --recover-spot-config
+```
+
+Recovery verifies exact release/schema/gate/marker and backup SHA256SUMS; if the original config is proven unchanged (intent only), restores only the same still-valid previously approved source enabled state while original flags remain off, then reopens exact gate. For interrupted changed config under the closed gate, independently re-proves flatness, fences that same exact grant, stops services within the existing hold, restores only original root-private runtime.env bytes from verified config archive, doctor/start/reconcile, verifies original effective flag and restores prior source enabled state only if still-current exact grant; then clears exact gate. A changed/revoked/expired grant is never reenabled. Uncertain state stays held/pending; do not remove marker or gate, force restart or flatten accounts. If verified receipt had already opened the gate, recovery only checks exact effective runtime and removes marker without stopping services. No DB restore, migration ledger rewrite, source term mutation, broker credentials or new role grant. If DB scope/expiry makes recovery impossible, escalate under owner-approved maintenance; no manual gate bypass.
+
+Verify after successful receipt: both unit health and current SHA/worker owner, matching active DB histories, source exact enabled, no pending markers, gate open, LIVE disabled; authenticated spot board warming/actual coverage and independent monotonic scanner progress. Do not claim picks before 192 complete qualified hours.
