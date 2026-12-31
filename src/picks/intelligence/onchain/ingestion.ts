@@ -35,7 +35,7 @@ const empty=(hour:number,t:GrantTerms,priorHash:string):Partial=>({opensAt:hour,
  open:null,high:null,low:null,close:null,baseAtoms:"0",quoteAtoms:"0"});
 function checkPartial(p:Partial,hour:number,now:number){
  must(p.opensAt===hour&&hash.test(p.receipt)&&int(p.receivedAt)&&p.receivedAt<=now&&int(p.trades)&&p.trades<=10_000_000&&
-  atoms.test(p.baseAtoms)&&atoms.test(p.quoteAtoms));
+  atoms.test(p.baseAtoms)&&atoms.test(p.quoteAtoms)&&BigInt(p.baseAtoms)<10n**38n&&BigInt(p.quoteAtoms)<10n**26n);
  const fields=[p.open,p.high,p.low,p.close];
  if(!p.trades)must(fields.every(x=>x===null)&&p.baseAtoms==="0"&&p.quoteAtoms==="0");
  else{
