@@ -12,7 +12,7 @@ export const preview={id,disposition:"manual_close",token:"a".repeat(64),expires
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export function mockRetirement(){
  const receipts=new Map(),prepares=[],commits=[];
- let mode="normal",clock=Date.now,held=0,preflight=0;
+ let mode="normal",clock=Date.now,held=0,preflight=0,settled=0;
  const session=t=>{
    const scope=t===tokenA?scopeA:t===tokenB?scopeB:null;
    return scope?{tenantId:scope.tenantId,userId:scope.memberId,sessionRevision:"1",expiresAt:new Date(clock()+60000).toISOString(),
@@ -47,7 +47,9 @@ export function mockRetirement(){
      return result;
    });
  }}};
- return {dispatch:createRetirementDispatcher(service,auth,origin,()=>clock()),prepares:()=>prepares,commits:()=>commits,checks:()=>preflight,
+ const dispatch=createRetirementDispatcher(service,auth,origin,()=>clock());
+ return {dispatch:async(...args)=>{try{return await dispatch(...args);}finally{settled++;}},
+  prepares:()=>prepares,commits:()=>commits,checks:()=>preflight,settled:()=>settled,
   mode:v=>{mode=v;},clock:v=>{clock=v;}};
 }
 const peer=(dir,own,remote)=>({...config(dir,own,remote),path:dir+"/retirement.sock"});
@@ -55,7 +57,7 @@ if(process.argv[2]==="retirement-kernel"){
  const f=mockRetirement(),server=await startPrivateRetirementServer(peer(process.argv[3],"kernel","api"),f.dispatch);
  process.on("message",async m=>{
    if(m==="close"){await server.close();process.disconnect();}
-   else if(m==="state")process.send({prepares:f.prepares(),commits:f.commits()});
+   else if(m==="state")process.send({prepares:f.prepares(),commits:f.commits(),settled:f.settled()});
    else if(["normal","revoked","prepare-delay","commit-delay","lost","bad"].includes(m)){f.mode(m);process.send({mode:m});}
  });
  process.send({ready:true,pid:process.pid});

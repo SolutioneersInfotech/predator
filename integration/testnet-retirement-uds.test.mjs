@@ -30,7 +30,7 @@ test("fixed retirement UDS mTLS: all typed operations, API replacement before/af
  const ask=async(c,m)=>{const pending=once(c,"message");c.send(m);return (await pending)[0];};
  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const until=async(kernel,predicate)=>{
-   for(let i=0;i<80;i++){const state=await ask(kernel,"state");if(predicate(state))return state;await wait(20);}
+   for(let i=0;i<200;i++){const state=await ask(kernel,"state");if(predicate(state))return state;await wait(20);}
    throw Error("mock kernel phase not observed");
  };
  const kernel=await spawn("retirement-kernel"),pid=kernel.pid;let api=await spawn("retirement-api");
@@ -59,17 +59,19 @@ test("fixed retirement UDS mTLS: all typed operations, API replacement before/af
  // before the local retirement fence. The retained kernel must refuse
  // that decision (already-authorized preparation may have occurred).
  await ask(kernel,"prepare-delay");
+ const beforeSettled=(await ask(kernel,"state")).settled;
  const beforeFence=retirementRequest("archive",{...base,confirmation:"archive"});
  api.send(beforeFence);await until(kernel,s=>s.prepares.length===7);
  const gone=once(api,"exit");api.kill("SIGKILL");await gone;
- await wait(1500);
- assert.equal((await ask(kernel,"state")).commits.length,6);
+ const preFinal=await until(kernel,s=>s.settled>beforeSettled);
+ assert.equal(preFinal.commits.length,6);
  api=await spawn("retirement-api");assert.equal(kernel.pid,pid);
  await ask(kernel,"commit-delay");
+ const afterSettled=(await ask(kernel,"state")).settled;
  const afterFence=retirementRequest("delete",{...base,confirmation:"delete"});
  api.send(afterFence);await until(kernel,s=>s.commits.length===7);
  const goneAfter=once(api,"exit");api.kill("SIGKILL");await goneAfter;
- await wait(1500);await ask(kernel,"normal");
+ await until(kernel,s=>s.settled>afterSettled);await ask(kernel,"normal");
  api=await spawn("retirement-api");assert.equal(kernel.pid,pid);assert.equal(kernel.exitCode,null);
  const replay=await ask(api,{...afterFence,requestId:randomUUID(),sentAt:Date.now()});
  assert.deepEqual(replay,{result:{ok:true,value:{id:base.id,disposition:"delete"}}});
