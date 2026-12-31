@@ -71,6 +71,14 @@ function authorized(a:SpotAuthorization,now:number){
  if(a.poolCreation!==undefined)must(compoundPoolEvidence(spotIdentity(a.chainId),a.pool,a.poolCreation)===a.poolEvidenceHash);
  if(a.poolProspective!==undefined)must(compoundProspectiveEvidence(spotIdentity(a.chainId),a.pool,a.poolProspective)===a.poolEvidenceHash&&a.poolProspective.confirmedAt<=now);
 }
+export function validateCurrentSpotMetadata(chainId:ChainId,pool:string,metadata:ProspectivePoolObservation,finalized:Block,receivedAt:number){
+ validateProspectiveObservation(spotIdentity(chainId),pool,metadata);
+ must(integer(receivedAt)&&integer(finalized.number)&&integer(finalized.timestamp)&&hash.test(finalized.hash)&&hash.test(finalized.parentHash)&&
+  metadata.observedAt<=receivedAt&&metadata.block.number>=finalized.number&&
+  metadata.block.timestamp>=finalized.timestamp&&
+  (metadata.block.number!==finalized.number||
+   metadata.block.hash===finalized.hash&&metadata.block.parentHash===finalized.parentHash&&metadata.block.timestamp===finalized.timestamp));
+}
 function block(raw:unknown,expected?:number):Block {
  const r=obj(raw),number=hex(r.number),timestamp=hex(r.timestamp)*1000;
  must(integer(timestamp)&&(expected===undefined||number===expected));
@@ -122,8 +130,7 @@ export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,la
   // Requalify current metadata against a recent canonical state, not the
   // increasingly old historical anchor. Stable original evidence remains bound.
   metadataObservation=await observeProspectivePool(market,a.pool,read,now);
-  must(metadataObservation.block.number>=finalized.number&&metadataObservation.block.timestamp>=finalized.timestamp&&
-   (metadataObservation.block.number!==finalized.number||metadataObservation.block.hash===finalized.hash));
+  validateCurrentSpotMetadata(a.chainId,a.pool,metadataObservation,finalized,now());
  }else{
   // Explicit historical alternative: never silently fall back to latest.
   if(a.poolCreation!==undefined)await verifyPoolCreation(market,a.pool,a.poolCreation,a.poolEvidenceHash,start,finalized,read);
@@ -181,8 +188,7 @@ export function hourlySpotBars(chunks:readonly Chunk[],from:number,to:number):{c
    c.first.number<=c.last.number&&c.last.number<=c.finalized.number&&c.first.timestamp<=c.last.timestamp&&c.last.timestamp<=c.finalized.timestamp&&
    (!prior||prior.last.number+1===c.first.number&&prior.last.hash===c.first.parentHash&&prior.last.timestamp<=c.first.timestamp));
   if(c.metadataObservation!==undefined){
-   validateProspectiveObservation(spotIdentity(c.chainId),c.pool,c.metadataObservation);
-   must(c.metadataObservation.observedAt<=c.receivedAt);
+   validateCurrentSpotMetadata(c.chainId,c.pool,c.metadataObservation,c.finalized,c.receivedAt);
   }
   must((c.metadataObservation===undefined)===(first.metadataObservation===undefined));
   count+=c.swaps.length;must(count<=100000);

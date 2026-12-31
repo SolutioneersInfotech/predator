@@ -218,7 +218,7 @@ test("explicit canonical creation attestation qualifies latest metadata without 
 });
 
 test("prospective qualifier verifies EVM CREATE2, two-phase canonical proof, post-proof cursor and refreshed current metadata",async()=>{
- const {canonicalBasePool,observeProspectivePool,confirmProspectivePool,compoundProspectiveEvidence,prospectivePoolVersion}=await import("../src/marketData/onchain/prospectivePool.ts");
+ const {canonicalBasePool,observeProspectivePool,confirmProspectivePool,compoundProspectiveEvidence,prospectiveObservationDigest,prospectivePoolVersion}=await import("../src/marketData/onchain/prospectivePool.ts");
  const p=canonicalBasePool(),chainId=8453,id=spotIdentity(chainId);
  assert.equal(p,"0xd0b53d9277642d899df5c87a3966a349a798f224");
  const observationTime=from-2000,observationBlock={number:qty(10),hash:hash(10),parentHash:hash(9),timestamp:qty(observationTime/1000)};
@@ -263,6 +263,14 @@ test("prospective qualifier verifies EVM CREATE2, two-phase canonical proof, pos
  assert.equal(calls.some(c=>c.params[0]===qty(10)),false); // don't fetch old anchor after its separately verified finality
  const {candles,missing}=hourlySpotBars([chunk],from,to);
  assert.equal(candles[0].close,"2000");assert.deepEqual(missing,[from+HOUR]);
+ // A valid older phase-A observation must not masquerade as per-chunk fresh
+ // metadata. Even a valid digest for a conflicting same-height header fails.
+ assert.throws(()=>hourlySpotBars([{...chunk,metadataObservation:observed}],from,to));
+ const conflictBlock={...chunk.finalized,hash:hash(999)};
+ const conflictObservedAt=now;
+ const conflict={version:prospectivePoolVersion,block:conflictBlock,observedAt:conflictObservedAt,
+  evidenceHash:prospectiveObservationDigest(id,p,conflictBlock,conflictObservedAt)};
+ assert.throws(()=>hourlySpotBars([{...chunk,metadataObservation:conflict}],from,to));
  const n=calls.length;
  await assert.rejects(readFinalizedSwapChunk(a,10,14,rpc,guard,consume,clock,hash(9)));
  await assert.rejects(readFinalizedSwapChunk(a,11,14,rpc,guard,consume,clock));
