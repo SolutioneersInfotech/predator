@@ -63,7 +63,7 @@ export type Chunk=Readonly<{
  receivedAt:number;swaps:readonly Swap[];metadataObservation?:ProspectivePoolObservation;
 }>;
 
-function authorized(a:SpotAuthorization,now:number){
+export function validateSpotAuthorization(a:SpotAuthorization,now:number){
  must(a&&(a.chainId===1||a.chainId===8453)&&address.test(a.pool)&&a.pool!=="0x"+"0".repeat(40)&&digest.test(a.termsEvidenceHash)&&digest.test(a.poolEvidenceHash)&&
   integer(now)&&integer(a.reviewedAt)&&integer(a.validUntil)&&a.reviewedAt<=now&&now-a.reviewedAt<30*86400000&&now<a.validUntil&&
   a.automatedRead===true&&a.derivedDisplay===true&&a.internalRetention===true&&a.authenticatedAudience===true&&a.completenessReviewed===true);
@@ -85,10 +85,12 @@ function block(raw:unknown,expected?:number):Block {
  return {number,hash:checkedHash(r.hash),parentHash:checkedHash(r.parentHash),timestamp};
 }
 function wordResult(r:unknown):string {must(typeof r==="string"&&/^0x[0-9a-f]{64}$/.test(r));return r.slice(2);}
-function swap(raw:unknown,pool:string,b:Block,chainId:ChainId):Swap {
+export type DecodedPoolSwap=Readonly<{block:number;blockHash:string;transactionIndex:number;logIndex:number;price:string;baseAtoms:string;quoteAtoms:string}>;
+export function decodePoolSwapLog(raw:unknown,pool:string,chainId:ChainId):DecodedPoolSwap {
  const r=obj(raw);
- must(r.removed===false&&r.address===pool&&hex(r.blockNumber)===b.number&&r.blockHash===b.hash);
- checkedHash(r.transactionHash);hex(r.transactionIndex);
+ must((chainId===1||chainId===8453)&&r.removed===false&&r.address===pool);
+ const block=hex(r.blockNumber),blockHash=checkedHash(r.blockHash),transactionIndex=hex(r.transactionIndex);
+ checkedHash(r.transactionHash);
  must(Array.isArray(r.topics)&&r.topics.length===3&&r.topics[0]===SWAP_TOPIC&&r.topics.slice(1).every(t=>typeof t==="string"&&/^0x0{24}[0-9a-f]{40}$/.test(t)));
  must(typeof r.data==="string"&&/^0x[0-9a-f]{320}$/.test(r.data));
  const words=r.data.slice(2).match(/.{64}/g)!;
@@ -99,18 +101,23 @@ function swap(raw:unknown,pool:string,b:Block,chainId:ChainId):Swap {
  const quoteAtoms=abs(quote),baseAtoms=abs(base);
  const price=round(quoteAtoms*10n**18n*SCALE,baseAtoms*10n**6n);
  must(price>0n);
- return {block:b.number,blockHash:b.hash,logIndex:hex(r.logIndex),time:b.timestamp,price:format(price),baseAtoms:String(baseAtoms),quoteAtoms:String(quoteAtoms)};
+ return {block,blockHash,transactionIndex,logIndex:hex(r.logIndex),price:format(price),baseAtoms:String(baseAtoms),quoteAtoms:String(quoteAtoms)};
+}
+function swap(raw:unknown,pool:string,b:Block,chainId:ChainId):Swap {
+ const {transactionIndex:_,...value}=decodePoolSwapLog(raw,pool,chainId);
+ must(value.block===b.number&&value.blockHash===b.hash);
+ return {...value,time:b.timestamp};
 }
 
 /** A single bounded, unregistered read. No default endpoint, retries, credentials or writes. */
 export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,last:number,rpc:ReadRpc,guard:Guard,consume:()=>Promise<boolean>,now=Date.now,expectedParentHash?:string):Promise<Chunk>{
- a=structuredClone(a);authorized(a,now());
+ a=structuredClone(a);validateSpotAuthorization(a,now());
  must(integer(first)&&integer(last)&&first>0&&last>=first&&last-first<MAX_BLOCKS);
  if(a.poolProspective!==undefined)must(first>a.poolProspective.observation.block.number&&typeof expectedParentHash==="string"&&hash.test(expectedParentHash));
  let requests=0;
  async function read(method:Parameters<ReadRpc>[0],params:readonly unknown[]){
-  authorized(a,now());await guard();must(++requests<=MAX_REQUESTS&&await consume());
-  authorized(a,now());await guard();const result=await rpc(method,params);await guard();authorized(a,now());
+  validateSpotAuthorization(a,now());await guard();must(++requests<=MAX_REQUESTS&&await consume());
+  validateSpotAuthorization(a,now());await guard();const result=await rpc(method,params);await guard();validateSpotAuthorization(a,now());
   return result;
  }
  const market=spotIdentity(a.chainId);
@@ -165,7 +172,7 @@ export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,la
  const newFinal=block(await read("eth_getBlockByNumber",["finalized",false]));
  must(newFinal.number>=finalized.number&&newFinal.timestamp>=finalized.timestamp&&newFinal.timestamp<=now()&&
   (newFinal.number!==finalized.number||newFinal.hash===finalized.hash));
- await guard();const receivedAt=now();authorized(a,receivedAt);
+ await guard();const receivedAt=now();validateSpotAuthorization(a,receivedAt);
  return {identity:spotSourceIdentity(a.chainId,a.pool),chainId:a.chainId,pool:a.pool,termsEvidenceHash:a.termsEvidenceHash,poolEvidenceHash:a.poolEvidenceHash,first:start,last:end,finalized,receivedAt,swaps,...(metadataObservation?{metadataObservation}:{})};
 }
 
