@@ -97,3 +97,11 @@ test("developer startup resumes only the configured existing Compose service",as
   assert.fail("An external instance must be started by its owner");
  },async()=>false),/LOCAL_DATABASE_UNREACHABLE/);
 });
+
+test("Portable EVM Keccak-256 prospective pool identity on Windows and Linux",async()=>{
+ const {canonicalBasePool}=await import("../src/marketData/onchain/prospectivePool.ts");
+ const {keccak_256}=await import("@noble/hashes/sha3.js");
+ assert.equal(Buffer.from(keccak_256(new Uint8Array())).toString("hex"),"c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470");
+ assert.equal(Buffer.from(keccak_256(Buffer.from("abc"))).toString("hex"),"4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45");
+ assert.equal(canonicalBasePool(),"0xd0b53d9277642d899df5c87a3966a349a798f224");
+});

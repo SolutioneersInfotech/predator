@@ -1,5 +1,6 @@
 // Read-only finalized EVM pool data. Never a broker, execution or USD-perpetual source.
 import {createHash} from "node:crypto";
+import {compoundProspectiveEvidence,observeProspectivePool,validateProspectiveObservation,verifyProspectiveRange,type ProspectivePoolObservation,type ProspectivePoolAttestation} from "./prospectivePool.js";
 import {compoundPoolEvidence,verifyPoolCreation,type PoolCreatedAttestation} from "./poolCreation.js";
 import {abs,decimal,format,round,SCALE} from "../../quantitative/decimal.js";
 
@@ -52,20 +53,31 @@ export type SpotAuthorization=Readonly<{
  chainId:ChainId;pool:string;termsEvidenceHash:string;poolEvidenceHash:string;reviewedAt:number;validUntil:number;
  automatedRead:true;derivedDisplay:true;internalRetention:true;authenticatedAudience:true;completenessReviewed:true;
  poolCreation?:PoolCreatedAttestation;
+ poolProspective?:ProspectivePoolAttestation;
 }>;
 type Guard=()=>Promise<void>;
 export type Block=Readonly<{number:number;hash:string;parentHash:string;timestamp:number}>;
 export type Swap=Readonly<{block:number;blockHash:string;logIndex:number;time:number;price:string;baseAtoms:string;quoteAtoms:string}>;
 export type Chunk=Readonly<{
  identity:string;chainId:ChainId;pool:string;termsEvidenceHash:string;poolEvidenceHash:string;first:Block;last:Block;finalized:Block;
- receivedAt:number;swaps:readonly Swap[];
+ receivedAt:number;swaps:readonly Swap[];metadataObservation?:ProspectivePoolObservation;
 }>;
 
 function authorized(a:SpotAuthorization,now:number){
  must(a&&(a.chainId===1||a.chainId===8453)&&address.test(a.pool)&&a.pool!=="0x"+"0".repeat(40)&&digest.test(a.termsEvidenceHash)&&digest.test(a.poolEvidenceHash)&&
   integer(now)&&integer(a.reviewedAt)&&integer(a.validUntil)&&a.reviewedAt<=now&&now-a.reviewedAt<30*86400000&&now<a.validUntil&&
   a.automatedRead===true&&a.derivedDisplay===true&&a.internalRetention===true&&a.authenticatedAudience===true&&a.completenessReviewed===true);
+ must(a.poolCreation===undefined||a.poolProspective===undefined);
  if(a.poolCreation!==undefined)must(compoundPoolEvidence(spotIdentity(a.chainId),a.pool,a.poolCreation)===a.poolEvidenceHash);
+ if(a.poolProspective!==undefined)must(compoundProspectiveEvidence(spotIdentity(a.chainId),a.pool,a.poolProspective)===a.poolEvidenceHash&&a.poolProspective.confirmedAt<=now);
+}
+export function validateCurrentSpotMetadata(chainId:ChainId,pool:string,metadata:ProspectivePoolObservation,finalized:Block,receivedAt:number){
+ validateProspectiveObservation(spotIdentity(chainId),pool,metadata);
+ must(integer(receivedAt)&&integer(finalized.number)&&integer(finalized.timestamp)&&hash.test(finalized.hash)&&hash.test(finalized.parentHash)&&
+  metadata.observedAt<=receivedAt&&metadata.block.number>=finalized.number&&
+  metadata.block.timestamp>=finalized.timestamp&&
+  (metadata.block.number!==finalized.number||
+   metadata.block.hash===finalized.hash&&metadata.block.parentHash===finalized.parentHash&&metadata.block.timestamp===finalized.timestamp));
 }
 function block(raw:unknown,expected?:number):Block {
  const r=obj(raw),number=hex(r.number),timestamp=hex(r.timestamp)*1000;
@@ -91,9 +103,10 @@ function swap(raw:unknown,pool:string,b:Block,chainId:ChainId):Swap {
 }
 
 /** A single bounded, unregistered read. No default endpoint, retries, credentials or writes. */
-export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,last:number,rpc:ReadRpc,guard:Guard,consume:()=>Promise<boolean>,now=Date.now):Promise<Chunk>{
- a=Object.freeze({...a,...(a.poolCreation===undefined?{}:{poolCreation:Object.freeze({...a.poolCreation})})});authorized(a,now());
+export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,last:number,rpc:ReadRpc,guard:Guard,consume:()=>Promise<boolean>,now=Date.now,expectedParentHash?:string):Promise<Chunk>{
+ a=structuredClone(a);authorized(a,now());
  must(integer(first)&&integer(last)&&first>0&&last>=first&&last-first<MAX_BLOCKS);
+ if(a.poolProspective!==undefined)must(first>a.poolProspective.observation.block.number&&typeof expectedParentHash==="string"&&hash.test(expectedParentHash));
  let requests=0;
  async function read(method:Parameters<ReadRpc>[0],params:readonly unknown[]){
   authorized(a,now());await guard();must(++requests<=MAX_REQUESTS&&await consume());
@@ -111,16 +124,23 @@ export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,la
  }
  const start=await header(first),end=await header(last);
  must(start.timestamp<=end.timestamp&&(end.number!==finalized.number||end.hash===finalized.hash));
- // Explicit alternative proof: canonical creation event + receipt predating the
- // scan. Current latest metadata is not claimed as historical or finalized state.
- // If this qualifier fails, do not retry through another source/block or silently fall back.
- if(a.poolCreation!==undefined)await verifyPoolCreation(market,a.pool,a.poolCreation,a.poolEvidenceHash,start,finalized,read);
- const at=a.poolCreation===undefined?{blockHash:finalized.hash,requireCanonical:true}:"latest";
- const call=async(to:string,data:string)=>wordResult(await read("eth_call",[{to,data},at]));
- const [token0,token1]=[market.baseToken,market.quoteToken].sort();
- const mapping=await call(market.factory,"0x1698ee82"+token0!.slice(2).padStart(64,"0")+token1!.slice(2).padStart(64,"0")+w(market.feeTier));
- must(mapping==="0".repeat(24)+a.pool.slice(2));
- must(uint(await call(market.quoteToken,"0x313ce567"))===6n&&uint(await call(market.baseToken,"0x313ce567"))===18n);
+ let metadataObservation:ProspectivePoolObservation|undefined;
+ if(a.poolProspective!==undefined){
+  verifyProspectiveRange(market,a.pool,a.poolProspective,a.poolEvidenceHash,start,finalized,expectedParentHash,now());
+  // Requalify current metadata against a recent canonical state, not the
+  // increasingly old historical anchor. Stable original evidence remains bound.
+  metadataObservation=await observeProspectivePool(market,a.pool,read,now);
+  validateCurrentSpotMetadata(a.chainId,a.pool,metadataObservation,finalized,now());
+ }else{
+  // Explicit historical alternative: never silently fall back to latest.
+  if(a.poolCreation!==undefined)await verifyPoolCreation(market,a.pool,a.poolCreation,a.poolEvidenceHash,start,finalized,read);
+  const at=a.poolCreation===undefined?{blockHash:finalized.hash,requireCanonical:true}:"latest";
+  const call=async(to:string,data:string)=>wordResult(await read("eth_call",[{to,data},at]));
+  const [token0,token1]=[market.baseToken,market.quoteToken].sort();
+  const mapping=await call(market.factory,"0x1698ee82"+token0!.slice(2).padStart(64,"0")+token1!.slice(2).padStart(64,"0")+w(market.feeTier));
+  must(mapping==="0".repeat(24)+a.pool.slice(2));
+  must(uint(await call(market.quoteToken,"0x313ce567"))===6n&&uint(await call(market.baseToken,"0x313ce567"))===18n);
+ }
  const raw=await read("eth_getLogs",[{address:a.pool,topics:[SWAP_TOPIC],fromBlock:h(first),toBlock:h(last)}]);
  // Exact reviewed provider must guarantee completeness below this local limit. At/over limit reject rather than truncate.
  must(Array.isArray(raw)&&raw.length<MAX_LOGS);
@@ -146,7 +166,7 @@ export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,la
  must(newFinal.number>=finalized.number&&newFinal.timestamp>=finalized.timestamp&&newFinal.timestamp<=now()&&
   (newFinal.number!==finalized.number||newFinal.hash===finalized.hash));
  await guard();const receivedAt=now();authorized(a,receivedAt);
- return {identity:spotSourceIdentity(a.chainId,a.pool),chainId:a.chainId,pool:a.pool,termsEvidenceHash:a.termsEvidenceHash,poolEvidenceHash:a.poolEvidenceHash,first:start,last:end,finalized,receivedAt,swaps};
+ return {identity:spotSourceIdentity(a.chainId,a.pool),chainId:a.chainId,pool:a.pool,termsEvidenceHash:a.termsEvidenceHash,poolEvidenceHash:a.poolEvidenceHash,first:start,last:end,finalized,receivedAt,swaps,...(metadataObservation?{metadataObservation}:{})};
 }
 
 export const HOUR=3600000;
@@ -167,6 +187,10 @@ export function hourlySpotBars(chunks:readonly Chunk[],from:number,to:number):{c
    c.termsEvidenceHash===first.termsEvidenceHash&&digest.test(c.poolEvidenceHash)&&c.poolEvidenceHash===first.poolEvidenceHash&&integer(c.receivedAt)&&c.receivedAt>=c.finalized.timestamp&&
    c.first.number<=c.last.number&&c.last.number<=c.finalized.number&&c.first.timestamp<=c.last.timestamp&&c.last.timestamp<=c.finalized.timestamp&&
    (!prior||prior.last.number+1===c.first.number&&prior.last.hash===c.first.parentHash&&prior.last.timestamp<=c.first.timestamp));
+  if(c.metadataObservation!==undefined){
+   validateCurrentSpotMetadata(c.chainId,c.pool,c.metadataObservation,c.finalized,c.receivedAt);
+  }
+  must((c.metadataObservation===undefined)===(first.metadataObservation===undefined));
   count+=c.swaps.length;must(count<=100000);
   let previous:Swap|undefined;
   for(const s of c.swaps){
@@ -191,7 +215,7 @@ export function hourlySpotBars(chunks:readonly Chunk[],from:number,to:number):{c
   for(let i=0;i<trades.length;i++){const p=prices[i]!;if(p<low)low=p;if(p>high)high=p;const s=trades[i]!;base+=BigInt(s.baseAtoms);quote+=BigInt(s.quoteAtoms);}
   candles.push({identity:first.identity,termsEvidenceHash:first.termsEvidenceHash,poolEvidenceHash:first.poolEvidenceHash,opensAt:t,closesAt:t+HOUR,availableAt,
    open:trades[0]!.price,high:format(high),low:format(low),close:trades.at(-1)!.price,volume:format(base),quoteVolume:format(quote*10n**12n),trades:trades.length,
-   receipt:sha([first.identity,first.poolEvidenceHash,first.termsEvidenceHash,t,trades.map(s=>[s.blockHash,s.logIndex,s.price,s.baseAtoms,s.quoteAtoms])]),
+   receipt:sha([first.identity,first.poolEvidenceHash,first.termsEvidenceHash,t,...(first.metadataObservation?[chunks.map(c=>c.metadataObservation!.evidenceHash)]:[]),trades.map(s=>[s.blockHash,s.logIndex,s.price,s.baseAtoms,s.quoteAtoms])]),
    chainId:first.chainId,pool:first.pool,base:"WETH",quote:"USDC",basis:"finalized_pool_swap_average",executionAuthority:"NONE"});
  }
  return {candles,missing};
