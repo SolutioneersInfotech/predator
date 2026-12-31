@@ -121,12 +121,12 @@ export function validateHourSlice(s:HourSlice,a:SpotAuthorization,p:HourSlicePol
  must(s.receipt===receiptFor(s));
 }
 
-export type HourSlicePhase="slice_authorization"|"chain_identity"|"slice_finalized_head"|"range_boundary"|"swap_logs"|"swap_validation"|"sample_headers"|"metadata"|"finality_recheck"|"slice_validation";
+export type HourSlicePhase="slice_authorization"|"chain_identity"|"slice_finalized_head"|"slice_finality_floor"|"range_boundary"|"swap_logs"|"swap_validation"|"sample_headers"|"metadata"|"finality_recheck"|"slice_validation";
 /** Read one explicit prospective hour slice. Every network call uses the
  * protected lease and shared daily/burst quota. The caller persists one
  * contiguous result, never advances failed or uncommitted ranges. */
 export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePolicy,first:number,requestedLast:number,expectedParentHash:string,
- rpc:ReadRpc,guard:()=>Promise<void>,consume:()=>Promise<boolean>,now=Date.now,cachedMetadata?:ProspectivePoolObservation,onPhase:(phase:HourSlicePhase)=>void=()=>{}):Promise<HourSlice>{
+ rpc:ReadRpc,guard:()=>Promise<void>,consume:()=>Promise<boolean>,now=Date.now,cachedMetadata?:ProspectivePoolObservation,onPhase:(phase:HourSlicePhase)=>void=()=>{},minimumFinalized?:Block):Promise<HourSlice>{
  onPhase("slice_authorization");
  a=structuredClone(a);p=structuredClone(p);cachedMetadata=cachedMetadata===undefined?undefined:structuredClone(cachedMetadata);
  validateSpotAuthorization(a,now());const policyHash=hourSlicePolicyDigest(p);
@@ -144,6 +144,14 @@ export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePoli
  onPhase("slice_finalized_head");
  const finalized=block(await read("eth_getBlockByNumber",["finalized",false]));
  must(finalized.timestamp<=now()&&finalized.number>=first);
+ if(minimumFinalized!==undefined){
+  // Reject a demonstrably stale finalized replica immediately. The durable
+  // advance still independently rechecks this exact floor before commit.
+  onPhase("slice_finality_floor");
+  validBlock(minimumFinalized);
+  must(finalized.number>=minimumFinalized.number&&finalized.timestamp>=minimumFinalized.timestamp&&
+   (finalized.number!==minimumFinalized.number||same(finalized,minimumFinalized)));
+ }
  const headers=new Map<number,Block>();
  async function header(n:number){
   let b=headers.get(n);if(!b){b=block(await read("eth_getBlockByNumber",[quantity(n),false]),n);headers.set(n,b);}
