@@ -210,10 +210,28 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       const params = [scope.tenantId, scope.memberId, key];
       // Fast replay before network I/O. The locked check below still decides concurrent races.
       if(prepare){
-        const prior=await pool.query("select fingerprint,response from ta_testnet.command_receipt where tenant_id=$1 and member_id=$2 and request_key=$3",params);
+        const prior=await pool.query(fence
+          ?"select fingerprint,response,response::text as response_text from ta_testnet.command_receipt where tenant_id=$1 and member_id=$2 and request_key=$3"
+          :"select fingerprint,response from ta_testnet.command_receipt where tenant_id=$1 and member_id=$2 and request_key=$3",params);
         if(prior.rows[0]){
-          if(prior.rows[0].fingerprint!==fingerprint)throw new TestnetCommandConflict();
-          if(prior.rows[0].response!==null)return prior.rows[0].response;
+          const observed=prior.rows[0];
+          // Retirement's authority fence also guards an existing receipt
+          // and even a conflict result. A changed/deleted receipt cannot
+          // fall into an unprepared mutation or cause a new venue read.
+          if(fence&&(observed.fingerprint!==fingerprint||observed.response!==null)){
+            return fence(async()=>{
+              const {rows:[current]}=await pool.query(`select response from ta_testnet.command_receipt
+                where tenant_id=$1 and member_id=$2 and request_key=$3 and fingerprint=$4
+                  and response is not distinct from $5::jsonb`,
+                // Compare database JSONB bytes semantically, not a JS
+                // number-parsed/re-serialized approximation.
+                [...params,observed.fingerprint,observed.response_text]);
+              if(!current||observed.fingerprint!==fingerprint||current.response===null)throw new TestnetCommandConflict();
+              return current.response;
+            });
+          }
+          if(observed.fingerprint!==fingerprint)throw new TestnetCommandConflict();
+          if(observed.response!==null)return observed.response;
         }
         await prepare();
       }
