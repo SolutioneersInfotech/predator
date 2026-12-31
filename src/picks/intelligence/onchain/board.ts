@@ -1,0 +1,40 @@
+import type {SpotConsensus} from "../spotModel.js";
+import {futuresValid} from "../../../derivatives/api/validation.js";
+import {spotSourceIdentity} from "../../../marketData/onchain/uniswapV3.js";
+import {decimal} from "../../../quantitative/decimal.js";
+export type SpotObservation=Omit<SpotConsensus,"identity"|"termsEvidenceHash"|"poolEvidenceHash"|"qualityEvidenceHash"|"receipt">;
+export type SpotBoard={
+ source:"tradeastra-spot";status:"disabled"|"unconfigured"|"warming"|"ready"|"healthy-empty"|"degraded"|"stale";
+ reason:"feature_disabled"|"source_unconfigured"|"source_degraded"|"minimum_chunk_budget_insufficient"|"waiting_for_complete_hours"|
+  "quality_policy_required"|"insufficient_quality"|"awaiting_evaluation"|"finalized_data_stale"|"evaluation_failed"|null;
+ sourceCount:0|1;instrument:{chainId:8453;pool:string;identity:string;base:"WETH";quote:"USDC";basis:"finalized_pool_swap_average";timeframe:"1h"}|null;
+ observation:SpotObservation|null;historyAvailable:false;validUntil:number|null;
+ coverage:{completeHours:number;missingHours:number;unscannedHours:number;qualifiedHours:number|null;requiredHours:192;lastSealedCut:number|null;lastIngestionAt:number|null};
+};
+export function disabledSpotBoard():SpotBoard{return {source:"tradeastra-spot",status:"disabled",reason:"feature_disabled",
+ sourceCount:0,instrument:null,observation:null,historyAvailable:false,validUntil:null,
+ coverage:{completeHours:0,missingHours:0,unscannedHours:192,qualifiedHours:null,requiredHours:192,lastSealedCut:null,lastIngestionAt:null}};}
+export async function readSpotBoard(env:NodeJS.ProcessEnv,store:{read:()=>Promise<SpotBoard>},now=Date.now):Promise<SpotBoard>{
+ if(env.TA_ONCHAIN_SPOT_PICKS!=="1")return disabledSpotBoard();
+ const b=await store.read(),stamp=now(),target=Math.floor(stamp/3600000)*3600000;
+ if(!futuresValid("TradeAstraSpotBoard",b))throw Error("Invalid spot board");
+ const c=b.coverage,o=b.observation,i=b.instrument,shown=b.status==="ready"||b.status==="healthy-empty";
+ if(c.completeHours+c.missingHours+c.unscannedHours!==192||c.qualifiedHours!==null&&c.qualifiedHours>c.completeHours||
+    c.lastSealedCut===null&&c.completeHours+c.missingHours!==0||
+    c.lastSealedCut!==null&&(c.lastSealedCut%3600000!==0||c.lastSealedCut>target||c.lastIngestionAt===null||c.lastSealedCut>c.lastIngestionAt)||
+    c.lastIngestionAt!==null&&c.lastIngestionAt>stamp||
+    (b.sourceCount===0)!==(i===null)||b.sourceCount===0&&(b.status!=="unconfigured"||c.unscannedHours!==192||c.lastIngestionAt!==null||c.qualifiedHours!==null)||
+    b.sourceCount===1&&(b.status==="unconfigured"||b.status==="disabled"||i!.pool!=="0xd0b53d9277642d899df5c87a3966a349a798f224"||
+      i!.identity!==spotSourceIdentity(i!.chainId,i!.pool))||
+    shown!==(o!==null)||shown!==(b.reason===null)||shown!==(b.validUntil!==null))throw Error("Invalid spot board projection");
+ if(o){
+  const votes=Object.values(o.votes),bull=votes.filter(v=>v===1).length,bear=votes.filter(v=>v===-1).length;
+  const direction=bull>=2&&bear===0?"bullish":bear>=2&&bull===0?"bearish":"neutral";
+  if(o.direction!==direction||(direction==="neutral")!==(b.status==="healthy-empty")||decimal(o.referencePrice)<=0n||
+   c.completeHours!==192||c.qualifiedHours!==192||c.lastSealedCut!==o.cut||o.asOf<o.cut||o.asOf>stamp||
+   b.validUntil!>o.cut+3600000)throw Error("Invalid spot observation");
+  // The read can cross an hourly or licence boundary. Suppress; no stale candidate.
+  if(o.cut!==target||b.validUntil!<=stamp)return {...b,status:"stale",reason:"finalized_data_stale",observation:null,validUntil:null};
+ }
+ return b;
+}
