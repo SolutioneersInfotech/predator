@@ -1,7 +1,9 @@
 // Bounded, deterministic incremental accumulation. Persist aggregates, not logs.
 import {createHash} from "node:crypto";
 import {decimal,format,round,SCALE} from "../../../quantitative/decimal.js";
-import {spotSourceIdentity,type Chunk,type SpotAuthorization,type SpotBar} from "../../../marketData/onchain/uniswapV3.js";
+import {spotSourceIdentity,spotIdentity,validateCurrentSpotMetadata,type Block,type Chunk,type SpotAuthorization,type SpotBar} from "../../../marketData/onchain/uniswapV3.js";
+
+import {compoundProspectiveEvidence,verifyProspectiveRange,type ProspectivePoolAttestation} from "../../../marketData/onchain/prospectivePool.js";
 
 const HOUR=3600000;
 const hash=/^[0-9a-f]{64}$/,blockHash=/^0x[0-9a-f]{64}$/;
@@ -10,25 +12,44 @@ const int=(x:unknown):x is number=>typeof x==="number"&&Number.isSafeInteger(x)&
 const sha=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
 function must(ok:unknown):asserts ok{if(!ok)throw Error("Invalid spot cursor or chunk");}
 export type GrantTerms=Readonly<Omit<SpotAuthorization,"validUntil">&{
+ proofMode:"pool-prospective.1";poolProspective:ProspectivePoolAttestation;poolCreation?:never;
  identity:string;endpoint:"base-publicnode-keyless.1";budgetEvidenceHash:string;
  maxRequestsPer5m:number;maxRequestsPerDay:number;
  anchorBlock:number;anchorHash:string;anchorAt:number;startHour:number;anchorEvidenceHash:string;
 }>;
 export type Partial=Readonly<{opensAt:number;receivedAt:number;receipt:string;trades:number;
  open:string|null;high:string|null;low:string|null;close:string|null;baseAtoms:string;quoteAtoms:string}>;
-export type Cursor=Readonly<{nextBlock:number;priorHash:string;priorAt:number;openHour:number;partial:Partial|null}>;
+export type Cursor=Readonly<{nextBlock:number;priorHash:string;priorAt:number;openHour:number;lastFinalized:Block;lastMetadataEvidence:string|null;partial:Partial|null}>;
 export type Sealed={opensAt:number;proof:string;candle:SpotBar|null};
 export type Commit={firstBlock:number;firstParentHash:string;firstAt:number;lastBlock:number;lastHash:string;lastAt:number;
- finalizedBlock:number;identity:string;termsEvidenceHash:string;poolEvidenceHash:string;bars:Sealed[];partial:Partial|null};
+ finalizedBlock:number;finalizedHash:string;finalizedParentHash:string;finalizedAt:number;metadataEvidenceHash:string;
+ metadataBlock:number;metadataBlockHash:string;metadataParentHash:string;metadataBlockAt:number;metadataObservedAt:number;identity:string;termsEvidenceHash:string;poolEvidenceHash:string;bars:Sealed[];partial:Partial|null};
 export function qualifySpotGrant(t:GrantTerms,until:number,now:number){
  must(t&&t.chainId===8453&&t.pool==="0xd0b53d9277642d899df5c87a3966a349a798f224"&&
   t.identity===spotSourceIdentity(t.chainId,t.pool)&&t.endpoint==="base-publicnode-keyless.1"&&
   hash.test(t.termsEvidenceHash)&&hash.test(t.poolEvidenceHash)&&hash.test(t.budgetEvidenceHash)&&hash.test(t.anchorEvidenceHash)&&blockHash.test(t.anchorHash)&&
-  int(t.anchorBlock)&&int(t.anchorAt)&&int(t.startHour)&&t.startHour%HOUR===0&&t.anchorAt<t.startHour&&
-  int(t.reviewedAt)&&t.reviewedAt<=now&&now-t.reviewedAt<30*24*HOUR&&int(until)&&until>now&&until<=t.reviewedAt+30*24*HOUR&&
+  int(t.anchorBlock)&&t.anchorBlock>0&&int(t.anchorAt)&&int(t.startHour)&&t.startHour%HOUR===0&&t.anchorAt<t.startHour&&
+  int(t.reviewedAt)&&t.reviewedAt<=now&&now-t.reviewedAt<30*24*HOUR&&int(until)&&until>now&&until>t.startHour&&until<=t.reviewedAt+30*24*HOUR&&
   t.automatedRead===true&&t.derivedDisplay===true&&t.internalRetention===true&&
   t.authenticatedAudience===true&&t.completenessReviewed===true&&int(t.maxRequestsPer5m)&&t.maxRequestsPer5m>=16&&t.maxRequestsPer5m<=142&&
   int(t.maxRequestsPerDay)&&t.maxRequestsPerDay>=t.maxRequestsPer5m&&t.maxRequestsPerDay<=3000);
+ must(t.proofMode==="pool-prospective.1"&&t.poolProspective&&t.poolCreation===undefined&&
+   compoundProspectiveEvidence(spotIdentity(t.chainId),t.pool,t.poolProspective)===t.poolEvidenceHash&&
+   t.poolProspective.confirmedAt<=t.reviewedAt&&t.reviewedAt<t.startHour&&
+   t.anchorBlock===t.poolProspective.observation.block.number&&t.anchorHash===t.poolProspective.observation.block.hash&&
+   t.anchorAt===t.poolProspective.observation.block.timestamp&&t.anchorEvidenceHash===t.poolProspective.finalityEvidenceHash);
+}
+const same=(a:Block,b:Block)=>a.number===b.number&&a.hash===b.hash&&a.parentHash===b.parentHash&&a.timestamp===b.timestamp;
+export function validateProspectiveCursor(t:GrantTerms,cursor:Cursor){
+ must(int(cursor.nextBlock)&&cursor.nextBlock>t.anchorBlock&&int(cursor.priorAt)&&cursor.priorAt>=t.anchorAt&&
+   int(cursor.openHour)&&cursor.openHour>=t.startHour&&blockHash.test(cursor.priorHash)&&cursor.lastFinalized&&
+   int(cursor.lastFinalized.number)&&cursor.lastFinalized.number>=t.poolProspective.finalized.number&&
+   int(cursor.lastFinalized.timestamp)&&cursor.lastFinalized.timestamp>=t.poolProspective.finalized.timestamp&&
+   blockHash.test(cursor.lastFinalized.hash)&&blockHash.test(cursor.lastFinalized.parentHash)&&
+   (cursor.lastFinalized.number!==t.poolProspective.finalized.number||same(cursor.lastFinalized,t.poolProspective.finalized)));
+ if(cursor.nextBlock===t.anchorBlock+1)must(cursor.priorHash===t.anchorHash&&cursor.priorAt===t.anchorAt&&
+   cursor.openHour===t.startHour&&cursor.partial===null&&cursor.lastMetadataEvidence===null&&same(cursor.lastFinalized,t.poolProspective.finalized));
+ else must(typeof cursor.lastMetadataEvidence==="string"&&hash.test(cursor.lastMetadataEvidence));
 }
 const empty=(hour:number,t:GrantTerms,priorHash:string):Partial=>({opensAt:hour,receivedAt:0,trades:0,
  receipt:sha(["spot-hour-coverage.1",t.identity,t.termsEvidenceHash,t.poolEvidenceHash,hour,priorHash]),
@@ -45,7 +66,7 @@ function checkPartial(p:Partial,hour:number,now:number){
 }
 /** Revalidate adjacency and scope before calculating a bounded atomic commit. */
 export function advanceSpotCursor(t:GrantTerms,cursor:Cursor,chunk:Chunk,now:number):Commit{
- must(t.chainId===8453&&t.pool==="0xd0b53d9277642d899df5c87a3966a349a798f224"&&t.identity===spotSourceIdentity(t.chainId,t.pool)&&
+ must(t.proofMode==="pool-prospective.1"&&t.poolProspective&&t.poolCreation===undefined&&t.chainId===8453&&t.pool==="0xd0b53d9277642d899df5c87a3966a349a798f224"&&t.identity===spotSourceIdentity(t.chainId,t.pool)&&
    hash.test(t.termsEvidenceHash)&&hash.test(t.poolEvidenceHash)&&
    chunk.identity===t.identity&&chunk.chainId===t.chainId&&chunk.pool===t.pool&&
    chunk.termsEvidenceHash===t.termsEvidenceHash&&chunk.poolEvidenceHash===t.poolEvidenceHash);
@@ -58,6 +79,11 @@ export function advanceSpotCursor(t:GrantTerms,cursor:Cursor,chunk:Chunk,now:num
    chunk.last.number<=chunk.finalized.number&&chunk.first.timestamp<=chunk.last.timestamp&&chunk.last.timestamp<=chunk.finalized.timestamp&&
    blockHash.test(chunk.first.hash)&&blockHash.test(chunk.last.hash)&&blockHash.test(chunk.finalized.hash)&&
    (!cursor.partial||cursor.partial.receivedAt<=chunk.receivedAt)&&chunk.swaps.length<1000);
+ validateProspectiveCursor(t,cursor);
+ verifyProspectiveRange(spotIdentity(t.chainId),t.pool,t.poolProspective,t.poolEvidenceHash,chunk.first,chunk.finalized,cursor.priorHash,now);
+ must(chunk.metadataObservation&&chunk.finalized.number>=cursor.lastFinalized.number&&chunk.finalized.timestamp>=cursor.lastFinalized.timestamp&&
+   (chunk.finalized.number!==cursor.lastFinalized.number||same(chunk.finalized,cursor.lastFinalized)));
+ validateCurrentSpotMetadata(t.chainId,t.pool,chunk.metadataObservation,chunk.finalized,chunk.receivedAt);
  if(cursor.partial)checkPartial(cursor.partial,cursor.openHour,now);
  const nextHour=Math.max(cursor.openHour,Math.floor(chunk.last.timestamp/HOUR)*HOUR);
  must(nextHour-cursor.openHour<=24*HOUR);
@@ -82,7 +108,7 @@ export function advanceSpotCursor(t:GrantTerms,cursor:Cursor,chunk:Chunk,now:num
   for(const s of swaps){o??=s.price;c=s.price;h=h===null||decimal(s.price)>decimal(h)?s.price:h;
     l=l===null||decimal(s.price)<decimal(l)?s.price:l;v+=BigInt(s.baseAtoms);q+=BigInt(s.quoteAtoms);}
   const receipt=sha(["spot-hour-coverage.1",base.receipt,hour,chunk.first.number,chunk.first.hash,chunk.last.number,chunk.last.hash,
-    chunk.finalized.number,chunk.finalized.hash,swaps.map(s=>[s.block,s.blockHash,s.logIndex,s.time,s.baseAtoms,s.quoteAtoms])]);
+    chunk.finalized.number,chunk.finalized.hash,chunk.metadataObservation.evidenceHash,swaps.map(s=>[s.block,s.blockHash,s.logIndex,s.time,s.baseAtoms,s.quoteAtoms])]);
   const updated:Partial={opensAt:hour,receivedAt:chunk.receivedAt,receipt,trades:base.trades+swaps.length,
     open:o,high:h,low:l,close:c,baseAtoms:String(v),quoteAtoms:String(q)};
   checkPartial(updated,hour,now);
@@ -96,5 +122,9 @@ export function advanceSpotCursor(t:GrantTerms,cursor:Cursor,chunk:Chunk,now:num
  }
  return {firstBlock:chunk.first.number,firstParentHash:chunk.first.parentHash,firstAt:chunk.first.timestamp,
    lastBlock:chunk.last.number,lastHash:chunk.last.hash,lastAt:chunk.last.timestamp,finalizedBlock:chunk.finalized.number,
+   finalizedHash:chunk.finalized.hash,finalizedParentHash:chunk.finalized.parentHash,finalizedAt:chunk.finalized.timestamp,
+   metadataEvidenceHash:chunk.metadataObservation.evidenceHash,metadataBlock:chunk.metadataObservation.block.number,
+   metadataBlockHash:chunk.metadataObservation.block.hash,metadataParentHash:chunk.metadataObservation.block.parentHash,
+   metadataBlockAt:chunk.metadataObservation.block.timestamp,metadataObservedAt:chunk.metadataObservation.observedAt,
    identity:t.identity,termsEvidenceHash:t.termsEvidenceHash,poolEvidenceHash:t.poolEvidenceHash,bars,partial};
 }

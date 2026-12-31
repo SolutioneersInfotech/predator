@@ -4,11 +4,24 @@ CREATE TABLE onchain_spot_scan (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  -- Protected DBA-reviewed source identity, legal scope, RPC completeness and budget.
  terms jsonb NOT NULL CHECK(coalesce(jsonb_typeof(terms)='object' AND pg_column_size(terms)<=8192
-   AND terms @> '{"chainId":8453,"pool":"0xd0b53d9277642d899df5c87a3966a349a798f224","endpoint":"base-publicnode-keyless.1",
+   AND terms @> '{"chainId":8453,"pool":"0xd0b53d9277642d899df5c87a3966a349a798f224","endpoint":"base-publicnode-keyless.1","proofMode":"pool-prospective.1",
      "automatedRead":true,"derivedDisplay":true,"internalRetention":true,"authenticatedAudience":true,"completenessReviewed":true}'
    AND terms->>'identity'='917ffcbec0424fe891c81c0430dbf13d0b264bf6ce506256f205ebe6453102f0' AND terms->>'termsEvidenceHash'~'^[0-9a-f]{64}$'
    AND terms->>'poolEvidenceHash'~'^[0-9a-f]{64}$' AND terms->>'budgetEvidenceHash'~'^[0-9a-f]{64}$'
    AND terms->>'anchorEvidenceHash'~'^[0-9a-f]{64}$' AND terms->>'anchorHash'~'^0x[0-9a-f]{64}$'
+   AND NOT(terms ? 'poolCreation') AND jsonb_typeof(terms->'poolProspective')='object'
+   AND terms->'poolProspective'->>'version'='pool-prospective.1'
+   AND terms->'poolProspective'->'observation'->>'version'='pool-prospective.1'
+   AND terms->'poolProspective'->'observation'->'block'->>'number'=terms->>'anchorBlock'
+   AND terms->'poolProspective'->'observation'->'block'->>'hash'=terms->>'anchorHash'
+   AND terms->'poolProspective'->'observation'->'block'->>'timestamp'=terms->>'anchorAt'
+   AND terms->'poolProspective'->>'finalityEvidenceHash'=terms->>'anchorEvidenceHash'
+   AND terms->'poolProspective'->'observation'->>'evidenceHash'~'^[0-9a-f]{64}$'
+   AND terms->'poolProspective'->>'tokenProvenanceHash'~'^[0-9a-f]{64}$'
+   AND jsonb_typeof(terms->'poolProspective'->'confirmedAt')='number'
+   AND (terms->'poolProspective'->>'confirmedAt')::bigint<=(terms->>'reviewedAt')::bigint
+   AND (terms->>'reviewedAt')::bigint<(terms->>'startHour')::bigint
+   AND (terms->>'anchorBlock')::bigint>0
    AND terms->>'anchorBlock'~'^[0-9]{1,15}$' AND terms->>'anchorAt'~'^[0-9]{1,15}$' AND terms->>'startHour'~'^[0-9]{1,15}$'
    AND (terms->>'startHour')::bigint%3600000=0 AND (terms->>'anchorAt')::bigint<(terms->>'startHour')::bigint
    AND jsonb_typeof(terms->'anchorBlock')='number' AND jsonb_typeof(terms->'anchorAt')='number'
@@ -22,16 +35,25 @@ CREATE TABLE onchain_spot_scan (
  next_block bigint NOT NULL CHECK(next_block>0 AND next_block<=9007199254740991),
  prior_hash text NOT NULL CHECK(prior_hash~'^0x[0-9a-f]{64}$'),
  prior_at bigint NOT NULL CHECK(prior_at>=0 AND prior_at<=9007199254740991),
+ last_finalized jsonb NOT NULL CHECK(coalesce(jsonb_typeof(last_finalized)='object' AND pg_column_size(last_finalized)<=512
+   AND last_finalized-ARRAY['number','hash','parentHash','timestamp']='{}'::jsonb
+   AND jsonb_typeof(last_finalized->'number')='number' AND (last_finalized->>'number')::bigint>0
+   AND jsonb_typeof(last_finalized->'timestamp')='number' AND (last_finalized->>'timestamp')::bigint>=0
+   AND last_finalized->>'hash'~'^0x[0-9a-f]{64}$' AND last_finalized->>'parentHash'~'^0x[0-9a-f]{64}$',false)),
+ last_metadata_evidence text CHECK(last_metadata_evidence IS NULL OR last_metadata_evidence~'^[0-9a-f]{64}$'),
  open_hour bigint NOT NULL CHECK(open_hour>=0 AND open_hour%3600000=0 AND open_hour<=9007199254740991),
  chunk_blocks int NOT NULL DEFAULT 1024 CHECK(chunk_blocks BETWEEN 16 AND 1024),
  partial jsonb CHECK(partial IS NULL OR jsonb_typeof(partial)='object' AND pg_column_size(partial)<=2048),
  due timestamptz NOT NULL DEFAULT '-infinity',lease uuid,lease_until timestamptz,
- last_success timestamptz, reason text CHECK(reason IS NULL OR reason='minimum_chunk_budget_insufficient'), health text NOT NULL DEFAULT 'warming' CHECK(health IN ('warming','ready','degraded')),
+ last_success timestamptz, reason text CHECK(reason IS NULL OR reason IN ('minimum_chunk_budget_insufficient','source_capacity_insufficient')), health text NOT NULL DEFAULT 'warming' CHECK(health IN ('warming','ready','degraded')),
  CHECK((lease IS NULL)=(lease_until IS NULL)),
+ CHECK(valid_from<=to_timestamp((terms->>'startHour')::bigint/1000.0) AND valid_until>to_timestamp((terms->>'startHour')::bigint/1000.0)),
  CHECK(valid_until<=to_timestamp(((terms->>'reviewedAt')::bigint+2592000000)/1000.0)),
  CHECK(last_success IS NOT NULL OR (prior_at<open_hour AND partial IS NULL
    AND next_block=(terms->>'anchorBlock')::bigint+1 AND prior_hash=terms->>'anchorHash'
-   AND prior_at=(terms->>'anchorAt')::bigint AND open_hour=(terms->>'startHour')::bigint))
+   AND prior_at=(terms->>'anchorAt')::bigint AND open_hour=(terms->>'startHour')::bigint
+   AND last_finalized=terms->'poolProspective'->'finalized' AND last_metadata_evidence IS NULL)),
+ CHECK(last_success IS NULL OR last_metadata_evidence IS NOT NULL)
 );
 -- A deliberately small one-pool rollout. New approvals must first revoke old grants.
 CREATE UNIQUE INDEX onchain_spot_active_source ON onchain_spot_scan ((terms->>'endpoint')) WHERE NOT revoked;
@@ -63,7 +85,7 @@ CREATE TRIGGER onchain_spot_immutable_grant BEFORE UPDATE ON onchain_spot_scan
 CREATE FUNCTION onchain_spot_job(op text,p jsonb) RETURNS jsonb
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,ta,pg_temp AS $$
 DECLARE stamp timestamptz:=clock_timestamp();ms bigint:=floor(extract(epoch FROM stamp)*1000);
- job onchain_spot_scan; n bigint; n5 bigint; lastblock bigint; lastat bigint; nextopen bigint;
+ job onchain_spot_scan; n bigint; n5 bigint; finalblock bigint; finalat bigint; metablock bigint; metaat bigint; metaobserved bigint; lastblock bigint; lastat bigint; nextopen bigint;
  b jsonb; v jsonb; cursor_hour bigint; scope jsonb; countbars int; bars jsonb; target text; delay_ms bigint;
 BEGIN
  IF current_database()<>'ta_paper' THEN RAISE insufficient_privilege; END IF;
@@ -84,7 +106,7 @@ BEGIN
     WHERE id=job.id RETURNING * INTO job;
    RETURN jsonb_build_object('id',job.id,'lease',job.lease,'until',floor(extract(epoch FROM job.valid_until)*1000),
       'leaseUntil',floor(extract(epoch FROM job.lease_until)*1000),'terms',job.terms,'nextBlock',job.next_block,
-      'priorHash',job.prior_hash,'priorAt',job.prior_at,'openHour',job.open_hour,'partial',job.partial,'chunkBlocks',job.chunk_blocks);
+      'priorHash',job.prior_hash,'priorAt',job.prior_at,'openHour',job.open_hour,'lastFinalized',job.last_finalized,'lastMetadataEvidence',job.last_metadata_evidence,'partial',job.partial,'chunkBlocks',job.chunk_blocks);
  END IF;
  IF op='status' THEN
    SELECT * INTO job FROM onchain_spot_scan WHERE enabled AND NOT revoked AND valid_from<=stamp AND valid_until>stamp
@@ -94,7 +116,7 @@ BEGIN
       CASE WHEN job.last_success IS NULL THEN NULL ELSE floor(extract(epoch FROM job.last_success)*1000) END,
       'lastSealedCut',(SELECT max(opens_at+3600000) FROM onchain_spot_bar WHERE scan_id=job.id));
  END IF;
- IF op NOT IN ('valid','consume','commit','fail','defer','window') OR op IS NULL THEN RAISE invalid_parameter_value;END IF;
+ IF op NOT IN ('valid','consume','commit','fail','defer','block_capacity','window') OR op IS NULL THEN RAISE invalid_parameter_value;END IF;
  -- Window is private to an actively fenced worker; API projections added separately.
  SELECT * INTO job FROM onchain_spot_scan WHERE id=(p->>'id')::uuid AND lease=(p->>'lease')::uuid
    AND lease_until>stamp AND enabled AND NOT revoked AND valid_from<=stamp AND valid_until>stamp
@@ -110,6 +132,13 @@ BEGIN
    IF n>=(job.terms->>'maxRequestsPerDay')::int OR n5>=(job.terms->>'maxRequestsPer5m')::int THEN RETURN 'false';END IF;
    INSERT INTO onchain_spot_request(endpoint,requested_at) VALUES(target,stamp);
    RETURN 'true';
+ END IF;
+ IF op='block_capacity' THEN
+    -- 200ms canonical Base blocks: even the cheapest prospective chunk
+    -- cannot keep up within the protected current request ceiling.
+    IF (job.terms->>'maxRequestsPerDay')::integer>=ceil(432000.0/1024)::integer*13 THEN RAISE invalid_parameter_value;END IF;
+    UPDATE onchain_spot_scan SET lease=NULL,lease_until=NULL,health='degraded',reason='source_capacity_insufficient',due='infinity' WHERE id=job.id;
+    RETURN 'true';
  END IF;
  IF op='defer' THEN
  UPDATE onchain_spot_scan SET lease=NULL,lease_until=NULL,due=stamp+interval '1 minute' WHERE id=job.id;
@@ -145,6 +174,22 @@ BEGIN
     OR coalesce((p->>'finalizedBlock')::bigint,-1)<lastblock
     OR lastat>ms OR nextopen<job.open_hour OR nextopen-job.open_hour>24*3600000::bigint
     OR jsonb_array_length(p->'bars')<>(nextopen-job.open_hour)/3600000
+ THEN RAISE invalid_parameter_value;END IF;
+ finalblock:=(p->>'finalizedBlock')::bigint;finalat:=(p->>'finalizedAt')::bigint;
+ metablock:=(p->>'metadataBlock')::bigint;metaat:=(p->>'metadataBlockAt')::bigint;metaobserved:=(p->>'metadataObservedAt')::bigint;
+ IF finalblock IS NULL OR finalat IS NULL OR metablock IS NULL OR metaat IS NULL OR metaobserved IS NULL
+    OR finalat<lastat OR finalat>ms OR finalblock<(job.last_finalized->>'number')::bigint OR finalat<(job.last_finalized->>'timestamp')::bigint
+    OR jsonb_typeof(p->'finalizedHash') IS DISTINCT FROM 'string' OR coalesce(p->>'finalizedHash','') !~ '^0x[0-9a-f]{64}$'
+    OR jsonb_typeof(p->'finalizedParentHash') IS DISTINCT FROM 'string' OR coalesce(p->>'finalizedParentHash','') !~ '^0x[0-9a-f]{64}$'
+    OR (finalblock=(job.last_finalized->>'number')::bigint AND
+      (p->>'finalizedHash',p->>'finalizedParentHash',finalat) IS DISTINCT FROM
+      (job.last_finalized->>'hash',job.last_finalized->>'parentHash',(job.last_finalized->>'timestamp')::bigint))
+    OR metablock<finalblock OR metaat<finalat OR metaobserved<metaat OR metaobserved>ms OR metaobserved-metaat>=120000
+    OR jsonb_typeof(p->'metadataEvidenceHash') IS DISTINCT FROM 'string' OR coalesce(p->>'metadataEvidenceHash','') !~ '^[0-9a-f]{64}$'
+    OR jsonb_typeof(p->'metadataBlockHash') IS DISTINCT FROM 'string' OR coalesce(p->>'metadataBlockHash','') !~ '^0x[0-9a-f]{64}$'
+    OR jsonb_typeof(p->'metadataParentHash') IS DISTINCT FROM 'string' OR coalesce(p->>'metadataParentHash','') !~ '^0x[0-9a-f]{64}$'
+    OR (metablock=finalblock AND (p->>'metadataBlockHash',p->>'metadataParentHash',metaat) IS DISTINCT FROM
+      (p->>'finalizedHash',p->>'finalizedParentHash',finalat))
  THEN RAISE invalid_parameter_value;END IF;
  cursor_hour:=job.open_hour;
  FOR b IN SELECT value FROM jsonb_array_elements(p->'bars') LOOP
@@ -198,6 +243,8 @@ BEGIN
        OR (v->>'high')::numeric<greatest((v->>'open')::numeric,(v->>'close')::numeric)))
  ) THEN RAISE invalid_parameter_value;END IF;
  UPDATE onchain_spot_scan SET next_block=lastblock+1,prior_hash=p->>'lastHash',prior_at=lastat,open_hour=nextopen,
+   last_finalized=jsonb_build_object('number',finalblock,'hash',p->>'finalizedHash','parentHash',p->>'finalizedParentHash','timestamp',finalat),
+   last_metadata_evidence=p->>'metadataEvidenceHash',
    partial=CASE WHEN p->'partial'='null'::jsonb THEN NULL ELSE p->'partial' END,
    last_success=stamp,reason=NULL,health=CASE WHEN nextopen>=ms/3600000*3600000 AND (SELECT count(*) FROM onchain_spot_bar WHERE scan_id=job.id AND opens_at>=nextopen-192*3600000::bigint AND opens_at<nextopen AND candle IS NOT NULL)=192 THEN 'ready' ELSE 'warming' END,
    lease=NULL,lease_until=NULL,due=stamp+interval '1 minute'
@@ -209,7 +256,7 @@ END $$;
 REVOKE ALL ON TABLE onchain_spot_scan,onchain_spot_bar,onchain_spot_request FROM PUBLIC;
 REVOKE ALL ON FUNCTION onchain_spot_job(text,jsonb) FROM PUBLIC;
 DO $$ DECLARE w text:=current_database()||'_linear_writer';BEGIN
- EXECUTE format('GRANT SELECT,UPDATE(next_block,prior_hash,prior_at,open_hour,chunk_blocks,partial,due,lease,lease_until,last_success,reason,health) ON onchain_spot_scan TO %I',w);
+ EXECUTE format('GRANT SELECT,UPDATE(next_block,prior_hash,prior_at,last_finalized,last_metadata_evidence,open_hour,chunk_blocks,partial,due,lease,lease_until,last_success,reason,health) ON onchain_spot_scan TO %I',w);
  EXECUTE format('GRANT SELECT,INSERT,DELETE ON onchain_spot_bar,onchain_spot_request TO %I',w);
  EXECUTE format('GRANT CREATE ON SCHEMA ta TO %I',w);
  EXECUTE format('ALTER FUNCTION onchain_spot_job(text,jsonb) OWNER TO %I',w);

@@ -1,12 +1,19 @@
 import {readFinalizedSwapChunk,type ReadRpc} from "../../../marketData/onchain/uniswapV3.js";
 import {basePublicNodeRpc} from "../../../marketData/onchain/publicNode.js";
-import {advanceSpotCursor,qualifySpotGrant} from "./ingestion.js";
+import {advanceSpotCursor,qualifySpotGrant,validateProspectiveCursor} from "./ingestion.js";
 import {onchainSpotStore,type SpotStore,type Lease} from "./store.js";
+// Base Denim canonical block cadence is 200ms: 432,000 blocks / UTC day.
+// The prospective read path requires at least thirteen calls per normal range,
+// before extra swap-block headers; coverage cannot keep up on today's cap.
+export function prospectiveDailyCapacity(maxRequestsPerDay:number,maxChunkBlocks=1024,blocksPerDay=432000){
+ const claimsPerDay=Math.ceil(blocksPerDay/maxChunkBlocks),minimumRequestsPerDay=claimsPerDay*13;
+ return {blocksPerDay,claimsPerDay,minimumRequestsPerDay,feasible:Number.isSafeInteger(maxRequestsPerDay)&&maxRequestsPerDay>=minimumRequestsPerDay};
+}
 // No broker credentials, shared TESTNET quota or order paths. No source
 // transport is constructed before a live operator-qualified receipt.
 export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
  store:SpotStore=onchainSpotStore(env),rpcFactory:(signal:AbortSignal)=>ReadRpc=basePublicNodeRpc,
- readChunk=readFinalizedSwapChunk,now=Date.now){
+ readChunk=readFinalizedSwapChunk,now=Date.now,capacity=(job:Lease)=>prospectiveDailyCapacity(job.terms.maxRequestsPerDay).feasible){
  let pending:Promise<void>|undefined,next=0,closed=false;
  const abort=new AbortController(),stop=AbortSignal.any([signal,abort.signal]);
  async function run(){
@@ -17,10 +24,12 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
   const guard=async()=>{if(runSignal.aborted||now()>=job.leaseUntil||!await store.valid(r))throw Error("Spot lease unavailable");};
   const consume=async()=>{const ok=await store.consume(r);if(!ok){delay=300000;budgetDenied=true;}else used++;return ok;};
   try{
-   qualifySpotGrant(job.terms,job.until,now());
+   qualifySpotGrant(job.terms,job.until,now());validateProspectiveCursor(job.terms,job);
    if(!Number.isInteger(job.chunkBlocks)||job.chunkBlocks<16||job.chunkBlocks>1024)
     throw Error("Spot source not qualified");
-   await guard();const rpc=rpcFactory(runSignal);
+   await guard();
+   if(!capacity(job)){await store.blockCapacity(r);return;}
+   const rpc=rpcFactory(runSignal);
    await guard();if(!await consume())throw Error("Spot budget unavailable");
    await guard();const head=await rpc("eth_getBlockByNumber",["finalized",false]);await guard();
    const value=(head as {number?:unknown})?.number;
@@ -29,7 +38,7 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
    if(block<job.nextBlock){await store.defer(r);return;}
    const last=Math.min(block,job.nextBlock+job.chunkBlocks-1);
    shrink=true;
-   const chunk=await readChunk({...job.terms,validUntil:job.until},job.nextBlock,last,rpc,guard,consume,now);
+   const chunk=await readChunk({...job.terms,validUntil:job.until},job.nextBlock,last,rpc,guard,consume,now,job.priorHash);
    const commit=advanceSpotCursor(job.terms,job,chunk,now());
    await guard();await store.commit(r,commit);
   }catch(error){
