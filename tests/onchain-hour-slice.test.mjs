@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {spotIdentity,SWAP_TOPIC,HOUR} from "../src/marketData/onchain/uniswapV3.ts";
 import {canonicalBasePool,prospectivePoolVersion,prospectiveObservationDigest,confirmProspectivePool,compoundProspectiveEvidence} from "../src/marketData/onchain/prospectivePool.ts";
-import {hourSliceVersion,readFinalizedHourSlice,validateHourSlice,MAX_SLICE_CALLS} from "../src/marketData/onchain/hourSlice.ts";
+import {hourSliceVersion,readFinalizedHourSlice,validateHourSlice,validateBaseSlotPhase,MAX_SLICE_CALLS} from "../src/marketData/onchain/hourSlice.ts";
 
 const chain=8453,id=spotIdentity(chain),pool=canonicalBasePool(),epoch=Date.parse("2026-12-01T00:00:00Z"),anchor=100_000,anchorTime=epoch-1000;
 const hash=n=>"0x"+BigInt(n).toString(16).padStart(64,"0");
@@ -66,7 +66,7 @@ test("hour-bounded slice uses actual boundary headers and sampled canonical hash
  const prior=f.count(),next=chunk.last.number+1;
  const nextSlice=await readFinalizedHourSlice(auth,policy,next,next+4095,chunk.last.hash,f.rpc,guard,consume,clock,chunk.metadataObservation);
  assert.equal(nextSlice.hourOpenAt,epoch+HOUR);assert.equal(nextSlice.first.parentHash,chunk.last.hash);assert.equal(f.metadataCalls(),1);
- assert.ok(f.count()-prior<15);
+ assert.ok(f.count()-prior<16);
 });
 test("rejects stale or inconsistent metadata, slot mismatch, unexpected predecessor and dishonest sampled hash",async()=>{
  const clock=()=>epoch+2*HOUR,f=fixture(clock,5),first=anchor+100,last=first+4095;
@@ -82,6 +82,28 @@ test("rejects stale or inconsistent metadata, slot mismatch, unexpected predeces
  },guard,consume,clock));
  const s=await readFinalizedHourSlice(auth,policy,first,last,hash(first-1),f.rpc,guard,consume,clock);
  assert.throws(()=>validateHourSlice({...s,metadataObservation:observation},auth,policy,hash(first-1),clock()));
+});
+test("rejects cumulative whole-second rounding drift and reused orphaned metadata",async()=>{
+ const clock=()=>epoch+2*HOUR,f=fixture(clock,1),first=anchor+101,last=first+4;
+ // Five sequential heights in one second: independently rounded adjacent
+ // deltas of +1000ms each would pass, but no common 200ms phase exists.
+ const drift=Array.from({length:5},(_,i)=>({...header(first+i),timestamp:header(first).timestamp+i*1000}));
+ assert.throws(()=>validateBaseSlotPhase(drift));
+ assert.doesNotThrow(()=>validateBaseSlotPhase(Array.from({length:5},(_,i)=>header(first+i))));
+ const s=await readFinalizedHourSlice(auth,policy,first,last,hash(first-1),f.rpc,guard,consume,clock);
+ const next=last+1,metadataHeight=s.metadataObservation.block.number;
+ for(const failure of ["orphan","denied"]){
+  let checked=0,refreshes=0;
+  await assert.rejects(readFinalizedHourSlice(auth,policy,next,next+4,s.last.hash,async(m,p)=>{
+   if(m==="eth_getBlockByNumber"&&p[0]==="latest")refreshes++;
+   if(m==="eth_getBlockByNumber"&&p[0]===qty(metadataHeight)){
+    checked++;if(failure==="denied")throw Error("HTTP 403");
+    return {...rpcHeader(metadataHeight),hash:hash(99)};
+   }
+   return f.rpc(m,p);
+  },guard,consume,clock,s.metadataObservation));
+  assert.equal(checked,1);assert.equal(refreshes,0);
+ }
 });
 test("dense cap shrinks a successful response; 403/429/timeout/body cap never triggers a retry",async()=>{
  const clock=()=>epoch+2*HOUR,f=fixture(clock,1),first=anchor+1,last=first+4095;
@@ -104,13 +126,24 @@ test("24h plus six-hour catch-up stays inside hard 3000 calls in plausible 200ms
  // Initial six-hour post-proof backlog is processed at current wall-clock,
  // later steady-state clock advances as each requested range finalizes.
  const target=anchor+30*18_000;
- let cursor=anchor,parent=hash(anchor),now=epoch+6*HOUR+20*60_000+1000,used=0,slices=0,metadata,closedBoundaryCount=0,tradeCount=0,maxSlice=0;
+ let cursor=anchor,parent=hash(anchor),now=epoch+6*HOUR+20*60_000+1000,used=0,slices=0,metadata,closedBoundaryCount=0,tradeCount=0,maxSlice=0,peakBurst=0;
+ const initialNow=now,rolling=[];
  const wall=()=>now,f=fixture(wall,5);
  while(cursor<target){
   const first=cursor+1,last=Math.min(target,first+4095);
   now=Math.max(now,header(last).timestamp+20*60_000+1000);
+  // Reserve worst-case 40 calls before claiming a slice; defer claim until
+  // there is enough space in the rolling five-minute (142-call) quota.
+  while(true){
+   while(rolling.length&&rolling[0]<=now-300_000)rolling.shift();
+   if(rolling.length+MAX_SLICE_CALLS<=142)break;
+   now=rolling[0]+300_000;
+  }
   const before=used;
-  const result=await readFinalizedHourSlice(auth,policy,first,last,parent,f.rpc,guard,async()=>++used<=3000,wall,metadata);
+  const result=await readFinalizedHourSlice(auth,policy,first,last,parent,f.rpc,guard,async()=>{
+   rolling.push(now);peakBurst=Math.max(peakBurst,rolling.length);
+   return ++used<=3000&&rolling.length<=142;
+  },wall,metadata);
   assert.equal(result.first.number,cursor+1);assert.equal(result.first.parentHash,parent);
   assert.equal(Math.floor(result.last.timestamp/HOUR)*HOUR,result.hourOpenAt);
   if(result.nextHourBoundary)closedBoundaryCount++;
@@ -118,6 +151,6 @@ test("24h plus six-hour catch-up stays inside hard 3000 calls in plausible 200ms
   cursor=result.last.number;parent=result.last.hash;metadata=result.metadataObservation;slices++;
  }
  assert.equal(cursor,target);assert.equal(tradeCount,108_000);assert.ok(used<=3000);
- assert.equal(used,f.count());assert.ok(maxSlice<=MAX_SLICE_CALLS);
- t.diagnostic(JSON.stringify({coveredHours:30,slices,calls:used,metadataRefreshes:f.metadataCalls(),closedBoundaryCount,trades:tradeCount,maxCallsPerSlice:maxSlice}));
+ assert.equal(used,f.count());assert.ok(maxSlice<=MAX_SLICE_CALLS);assert.ok(peakBurst<=142);assert.ok(now-initialNow<=24*HOUR);
+ t.diagnostic(JSON.stringify({coveredHours:30,slices,calls:used,metadataRefreshes:f.metadataCalls(),closedBoundaryCount,trades:tradeCount,maxCallsPerSlice:maxSlice,peakRollingFiveMinutes:peakBurst,elapsedMs:now-initialNow}));
 });

@@ -34,16 +34,22 @@ const same=(a:Block,b:Block)=>a.number===b.number&&a.hash===b.hash&&a.parentHash
 // Whole-second RPC header timestamps may repeat under Denim. Checked headers
 // must be consistent with the 200ms no-skip monotonic slot rule. This is a
 // structural check of actual headers, never a timestamp generator for trades.
-function coherent(headers:readonly Block[]){
+export function validateBaseSlotPhase(headers:readonly Block[]){
  const byHeight=new Map<number,Block>();
  for(const b of headers){
   validBlock(b);const old=byHeight.get(b.number);must(!old||same(old,b));byHeight.set(b.number,b);
  }
  const sorted=[...byHeight.values()].sort((a,b)=>a.number-b.number);
+ const origin=sorted[0];must(origin);
+ // All whole-second timestamps must share ONE possible full-time slot
+ // phase, not a sequence of independently rounded adjacent differences.
+ let lower=BigInt(origin.timestamp),upper=lower+999n;
  for(let i=1;i<sorted.length;i++){
-  const a=sorted[i-1]!,b=sorted[i]!,steps=b.number-a.number,d=steps*SLOT_MS,elapsed=b.timestamp-a.timestamp;
-  must(integer(d)&&elapsed>=Math.floor(d/1000)*1000&&elapsed<=Math.ceil(d/1000)*1000&&
-   (steps!==1||b.parentHash===a.hash));
+  const a=sorted[i-1]!,b=sorted[i]!,steps=b.number-a.number;
+  const phase=BigInt(b.timestamp)-BigInt(b.number-origin.number)*BigInt(SLOT_MS);
+  if(phase>lower)lower=phase;
+  if(phase+999n<upper)upper=phase+999n;
+  must(lower<=upper&&(steps!==1||b.parentHash===a.hash));
  }
 }
 
@@ -108,7 +114,7 @@ export function validateHourSlice(s:HourSlice,a:SpotAuthorization,p:HourSlicePol
  verifyProspectiveRange(spotIdentity(8453),a.pool,a.poolProspective,a.poolEvidenceHash,s.first,s.finalized,expectedParentHash,asOf);
  if(s.nextHourBoundary!==null)must(s.nextHourBoundary.number===s.last.number+1&&s.nextHourBoundary.timestamp>=s.hourOpenAt+HOUR&&
   s.nextHourBoundary.number<=s.finalized.number);
- coherent([s.first,s.last,s.finalized,s.finalizedAfter,...s.sampled,...(s.nextHourBoundary?[s.nextHourBoundary]:[])]);
+ validateBaseSlotPhase([s.first,s.last,s.finalized,s.finalizedAfter,...s.sampled,s.metadataObservation.block,...(s.nextHourBoundary?[s.nextHourBoundary]:[])]);
  validateCurrentSpotMetadata(8453,s.pool,s.metadataObservation,s.finalized,s.receivedAt);
  must(s.receivedAt-s.metadataObservation.observedAt<=p.metadataAgeMs);
  validateTrades(s.trades,s.first,s.last,s.sampled,p.maxLogs);
@@ -183,11 +189,18 @@ export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePoli
   }
  }
  if(metadataObservation===undefined)metadataObservation=await observeProspectivePool(market,a.pool,read,now);
+ else{
+  // A cached observation may still be an unfinalized latest block. Prove
+  // its exact canonical header again before reuse; never refresh an orphan.
+  const cachedBlock=metadataObservation.block;
+  const canonical=block(await read("eth_getBlockByNumber",[quantity(cachedBlock.number),false]),cachedBlock.number);
+  must(same(canonical,cachedBlock));
+ }
  validateCurrentSpotMetadata(8453,a.pool,metadataObservation,finalized,now());
  const again=block(await read("eth_getBlockByNumber",[quantity(end.number),false]),end.number);must(same(end,again));
  const finalizedAfter=block(await read("eth_getBlockByNumber",["finalized",false]));
  must(finalizedAfter.number>=finalized.number&&finalizedAfter.timestamp<=now());
- coherent([...headers.values(),finalized,finalizedAfter,again]);
+ validateBaseSlotPhase([...headers.values(),finalized,finalizedAfter,again,metadataObservation.block]);
  await guard();const receivedAt=now();validateSpotAuthorization(a,receivedAt);
  const output:Omit<HourSlice,"receipt">={version:hourSliceVersion,identity:spotSourceIdentity(8453,a.pool),chainId:8453,pool:a.pool,
   termsEvidenceHash:a.termsEvidenceHash,poolEvidenceHash:a.poolEvidenceHash,policyHash,hourOpenAt,first:start,last:end,finalized,finalizedAfter,
