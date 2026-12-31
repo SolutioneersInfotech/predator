@@ -32,7 +32,7 @@ test("adjacent finalized chunks produce deterministic sealed bars and missing ho
  assert.throws(()=>advanceSpotCursor(terms,apply(next,second),b,now));
 });
 test("warmup requires a genuine preceding block and rejects changed pool proof",()=>{
- const c=chunk([2,from-1000],[3,from-500]);
+ const c=chunk([2,from-1000],[3,from-1000]);
  assert.equal(advanceSpotCursor(terms,start,c,now).partial,null);
  assert.throws(()=>advanceSpotCursor(terms,{...start,priorAt:from},c,now));
  assert.throws(()=>advanceSpotCursor(terms,start,{...c,poolEvidenceHash:"a".repeat(64)},now));

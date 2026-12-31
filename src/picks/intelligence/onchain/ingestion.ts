@@ -28,7 +28,7 @@ export function qualifySpotGrant(t:GrantTerms,until:number,now:number){
  must(t&&t.chainId===8453&&t.pool==="0xd0b53d9277642d899df5c87a3966a349a798f224"&&
   t.identity===spotSourceIdentity(t.chainId,t.pool)&&t.endpoint==="base-publicnode-keyless.1"&&
   hash.test(t.termsEvidenceHash)&&hash.test(t.poolEvidenceHash)&&hash.test(t.budgetEvidenceHash)&&hash.test(t.anchorEvidenceHash)&&blockHash.test(t.anchorHash)&&
-  int(t.anchorBlock)&&t.anchorBlock>0&&int(t.anchorAt)&&int(t.startHour)&&t.startHour%HOUR===0&&t.anchorAt<t.startHour&&
+  int(t.anchorBlock)&&t.anchorBlock>0&&int(t.anchorAt)&&t.anchorAt%1000===0&&int(t.startHour)&&t.startHour%HOUR===0&&t.anchorAt<t.startHour&&
   int(t.reviewedAt)&&t.reviewedAt<=now&&now-t.reviewedAt<30*24*HOUR&&int(until)&&until>now&&until>t.startHour&&until<=t.reviewedAt+30*24*HOUR&&
   t.automatedRead===true&&t.derivedDisplay===true&&t.internalRetention===true&&
   t.authenticatedAudience===true&&t.completenessReviewed===true&&int(t.maxRequestsPer5m)&&t.maxRequestsPer5m>=16&&t.maxRequestsPer5m<=142&&
@@ -41,10 +41,10 @@ export function qualifySpotGrant(t:GrantTerms,until:number,now:number){
 }
 const same=(a:Block,b:Block)=>a.number===b.number&&a.hash===b.hash&&a.parentHash===b.parentHash&&a.timestamp===b.timestamp;
 export function validateProspectiveCursor(t:GrantTerms,cursor:Cursor){
- must(int(cursor.nextBlock)&&cursor.nextBlock>t.anchorBlock&&int(cursor.priorAt)&&cursor.priorAt>=t.anchorAt&&
+ must(int(cursor.nextBlock)&&cursor.nextBlock>t.anchorBlock&&int(cursor.priorAt)&&cursor.priorAt%1000===0&&cursor.priorAt>=t.anchorAt&&
    int(cursor.openHour)&&cursor.openHour>=t.startHour&&blockHash.test(cursor.priorHash)&&cursor.lastFinalized&&
    int(cursor.lastFinalized.number)&&cursor.lastFinalized.number>=t.poolProspective.finalized.number&&
-   int(cursor.lastFinalized.timestamp)&&cursor.lastFinalized.timestamp>=t.poolProspective.finalized.timestamp&&
+   int(cursor.lastFinalized.timestamp)&&cursor.lastFinalized.timestamp%1000===0&&cursor.lastFinalized.timestamp>=t.poolProspective.finalized.timestamp&&
    blockHash.test(cursor.lastFinalized.hash)&&blockHash.test(cursor.lastFinalized.parentHash)&&
    (cursor.lastFinalized.number!==t.poolProspective.finalized.number||same(cursor.lastFinalized,t.poolProspective.finalized)));
  if(cursor.nextBlock===t.anchorBlock+1)must(cursor.priorHash===t.anchorHash&&cursor.priorAt===t.anchorAt&&
@@ -73,7 +73,7 @@ export function advanceSpotCursor(t:GrantTerms,cursor:Cursor,chunk:Chunk,now:num
  must(int(cursor.nextBlock)&&cursor.nextBlock>0&&blockHash.test(cursor.priorHash)&&int(cursor.priorAt)&&int(cursor.openHour)&&
    cursor.openHour%HOUR===0&&(!cursor.partial?cursor.priorAt<cursor.openHour:cursor.priorAt<cursor.openHour+HOUR));
  must(int(now)&&int(chunk.receivedAt)&&chunk.receivedAt<=now&&chunk.receivedAt>=chunk.finalized.timestamp&&
-   int(chunk.first.number)&&int(chunk.last.number)&&int(chunk.finalized.number)&&int(chunk.first.timestamp)&&int(chunk.last.timestamp)&&
+   int(chunk.first.number)&&int(chunk.last.number)&&int(chunk.finalized.number)&&int(chunk.first.timestamp)&&chunk.first.timestamp%1000===0&&int(chunk.last.timestamp)&&chunk.last.timestamp%1000===0&&
    chunk.first.number===cursor.nextBlock&&chunk.first.parentHash===cursor.priorHash&&chunk.first.timestamp>=cursor.priorAt&&
    chunk.first.number<=chunk.last.number&&chunk.last.number-chunk.first.number<10000&&
    chunk.last.number<=chunk.finalized.number&&chunk.first.timestamp<=chunk.last.timestamp&&chunk.last.timestamp<=chunk.finalized.timestamp&&
