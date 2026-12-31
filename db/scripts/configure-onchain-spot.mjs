@@ -47,14 +47,15 @@ function validateSample(e,size,proof,reviewedAt){
  const s=e.body;
  check(exact(s,["type","chainId","pool","endpoint","first","last","finalized","observedAt","swapCount","leftCount","rightCount","splitAt","distinctLoggedBlocks","sampled","normalizedDigest","splitDigest","normalizedBytes","responseBytes","halfResponseBytes","successfulCalls","callsMs","noRetries"])&&
   s.type==="base-log-split-consistency.1"&&s.chainId===chain&&s.pool===pool&&s.endpoint==="base-publicnode-keyless.1"&&
-  s.first.number>proof.observation.block.number&&s.last.number-s.first.number+1===size&&s.finalized.number>=s.last.number&&
+  s.first.number>proof.observation.block.number&&s.last.number-s.first.number+1===size&&s.finalized.number>=s.last.number&&s.finalized.number>=proof.finalized.number&&s.finalized.timestamp>=proof.finalized.timestamp&&
+  (s.finalized.number!==proof.finalized.number||encode(s.finalized)===encode(proof.finalized))&&
   (s.first.number!==proof.observation.block.number+1||s.first.parentHash===proof.observation.block.hash)&&
-  Math.floor(s.first.timestamp/H)===Math.floor(s.last.timestamp/H)&&integer(s.observedAt)&&s.observedAt>=s.finalized.timestamp&&s.observedAt<=reviewedAt&&reviewedAt-s.observedAt<DAY&&
+  Math.floor(s.first.timestamp/H)===Math.floor(s.last.timestamp/H)&&integer(s.observedAt)&&s.observedAt>=s.finalized.timestamp&&s.observedAt>=proof.confirmedAt&&s.observedAt<=reviewedAt&&reviewedAt-s.observedAt<DAY&&
   integer(s.splitAt)&&s.splitAt===s.first.number+size/2-1&&integer(s.distinctLoggedBlocks)&&s.distinctLoggedBlocks>0&&s.distinctLoggedBlocks<=s.swapCount&&
   s.sampled.number>s.first.number&&s.sampled.number<s.last.number&&integer(s.swapCount)&&s.swapCount>0&&s.swapCount<1000&&integer(s.leftCount)&&integer(s.rightCount)&&s.leftCount+s.rightCount===s.swapCount&&
   hash(s.normalizedDigest)&&s.normalizedDigest===s.splitDigest&&integer(s.responseBytes)&&s.responseBytes>0&&s.responseBytes<=1048576&&
   integer(s.normalizedBytes)&&s.normalizedBytes>0&&s.normalizedBytes<=1048576&&Array.isArray(s.halfResponseBytes)&&s.halfResponseBytes.length===2&&s.halfResponseBytes.every(n=>integer(n)&&n>0&&n<=1048576)&&
-  integer(s.successfulCalls)&&s.successfulCalls>0&&s.successfulCalls<=8&&Array.isArray(s.callsMs)&&s.callsMs.length===s.successfulCalls&&s.callsMs.every(n=>integer(n)&&n<=8000)&&s.noRetries===true,"SAMPLE_NOT_QUALIFIED");
+  (size===1024&&s.successfulCalls===6||size===4096&&s.successfulCalls===7)&&Array.isArray(s.callsMs)&&s.callsMs.length===s.successfulCalls&&s.callsMs.every(n=>integer(n)&&n<=8000)&&s.noRetries===true,"SAMPLE_NOT_QUALIFIED");
  validateBaseSlotPhase([proof.observation.block,proof.finalized,s.first,s.last,s.finalized,s.sampled]);
 }
 export async function prepareManifest(p,dir,stamp=Date.now()){

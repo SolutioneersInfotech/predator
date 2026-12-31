@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID,createHash} from "node:crypto";
-import {mkdtemp,writeFile,rm} from "node:fs/promises";
+import {mkdtemp,writeFile,readFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {admin} from "../db/scripts/admin.mjs";
-import {fixtureTerms,header,meta} from "../tests/fixtures/onchain-prospective.mjs";
+import {fixtureTerms,header,meta,hash} from "../tests/fixtures/onchain-prospective.mjs";
 import {hourSliceVersion,hourSlicePolicyDigest} from "../src/marketData/onchain/hourSlice.ts";
 import {prepareManifest,manageSpot} from "../db/scripts/configure-onchain-spot.mjs";
 const H=3600000,sha=b=>createHash("sha256").update(b).digest("hex");
@@ -23,22 +23,31 @@ test("protected operator manifest, readonly dry run, exact approval, and revoke"
  const evidence={terms:await write("terms",review("base-publicnode-terms-review.1",{endpoint:terms.endpoint,publicTermsUrl:"https://publicnode.com/terms",
    automatedRead:true,derivedDisplay:true,internalRetention:true,authenticatedAudience:true,revocationAndExpiryCleanup:true,zeroProviderQuotaClaim:true})),
   token:await write("token",review("base-token-provenance-review.1",{chainId:8453,pool,base:"WETH",quote:"USDC",baseDecimals:18,quoteDecimals:6}))};
- const proof={...terms.poolProspective,tokenProvenanceHash:evidence.token.sha256};
+ const h=n=>header(n,terms.anchorAt+Math.floor((n-1)/5)*1000),finalized=h(18000),confirmedAt=finalized.timestamp+2000;
+ const proof={...terms.poolProspective,tokenProvenanceHash:evidence.token.sha256,finalized,confirmedAt,
+   finalityEvidenceHash:sha(JSON.stringify(["pool-prospective.1",terms.poolProspective.observation.evidenceHash,[finalized.number,finalized.hash,finalized.parentHash,finalized.timestamp],confirmedAt]))};
  evidence.phaseA=await write("phaseA",{type:"base-current-proof-observation.1",observation:proof.observation});
  evidence.phaseB=await write("phaseB",{type:"base-finality-proof.1",finalized:proof.finalized,confirmedAt:proof.confirmedAt,finalityEvidenceHash:proof.finalityEvidenceHash});
- const h=n=>header(n,terms.anchorAt+Math.floor((n-1)/5)*1000);
  for(const size of [1024,4096]){
   evidence["sample"+size]=await write("sample"+size,{type:"base-log-split-consistency.1",chainId:8453,pool,endpoint:terms.endpoint,
     first:h(11),last:h(10+size),finalized:h(18010),observedAt:now-5000,swapCount:10,leftCount:4,rightCount:6,splitAt:10+size/2,distinctLoggedBlocks:10,sampled:h(20),
-    normalizedDigest:"d".repeat(64),splitDigest:"d".repeat(64),normalizedBytes:4000,responseBytes:5000,halfResponseBytes:[2500,2500],successfulCalls:7,callsMs:[1,2,3,4,5,6,7],noRetries:true});
+    normalizedDigest:"d".repeat(64),splitDigest:"d".repeat(64),normalizedBytes:4000,responseBytes:5000,halfResponseBytes:[2500,2500],successfulCalls:size===1024?6:7,callsMs:size===1024?[1,2,3,4,5,6]:[1,2,3,4,5,6,7],noRetries:true});
  }
  const sampleRefs={sample1024Hash:evidence.sample1024.sha256,sample4096Hash:evidence.sample4096.sha256};
  evidence.capacity=await write("capacity",review("base-hour-capacity-review.1",{...sampleRefs,dailyCap:3000,rollingFiveMinuteCap:142,mockHoursCovered:30,mockElapsedHours:24,mockRequestsIncludingHeadAnd429:2251,mockPeakFiveMinutes:71,noProviderQuotaClaim:true,actualDensityRiskReviewed:true,pauseOnCapacityFailure:true}));
  evidence.qualification=await write("qualification",review("base-hour-range-review.1",{...sampleRefs,trustedRpcCompletenessSemantics:true,noIndependentEveryLogProof:true,noSlaClaim:true}));
  const p={version:"tradeastra-spot-operator.1",action:"install-source",sourceId,identity,reviewedAt,validUntil:now+14*24*H,dailyCap:3000,proof,evidence};
+ const actualRole=(await db.query("select current_user as actor,has_function_privilege(current_user,'pg_catalog.pg_control_system()','EXECUTE') as allowed")).rows[0];
+ assert.equal(actualRole.actor,process.env.B03_ADMIN_USER??"postgres");assert.equal(actualRole.allowed,true);
  const prepared=await prepareManifest(p,dir,now);assert.equal(prepared.startHour,cut+H);
  await assert.rejects(prepareManifest({...p,evidence:{...evidence,token:{...evidence.token,sha256:"0".repeat(64)}}},dir,now));
  await assert.rejects(prepareManifest({...p,dailyCap:2000},dir,now));
+ const sample=JSON.parse(await readFile(join(dir,evidence.sample1024.file),"utf8"));
+ for(const [i,patch] of [{successfulCalls:1,callsMs:[1]},{successfulCalls:5,callsMs:[1,2,3,4,5]},
+    {finalized:h(17999)},{finalized:{...proof.finalized,hash:hash(91)}},{observedAt:proof.confirmedAt-1},{callsMs:[1,2,3,-1,5,6]}].entries()){
+   const wrong=await write("wrong-sample-"+i,{...sample,...patch});
+   await assert.rejects(prepareManifest({...p,evidence:{...evidence,sample1024:wrong}},dir,now),{message:"SAMPLE_NOT_QUALIFIED"});
+ }
  await assert.rejects(prepareManifest(p,dir,cut+H));
  const manifestDigest=sha(JSON.stringify(p)),dry=await manageSpot(db,p,prepared,manifestDigest);assert.equal(dry.dryRun,true);
  assert.equal((await db.query("select count(*)::int n from ta.onchain_spot_scan where id=$1",[sourceId])).rows[0].n,0);
