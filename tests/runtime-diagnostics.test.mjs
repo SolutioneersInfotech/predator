@@ -97,3 +97,8 @@ test("developer startup resumes only the configured existing Compose service",as
   assert.fail("An external instance must be started by its owner");
  },async()=>false),/LOCAL_DATABASE_UNREACHABLE/);
 });
+
+test("Node runtime supports exact EVM Keccak-256 prospective pool identity on Windows and Linux",async()=>{
+ const {canonicalBasePool}=await import("../src/marketData/onchain/prospectivePool.ts");
+ assert.equal(canonicalBasePool(),"0xd0b53d9277642d899df5c87a3966a349a798f224");
+});

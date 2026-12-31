@@ -216,3 +216,60 @@ test("explicit canonical creation attestation qualifies latest metadata without 
  },guard,consume,clock));
  assert.equal(attempted,1);
 });
+
+test("prospective qualifier verifies EVM CREATE2, two-phase canonical proof, post-proof cursor and refreshed current metadata",async()=>{
+ const {canonicalBasePool,observeProspectivePool,confirmProspectivePool,compoundProspectiveEvidence,prospectivePoolVersion}=await import("../src/marketData/onchain/prospectivePool.ts");
+ const p=canonicalBasePool(),chainId=8453,id=spotIdentity(chainId);
+ assert.equal(p,"0xd0b53d9277642d899df5c87a3966a349a798f224");
+ const observationTime=from-2000,observationBlock={number:qty(10),hash:hash(10),parentHash:hash(9),timestamp:qty(observationTime/1000)};
+ const latestBlock={number:qty(16),hash:hash(16),parentHash:hash(15),timestamp:qty((now-1000)/1000)};
+ const finalBlock={number:qty(15),hash:hash(15),parentHash:hash(14),timestamp:qty((to+1000)/1000)};
+ const first={number:qty(11),hash:hash(11),parentHash:hash(10),timestamp:qty((from-1000)/1000)};
+ const last={number:qty(14),hash:hash(14),parentHash:hash(13),timestamp:qty(to/1000)};
+ const phaseA=async(m,params)=>{
+  if(m==="eth_getBlockByNumber")return observationBlock;
+  assert.equal(m,"eth_call");assert.deepEqual(params[1],{blockHash:hash(10),requireCanonical:true});
+  return params[0].to===id.factory?"0x"+p.slice(2).padStart(64,"0"):"0x"+word(params[0].to===id.baseToken?18:6);
+ };
+ const observed=await observeProspectivePool(id,p,phaseA,()=>observationTime+1000);
+ assert.equal(observed.version,prospectivePoolVersion);assert.equal(observed.block.hash,hash(10));
+ await assert.rejects(observeProspectivePool(id,pool,phaseA,()=>observationTime+1000));
+ let phaseBCalls=0;
+ const phaseB=async(m,params)=>{phaseBCalls++;assert.equal(m,"eth_getBlockByNumber");return params[0]==="finalized"?finalBlock:observationBlock;};
+ const proof=await confirmProspectivePool(id,p,observed,"f".repeat(64),phaseB,clock);
+ assert.equal(phaseBCalls,2);
+ await assert.rejects(confirmProspectivePool(id,p,observed,"f".repeat(64),async()=>({...observationBlock,number:qty(9)}),clock));
+ await assert.rejects(confirmProspectivePool(id,p,observed,"f".repeat(64),async(m,params)=>params[0]==="finalized"?finalBlock:{...observationBlock,hash:hash(999)},clock));
+ const a={...auth(chainId),pool:p,poolProspective:proof,poolEvidenceHash:compoundProspectiveEvidence(id,p,proof)};
+ const calls=[];
+ const rpc=async(m,params)=>{
+  calls.push({m,params});
+  if(m==="eth_chainId")return qty(chainId);
+  if(m==="eth_getBlockByNumber"){
+   if(params[0]==="latest"||params[0]===qty(16))return latestBlock;
+   if(params[0]==="finalized")return finalBlock;
+   if(params[0]===qty(11))return first;
+   if(params[0]===qty(14))return last;
+   if(params[0]===qty(12))return {number:qty(12),hash:hash(12),parentHash:hash(11),timestamp:qty((from+1000)/1000)};
+   throw Error("no old historical header allowed");
+  }
+  if(m==="eth_getLogs")return [{...log(chainId,12,0,2000),address:p}];
+  if(m==="eth_call"){assert.deepEqual(params[1],{blockHash:hash(16),requireCanonical:true});return params[0].to===id.factory?"0x"+p.slice(2).padStart(64,"0"):"0x"+word(params[0].to===id.baseToken?18:6);}
+  throw Error("unexpected read");
+ };
+ const chunk=await readFinalizedSwapChunk(a,11,14,rpc,guard,consume,clock,hash(10));
+ assert.equal(chunk.metadataObservation.block.hash,hash(16));
+ assert.equal(chunk.poolEvidenceHash,a.poolEvidenceHash);
+ assert.equal(calls.some(c=>c.params[0]===qty(10)),false); // don't fetch old anchor after its separately verified finality
+ const {candles,missing}=hourlySpotBars([chunk],from,to);
+ assert.equal(candles[0].close,"2000");assert.deepEqual(missing,[from+HOUR]);
+ const n=calls.length;
+ await assert.rejects(readFinalizedSwapChunk(a,10,14,rpc,guard,consume,clock,hash(9)));
+ await assert.rejects(readFinalizedSwapChunk(a,11,14,rpc,guard,consume,clock));
+ await assert.rejects(readFinalizedSwapChunk({...a,poolProspective:{...proof,finalityEvidenceHash:"e".repeat(64)}},11,14,rpc,guard,consume,clock,hash(10)));
+ assert.equal(calls.length,n);
+ await assert.rejects(readFinalizedSwapChunk(a,11,14,rpc,guard,consume,clock,hash(999)));
+ await assert.rejects(readFinalizedSwapChunk(a,11,14,async(m,params)=>{
+  if(m==="eth_call")throw Error("canonical pinned call unavailable");return rpc(m,params);
+ },guard,consume,clock,hash(10)));
+});
