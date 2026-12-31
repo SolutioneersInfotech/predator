@@ -1,3 +1,4 @@
+import {spotBoardRouter} from "./intelligence/onchain/router.js";
 import {intelligenceRouter} from "./intelligence/router.js";
 import {discoveryRouter} from "./discovery.js";
 import {labBoard,type LabCheckpoint} from "./labBoard.js";
@@ -24,6 +25,8 @@ export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createS
     const exact=(b:unknown,keys:string[])=>!!b&&typeof b==="object"&&!Array.isArray(b)&&Object.keys(b).sort().join(",")===[...keys].sort().join(",");
     const fail=(res:express.Response,status:number)=>res.status(status).json({code:"picks_unavailable"});
     const status=(error:unknown)=>{const code=(error as {code?:string})?.code;return code==="42501"?403:code==="22023"||code==="22P02"?422:code==="55P03"?409:503;};
+    const spot=spotBoardRouter(env,auth);
+    router.use("/intelligence/spot",spot.router);
     const intelligence=intelligenceRouter(env,auth);
     router.use("/intelligence",intelligence.router);
     router.use("/discovery",discoveryRouter(auth));
@@ -196,5 +199,5 @@ export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createS
             return await auth.withSession(token,session,work,scope.accountId);
         }catch(error){return fail((error as {code?:string}).code==="42501"?404:(error as {code?:string}).code==="P0409"?409:503);}
     });
-    return {router,notifications:notificationRouter(env,auth,store),close:()=>Promise.all([store.close(),intelligence.close()]).then(()=>{})};
+    return {router,notifications:notificationRouter(env,auth,store),close:()=>Promise.all([store.close(),intelligence.close(),spot.close()]).then(()=>{})};
 }
