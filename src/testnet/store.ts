@@ -870,7 +870,10 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
     // durable bot/product and exact connected broker generation.
     beginExecutionIntent(intent:Omit<StoredIntentRecord,"state"|"venueOrderId">,generation:string,riskDay?:string):Promise<void>{
       const lock=executionLock.getStore();
-      if(!lockedConnection.getStore()||transaction.getStore()||!lock?.active||!lock.venue||lock.pending||
+      // Snapshot the proposal before any validation or SQL await; later
+      // caller mutation cannot alter the admitted tuple or stored terms.
+      try{intent=structuredClone(intent);}catch{return Promise.reject(new TestnetBusyError());}
+      if(!intent||!lockedConnection.getStore()||transaction.getStore()||!lock?.active||!lock.venue||lock.pending||
         lock.tenantId!==intent.tenantId||lock.memberId!==intent.memberId||
         typeof generation!=="string"||!(/^[1-9][0-9]{0,18}$/).test(generation)||
         !intent.terms||intent.terms.product!==intent.instrumentId||

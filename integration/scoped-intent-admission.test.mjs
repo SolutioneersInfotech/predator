@@ -72,7 +72,7 @@ test("live intent admission requires exact active canonical lock, scope, generat
  }
  const initialCount=(await db.query("select count(*)::int as n from ta_testnet.event e join ta_testnet.intent i using(client_id) where i.bot_id=$1",[bot.id])).rows[0].n;
  const accepted=candidate();
- await store.withLock(scope,"17",async()=>{
+ await store.withLock(scope,"17",async client=>{
    await assert.rejects(rival.withLock(scope,"other-product",()=>assert.fail("canonical lock overlap")),TestnetBusyError);
    for(const g of [undefined,null,"0","01","2","9223372036854775808"])await assert.rejects(store.beginExecutionIntent(candidate(),g,day),TestnetBusyError);
    for(const i of [candidate("open",{botId:foreign.id}),candidate("open",{...other}),candidate("open",{instrumentId:"18",terms:{...candidate().terms,product:"18"}}),
@@ -84,7 +84,27 @@ test("live intent admission requires exact active canonical lock, scope, generat
    await assert.rejects(begin(candidate(),generation,"2000-01-01"),TestnetBusyError);
    const wrongVenue=candidate();wrongVenue.terms.riskBasis.venueUserId="999";
    await assert.rejects(begin(wrongVenue),TestnetBusyError);
-   await begin(accepted);
+   // Keep an in-flight BEGIN paused while mutating the original proposal;
+   // locked bot/product and persisted immutable receipt must still match
+   // the exact snapshot validated at method entry.
+   const query=client.query.bind(client);
+   let resume,entered;
+   const paused=new Promise(resolve=>{entered=resolve;}),wait=new Promise(resolve=>{resume=resolve;});
+   client.query=async(text,...args)=>{
+      const result=await query(text,...args);
+      if(text==="begin"){entered();await wait;}
+      return result;
+   };
+   const mutable=structuredClone(accepted);
+   const pending=begin(mutable);
+   await paused;
+   mutable.clientId=randomUUID().replaceAll("-","");
+   mutable.tenantId=other.tenantId;mutable.memberId=other.memberId;mutable.botId=foreign.id;
+   mutable.instrumentId="18";mutable.terms.product="18";mutable.terms.size=2;
+   mutable.reservation="2";mutable.terms.riskBasis.venueUserId="999";
+   resume();await pending;
+   client.query=query;
+   assert.equal((await db.query("select 1 from ta_testnet.intent where client_id=$1",[mutable.clientId])).rowCount,0);
    await assert.rejects(begin(accepted),{code:"23505"});
  });
  const durable=async()=>(await db.query("select i.client_id,i.state,i.terms,e.kind,e.facts from ta_testnet.intent i join ta_testnet.event e using(client_id) where i.bot_id=$1",[bot.id])).rows;
