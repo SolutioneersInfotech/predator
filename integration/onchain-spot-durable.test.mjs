@@ -45,6 +45,10 @@ test("spot migration seeds no grants; immutable source, rolling quota, cursor fe
  const first=advanceSpotCursor(terms,r,{...c,last:h(4,from+1000)},Date.now());
  await assert.rejects(a.commit(r,{...first,metadataEvidenceHash:null}),{code:"22023"});
  await assert.rejects(a.commit(r,{...first,metadataBlock:0}),{code:"22023"});
+ await assert.rejects(a.commit(r,{...first,metadataBlock:String(first.metadataBlock)}),{code:"22023"});
+ await assert.rejects(a.commit(r,{...first,metadataBlockAt:first.metadataBlockAt+1}),{code:"22023"});
+ await assert.rejects(a.commit(r,{...first,firstAt:first.firstAt+1}),{code:"22023"});
+ await assert.rejects(a.commit(r,{...first,finalizedBlock:Number.MAX_SAFE_INTEGER+1,metadataBlock:Number.MAX_SAFE_INTEGER+1}),{code:"22023"});
  assert.equal(first.bars.length,0);
  for(const patch of [{open:"0001"},{open:"1".repeat(21)},{trades:10000001},{receipt:1e63},{baseAtoms:"9".repeat(39)},{quoteAtoms:"9".repeat(27)}])
   await assert.rejects(a.commit(r,{...first,partial:{...first.partial,...patch}}),{code:"22023"});

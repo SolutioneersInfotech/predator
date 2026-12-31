@@ -23,7 +23,7 @@ CREATE TABLE onchain_spot_scan (
    AND (terms->>'reviewedAt')::bigint<(terms->>'startHour')::bigint
    AND (terms->>'anchorBlock')::bigint>0
    AND terms->>'anchorBlock'~'^[0-9]{1,15}$' AND terms->>'anchorAt'~'^[0-9]{1,15}$' AND terms->>'startHour'~'^[0-9]{1,15}$'
-   AND (terms->>'startHour')::bigint%3600000=0 AND (terms->>'anchorAt')::bigint<(terms->>'startHour')::bigint
+   AND (terms->>'anchorAt')::bigint%1000=0 AND (terms->>'startHour')::bigint%3600000=0 AND (terms->>'anchorAt')::bigint<(terms->>'startHour')::bigint
    AND jsonb_typeof(terms->'anchorBlock')='number' AND jsonb_typeof(terms->'anchorAt')='number'
    AND jsonb_typeof(terms->'startHour')='number' AND jsonb_typeof(terms->'reviewedAt')='number'
    AND jsonb_typeof(terms->'maxRequestsPer5m')='number' AND jsonb_typeof(terms->'maxRequestsPerDay')='number'
@@ -34,11 +34,11 @@ CREATE TABLE onchain_spot_scan (
  enabled boolean NOT NULL DEFAULT false, revoked boolean NOT NULL DEFAULT false,
  next_block bigint NOT NULL CHECK(next_block>0 AND next_block<=9007199254740991),
  prior_hash text NOT NULL CHECK(prior_hash~'^0x[0-9a-f]{64}$'),
- prior_at bigint NOT NULL CHECK(prior_at>=0 AND prior_at<=9007199254740991),
+ prior_at bigint NOT NULL CHECK(prior_at>=0 AND prior_at<=9007199254740991 AND prior_at%1000=0),
  last_finalized jsonb NOT NULL CHECK(coalesce(jsonb_typeof(last_finalized)='object' AND pg_column_size(last_finalized)<=512
    AND last_finalized-ARRAY['number','hash','parentHash','timestamp']='{}'::jsonb
-   AND jsonb_typeof(last_finalized->'number')='number' AND (last_finalized->>'number')::bigint>0
-   AND jsonb_typeof(last_finalized->'timestamp')='number' AND (last_finalized->>'timestamp')::bigint>=0
+   AND jsonb_typeof(last_finalized->'number')='number' AND (last_finalized->>'number')::bigint BETWEEN 1 AND 9007199254740991
+   AND jsonb_typeof(last_finalized->'timestamp')='number' AND (last_finalized->>'timestamp')::bigint BETWEEN 0 AND 9007199254740991 AND (last_finalized->>'timestamp')::bigint%1000=0
    AND last_finalized->>'hash'~'^0x[0-9a-f]{64}$' AND last_finalized->>'parentHash'~'^0x[0-9a-f]{64}$',false)),
  last_metadata_evidence text CHECK(last_metadata_evidence IS NULL OR last_metadata_evidence~'^[0-9a-f]{64}$'),
  open_hour bigint NOT NULL CHECK(open_hour>=0 AND open_hour%3600000=0 AND open_hour<=9007199254740991),
@@ -161,7 +161,9 @@ BEGIN
  -- (including explicit missing bars); partial current hour may not be published.
  IF coalesce((p->>'firstBlock')::bigint,-1)<>job.next_block
     OR p->>'firstParentHash' IS DISTINCT FROM job.prior_hash
-    OR coalesce((p->>'firstAt')::bigint,-1)<job.prior_at
+    OR jsonb_typeof(p->'firstBlock') IS DISTINCT FROM 'number' OR jsonb_typeof(p->'firstAt') IS DISTINCT FROM 'number'
+    OR jsonb_typeof(p->'lastBlock') IS DISTINCT FROM 'number' OR jsonb_typeof(p->'lastAt') IS DISTINCT FROM 'number'
+    OR coalesce((p->>'firstAt')::bigint,-1)<job.prior_at OR (p->>'firstAt')::bigint%1000<>0 OR (p->>'lastAt')::bigint%1000<>0
     OR coalesce((p->>'firstAt')::bigint,-1)>coalesce((p->>'lastAt')::bigint,-1)
     OR jsonb_typeof(p->'lastHash') IS DISTINCT FROM 'string' OR p->>'lastHash' !~ '^0x[0-9a-f]{64}$'
     OR p->>'identity' IS DISTINCT FROM job.terms->>'identity'
@@ -178,6 +180,11 @@ BEGIN
  finalblock:=(p->>'finalizedBlock')::bigint;finalat:=(p->>'finalizedAt')::bigint;
  metablock:=(p->>'metadataBlock')::bigint;metaat:=(p->>'metadataBlockAt')::bigint;metaobserved:=(p->>'metadataObservedAt')::bigint;
  IF finalblock IS NULL OR finalat IS NULL OR metablock IS NULL OR metaat IS NULL OR metaobserved IS NULL
+    OR jsonb_typeof(p->'finalizedBlock') IS DISTINCT FROM 'number' OR finalblock>9007199254740991
+    OR jsonb_typeof(p->'finalizedAt') IS DISTINCT FROM 'number' OR finalat%1000<>0
+    OR jsonb_typeof(p->'metadataBlock') IS DISTINCT FROM 'number' OR metablock>9007199254740991
+    OR jsonb_typeof(p->'metadataBlockAt') IS DISTINCT FROM 'number' OR metaat%1000<>0
+    OR jsonb_typeof(p->'metadataObservedAt') IS DISTINCT FROM 'number'
     OR finalat<lastat OR finalat>ms OR finalblock<(job.last_finalized->>'number')::bigint OR finalat<(job.last_finalized->>'timestamp')::bigint
     OR jsonb_typeof(p->'finalizedHash') IS DISTINCT FROM 'string' OR coalesce(p->>'finalizedHash','') !~ '^0x[0-9a-f]{64}$'
     OR jsonb_typeof(p->'finalizedParentHash') IS DISTINCT FROM 'string' OR coalesce(p->>'finalizedParentHash','') !~ '^0x[0-9a-f]{64}$'
