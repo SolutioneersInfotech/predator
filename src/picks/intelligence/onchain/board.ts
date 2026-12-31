@@ -14,12 +14,36 @@ export type SpotBoard={
 export function disabledSpotBoard():SpotBoard{return {source:"tradeastra-spot",status:"disabled",reason:"feature_disabled",
  sourceCount:0,instrument:null,observation:null,historyAvailable:false,validUntil:null,
  coverage:{completeHours:0,missingHours:0,unscannedHours:192,qualifiedHours:null,requiredHours:192,lastSealedCut:null,lastIngestionAt:null}};}
-export async function readSpotBoard(env:NodeJS.ProcessEnv,store:{read:()=>Promise<SpotBoard>},now=Date.now):Promise<SpotBoard>{
- if(env.TA_ONCHAIN_SPOT_PICKS!=="1")return disabledSpotBoard();
- const b=await store.read(),stamp=now(),target=Math.floor(stamp/3600000)*3600000;
+export type StoredSpotBoard=SpotBoard&{sourceValidUntil:number|null;qualityValidUntil:number|null};
+export type SpotEnvelope={board:SpotBoard;sourceValidUntil:number|null;qualityValidUntil:number|null};
+const unconfigured=():SpotBoard=>({...disabledSpotBoard(),status:"unconfigured",reason:"source_unconfigured"});
+export function finalizeSpotBoard(e:SpotEnvelope,now=Date.now):SpotBoard{
+ const b=e.board,stamp=now();
+ if(e.sourceValidUntil!==null&&e.sourceValidUntil<=stamp)return unconfigured();
+ if(e.qualityValidUntil!==null&&e.qualityValidUntil<=stamp){
+  const reason=b.coverage.completeHours===192&&b.status!=="stale"&&b.reason!=="source_degraded"&&b.reason!=="minimum_chunk_budget_insufficient"?"quality_policy_required":b.reason;
+  return {...b,status:reason==="quality_policy_required"?"warming":b.status,reason,
+   observation:null,validUntil:null,coverage:{...b.coverage,qualifiedHours:null}};
+ }
+ if(b.observation&&(b.observation.cut!==Math.floor(stamp/3600000)*3600000||b.validUntil!<=stamp))
+  return {...b,status:"stale",reason:"finalized_data_stale",observation:null,validUntil:null};
+ return b;
+}
+export async function readSpotEnvelope(env:NodeJS.ProcessEnv,store:{read:()=>Promise<StoredSpotBoard>},now=Date.now):Promise<SpotEnvelope>{
+ if(env.TA_ONCHAIN_SPOT_PICKS!=="1")return {board:disabledSpotBoard(),sourceValidUntil:null,qualityValidUntil:null};
+ const {sourceValidUntil,qualityValidUntil,...b}=await store.read(),stamp=now(),target=Math.floor(stamp/3600000)*3600000;
+ const valid=(x:unknown)=>typeof x==="number"&&Number.isSafeInteger(x)&&x>0;
+ if((sourceValidUntil!==null&&!valid(sourceValidUntil))||(qualityValidUntil!==null&&!valid(qualityValidUntil))||
+   (b.sourceCount===0)!==(sourceValidUntil===null)||(qualityValidUntil!==null&&(sourceValidUntil===null||qualityValidUntil>sourceValidUntil))||
+   (b.coverage.qualifiedHours===null)!==(qualityValidUntil===null)||b.validUntil!==null&&(qualityValidUntil===null||b.validUntil>qualityValidUntil))
+   throw Error("Invalid spot authorization deadline");
  if(!futuresValid("TradeAstraSpotBoard",b))throw Error("Invalid spot board");
  const c=b.coverage,o=b.observation,i=b.instrument,shown=b.status==="ready"||b.status==="healthy-empty";
- if(c.completeHours+c.missingHours+c.unscannedHours!==192||c.qualifiedHours!==null&&c.qualifiedHours>c.completeHours||
+ const reasons:Record<SpotBoard["status"],readonly SpotBoard["reason"][]>={disabled:["feature_disabled"],unconfigured:["source_unconfigured"],
+  warming:["waiting_for_complete_hours","quality_policy_required","awaiting_evaluation"],
+  degraded:["source_degraded","minimum_chunk_budget_insufficient","insufficient_quality","evaluation_failed"],stale:["finalized_data_stale"],
+  "healthy-empty":[null],ready:[null]};
+ if(!reasons[b.status].includes(b.reason)||c.completeHours+c.missingHours+c.unscannedHours!==192||c.qualifiedHours!==null&&c.qualifiedHours>c.completeHours||
     c.lastSealedCut===null&&c.completeHours+c.missingHours!==0||
     c.lastSealedCut!==null&&(c.lastSealedCut%3600000!==0||c.lastSealedCut>target||c.lastIngestionAt===null||c.lastSealedCut>c.lastIngestionAt)||
     c.lastIngestionAt!==null&&c.lastIngestionAt>stamp||
@@ -34,7 +58,12 @@ export async function readSpotBoard(env:NodeJS.ProcessEnv,store:{read:()=>Promis
    c.completeHours!==192||c.qualifiedHours!==192||c.lastSealedCut!==o.cut||o.asOf<o.cut||o.asOf>stamp||
    b.validUntil!>o.cut+3600000)throw Error("Invalid spot observation");
   // The read can cross an hourly or licence boundary. Suppress; no stale candidate.
-  if(o.cut!==target||b.validUntil!<=stamp)return {...b,status:"stale",reason:"finalized_data_stale",observation:null,validUntil:null};
+  // Finalize again after the membership callback, not only at this read.
+  if(o.cut>target)throw Error("Invalid spot observation cut");
  }
- return b;
+ const e={board:b,sourceValidUntil,qualityValidUntil};
+ return {...e,board:finalizeSpotBoard(e,now)};
+}
+export async function readSpotBoard(env:NodeJS.ProcessEnv,store:{read:()=>Promise<StoredSpotBoard>},now=Date.now):Promise<SpotBoard>{
+ return (await readSpotEnvelope(env,store,now)).board;
 }

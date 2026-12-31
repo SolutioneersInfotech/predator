@@ -53,6 +53,13 @@ test("stored spot board remains unavailable without rights and quality, then pub
  await db.query("update ta.onchain_spot_bar set candle=$3 where scan_id=$1 and opens_at=$2",[id,bars[0].opensAt,JSON.stringify(bars[0])]);
  const claims=await Promise.all([a.claim(),b.claim()]),job=claims.find(x=>x.lease);assert.equal(claims.filter(x=>x.lease).length,1);
  assert.ok(job);assert.equal(job.bars.length,192);assert.equal(await a.valid(job),true);
+ // Even a privileged fixture correction preserving an old receipt must fence
+ // evaluation of the earlier exact candle snapshot. Restore before compute.
+ const changed={...bars[0],open:"1000.1"};
+ await db.query("update ta.onchain_spot_bar set candle=$3 where scan_id=$1 and opens_at=$2",[id,bars[0].opensAt,JSON.stringify(changed)]);
+ assert.equal(await a.valid(job),false);
+ await db.query("update ta.onchain_spot_bar set candle=$3 where scan_id=$1 and opens_at=$2",[id,bars[0].opensAt,JSON.stringify(bars[0])]);
+ assert.equal(await a.valid(job),true);
  await assert.rejects(db.query("update ta.onchain_spot_quality set policy=policy||'{\"minTradesPerHour\":1}' where id=$1",[qid]),{code:"42501"});
  const o=await computeSpot(job,Date.now(),new AbortController().signal);assert.equal(o.direction,"bullish");
  await assert.rejects(a.commit(job,{...o,confidencePct:99}),{code:"22023"});
@@ -62,6 +69,9 @@ test("stored spot board remains unavailable without rights and quality, then pub
  assert.equal(board.observation.referencePrice,"1191");assert.equal(board.observation.confidencePct,null);assert.equal(board.historyAvailable,false);
  assert.equal(board.observation.termsEvidenceHash,undefined);assert.equal(board.observation.receipt,undefined);
  assert.deepEqual(await a.claim(),{});
+ await db.query("update ta.onchain_spot_bar set candle=$3 where scan_id=$1 and opens_at=$2",[id,bars[0].opensAt,JSON.stringify(changed)]);
+ board=await readSpotBoard(env,a);assert.equal(board.status,"warming");assert.equal(board.observation,null);
+ const corrected=await a.claim();assert.ok(corrected.lease);
  await db.query("update ta.onchain_spot_scan set revoked=true where id=$1",[id]);
  board=await readSpotBoard(env,a);assert.equal(board.status,"unconfigured");assert.equal(board.observation,null);
  const stored=await db.query("select observation from ta.onchain_spot_quality where id=$1",[qid]);assert.equal(stored.rows[0].observation,null);
