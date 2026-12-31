@@ -115,6 +115,36 @@ test("protected operator manifest, readonly dry run, exact approval, and revoke"
  assert.equal((await db.query("select count(*)::int n from ta.onchain_spot_request")).rows[0].n,debt);
  const newState=await manageSpot(db,{...inspect,sourceId:replacementId},{},sha("fixture-new-inspect"));assert.equal(newState.completeHours,0);assert.equal(newState.unscannedHours,192);assert.equal(newState.wireMode,"base-finalized-hour-slice.2");
  const revoke2={...revoke,sourceId:replacementId,sourceTermsDigest:new2.sourceTermsDigest},rvd2=sha(JSON.stringify(revoke2)),rvp2=await prepareManifest(revoke2,dir,now),rv2=await manageSpot(db,revoke2,rvp2,rvd2);await manageSpot(db,revoke2,rvp2,rvd2,rv2.approvalDigest);
+ // Virgin .2 install action never replaces or reuses previous source evidence.
+ const freshId=randomUUID(),expiredId=randomUUID();
+ t.after(async()=>{const cleanup=await admin("ta_paper");try{await cleanup.query("delete from ta.onchain_spot_quality where scan_id=any($1::uuid[])",[[freshId,expiredId]]);await cleanup.query("delete from ta.onchain_spot_scan where id=any($1::uuid[])",[[freshId,expiredId]]);}finally{await cleanup.end();}});
+ const {previousSourceId,previousSourceTermsDigest,resetAcknowledged,...freshBase}=replace;
+ const reused={...freshBase,action:"install-source-v2",sourceId:freshId};
+ const reusedPrep=await prepareManifest(reused,dir,now);
+ await assert.rejects(manageSpot(db,reused,reusedPrep,sha(JSON.stringify(reused))),{message:"FRESH_ANCHOR_REQUIRED"});
+ const observation3=meta(h(24010),h(24010).timestamp+100),finalized3=h(30000),confirmedAt3=finalized3.timestamp+2000;
+ const proof3={...proof2,observation:observation3,finalized:finalized3,confirmedAt:confirmedAt3,finalityEvidenceHash:sha(JSON.stringify(["pool-prospective.1",observation3.evidenceHash,[finalized3.number,finalized3.hash,finalized3.parentHash,finalized3.timestamp],confirmedAt3]))};
+ const ev3={...ev2};ev3.phaseA=await write("phaseA3",{type:"base-current-proof-observation.1",observation:proof3.observation});ev3.phaseB=await write("phaseB3",{type:"base-finality-proof.1",finalized:proof3.finalized,confirmedAt:proof3.confirmedAt,finalityEvidenceHash:proof3.finalityEvidenceHash});
+ for(const size of [1024,4096]){
+  const previous=JSON.parse(await readFile(join(dir,ev2["sample"+size].file),"utf8"));
+  ev3["sample"+size]=await write("sample3-"+size,{...previous,first:h(24020),last:h(24019+size),finalized:h(30001),sampled:h(24030),splitAt:24019+size/2});
+ }
+ const sr3={sample1024Hash:ev3.sample1024.sha256,sample4096Hash:ev3.sample4096.sha256};
+ for(const key of ["capacity","qualification"])ev3[key]=await write(key+"3",{...JSON.parse(await readFile(join(dir,ev2[key].file),"utf8")),...sr3});
+ const virgin={...reused,proof:proof3,evidence:ev3},vp=await prepareManifest(virgin,dir,now),vd=sha(JSON.stringify(virgin));
+ await assert.rejects(prepareManifest({...virgin,evidence:{...ev3,qualification:evidence.qualification}},dir,now));
+ await assert.rejects(prepareManifest({...virgin,resetAcknowledged:true},dir,now));
+ // A real expired but nonrevoked v2 row still occupies the grant; no bypass.
+ const oldPolicy={...prep2.terms.hourSlicePolicy},oldTerms={...fixtureTerms(cut-2*H,142,3000),wireMode:"base-finalized-hour-slice.2",hourSlicePolicy:oldPolicy,hourSlicePolicyHash:prep2.terms.hourSlicePolicyHash,capacityEvidenceHash:prep2.terms.capacityEvidenceHash};
+ await db.query("insert into ta.onchain_spot_scan(id,terms,valid_from,valid_until,next_block,prior_hash,prior_at,open_hour,last_finalized,chunk_blocks,enabled) values($1,$2,to_timestamp($3/1000.0),to_timestamp($4/1000.0),$5,$6,$7,$8,$9,4096,true)",[expiredId,JSON.stringify(oldTerms),oldTerms.reviewedAt,cut-H,oldTerms.anchorBlock+1,oldTerms.anchorHash,oldTerms.anchorAt,oldTerms.startHour,JSON.stringify(oldTerms.poolProspective.finalized)]);
+ await assert.rejects(manageSpot(db,virgin,vp,vd),{message:"SOURCE_CONFLICT"});
+ const expiredState=await manageSpot(db,{...inspect,sourceId:expiredId},{},sha("expired-inspect"));
+ const expire={...revoke,sourceId:expiredId,sourceTermsDigest:expiredState.sourceTermsDigest,reason:"expired"},ep=await prepareManifest(expire,dir,now),ed=sha(JSON.stringify(expire)),er=await manageSpot(db,expire,ep,ed);await manageSpot(db,expire,ep,ed,er.approvalDigest);
+ const freshPreview=await manageSpot(db,virgin,vp,vd);assert.equal(freshPreview.wireMode,"base-finalized-hour-slice.2");assert.ok(freshPreview.previousFinalized.height>=24000);
+ const freshApply=await manageSpot(db,virgin,vp,vd,freshPreview.approvalDigest);
+ const virginState=await manageSpot(db,{...inspect,sourceId:freshId},{},sha("virgin-inspect"));assert.equal(virginState.completeHours,0);assert.equal(virginState.previousQualityId,null);assert.equal(virginState.maxObservedNonpriceBps,null);assert.equal(virginState.rollingDay,debt);
+ await assert.rejects(manageSpot(db,virgin,vp,vd),{message:"SOURCE_CONFLICT"});
+ const freshRevoke={...revoke,sourceId:freshId,sourceTermsDigest:freshApply.sourceTermsDigest},frp=await prepareManifest(freshRevoke,dir,now),frd=sha(JSON.stringify(freshRevoke)),fr=await manageSpot(db,freshRevoke,frp,frd);await manageSpot(db,freshRevoke,frp,frd,fr.approvalDigest);
  const {n}=(await db.query("select count(*)::int n from ta.onchain_spot_scan where enabled and not revoked")).rows[0];
  assert.equal(n,0);
  const store=onchainSpotStore(process.env);let rpcConstructed=0;

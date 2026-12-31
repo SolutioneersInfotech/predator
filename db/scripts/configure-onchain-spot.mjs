@@ -61,13 +61,13 @@ function validateSample(e,size,proof,reviewedAt){
 export async function prepareManifest(p,dir,stamp=Date.now()){
  check(p&&p.version==="tradeastra-spot-operator.1"&&uuid.test(p.sourceId)&&p.identity===identity,"MANIFEST_IDENTITY_INVALID");
  const common=["version","action","sourceId","identity"];
- if(p.action==="install-source"||p.action==="replace-source"){
-  const replacing=p.action==="replace-source";
+ if(["install-source","install-source-v2","replace-source"].includes(p.action)){
+  const replacing=p.action==="replace-source",allEvents=replacing||p.action==="install-source-v2";
   check(!replacing||uuid.test(p.previousSourceId)&&p.previousSourceId!==p.sourceId&&hash(p.previousSourceTermsDigest)&&p.resetAcknowledged===true,"EXACT_RESET_REQUIRED");
   check(exact(p,[...common,"reviewedAt","validUntil","dailyCap","proof","evidence",...(replacing?["previousSourceId","previousSourceTermsDigest","resetAcknowledged"]:[])])&&validTime(stamp,p.reviewedAt)&&integer(p.validUntil)&&
    p.validUntil>stamp&&p.validUntil<=p.reviewedAt+30*DAY&&integer(p.dailyCap)&&p.dailyCap>=2700&&p.dailyCap<=3000,"SOURCE_MANIFEST_INVALID");
   const r=await refs(dir,p.evidence,["terms","token","phaseA","phaseB","sample1024","sample4096","capacity","qualification"]);
-  for(const [k,kind] of [["terms","base-publicnode-terms-review.1"],["token","base-token-provenance-review.1"],["capacity",replacing?"base-hour-capacity-review.2":"base-hour-capacity-review.1"],["qualification",replacing?"base-hour-range-review.2":"base-hour-range-review.1"]])validateReview(r[k],kind,p.reviewedAt);
+  for(const [k,kind] of [["terms","base-publicnode-terms-review.1"],["token","base-token-provenance-review.1"],["capacity",allEvents?"base-hour-capacity-review.2":"base-hour-capacity-review.1"],["qualification",allEvents?"base-hour-range-review.2":"base-hour-range-review.1"]])validateReview(r[k],kind,p.reviewedAt);
   const scope=r.terms.body;
   check(scope.endpoint==="base-publicnode-keyless.1"&&scope.publicTermsUrl==="https://publicnode.com/terms"&&scope.automatedRead===true&&scope.derivedDisplay===true&&scope.internalRetention===true&&scope.authenticatedAudience===true&&scope.revocationAndExpiryCleanup===true&&scope.zeroProviderQuotaClaim===true,"TERMS_SCOPE_UNVERIFIED");
   check(r.token.body.chainId===chain&&r.token.body.pool===pool&&r.token.body.base==="WETH"&&r.token.body.quote==="USDC"&&r.token.body.baseDecimals===18&&r.token.body.quoteDecimals===6&&p.proof.tokenProvenanceHash===r.token.hash,"TOKEN_PROVENANCE_UNVERIFIED");
@@ -78,21 +78,21 @@ export async function prepareManifest(p,dir,stamp=Date.now()){
   validateSample(r.sample1024,1024,p.proof,p.reviewedAt);validateSample(r.sample4096,4096,p.proof,p.reviewedAt);
   validateBaseSlotPhase([p.proof.observation.block,p.proof.finalized,...[r.sample1024.body,r.sample4096.body].flatMap(s=>[s.first,s.last,s.finalized,s.sampled])]);
   check(r.qualification.body.sample1024Hash===r.sample1024.hash&&r.qualification.body.sample4096Hash===r.sample4096.hash&&
-    r.qualification.body.trustedRpcCompletenessSemantics===true&&r.qualification.body.noIndependentEveryLogProof===true&&r.qualification.body.noSlaClaim===true&&(!replacing||r.qualification.body.nonpriceSemantics==="pool-positive-input-or-zero-deltas.1"&&r.qualification.body.allEventsCounted===true&&r.qualification.body.noNonpricePriceOrVolume===true&&r.qualification.body.freshWarmup===true),"QUALIFICATION_NOT_ATTESTED");
+    r.qualification.body.trustedRpcCompletenessSemantics===true&&r.qualification.body.noIndependentEveryLogProof===true&&r.qualification.body.noSlaClaim===true&&(!allEvents||r.qualification.body.nonpriceSemantics==="pool-positive-input-or-zero-deltas.1"&&r.qualification.body.allEventsCounted===true&&r.qualification.body.noNonpricePriceOrVolume===true&&r.qualification.body.freshWarmup===true),"QUALIFICATION_NOT_ATTESTED");
   const budget=r.capacity.body;
   check(budget.sample1024Hash===r.sample1024.hash&&budget.sample4096Hash===r.sample4096.hash&&budget.dailyCap===p.dailyCap&&budget.rollingFiveMinuteCap===142&&
-    budget.mockHoursCovered===30&&budget.mockElapsedHours===24&&(replacing?budget.mockAllEvents===true&&budget.mockRequestsIncludingHeadAnd429===2251&&budget.mockRequestsIncludingHeadAnd429<=Math.floor(p.dailyCap/1.2)&&budget.mockPeakFiveMinutes===71:budget.mockRequestsIncludingHeadAnd429===2251&&budget.mockPeakFiveMinutes===71)&&
+    budget.mockHoursCovered===30&&budget.mockElapsedHours===24&&(allEvents?budget.mockAllEvents===true&&budget.mockRequestsIncludingHeadAnd429===2251&&budget.mockRequestsIncludingHeadAnd429<=Math.floor(p.dailyCap/1.2)&&budget.mockPeakFiveMinutes===71:budget.mockRequestsIncludingHeadAnd429===2251&&budget.mockPeakFiveMinutes===71)&&
     budget.noProviderQuotaClaim===true&&budget.actualDensityRiskReviewed===true&&budget.pauseOnCapacityFailure===true,"CAPACITY_REVIEW_INVALID");
-  const hourSlicePolicy={version:replacing?hourSliceVersionV2:hourSliceVersion,qualificationEvidenceHash:r.qualification.hash,maxBlocks:4096,maxLogs:1000,metadataAgeMs:900000,...(replacing?{nonpriceSemantics:"pool-positive-input-or-zero-deltas.1"}:{})};
+  const hourSlicePolicy={version:allEvents?hourSliceVersionV2:hourSliceVersion,qualificationEvidenceHash:r.qualification.hash,maxBlocks:4096,maxLogs:1000,metadataAgeMs:900000,...(allEvents?{nonpriceSemantics:"pool-positive-input-or-zero-deltas.1"}:{})};
   const startHour=(Math.floor(p.reviewedAt/H)+1)*H;
   check(stamp<startHour&&p.validUntil>=startHour+193*H&&p.proof.confirmedAt<=p.reviewedAt,"SOURCE_REVIEW_AFTER_PROOF_REQUIRED");
   const terms={chainId:chain,pool,identity,proofMode:"pool-prospective.1",poolProspective:p.proof,endpoint:"base-publicnode-keyless.1",
    termsEvidenceHash:r.terms.hash,poolEvidenceHash,budgetEvidenceHash:r.capacity.hash,capacityEvidenceHash:r.capacity.hash,
-   wireMode:hourSlicePolicy.version,hourSlicePolicy,hourSlicePolicyHash:replacing?hourSlicePolicyDigestV2(hourSlicePolicy):hourSlicePolicyDigest(hourSlicePolicy),
+   wireMode:hourSlicePolicy.version,hourSlicePolicy,hourSlicePolicyHash:allEvents?hourSlicePolicyDigestV2(hourSlicePolicy):hourSlicePolicyDigest(hourSlicePolicy),
    maxRequestsPer5m:142,maxRequestsPerDay:p.dailyCap,anchorBlock:p.proof.observation.block.number,anchorHash:p.proof.observation.block.hash,
    anchorAt:p.proof.observation.block.timestamp,anchorEvidenceHash:p.proof.finalityEvidenceHash,startHour,reviewedAt:p.reviewedAt,
    automatedRead:true,derivedDisplay:true,internalRetention:true,authenticatedAudience:true,completenessReviewed:true};
-  if(replacing)qualifySpotGrantV2(terms,p.validUntil,stamp);else qualifySpotGrant(terms,p.validUntil,stamp);return {terms,startHour};
+  if(allEvents)qualifySpotGrantV2(terms,p.validUntil,stamp);else qualifySpotGrant(terms,p.validUntil,stamp);return {terms,startHour};
  }
  if(p.action==="inspect"){check(exact(p,common),"INSPECT_MANIFEST_INVALID");return {};}
  check(hash(p.sourceTermsDigest),"EXACT_SOURCE_REQUIRED");
@@ -125,7 +125,7 @@ export async function inspectOperatorAction(db,p,prepared,apply=false){
  const applied=(await db.query("select version,name,digest from b03_admin.migrations order by version")).rows;
  check(expected.length>=49&&expected[47].name==="048-onchain-spot-research.sql"&&expected[48].name==="049-onchain-spot-read-board.sql"&&encode(expected)===encode(applied),"RELEASE_MIGRATION_MISMATCH");
  const {rows:[clock]}=await db.query("select floor(extract(epoch from clock_timestamp())*1000)::bigint::text as now");
- const stamp=Number(clock.now);check(integer(stamp)&&(!["install-source","replace-source","review-quality"].includes(p.action)||validTime(stamp,p.reviewedAt)&&p.validUntil>stamp),"REVIEW_EXPIRED");
+ const stamp=Number(clock.now);check(integer(stamp)&&(!["install-source","install-source-v2","replace-source","review-quality"].includes(p.action)||validTime(stamp,p.reviewedAt)&&p.validUntil>stamp),"REVIEW_EXPIRED");
  const query=`select id,enabled,revoked,health,reason,terms->>'identity' as identity,terms->>'wireMode' as wire_mode,terms->>'startHour' as start_hour,next_block::text,open_hour::text,
     floor(extract(epoch from last_success)*1000)::bigint::text as last_success,encode(sha256(convert_to(terms::text,'UTF8')),'hex') as terms_digest,
     floor(extract(epoch from valid_until)*1000)::bigint::text as valid_until, last_finalized,prior_hash,prior_at::text,terms->>'maxRequestsPerDay' as daily_cap,
@@ -137,6 +137,7 @@ export async function inspectOperatorAction(db,p,prepared,apply=false){
   const cut=Math.floor(stamp/H)*H,allEvents=existing.wire_mode===hourSliceVersionV2;
   const {rows:[counts]}=await db.query(`select count(*)::int as scanned,count(*) filter(where candle is not null)::int as complete,min((candle->>'trades')::int) as min_trades,min((candle->>'quoteVolume')::numeric)::text as min_quote_volume,
     max(((candle->>'high')::numeric-(candle->>'low')::numeric)/(candle->>'low')::numeric)::text as max_observed_range_ratio,
+    ${allEvents?"max(ceil(((event_audit->>'eventCount')::numeric-(event_audit->>'pricedCount')::numeric)*10000/nullif((event_audit->>'eventCount')::numeric,0))) filter(where candle is not null)::int":"NULL::int"} as max_nonprice_bps,
     encode(sha256(convert_to(jsonb_agg(${allEvents?"jsonb_build_array(opens_at,proof,candle,event_audit)":"jsonb_build_array(opens_at,proof,candle)"} order by opens_at)::text,'UTF8')),'hex') as proof
     from ta.onchain_spot_bar where scan_id=$1 and opens_at>=$2::bigint-192*3600000::bigint and opens_at<$2::bigint${allEvents?" and ta.onchain_spot_event_audit_valid(event_audit,candle,proof)":""}`,[p.sourceId,cut]);
   const {rows:[metrics]}=await db.query("select (select max(opens_at+3600000)::text from ta.onchain_spot_bar where scan_id=$1) as last_sealed_cut,count(*)::int as rolling_day,count(*) filter(where requested_at>clock_timestamp()-interval '5 minutes')::int as rolling_five_minutes from ta.onchain_spot_request where endpoint='base-publicnode-keyless.1' and requested_at>clock_timestamp()-interval '24 hours'",[p.sourceId]);
@@ -145,7 +146,7 @@ export async function inspectOperatorAction(db,p,prepared,apply=false){
     health:existing.health,reason:existing.reason,nextBlock:Number(existing.next_block),openHour:Number(existing.open_hour),lastSuccess:existing.last_success===null?null:Number(existing.last_success),
     lastSealedCut:metrics.last_sealed_cut===null?null:Number(metrics.last_sealed_cut),rollingDay:metrics.rolling_day,rollingFiveMinutes:metrics.rolling_five_minutes,validUntil:Number(existing.valid_until),previousQualityId:quality?.id??null,cut,
     completeHours:counts.complete,missingHours:counts.scanned-counts.complete,unscannedHours:192-counts.scanned,
-    windowProof:counts.complete===192?counts.proof:null,...(allEvents?{wireMode:hourSliceVersionV2}:{}),minTrades:counts.min_trades,minQuoteVolume:counts.min_quote_volume,maxObservedRangeRatio:counts.max_observed_range_ratio};
+    windowProof:counts.complete===192?counts.proof:null,...(allEvents?{wireMode:hourSliceVersionV2,maxObservedNonpriceBps:counts.max_nonprice_bps}:{}),minTrades:counts.min_trades,minQuoteVolume:counts.min_quote_volume,maxObservedRangeRatio:counts.max_observed_range_ratio};
  }
  if(p.action==="replace-source"){
   check(expected[49]?.name==="050-onchain-spot-all-events.sql"&&stamp<prepared.startHour,"REPLACEMENT_RELEASE_OR_START_INVALID");
@@ -160,11 +161,21 @@ export async function inspectOperatorAction(db,p,prepared,apply=false){
   return {action:p.action,sourceId:p.sourceId,identity,wireMode:hourSliceVersionV2,previousSource:old,discardedSealedHours:retained.sealed,discardedWindowDigest:retained.digest,discardedQuality:qualities,
     resetAcknowledged:true,startHour:prepared.startHour,validUntil:p.validUntil,dailyCap:p.dailyCap,rollingFiveMinuteCap:142};
  }
- if(p.action==="install-source"){
+ if(p.action==="install-source"||p.action==="install-source-v2"){
+  const allEvents=p.action==="install-source-v2";
+  check(!allEvents||expected[49]?.name==="050-onchain-spot-all-events.sql","ALL_EVENT_RELEASE_REQUIRED");
   check(stamp<prepared.startHour,"ALIGNED_START_EXPIRED");check(!active.length&&!existing,"SOURCE_CONFLICT");
+  // A new .2 grant must not replay any previous terminal source anchor or
+  // finalized history. Bind the previous durable frontier to the approved dry run.
+  let previousFinalized=null;
+  if(allEvents){
+   const {rows:[prior]}=await db.query("select max((last_finalized->>'number')::bigint)::text as height,max((last_finalized->>'timestamp')::bigint)::text as stamp from ta.onchain_spot_scan where revoked and terms->>'identity'=$1",[identity]);
+   check(prior.height===null||prepared.terms.anchorBlock>Number(prior.height)&&prepared.terms.anchorAt>=Number(prior.stamp),"FRESH_ANCHOR_REQUIRED");
+   if(prior.height!==null)previousFinalized={height:Number(prior.height),timestamp:Number(prior.stamp)};
+  }
   const {rows:[counts]}=await db.query("select count(*)::int as day_count,count(*) filter(where requested_at>clock_timestamp()-interval '5 minutes')::int as burst_count from ta.onchain_spot_request where endpoint='base-publicnode-keyless.1' and requested_at>clock_timestamp()-interval '24 hours'");
   check(counts.day_count<=p.dailyCap-41&&counts.burst_count<=142-41,"ROLLING_BUDGET_UNAVAILABLE");
-  return {action:p.action,sourceId:p.sourceId,identity,wireMode:hourSliceVersion,priorSource:"none",startHour:prepared.startHour,validUntil:p.validUntil,dailyCap:p.dailyCap,rollingFiveMinuteCap:142};
+  return {action:p.action,sourceId:p.sourceId,identity,wireMode:allEvents?hourSliceVersionV2:hourSliceVersion,priorSource:"none",...(allEvents?{previousFinalized}:{}),startHour:prepared.startHour,validUntil:p.validUntil,dailyCap:p.dailyCap,rollingFiveMinuteCap:142};
  }
  check(existing&&!existing.revoked&&existing.identity===identity&&[hourSliceVersion,hourSliceVersionV2].includes(existing.wire_mode)&&existing.terms_digest===p.sourceTermsDigest,"SOURCE_CHANGED");
  const qualities=(await db.query("select id,enabled,revoked,encode(sha256(convert_to(policy::text,'UTF8')),'hex') as policy_digest from ta.onchain_spot_quality where scan_id=$1 and not revoked order by id"+(apply?" for update":""),[p.sourceId])).rows;
@@ -183,7 +194,7 @@ export async function inspectOperatorAction(db,p,prepared,apply=false){
  return {action:p.action,sourceId:p.sourceId,identity,sourceTermsDigest:existing.terms_digest,quality:qualities,reason:p.reason};
 }
 async function execute(db,p,prepared){
- if(p.action==="install-source"||p.action==="replace-source"){
+ if(["install-source","install-source-v2","replace-source"].includes(p.action)){
   if(p.action==="replace-source"){
    await db.query("update ta.onchain_spot_quality set revoked=true,enabled=false where scan_id=$1 and not revoked",[p.previousSourceId]);
    check((await db.query("update ta.onchain_spot_scan set revoked=true,enabled=false where id=$1 and not revoked",[p.previousSourceId])).rowCount===1,"PREVIOUS_SOURCE_CHANGED");
@@ -242,7 +253,7 @@ export async function manageSpot(db,p,prepared,manifestDigest,approval=null,conf
   const state={...await inspectOperatorAction(db,p,prepared,apply),clusterFingerprint:scope.cluster_fingerprint,...(configFence===null?{}:{configFence})},approvalDigest=encode([manifestDigest,state]);
   if(apply){check(approval===approvalDigest,"APPROVAL_OR_STATE_CHANGED");await execute(db,p,prepared);}
   const result={...state,dryRun:!apply,manifestDigest,approvalDigest};
-  if(apply&&(p.action==="install-source"||p.action==="replace-source")){
+  if(apply&&["install-source","install-source-v2","replace-source"].includes(p.action)){
    const {rows:[source]}=await db.query("select encode(sha256(convert_to(terms::text,'UTF8')),'hex') as digest,enabled from ta.onchain_spot_scan where id=$1",[p.sourceId]);
    check(source.enabled&&hash(source.digest),"SOURCE_VERIFY_FAILED");result.sourceTermsDigest=source.digest;
   }

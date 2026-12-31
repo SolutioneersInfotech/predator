@@ -121,3 +121,13 @@ After actual complete warmup, `.2` `review-quality` uses
 `maxNonpriceBps` restriction in `thresholds`. The exact window proof includes
 all event audits. A policy ratio rejects an hour rather than lowering a
 threshold or inventing observations; `.1` review/proof remains unchanged.
+
+For a virgin installation or reinstatement **after explicit revocation** of
+all previous sources, `install-source-v2` uses the same protected v2 evidence
+and new UUID but no previous-source/reset keys. Any nonrevoked source, even
+an expired or disabled one, blocks installation. The prospective anchor must
+advance beyond all retained terminal source finality, with no rolling quota
+reset and no quality/history inheritance. A revoked UUID cannot be reused.
+`inspect` reports the maximum observed nonprice ratio (rounded up in basis
+points over valid priced hours; null when no priced hours), to support separate
+operator quality review, not automatic thresholds.

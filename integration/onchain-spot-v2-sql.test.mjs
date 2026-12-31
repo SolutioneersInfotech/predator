@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {createHash,randomUUID} from "node:crypto";
 import pg from "pg";
 import {admin} from "../db/scripts/admin.mjs";
+import {manageSpot} from "../db/scripts/configure-onchain-spot.mjs";
 import {readSpotBoard} from "../src/picks/intelligence/onchain/board.ts";
 import {onchainSpotStore} from "../src/picks/intelligence/onchain/store.ts";
 import {fixtureTerms,header,hash,meta} from "../tests/fixtures/onchain-prospective.mjs";
@@ -38,9 +39,9 @@ function linearClient(database="ta_paper"){
 }
 
 test("versioned .2 grant, atomic replacement rollback, old fenced lease and shared quota survive; .2 capped commits persist all-event audit", {timeout:60000},async t=>{
- const db=await admin("ta_paper"),old=randomUUID(),fresh=randomUUID(),bad=randomUUID(),store=onchainSpotStore(process.env);
+ const db=await admin("ta_paper"),old=randomUUID(),fresh=randomUUID(),bad=randomUUID();let store=onchainSpotStore(process.env);
  t.after(async()=>{try{await cleanup(db,[old,fresh,bad]);}finally{await store.close();await db.end();}});
- const from=Math.floor(Date.now()/H)*H-2*H,prior=terms1(from),terms=terms2(from),legacy={...terms,...{wireMode:hourSliceVersion,hourSlicePolicy:policy1,hourSlicePolicyHash:hourSlicePolicyDigest(policy1)}};
+ const from=Math.floor(Date.now()/H)*H-3*H,prior=terms1(from),terms=terms2(from),legacy={...terms,...{wireMode:hourSliceVersion,hourSlicePolicy:policy1,hourSlicePolicyHash:hourSlicePolicyDigest(policy1)}};
  await assert.rejects(insert(db,bad,{...terms,hourSlicePolicy:{...policy2,nonpriceSemantics:"unknown"}}),{code:"23514"});
  await assert.rejects(insert(db,bad,{...terms,hourSlicePolicy:policy1}),{code:"23514"});
  await insert(db,old,prior);const oldLease=await store.claim();assert.equal(oldLease.id,old);assert.equal(await store.consume(oldLease),true);
@@ -83,11 +84,15 @@ test("versioned .2 grant, atomic replacement rollback, old fenced lease and shar
   if(m==="eth_call")return p[0].to===market.factory?"0x"+terms.pool.slice(2).padStart(64,"0"):"0x"+words(p[0].to===market.baseToken?18:6);
   if(m==="eth_getLogs"){
    const first=Number(BigInt(p[0].fromBlock)),last=Number(BigInt(p[0].toBlock));
-   return [first,first+1,first+2].filter(n=>n<=last).map((n,i)=>({address:terms.pool,removed:false,blockNumber:qty(n),blockHash:hash(n),transactionHash:hash(n+1000000),transactionIndex:qty(0),logIndex:qty(i),topics:[SWAP_TOPIC,hash(1),hash(2)],data:"0x"+[i===0?1n:0n,0n,2n**96n,123n,0n].map(words).join("")}));
+   return [first,first+1,first+2].filter(n=>n<=last).map((n,i)=>({address:terms.pool,removed:false,blockNumber:qty(n),blockHash:hash(n),transactionHash:hash(n+1000000),transactionIndex:qty(0),logIndex:qty(i),topics:[SWAP_TOPIC,hash(1),hash(2)],data:"0x"+[i===0?1n:i===2&&h(n).timestamp>=from+H?10n**18n:0n,i===2&&h(n).timestamp>=from+H?-2000n*10n**6n:0n,2n**96n,123n,0n].map(words).join("")}));
   }throw Error("unexpected mock method");
  };
  let sealed=0,rejected=0;
- for(let i=0;i<7;i++){
+ for(let i=0;i<13&&sealed<2;i++){
+  if(i===3||i===8){await store.close();store=onchainSpotStore(process.env);}
+  // Disposable clock fixtures simulate elapsed burst windows without changing
+  // the 24-hour debt or touching a real provider. Retain all request rows.
+  if(i>0&&i%4===0)await db.query("update ta.onchain_spot_request set requested_at=requested_at-interval '6 minutes'");
   await db.query("update ta.onchain_spot_scan set due=clock_timestamp() where id=$1",[fresh]);
   lease=await store.claim();assert.equal(lease.id,fresh);
   const slice=await readFinalizedHourSliceV2({...terms,validUntil:lease.until},policy2,lease.nextBlock,lease.nextBlock+4095,lease.priorHash,rpc,
@@ -112,12 +117,16 @@ test("versioned .2 grant, atomic replacement rollback, old fenced lease and shar
   assert.equal(await store.commit(lease,commit),true);sealed+=commit.bars.length;
   assert.equal(await store.valid(lease),false);
  }
- assert.ok(rejected>=20);assert.equal(sealed,1);
- const rows=(await db.query("select candle,proof,event_audit from ta.onchain_spot_bar where scan_id=$1",[fresh])).rows;
- assert.equal(rows.length,1);assert.equal(rows[0].candle,null);assert.equal(rows[0].event_audit.receipt,rows[0].proof);assert.ok(rows[0].event_audit.eventCount>0);
- assert.equal(rows[0].event_audit.pricedCount,0);assert.equal((await store.status()).lastSealedCut,from+H);
+ assert.ok(rejected>=20);assert.equal(sealed,2);
+ const rows=(await db.query("select candle,proof,event_audit from ta.onchain_spot_bar where scan_id=$1 order by opens_at",[fresh])).rows;
+ assert.equal(rows.length,2);assert.equal(rows[0].candle,null);assert.equal(rows[0].event_audit.receipt,rows[0].proof);assert.ok(rows[0].event_audit.eventCount>0);
+ assert.equal(rows[0].event_audit.pricedCount,0);assert.equal((await store.status()).lastSealedCut,from+2*H);
+ assert.ok(rows[1].event_audit.pricedCount>0&&rows[1].event_audit.positiveInputZeroOutputCount>0&&rows[1].event_audit.zeroDeltasCount>0);
+ assert.equal(rows[1].candle.trades,rows[1].event_audit.pricedCount);assert.equal(rows[1].candle.volume,String(rows[1].event_audit.pricedCount));assert.equal(rows[1].candle.open,"2000");assert.equal(rows[1].event_audit.receipt,rows[1].proof);
+ const view=await manageSpot(db,{version:"tradeastra-spot-operator.1",action:"inspect",identity:terms.identity,sourceId:fresh},{},sha("fixture-read"));
+ assert.equal(view.maxObservedNonpriceBps,Math.ceil((rows[1].event_audit.eventCount-rows[1].event_audit.pricedCount)*10000/rows[1].event_audit.eventCount));
  await db.query("update ta.onchain_spot_scan set due=clock_timestamp() where id=$1",[fresh]);lease=await store.claim();
- const stored=await store.window(lease);assert.equal(stored[0].eventAudit.eventCount,rows[0].event_audit.eventCount);
+ const stored=await store.window(lease);assert.equal(stored[0].eventAudit.eventCount,rows[0].event_audit.eventCount);assert.deepEqual(stored[1].eventAudit,rows[1].event_audit);
  assert.equal(await store.defer(lease),true);
  await db.query("update ta.onchain_spot_scan set revoked=true,enabled=false where id=$1",[fresh]);
  assert.equal((await db.query("select count(*)::int n from ta.onchain_spot_bar where scan_id=$1",[fresh])).rows[0].n,0);
