@@ -20,6 +20,7 @@ jobs:
         with:
           node-version: 24.22.3
       - run: npm ci --ignore-scripts --no-audit
+      - run: npm run build
       - name: Rehearse installation and recovery on two isolated databases
         shell: bash
         run: |
