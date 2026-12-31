@@ -37,7 +37,10 @@ export function spotIdentity(chainId:ChainId) {
  return Object.freeze({...chainId===1?ethereum:base,kind:"spot" as const,base:"WETH",quote:"USDC",baseDecimals:18,quoteDecimals:6,
   executionAuthority:"NONE" as const});
 }
-const identities=(chainId:ChainId,pool:string)=>sha([spotIdentity(chainId),pool]);
+export function spotSourceIdentity(chainId:ChainId,pool:string){
+ must(typeof pool==="string"&&address.test(pool)&&pool!=="0x"+"0".repeat(40));
+ return sha([spotIdentity(chainId),pool]);
+}
 export const MAX_BLOCKS=10_000,MAX_LOGS=1000,MAX_LOG_BLOCKS=128,MAX_REQUESTS=MAX_LOG_BLOCKS+10;
 
 // Port must be bound by a protected operator to the reviewed host with no redirects,
@@ -139,7 +142,7 @@ export async function readFinalizedSwapChunk(a:SpotAuthorization,first:number,la
  must(newFinal.number>=finalized.number&&newFinal.timestamp>=finalized.timestamp&&newFinal.timestamp<=now()&&
   (newFinal.number!==finalized.number||newFinal.hash===finalized.hash));
  await guard();const receivedAt=now();authorized(a,receivedAt);
- return {identity:identities(a.chainId,a.pool),chainId:a.chainId,pool:a.pool,termsEvidenceHash:a.termsEvidenceHash,poolEvidenceHash:a.poolEvidenceHash,first:start,last:end,finalized,receivedAt,swaps};
+ return {identity:spotSourceIdentity(a.chainId,a.pool),chainId:a.chainId,pool:a.pool,termsEvidenceHash:a.termsEvidenceHash,poolEvidenceHash:a.poolEvidenceHash,first:start,last:end,finalized,receivedAt,swaps};
 }
 
 export const HOUR=3600000;
@@ -156,7 +159,7 @@ export function hourlySpotBars(chunks:readonly Chunk[],from:number,to:number):{c
  let count=0;
  for(let i=0;i<chunks.length;i++){
   const c=chunks[i]!,prior=chunks[i-1];
-  must(c.identity===first.identity&&c.pool===first.pool&&c.chainId===first.chainId&&c.identity===identities(c.chainId,c.pool)&&digest.test(c.termsEvidenceHash)&&
+  must(c.identity===first.identity&&c.pool===first.pool&&c.chainId===first.chainId&&c.identity===spotSourceIdentity(c.chainId,c.pool)&&digest.test(c.termsEvidenceHash)&&
    c.termsEvidenceHash===first.termsEvidenceHash&&digest.test(c.poolEvidenceHash)&&c.poolEvidenceHash===first.poolEvidenceHash&&integer(c.receivedAt)&&c.receivedAt>=c.finalized.timestamp&&
    c.first.number<=c.last.number&&c.last.number<=c.finalized.number&&c.first.timestamp<=c.last.timestamp&&c.last.timestamp<=c.finalized.timestamp&&
    (!prior||prior.last.number+1===c.first.number&&prior.last.hash===c.first.parentHash&&prior.last.timestamp<=c.first.timestamp));

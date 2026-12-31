@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {SWAP_TOPIC,HOUR,spotIdentity,readFinalizedSwapChunk,hourlySpotBars,MAX_LOGS} from "../src/marketData/onchain/uniswapV3.ts";
+import {SWAP_TOPIC,HOUR,spotIdentity,spotSourceIdentity,readFinalizedSwapChunk,hourlySpotBars,MAX_LOGS} from "../src/marketData/onchain/uniswapV3.ts";
 import {basePublicNodeRpc,basePublicNodeEndpoint} from "../src/marketData/onchain/publicNode.ts";
 import {evaluateSpotConsensus,spotWindow} from "../src/picks/intelligence/spotModel.ts";
 
@@ -109,7 +109,7 @@ test("Base transport fixed host, response ID, RPC allowlist, bounded failures",a
  }
 });
 test("spot-only model emits a descriptive observation, no execution, leverage, target or fabricated confidence",()=>{
- const cut=to,identity="9".repeat(64),termsEvidenceHash="a".repeat(64),poolEvidenceHash="b".repeat(64);
+ const cut=to,identity=spotSourceIdentity(8453,pool),termsEvidenceHash="a".repeat(64),poolEvidenceHash="b".repeat(64);
  const policy={identity,termsEvidenceHash,poolEvidenceHash,qualityEvidenceHash:"c".repeat(64),reviewedAt:now-1,validUntil:now+HOUR,minTradesPerHour:3,minQuoteVolume:"100",maxHourlyRangeRatio:"0.2"};
  const bars=Array.from({length:spotWindow},(_,i)=>{
   const opensAt=cut-(spotWindow-i)*HOUR,price=1000+i;
@@ -126,4 +126,8 @@ test("spot-only model emits a descriptive observation, no execution, leverage, t
  assert.throws(()=>evaluateSpotConsensus(bars,policy,cut+HOUR));
  assert.throws(()=>evaluateSpotConsensus([{...bars[0],trades:0},...bars.slice(1)],policy,now));
  assert.throws(()=>evaluateSpotConsensus([{...bars[0],quote:"USD"},...bars.slice(1)],policy,now));
+ assert.throws(()=>evaluateSpotConsensus(bars.map(b=>({...b,chainId:1})),policy,now));
+ assert.throws(()=>evaluateSpotConsensus(bars.map(b=>({...b,pool:"0x"+"dc".repeat(20)})),policy,now));
+ assert.throws(()=>evaluateSpotConsensus(bars.map(b=>({...b,chainId:56})),policy,now));
+ assert.throws(()=>evaluateSpotConsensus(bars.map(b=>({...b,pool:"0x"+"0".repeat(40)})),policy,now));
 });

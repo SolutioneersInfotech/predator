@@ -2,7 +2,7 @@
 import {createHash} from "node:crypto";
 import {decimal,format} from "../../quantitative/decimal.js";
 import {createTrendFeatures,dailyCrypto} from "../../quantitative/trendFeatures.js";
-import {HOUR,type SpotBar} from "../../marketData/onchain/uniswapV3.js";
+import {HOUR,spotSourceIdentity,type SpotBar} from "../../marketData/onchain/uniswapV3.js";
 
 export const spotModel="tradeastra-spot-consensus.1";
 export const spotWindow=192;
@@ -34,8 +34,9 @@ export function evaluateSpotConsensus(bars:readonly SpotBar[],policy:SpotResearc
  const features=createTrendFeatures(policy.identity,HOUR,{...dailyCrypto,annualObservations:"8760"});
  let latest:ReturnType<typeof features.advance>|undefined;
  const first=bars[0]!;
+ must(spotSourceIdentity(first.chainId,first.pool)===policy.identity);
  for(const [i,b] of bars.entries()){
-  must(b.identity===policy.identity&&b.termsEvidenceHash===policy.termsEvidenceHash&&b.poolEvidenceHash===policy.poolEvidenceHash&&b.chainId===first.chainId&&b.pool===first.pool&&
+  must(b.identity===policy.identity&&spotSourceIdentity(b.chainId,b.pool)===policy.identity&&b.termsEvidenceHash===policy.termsEvidenceHash&&b.poolEvidenceHash===policy.poolEvidenceHash&&b.chainId===first.chainId&&b.pool===first.pool&&
    b.base==="WETH"&&b.quote==="USDC"&&b.basis==="finalized_pool_swap_average"&&b.executionAuthority==="NONE"&&
    hash.test(b.receipt)&&b.opensAt===cut-(spotWindow-i)*HOUR&&b.closesAt===b.opensAt+HOUR&&integer(b.availableAt)&&b.availableAt>=b.closesAt&&b.availableAt<=now&&
    integer(b.trades)&&b.trades>=policy.minTradesPerHour&&decimal(b.quoteVolume)>=decimal(policy.minQuoteVolume)&&decimal(b.volume)>0n);
