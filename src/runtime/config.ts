@@ -7,6 +7,7 @@ export type Binding={issuer:string;subject:string;tenantId:string;memberId:strin
 export function configuration(env:NodeJS.ProcessEnv){
  const port=Number(env.PORT??3000),origin=env.TA_ORIGIN;
  if(env.B03_HOST!=='127.0.0.1'||(!/^\d+$/.test(env.B03_PORT??'')||Number(env.B03_PORT)<1||Number(env.B03_PORT)>65535))throw new RuntimeDiagnosticError('CONFIGURATION_MISSING','Set B03_HOST=127.0.0.1 and a valid B03_PORT.');
+ if(env.TA_ONCHAIN_SPOT_PICKS!==undefined&&!["0","1"].includes(env.TA_ONCHAIN_SPOT_PICKS))throw new RuntimeDiagnosticError("CONFIGURATION_INVALID","TA_ONCHAIN_SPOT_PICKS must be 0 or 1.");
  const cloud=env.TA_PROFILE==="gcp-loopback";
  if(env.TA_STRATEGY_SIMULATION!==undefined&&!["0","1"].includes(env.TA_STRATEGY_SIMULATION))throw new RuntimeDiagnosticError("CONFIGURATION_INVALID","TA_STRATEGY_SIMULATION must be 0 or 1.");
  if(cloud&&(origin!=="https://tradeastra.solutioneers.in"||env.TA_OIDC_ISSUER!=="https://auth.solutioneers.in"||
