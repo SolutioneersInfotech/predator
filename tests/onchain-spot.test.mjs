@@ -1,0 +1,138 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {SWAP_TOPIC,HOUR,spotIdentity,spotSourceIdentity,readFinalizedSwapChunk,hourlySpotBars,MAX_LOGS} from "../src/marketData/onchain/uniswapV3.ts";
+import {basePublicNodeRpc,basePublicNodeEndpoint} from "../src/marketData/onchain/publicNode.ts";
+import {evaluateSpotConsensus,spotWindow} from "../src/picks/intelligence/spotModel.ts";
+
+const t=1_800_000_000_000,from=Math.floor(t/HOUR)*HOUR,to=from+2*HOUR,now=to+30_000;
+const hash=n=>"0x"+BigInt(n).toString(16).padStart(64,"0");
+const qty=n=>"0x"+BigInt(n).toString(16);
+const word=n=>BigInt.asUintN(256,BigInt(n)).toString(16).padStart(64,"0");
+const pool="0x"+"ab".repeat(20);
+const auth=chainId=>({chainId,pool,termsEvidenceHash:"a".repeat(64),poolEvidenceHash:"b".repeat(64),reviewedAt:now-1,validUntil:now+HOUR,
+ automatedRead:true,derivedDisplay:true,internalRetention:true,authenticatedAudience:true,completenessReviewed:true});
+const guard=async()=>{},consume=async()=>true,clock=()=>now;
+const timestamps=new Map([[1,from-1000],[2,from+1000],[3,from+2000],[4,to],[5,to+1000]]);
+const block=(n)=>({number:qty(n),hash:hash(n),parentHash:hash(n-1),timestamp:qty(timestamps.get(n)/1000)});
+function log(chainId,n,index,price,amount=1n){
+ const base=amount*10n**18n,quote=-BigInt(price)*amount*10n**6n,
+  amounts=chainId===1?[quote,base]:[base,quote];
+ return {address:pool,removed:false,blockNumber:qty(n),blockHash:hash(n),transactionHash:hash(100+n),transactionIndex:qty(0),logIndex:qty(index),
+  topics:[SWAP_TOPIC,hash(111),hash(112)],data:"0x"+[...amounts,2n**96n,123n,0n].map(word).join("")};
+}
+function fixture(chainId,logs=[log(chainId,3,1,2100),log(chainId,2,1,2000,2n),log(chainId,3,0,1900)]){
+ const calls=[];
+ const rpc=async(method,params)=>{
+  calls.push({method,params});
+  if(method==="eth_chainId")return qty(chainId);
+  if(method==="eth_getBlockByNumber")return block(params[0]==="finalized"?5:Number(BigInt(params[0])));
+  if(method==="eth_getLogs")return logs;
+  if(method==="eth_call"){
+   assert.deepEqual(params[1],{blockHash:hash(5),requireCanonical:true});
+   const id=spotIdentity(chainId),{to,data}=params[0];
+   if(to===id.factory){
+    const [a,b]=[id.baseToken,id.quoteToken].sort();
+    assert.equal(data,"0x1698ee82"+a.slice(2).padStart(64,"0")+b.slice(2).padStart(64,"0")+word(id.feeTier));
+    return "0x"+pool.slice(2).padStart(64,"0");
+   }
+   assert.equal(data,"0x313ce567");assert.ok([id.baseToken,id.quoteToken].includes(to));
+   return "0x"+word(to===id.baseToken?18:6);
+  }
+  throw Error("unexpected RPC method");
+ };
+ return {rpc,calls};
+}
+
+for(const chainId of [1,8453])test("finalized exact trade deltas normalize orientation on chain "+chainId,async()=>{
+ const {rpc,calls}=fixture(chainId);
+ let before=0,permits=0;
+ const chunk=await readFinalizedSwapChunk(auth(chainId),1,4,rpc,async()=>{++before;},async()=>{++permits;return true;},clock);
+ assert.equal(permits,calls.length);assert.ok(before>calls.length*2);
+ assert.deepEqual(chunk.swaps.map(s=>s.price),["2000","1900","2100"]);
+ assert.deepEqual(calls.find(c=>c.method==="eth_getLogs").params,[{address:pool,topics:[SWAP_TOPIC],fromBlock:"0x1",toBlock:"0x4"}]);
+ const {candles,missing}=hourlySpotBars([chunk],from,to);
+ assert.deepEqual(missing,[from+HOUR]);assert.equal(candles.length,1);
+ assert.deepEqual(Object.fromEntries(["open","high","low","close","volume","quoteVolume","trades","base","quote","chainId","executionAuthority"].map(k=>[k,candles[0][k]])),
+  {open:"2000",high:"2100",low:"1900",close:"2100",volume:"4",quoteVolume:"8000",trades:3,base:"WETH",quote:"USDC",chainId,executionAuthority:"NONE"});
+});
+
+test("wrong rights, revoked lease, budget and chain fail before source reads",async()=>{
+ let n=0;const f=fixture(8453),rpc=async(...args)=>{++n;return f.rpc(...args);};
+ await assert.rejects(readFinalizedSwapChunk({...auth(8453),automaticRead:false,automatedRead:false},1,4,rpc,guard,consume,clock));
+ await assert.rejects(readFinalizedSwapChunk(auth(8453),1,4,rpc,async()=>{throw Error("revoked");},consume,clock));
+ await assert.rejects(readFinalizedSwapChunk(auth(8453),1,4,rpc,guard,async()=>false,clock));
+ assert.equal(n,0);
+ await assert.rejects(readFinalizedSwapChunk(auth(1),1,4,rpc,guard,consume,clock));
+ assert.equal(n,1);
+});
+test("malformed logs, removed, duplicate, wrong block, truncated and unfinalized data fail closed",async()=>{
+ const valid=log(8453,2,1,2000);
+ const bads=[[{...valid,removed:true}],[{...valid,blockHash:hash(9)}],[{...valid,data:valid.data.slice(0,-2)}],
+  [{...valid,address:"0x"+"ff".repeat(20)}],[valid,valid],Array(MAX_LOGS).fill(valid),
+  [{...valid,blockNumber:qty(6)}]];
+ for(const logs of bads){
+  await assert.rejects(readFinalizedSwapChunk(auth(8453),1,4,fixture(8453,logs).rpc,guard,consume,clock));
+ }
+ await assert.rejects(readFinalizedSwapChunk(auth(8453),1,6,fixture(8453).rpc,guard,consume,clock));
+});
+test("finalized head rollback, factory mismatch, expired review deny",async()=>{
+ const f=fixture(8453);let finalCount=0;
+ await assert.rejects(readFinalizedSwapChunk(auth(8453),1,4,async(method,params)=>{
+  if(method==="eth_getBlockByNumber"&&params[0]==="finalized"&&++finalCount===2)return {...block(5),hash:hash(999)};
+  return f.rpc(method,params);
+ },guard,consume,clock));
+ await assert.rejects(readFinalizedSwapChunk(auth(8453),1,4,async(method,params)=>method==="eth_call"?"0x"+word(0):f.rpc(method,params),guard,consume,clock));
+ await assert.rejects(readFinalizedSwapChunk({...auth(8453),validUntil:now},1,4,f.rpc,guard,consume,clock));
+});
+test("empty trade range is not candle, adjacent coverage and terms enforced",async()=>{
+ const empty=await readFinalizedSwapChunk(auth(8453),1,4,fixture(8453,[]).rpc,guard,consume,clock);
+ assert.deepEqual(hourlySpotBars([empty],from,to),{candles:[],missing:[from,from+HOUR]});
+ const a=await readFinalizedSwapChunk(auth(8453),1,2,fixture(8453,[]).rpc,guard,consume,clock);
+ const b=await readFinalizedSwapChunk(auth(8453),3,4,fixture(8453,[]).rpc,guard,consume,clock);
+ assert.equal(hourlySpotBars([a,b],from,to).missing.length,2);
+ assert.throws(()=>hourlySpotBars([a,{...b,first:{...b.first,parentHash:hash(88)}}],from,to));
+ assert.throws(()=>hourlySpotBars([a,{...b,termsEvidenceHash:"d".repeat(64)}],from,to));
+ assert.throws(()=>hourlySpotBars([a,{...b,poolEvidenceHash:"d".repeat(64)}],from,to));
+ assert.throws(()=>hourlySpotBars([{...empty,first:{...empty.first,timestamp:from}}],from,to));
+});
+test("Base transport fixed host, response ID, RPC allowlist, bounded failures",async()=>{
+ let calls=0;
+ const signal=new AbortController().signal;
+ const rpc=basePublicNodeRpc(signal,async(url,options)=>{
+  calls++;assert.equal(url,basePublicNodeEndpoint);assert.equal(options.redirect,"error");assert.equal(options.credentials,"omit");
+  const req=JSON.parse(options.body);assert.equal(req.method,"eth_chainId");return new Response(JSON.stringify({jsonrpc:"2.0",id:req.id,result:"0x2105"}));
+ });
+ assert.equal(await rpc("eth_chainId",[]),"0x2105");
+ await assert.rejects(rpc("eth_sendRawTransaction",[]));assert.equal(calls,1);
+ for(const response of [new Response("ignored",{status:429}),new Response(JSON.stringify({jsonrpc:"2.0",id:999,result:1})),new Response("a".repeat(1024*1024+1))]){
+  await assert.rejects(basePublicNodeRpc(signal,async()=>response)("eth_chainId",[]));
+ }
+});
+test("spot-only model emits a descriptive observation, no execution, leverage, target or fabricated confidence",()=>{
+ const cut=to,identity=spotSourceIdentity(8453,pool),termsEvidenceHash="a".repeat(64),poolEvidenceHash="b".repeat(64);
+ const policy={identity,termsEvidenceHash,poolEvidenceHash,qualityEvidenceHash:"c".repeat(64),reviewedAt:now-1,validUntil:now+HOUR,minTradesPerHour:3,minQuoteVolume:"100",maxHourlyRangeRatio:"0.2"};
+ const bars=Array.from({length:spotWindow},(_,i)=>{
+  const opensAt=cut-(spotWindow-i)*HOUR,price=1000+i;
+  return {identity,termsEvidenceHash,poolEvidenceHash,chainId:8453,pool,opensAt,closesAt:opensAt+HOUR,availableAt:now,
+   open:String(price),high:String(price+1),low:String(price-1),close:String(price),trades:3,volume:"1",quoteVolume:"1000",
+   base:"WETH",quote:"USDC",basis:"finalized_pool_swap_average",receipt:(i+1).toString(16).padStart(64,"0"),executionAuthority:"NONE"};
+ });
+ const a=evaluateSpotConsensus(bars,policy,now);
+ assert.equal(a.direction,"bullish");assert.equal(a.market,"on-chain-spot");assert.equal(a.quote,"USDC");
+ assert.equal(a.executionAuthority,"NONE");assert.equal(a.confidencePct,null);assert.equal(a.leverageSuggestion,null);
+ assert.equal(a.takeProfit,null);assert.equal(a.stopLoss,null);
+ assert.deepEqual(a,evaluateSpotConsensus(bars,policy,now));
+ const altered=[...bars.slice(0,-1),{...bars.at(-1),close:String(Number(bars.at(-1).close)-0.5)}];
+ const b=evaluateSpotConsensus(altered,policy,now);
+ assert.deepEqual(b.votes,a.votes);assert.notEqual(b.referencePrice,a.referencePrice);assert.notEqual(b.receipt,a.receipt);
+ const alteredVolume=[...bars.slice(0,-1),{...bars.at(-1),quoteVolume:"1001"}];
+ assert.notEqual(evaluateSpotConsensus(alteredVolume,policy,now).receipt,a.receipt);
+ assert.throws(()=>evaluateSpotConsensus(bars.slice(1),policy,now));
+ assert.throws(()=>evaluateSpotConsensus(bars,policy,cut+HOUR));
+ assert.throws(()=>evaluateSpotConsensus([{...bars[0],trades:0},...bars.slice(1)],policy,now));
+ assert.throws(()=>evaluateSpotConsensus([{...bars[0],quote:"USD"},...bars.slice(1)],policy,now));
+ assert.throws(()=>evaluateSpotConsensus(bars.map(b=>({...b,chainId:1})),policy,now));
+ assert.throws(()=>evaluateSpotConsensus(bars.map(b=>({...b,pool:"0x"+"dc".repeat(20)})),policy,now));
+ assert.throws(()=>evaluateSpotConsensus(bars.map(b=>({...b,chainId:56})),policy,now));
+ assert.throws(()=>evaluateSpotConsensus(bars.map(b=>({...b,pool:"0x"+"0".repeat(40)})),policy,now));
+});
