@@ -21,23 +21,30 @@ export function hourSliceCapacity(job:Lease){
 // transport is constructed before a live operator-qualified receipt.
 export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
  store:SpotStore=onchainSpotStore(env),rpcFactory:(signal:AbortSignal)=>ReadRpc=basePublicNodeRpc,
- readChunk=readFinalizedSwapChunk,now=Date.now,capacity=(job:Lease)=>job.terms.wireMode===hourSliceVersion?hourSliceCapacity(job):prospectiveDailyCapacity(job.terms.maxRequestsPerDay).feasible,readSlice=readFinalizedHourSlice){
+ readChunk=readFinalizedSwapChunk,now=Date.now,capacity=(job:Lease)=>job.terms.wireMode===hourSliceVersion?hourSliceCapacity(job):prospectiveDailyCapacity(job.terms.maxRequestsPerDay).feasible,readSlice=readFinalizedHourSlice,
+ admissionOpen:()=>Promise<boolean>=async()=>env.TA_PROFILE!=="gcp-loopback"){
  let pending:Promise<void>|undefined,next=0,closed=false;
  const abort=new AbortController(),stop=AbortSignal.any([signal,abort.signal]);
+ // GCP refuses claims and provider transport while the existing durable
+ // deployment admission gate is closed or unavailable. No venue or user
+ // broker credentials are needed to read that internal infrastructure gate.
+ const admitted=async()=>{try{return await admissionOpen()===true;}catch{return false;}};
  async function run(){
+  if(!await admitted()||stop.aborted)return;
   const claimed=await store.claim();if(!claimed.id)return;
   const job=claimed as Lease,r={id:job.id,lease:job.lease};
-  let shrink=false,delay=300000,budgetDenied=false,used=0;
+  let shrink=false,delay=300000,budgetDenied=false,used=0,admissionDenied=false;
   const runSignal=AbortSignal.any([stop,AbortSignal.timeout(75000)]);
-  const guard=async()=>{if(runSignal.aborted||now()>=job.leaseUntil||!await store.valid(r))throw Error("Spot lease unavailable");};
-  const consume=async()=>{const ok=await store.consume(r);if(!ok){delay=300000;budgetDenied=true;}else used++;return ok;};
+  const requireAdmission=async()=>{if(!await admitted()){admissionDenied=true;throw Error("Spot deployment admission unavailable");}};
+  const guard=async()=>{await requireAdmission();if(runSignal.aborted||now()>=job.leaseUntil||!await store.valid(r))throw Error("Spot lease unavailable");};
+  const consume=async()=>{await requireAdmission();const ok=await store.consume(r);if(!ok){delay=300000;budgetDenied=true;}else used++;return ok;};
   try{
    qualifySpotGrant(job.terms,job.until,now());validateProspectiveCursor(job.terms,job);
    if(!Number.isInteger(job.chunkBlocks)||job.chunkBlocks<16||job.chunkBlocks>(job.terms.wireMode===hourSliceVersion?4096:1024))
     throw Error("Spot source not qualified");
    await guard();
    if(!capacity(job)){await store.blockCapacity(r);return;}
-   const rpc=rpcFactory(runSignal);
+   await requireAdmission();const rpc=rpcFactory(runSignal);
    await guard();if(!await consume())throw Error("Spot budget unavailable");
    await guard();const head=await rpc("eth_getBlockByNumber",["finalized",false]);await guard();
    const value=(head as {number?:unknown})?.number;
@@ -55,6 +62,9 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
    const commit=advanceSpotCursor(job.terms,job,chunk,now());
    await guard();await store.commit(r,commit);
   }catch(error){
+   // Planned deployment does not represent data/provider failure. An in-flight
+   // read may have completed, but every subsequent guarded call is denied.
+   if(admissionDenied){if(!stop.aborted&&await store.valid(r))await store.defer(r);return;}
    if(job.terms.wireMode===hourSliceVersion)shrink=false;
    if(error instanceof Error&&error.message==="Spot RPC rate limited"){delay=900000;shrink=false;}
    // Only shrink for a quota-denied chunk if this very claim consumed its
@@ -68,4 +78,9 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
  return {poll(){if(env.TA_ONCHAIN_SPOT_PICKS!=="1"||closed||stop.aborted||pending||now()<next)return pending;
     next=now()+1000;pending=run().catch(()=>console.warn("onchain_spot_pass_unavailable")).finally(()=>{pending=undefined;});return pending;},
    async close(){closed=true;abort.abort();await pending;await store.close();}};
+}
+
+/** Production entry point: the platform admission callback is explicit. */
+export function deploymentGatedSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,admissionOpen:()=>Promise<boolean>){
+ return onchainSpotScheduler(env,signal,undefined,undefined,undefined,undefined,undefined,undefined,admissionOpen);
 }

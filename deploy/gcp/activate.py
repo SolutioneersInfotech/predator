@@ -1198,6 +1198,19 @@ def configure_onchain_spot(arg):
     # present immediately before bounded advisory-locked enable.
     require(spot_runtime_identity(active,True)==identity and drain_state()==drain)
     spot_source_enable(source,terms,'activate')
+    # The gated scanner cannot claim/read while this exact deployment gate
+    # remains closed. Re-prove the same processes through the SQL enable.
+    try:
+        require(drain_state()==drain)
+        post=verify_spot_runtime(active,'1',marker['new'],True,drain)
+        require(post==identity and spot_runtime_identity(active,True)==identity and drain_state()==drain)
+        spot_source_ready(source,terms,'active')
+    except Exception:
+        # Do not reopen admission or pretend a replacement PID was verified.
+        # Exact revoke may already have fenced the source; never reenable it.
+        require(drain_state()==drain)
+        spot_source_recovery_fence(marker)
+        raise
     require(drain_state()==drain)
     mark_success(BACKUPS/marker['backup'])
     finish_spot(marker,'enabled-verified')

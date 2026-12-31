@@ -6,6 +6,7 @@ import {admin} from "../db/scripts/admin.mjs";
 import {fixtureTerms} from "../tests/fixtures/onchain-prospective.mjs";
 import {hourSlicePolicyDigest,hourSliceVersion} from "../src/marketData/onchain/hourSlice.ts";
 import {onchainSpotStore} from "../src/picks/intelligence/onchain/store.ts";
+import {createPostgresTestnetStore,createTestnetPool} from "../src/testnet/store.ts";
 import {onchainSpotScheduler} from "../src/picks/intelligence/onchain/scheduler.ts";
 
 // Evaluate the Python helper's exact SQL predicates against real disposable
@@ -14,12 +15,13 @@ const condition=(id,digest,stage)=>execFileSync("python3",["-B","-c",
   "import sys;sys.path.insert(0,'deploy/gcp');import activate;print(activate.spot_source_condition(*sys.argv[1:]))",id,digest,stage],{encoding:"utf8"}).trim();
 
 test("root config temporary source fence prevents actual DB claim/RPC until verified enable",{timeout:60000},async t=>{
- const db=await admin("ta_paper"),id=randomUUID(),store=onchainSpotStore(process.env);
+ const db=await admin("ta_paper"),id=randomUUID(),store=onchainSpotStore(process.env),gateStore=createPostgresTestnetStore(createTestnetPool(process.env));
  t.after(async()=>{try{
    await db.query("delete from ta.onchain_spot_quality where scan_id=$1",[id]);
    await db.query("delete from ta.onchain_spot_bar where scan_id=$1",[id]);
    await db.query("delete from ta.onchain_spot_scan where id=$1",[id]);
- }finally{await store.close();await db.end();}});
+   await db.query("update ta_testnet.release_admission set attempt_sha=null,requested_at=null where singleton");
+ }finally{await store.close();await gateStore.close();await db.end();}});
  const now=Date.now(),H=3600000,cut=Math.floor(now/H)*H,from=cut-2*H,policy={version:hourSliceVersion,qualificationEvidenceHash:"f".repeat(64),maxBlocks:4096,maxLogs:1000,metadataAgeMs:900000},
   terms={...fixtureTerms(from,142,3000),reviewedAt:now-1000,startHour:cut+2*H,wireMode:hourSliceVersion,hourSlicePolicy:policy,hourSlicePolicyHash:hourSlicePolicyDigest(policy),capacityEvidenceHash:"e".repeat(64)};
  await db.query("insert into ta.onchain_spot_scan(id,terms,valid_from,valid_until,next_block,prior_hash,prior_at,open_hour,last_finalized,chunk_blocks,enabled) values($1,$2,to_timestamp($3/1000.0),to_timestamp($4/1000.0),2,$5,$6,$7,$8,4096,true)",
@@ -48,8 +50,25 @@ test("root config temporary source fence prevents actual DB claim/RPC until veri
  // No actual provider read and no lease. The config helper's verified step
  // controls when this exact disabled source may be reenabled.
  assert.deepEqual(await store.claim(),{});
+ // Close the existing platform gate like ordinary deployment/config reload.
+ // The operator SELECT role has no write authority and needs no broker token.
+ const {can_read,can_write}=(await db.query("select has_table_privilege('ta_paper_operator','ta_testnet.release_admission','SELECT') as can_read,has_table_privilege('ta_paper_operator','ta_testnet.release_admission','UPDATE') as can_write")).rows[0];
+ assert.equal(can_read,true);assert.equal(can_write,false);
+ assert.equal(await gateStore.entryAdmissionOpen(),true);
+ await db.query("update ta_testnet.release_admission set attempt_sha=$1,requested_at=clock_timestamp() where singleton",["a".repeat(40)]);
+ assert.equal(await gateStore.entryAdmissionOpen(),false);
  assert.equal(await toggle("activate",true),true);
  assert.equal(await eligible("active"),true);
+ // Source enabled by SQL, yet the durable deployment gate is still closed.
+ // The exact production scheduler admission callback reads that DB gate.
+ const gated=onchainSpotScheduler({TA_ONCHAIN_SPOT_PICKS:"1",TA_PROFILE:"gcp-loopback"},new AbortController().signal,store,
+  ()=>{rpcConstructed++;throw Error("must not construct RPC while deployment gate closed");},undefined,undefined,undefined,undefined,()=>gateStore.entryAdmissionOpen());
+ await gated.poll();
+ assert.equal(rpcConstructed,0);
+ assert.equal((await db.query("select lease from ta.onchain_spot_scan where id=$1",[id])).rows[0].lease,null);
+ // Reopening after verified identities permits the existing scanner path.
+ await db.query("update ta_testnet.release_admission set attempt_sha=null,requested_at=null where singleton");
+ assert.equal(await gateStore.entryAdmissionOpen(),true);
  assert.equal(await eligible("activate"),false);
  // Recovery can fence the exact source again even with a subsequent lease.
  const later=await store.claim();assert.ok(later.lease);

@@ -960,6 +960,7 @@ class SpotConfiguration(unittest.TestCase):
         self.source_ready(source,terms,stage)
         self.assertEqual(stage,'activate');self.assertIn('verify-1',self.events)
         self.source_enabled=True;self.events.append('source-enabled')
+        if self.fail=='restart-during-enable':self.fail='verify'
     def source_restore(self,marker):
         self.assertEqual(self.effective,'0')
         if self.source_expired: raise RuntimeError('expired')
@@ -977,7 +978,7 @@ class SpotConfiguration(unittest.TestCase):
         self.invoke()
         self.assertEqual(self.runtime.read_bytes(),self.original.replace(b'PICKS=0',b'PICKS=1'))
         self.assertEqual(self.events,['verify-0','drain','check-flat','source-fenced','backup','stop',
-                        'check-flat','doctor','start','verify-1','source-enabled','clear'])
+                        'check-flat','doctor','start','verify-1','source-enabled','verify-1','clear'])
         self.assertTrue(self.source_enabled);self.assertEqual(self.gate,'open');self.assertFalse(cd.spot_marker_present())
         self.invoke() # exact enabled idempotent, no stop
         self.assertEqual(self.events[-1],'verify-1');self.assertEqual(self.events.count('stop'),1)
@@ -1026,6 +1027,14 @@ class SpotConfiguration(unittest.TestCase):
         self.runtime.write_bytes(b'TA_ONCHAIN_SPOT_PICKS=1\nUNREVIEWED=x\n')
         with self.assertRaises(RuntimeError):self.recover_config()
         self.assertFalse(self.source_enabled);self.assertTrue(cd.spot_marker_present())
+    def test_restart_during_sql_enable_rechecks_under_closed_gate_and_fences(self):
+        self.fail='restart-during-enable'
+        with self.assertRaises(RuntimeError):self.invoke()
+        self.assertIn('source-enabled',self.events)
+        self.assertEqual(self.events[-2:],['verify-1','source-fenced-recovery'])
+        self.assertFalse(self.source_enabled);self.assertEqual(self.gate,self.active.name)
+        self.assertTrue(cd.spot_marker_present());self.assertNotIn('clear',self.events)
+
     def test_crash_after_fence_before_backup_recovers_exact_original(self):
         self.fail='backup'
         with self.assertRaises(RuntimeError):self.invoke()
