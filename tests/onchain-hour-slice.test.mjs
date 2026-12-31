@@ -35,14 +35,14 @@ const event=(n,logIndex=0,price=2000)=>({address:pool,removed:false,blockNumber:
  transactionHash:hash(n+1_000_000_000),transactionIndex:qty(0),logIndex:qty(logIndex),topics:[SWAP_TOPIC,hash(1),hash(2)],
  data:"0x"+[10n**18n,-BigInt(price)*10n**6n,2n**96n,123n,0n].map(word).join("")});
 
-function fixture(clock,density=10){
+function fixture(clock,density=10,finalityClock=()=>clock()-20*60_000){
  let calls=0,metadataCalls=0;
  const rpc=async(m,p)=>{
   calls++;
   if(m==="eth_chainId")return qty(chain);
   if(m==="eth_getBlockByNumber"){
    if(p[0]==="latest"){metadataCalls++;return rpcHeader(atTime(clock()));}
-   return rpcHeader(p[0]==="finalized"?atTime(clock()-20*60_000):Number(BigInt(p[0])));
+   return rpcHeader(p[0]==="finalized"?atTime(finalityClock()):Number(BigInt(p[0])));
   }
   if(m==="eth_call"){
    assert.ok(p[1]?.requireCanonical);return p[0].to===id.factory?"0x"+pool.slice(2).padStart(64,"0"):"0x"+word(p[0].to===id.baseToken?18:6);
@@ -289,4 +289,135 @@ test("finality recheck identifies end mismatch, head rollback, slot incoherence 
   },async()=>{if(mode==="guard"&&phases.at(-1)==="final_authorization")throw Error("private");},consume,clock,undefined,p=>phases.push(p)));
   assert.equal(phases.at(-1),expected);
  }
+});
+
+test("near-head batching only defers structurally valid small ranges; boundary/full and stale paths stay strict",async t=>{
+ const {onchainSpotScheduler,hourSliceProbeWait,qualifiedHourSliceProbe}=await import("../src/picks/intelligence/onchain/scheduler.ts");
+ const clock=()=>epoch+3*HOUR,f=fixture(clock,32);
+ const first=await readFinalizedHourSlice(auth,policy,start.nextBlock,start.nextBlock+4095,start.priorHash,f.rpc,guard,consume,clock);
+ const cursor=apply(start,advanceHourSlice(grant,auth.validUntil,start,first,clock()));
+ // Use a real internally consistent cursor near the observed finalized head.
+ // A structurally valid new probe must satisfy the accepted prior finality.
+ const tip=cursor.lastFinalized.number,job={...cursor,nextBlock:tip+1,priorHash:hash(tip),priorAt:header(tip).timestamp,lastHeader:header(tip),
+  openHour:Math.floor(header(tip).timestamp/HOUR)*HOUR,terms:grant,id:"private",lease:"private",until:auth.validUntil,leaseUntil:clock()+60000,chunkBlocks:4096};
+ assert.equal(hourSliceProbeWait(job,qualifiedHourSliceProbe(rpcHeader(tip+4096),clock())),0);
+ assert.equal(hourSliceProbeWait({...job,openHour:Math.floor(header(tip).timestamp/HOUR)*HOUR-HOUR},qualifiedHourSliceProbe(rpcHeader(tip+1),clock())),0);
+ const small=qualifiedHourSliceProbe(rpcHeader(tip+100),clock());
+ assert.ok(hourSliceProbeWait(job,small)>=60000);
+ assert.ok(hourSliceProbeWait(job,small)<=180000);
+ assert.throws(()=>qualifiedHourSliceProbe({...rpcHeader(tip+1),hash:"private-invalid"},clock()));
+ assert.throws(()=>qualifiedHourSliceProbe({...rpcHeader(tip+1),timestamp:qty(clock()/1000+1)},clock()));
+ assert.throws(()=>hourSliceProbeWait(job,{...small,number:tip-1}));
+ assert.throws(()=>hourSliceProbeWait(job,{...job.lastFinalized,hash:hash(1)}));
+ assert.throws(()=>hourSliceProbeWait(job,{...small,timestamp:small.timestamp+5000}));
+
+ const logs=[];t.mock.method(console,"warn",(...args)=>logs.push(args));
+ for(const mode of ["small","no-new","full","seal","malformed","stale","conflicting-no-new"]){
+  let now=clock(),calls=0,slices=0,deferred=0,failed=0,claims=0;
+  const active={...job,...(mode==="seal"?{openHour:job.openHour-HOUR}:{}),...(mode==="stale"?{nextBlock:tip-10}:{}),leaseUntil:now+60000};
+  const height=mode==="full"?tip+4096:mode==="no-new"||mode==="conflicting-no-new"?tip:mode==="stale"?tip-1:tip+100;
+  const response=mode==="malformed"?{...rpcHeader(height),hash:"private-invalid"}:mode==="conflicting-no-new"?{...rpcHeader(height),hash:hash(1)}:rpcHeader(height);
+  const store={claim:async()=>{claims++;return {...active,leaseUntil:now+60000};},valid:async()=>true,consume:async()=>true,
+    defer:async()=>{deferred++;return true;},fail:async(_r,delay,shrink,terminal)=>{assert.deepEqual([delay,shrink,terminal],[300000,false,false]);failed++;return true;},close:async()=>{}};
+  const runner=onchainSpotScheduler({TA_ONCHAIN_SPOT_PICKS:"1"},new AbortController().signal,store,
+   ()=>async()=>{calls++;return response;},undefined,()=>now,undefined,async()=>{slices++;throw Error("simulated expensive slice");});
+  await runner.poll();assert.equal(calls,1);
+  if(mode==="small"){
+   assert.equal(deferred,1);assert.equal(slices,0);now+=60000;await runner.poll();assert.equal(claims,1); // local pacing still in effect
+  }else if(mode==="no-new"){
+   assert.equal(deferred,1);assert.equal(slices,0);now+=60000;await runner.poll();assert.equal(claims,2); // unchanged cadence
+  }else if(mode==="full"||mode==="seal")assert.equal(slices,1);
+  else {assert.equal(failed,1);assert.equal(slices,0);}
+  await runner.close();
+ }
+});
+
+test("near-head pacing only follows successful defer with open deployment admission",async t=>{
+ const {onchainSpotScheduler}=await import("../src/picks/intelligence/onchain/scheduler.ts");
+ const initial=epoch+3*HOUR,seen=fixture(()=>initial,32);
+ const slice=await readFinalizedHourSlice(auth,policy,start.nextBlock,start.nextBlock+4095,start.priorHash,seen.rpc,guard,consume,()=>initial);
+ const cursor=apply(start,advanceHourSlice(grant,auth.validUntil,start,slice,initial));
+ const tip=cursor.lastFinalized.number;
+ const job={...cursor,nextBlock:tip+1,priorHash:hash(tip),priorAt:header(tip).timestamp,lastHeader:header(tip),
+  openHour:Math.floor(header(tip).timestamp/HOUR)*HOUR,terms:grant,id:"fixture",lease:"fixture",until:auth.validUntil,chunkBlocks:4096};
+ const logs=[];t.mock.method(console,"warn",(...args)=>logs.push(args));
+ for(const mode of ["rejected","throw","closed"]){
+  let now=initial,open=true,claims=0,failed=0,deferred=0,calls=0;
+  const store={claim:async()=>{claims++;return {...job,leaseUntil:now+60000};},valid:async()=>true,consume:async()=>true,
+   defer:async()=>{deferred++;if(mode==="throw")throw Error("private");if(mode==="closed")open=false;return mode!=="rejected";},
+   fail:async(_r,...args)=>{assert.deepEqual(args,[300000,false,false]);failed++;return true;},close:async()=>{}};
+  const runner=onchainSpotScheduler({TA_PROFILE:"gcp-loopback",TA_ONCHAIN_SPOT_PICKS:"1"},new AbortController().signal,store,
+   ()=>async()=>{calls++;return rpcHeader(tip+100);},undefined,()=>now,undefined,async()=>assert.fail("unexpected slice"),async()=>open);
+  await runner.poll();assert.equal(deferred,1);assert.equal(calls,1);
+  assert.equal(failed,mode==="throw"?1:0);
+  if(mode!=="throw")assert.deepEqual(logs,[]);
+  else assert.deepEqual(logs.splice(0),[["onchain_spot_failure stage=defer"],["onchain_spot_failure category=storage_unavailable"]]);
+  now+=60000;open=true;await runner.poll();assert.equal(claims,2); // no local hint after rejected/failed/closed defer
+  await runner.close();logs.splice(0);
+ }
+});
+
+test("24h representative six-minute finalized steps: old demand versus paced full-range scanner",async t=>{
+ const {onchainSpotScheduler}=await import("../src/picks/intelligence/onchain/scheduler.ts");
+ const initial=epoch+25*60_000,end=initial+24*HOUR;
+ async function trial(batched,regressionEvery=9){
+  let now=initial,due=initial,cursor=structuredClone(start),requests=0,peak=0,failures=0,commits=0,defers=0,sliceAttempts=0,quotaDenials=0;
+  let rolling=[],sealed=[],sealLag=[],full=0,small=0,firstBudgetCross=null;
+  const clock=()=>now,finalityClock=()=>epoch+Math.floor((now-20*60_000-epoch)/(6*60_000))*6*60_000;
+  const f=fixture(clock,32,finalityClock);
+  const mkRpc=()=>{let heads=0,regression=false;return async(m,p)=>{
+    const result=await f.rpc(m,p);
+    if(m==="eth_getBlockByNumber"&&p[0]==="finalized"){
+     heads++;if(heads===2){sliceAttempts++;regression=sliceAttempts%regressionEvery===0;}
+     // Inject a coherent but regressing second finalized head on every ninth
+     // attempted slice, matching the class of observed intermittent failures.
+     if(regression&&heads===3)return rpcHeader(Number(BigInt(result.number))-1);
+    }
+    return result;
+  };};
+  const lease=()=>({...cursor,id:"fixture",lease:"fixture",terms:grant,until:auth.validUntil,leaseUntil:now+75000,chunkBlocks:4096});
+  const charge=async()=>{
+   while(rolling.length&&rolling[0]<=now-300000)rolling.shift();
+   if(batched&&(requests>=3000||rolling.length>=142)){quotaDenials++;return false;}
+   requests++;rolling.push(now);peak=Math.max(peak,rolling.length);
+   if(requests>3000&&firstBudgetCross===null)firstBudgetCross=now;
+   return true;
+  };
+  const success=(r)=>{const size=r.lastBlock-r.firstBlock+1;size===4096?full++:small++;
+   cursor=apply(cursor,r);commits++;due=now+60000;
+   for(const b of r.bars){sealed.push(b);sealLag.push(now-b.opensAt-HOUR);}
+   return true;
+  };
+  const fail=async(_r,delay)=>{failures++;due=now+delay;return true;};
+  const defer=async()=>{defers++;due=now+60000;return true;};
+  const store={claim:async()=>now>=due?lease():{},valid:async()=>true,consume:charge,commit:async(_r,r)=>success(r),fail,defer,close:async()=>{}};
+  const runner=batched?onchainSpotScheduler({TA_ONCHAIN_SPOT_PICKS:"1"},new AbortController().signal,store,mkRpc,undefined,clock):null;
+  for(;now<end;now+=60000){
+   if(runner){await runner.poll();continue;}
+   if(now<due)continue;
+   // Exact prior scheduling: one eligible probe/minute, no minimum range or
+   // local defer pacing. Old demand intentionally uncapped to observe the
+   // theoretical count beyond the hard cap (not permitted in production).
+   const job=lease(),rpc=mkRpc();
+   try{
+    await charge();const head=await rpc("eth_getBlockByNumber",["finalized",false]),block=Number(BigInt(head.number));
+    if(block<job.nextBlock){await defer();continue;}
+    if(block<job.lastFinalized.number)throw Error("stale head");
+    const slice=await readFinalizedHourSlice({...grant,validUntil:auth.validUntil},policy,job.nextBlock,Math.min(block,job.nextBlock+4095),
+      job.priorHash,rpc,guard,charge,clock,job.cachedMetadata??undefined,undefined,job.lastFinalized);
+    success(advanceHourSlice(grant,auth.validUntil,job,slice,clock()));
+   }catch{await fail({},300000);}
+  }
+  await runner?.close();
+  assert.equal(requests,f.count());assert.equal(quotaDenials,0);
+  assert.ok(sealed.every((b,i)=>b.opensAt===grant.startHour+i*HOUR&&b.candle!==null));
+  return {requests,peak,failures,commits,defers,sliceAttempts,full,small,firstBudgetCross,sealed:sealed.length,maxSealLagMs:Math.max(...sealLag),
+    meanSealLagMs:Math.round(sealLag.reduce((a,b)=>a+b,0)/sealLag.length),cursorLagBlocks:atTime(finalityClock())-cursor.nextBlock+1,quotaDenials};
+ }
+ const old=await trial(false),batched=await trial(true),higherFailure=await trial(true,6);
+ t.diagnostic(JSON.stringify({old,batched,higherFailure}));
+ assert.ok(batched.requests<old.requests);assert.ok(batched.requests<=2700);
+ assert.ok(batched.peak<=142);assert.ok(batched.sealed>=old.sealed-1);
+ assert.ok(batched.maxSealLagMs<=35*60000);
+ assert.ok(higherFailure.requests<=3000);
 });
