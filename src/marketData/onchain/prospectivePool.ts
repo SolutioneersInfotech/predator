@@ -1,6 +1,7 @@
 // Prospective-only metadata proof. An initial current block must be observed and
 // independently confirmed finalized; no pre-observation backfill is admitted.
 import {createHash} from "node:crypto";
+import {keccak_256} from "@noble/hashes/sha3.js";
 import type {Block,ReadRpc} from "./uniswapV3.js";
 
 export const prospectivePoolVersion="pool-prospective.1" as const;
@@ -12,7 +13,7 @@ const fee=500;
 const hash=/^0x[0-9a-f]{64}$/;
 const digest=/^[0-9a-f]{64}$/;
 const sha=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
-const keccak=(b:Buffer)=>createHash("keccak-256").update(b).digest();
+const keccak=(b:Buffer)=>Buffer.from(keccak_256(b));
 const integer=(n:unknown):n is number=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0;
 function must(ok:unknown):asserts ok {if(!ok)throw Error("Unqualified prospective spot metadata");}
 const obj=(v:unknown):Record<string,unknown>=>{must(v&&typeof v==="object"&&!Array.isArray(v));return v as Record<string,unknown>;};
@@ -24,8 +25,8 @@ const word=(n:number)=>n.toString(16).padStart(64,"0");
 type BaseTerms=Readonly<{chainId:number;factory:string;baseToken:string;quoteToken:string;feeTier:number}>;
 
 export function canonicalBasePool():string {
- // Keccak-256 is NOT NIST SHA3-256. Fail closed if the runtime lacks the exact
- // algorithm or returns a non-Ethereum digest; the fixture is also tested in CI.
+ // Keccak-256 is NOT NIST SHA3-256. Use the explicitly pinned portable
+ // implementation, fail closed on a non-Ethereum digest; checked in CI.
  must(keccak(Buffer.alloc(0)).toString("hex")==="c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470");
  const salt=keccak(Buffer.from(addr(weth)+addr(usdc)+word(fee),"hex"));
  return "0x"+keccak(Buffer.concat([Buffer.from("ff"+factory.slice(2),"hex"),salt,Buffer.from(initCodeHash,"hex")])).subarray(12).toString("hex");
