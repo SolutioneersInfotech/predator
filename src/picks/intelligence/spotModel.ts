@@ -11,7 +11,7 @@ function must(ok:unknown):asserts ok {if(!ok)throw Error("Unqualified spot resea
 const integer=(n:unknown):n is number=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0;
 export type SpotResearchPolicy=Readonly<{
  identity:string;termsEvidenceHash:string;poolEvidenceHash:string;qualityEvidenceHash:string;reviewedAt:number;validUntil:number;
- minTradesPerHour:number;minQuoteVolume:string;maxHourlyRangeRatio:string;
+ minTradesPerHour:number;minQuoteVolume:string;maxHourlyRangeRatio:string;maxNonpriceBps?:number;
 }>;
 export type SpotConsensus=Readonly<{
  model:typeof spotModel;identity:string;termsEvidenceHash:string;poolEvidenceHash:string;qualityEvidenceHash:string;cut:number;asOf:number;
@@ -26,7 +26,8 @@ export function evaluateSpotConsensus(bars:readonly SpotBar[],policy:SpotResearc
  must(policy&&hash.test(policy.identity)&&hash.test(policy.termsEvidenceHash)&&hash.test(policy.poolEvidenceHash)&&hash.test(policy.qualityEvidenceHash)&&
   integer(now)&&integer(policy.reviewedAt)&&integer(policy.validUntil)&&policy.reviewedAt<=now&&
   now-policy.reviewedAt<86400000&&policy.validUntil>now&&integer(policy.minTradesPerHour)&&policy.minTradesPerHour>0&&
-  decimal(policy.minQuoteVolume)>0n&&decimal(policy.maxHourlyRangeRatio)>0n);
+  decimal(policy.minQuoteVolume)>0n&&decimal(policy.maxHourlyRangeRatio)>0n&&
+  (!Object.hasOwn(policy,"maxNonpriceBps")||integer(policy.maxNonpriceBps)&&policy.maxNonpriceBps<=10000));
  must(bars.length===spotWindow);
  const cut=bars.at(-1)!.closesAt;
  // Finalization can lag; stale windows never yield a current observation.
@@ -59,7 +60,7 @@ export function evaluateSpotConsensus(bars:readonly SpotBar[],policy:SpotResearc
   leverageSuggestion:null,executionAuthority:"NONE",hypothetical:true,
   receipt:createHash("sha256").update(JSON.stringify([spotModel,
    [policy.identity,policy.termsEvidenceHash,policy.poolEvidenceHash,policy.qualityEvidenceHash,policy.reviewedAt,policy.validUntil,
-    policy.minTradesPerHour,format(decimal(policy.minQuoteVolume)),format(decimal(policy.maxHourlyRangeRatio))],cut,now,
+    policy.minTradesPerHour,format(decimal(policy.minQuoteVolume)),format(decimal(policy.maxHourlyRangeRatio)),...(Object.hasOwn(policy,"maxNonpriceBps")?["spot-hour-event-audit.1",policy.maxNonpriceBps]:[])],cut,now,
    bars.map(b=>[b.identity,b.chainId,b.pool,b.termsEvidenceHash,b.poolEvidenceHash,b.opensAt,b.closesAt,b.availableAt,
     format(decimal(b.open)),format(decimal(b.high)),format(decimal(b.low)),format(decimal(b.close)),
     format(decimal(b.volume)),format(decimal(b.quoteVolume)),b.trades,b.base,b.quote,b.basis,b.executionAuthority,b.receipt]),votes])).digest("hex")};

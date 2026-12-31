@@ -71,3 +71,63 @@ For a valid small range only, use the existing durable one-minute defer; after i
 Deterministic 24h mock at 200ms blocks, six-minute finalized-height steps, 20–26 minutes finality lag, one swap per 32 blocks (near measured 90/4096 and 32/1024 samples), one-minute event grid, every ninth attempted slice second-finalized-head rollback, exact adapter/advance checks, existing quota. Old-policy demand intentionally uncapped in the **simulation only** to quantify exhaustion: 4,879 calls (203.3/h), 256 small commits, 32 failed slices, 22 complete sealed hours. New actual scheduler path: 2,589 calls (107.9/h), maximum40/5min, 120 commits (96 full, 24 small), 516 defers, 14 failures, zero quota denials, 23 complete consecutive seals, maximum26min cutoff-to-seal delay versus25min old, only five finalized blocks behind at day end. That leaves 411 calls (13.7%) of the internal hard 3,000/day cap. A higher-failure sensitivity (every sixth attempted slice rollback) used 2,700 calls (112.5/h), 23 failures, zero quota denials and 23 seals, leaving300 calls/day. These are mock demand/latency estimates, not measured sustained provider capacity, SLA or rights. Larger density, longer outages, existing rolling-day debt or greater regressions can consume the margin; never bypass caps or claim complete data without durable evidence. Continue monitoring actual rolling counts, cutoff lag and source health after a separately verified release.
 
 Repeated generic `swap_validation` rejection may be before samples (raw Swap decode) or after samples (canonical range/order/hash/amount/price validation). Explicit static stages now identify scope, log metadata, topics, ABI shape, both-zero/one-zero token deltas, same direction, post-swap state, average price/decimal bound, log index, then normalized trade count/range/order/canonical sampled hash/same-block hash/amounts/price/shape/sample-set checks. No raw log, values, source ID, hash, wallet or transaction is printed. These are diagnostic distinctions only. The exact existing two-sided positive execution-average policy still rejects any zero-sided or both-zero event and the entire slice; no event is dropped, cursor or receipt changed, or price fabricated. Protocol-level fee/rounding edge cases may legitimately produce zero-sided swap deltas, but a specific live cause requires actual categorical evidence and any evidence-preserving treatment requires separately reviewed wire/version and quality semantics. Do not skip events, backfill synthetic times, or relax qualification to force progress.
+
+### Versioned all-event successor (migration 050)
+
+`base-finalized-hour-slice.2` is independent evidence, not an upgrade or
+reinterpretation of existing `.1` candles. Uniswap v3's exact-input fee and
+integer-rounded output may yield positive-input/zero-output events; both pool
+deltas can be zero on a price-limit traversal without traded output. Neither
+has a defensible traded price. Source: canonical Uniswap v3 core
+`SwapMath.sol` and `UniswapV3Pool.sol` (`computeSwapStep`, `swap`). The `.2`
+adapter records normalized signed event deltas, state, order and disposition
+in its transient receipt, counts **all** events against the same caps, samples
+canonical hashes and uses only opposite-signed traded amounts for OHLC and
+volume. Negative-only and same-sign events remain rejected. No raw event or
+wallet data are retained. A nonprice-only hour remains a missing candle, not
+a zero return. The fresh grant requires an uninterrupted 192-hour qualified
+window and separate reviewed `maxNonpriceBps` bound (integer 0–10000). The
+public evidence label is `finalized-hour-range-all-events`; it is not a
+cryptographic proof of every returned log or per-swap timestamp.
+
+The protected `replace-source` manifest explicitly uses a new source UUID,
+`previousSourceId`, `previousSourceTermsDigest`, and `resetAcknowledged:true`,
+plus the same protected source proof/review/evidence references as installation.
+The source's fresh phase A/B and split consistency evidence must qualify a
+new anchor beyond the old accepted finality, with next future UTC-hour start.
+Capacity review type `base-hour-capacity-review.2` adds `mockAllEvents:true`
+and the 30h/24h all-event capacity mock (2251 calls, peak71/5m, one modeled
+429); this is not provider capacity assurance. Qualification type
+`base-hour-range-review.2` includes `nonpriceSemantics` equal to
+`pool-positive-input-or-zero-deltas.1`, `allEventsCounted:true`,
+`noNonpricePriceOrVolume:true`, `freshWarmup:true`. No increase to prior daily
+cap or shared rolling debt reset is allowed. Dry-run the exact protected
+manifest and separately approve the reset: the state digest includes the
+prior source/cursor/finality, partial digest, retained window and quality IDs,
+not just the new terms. A live lease, changed old state, pending config marker,
+expired/newly ineligible start or changed migration digest rejects.
+
+Apply is serializable under the existing advisory lock. It revokes the old
+source and quality, purges old derived bars/partial/cache and installs one
+virgin new source. Any failure rolls back, preserving the old source and
+retained evidence. Do not copy `.1` history or issue a new grant without exact
+reviewed source evidence and explicit reset approval. The existing feature
+flag helper remains v1-specific; do not bypass it. Existing enabled runtime
+must be verified before authorizing a successor. This migration follows the
+normal held/flat maintenance deployment; it is not online-classified.
+
+After actual complete warmup, `.2` `review-quality` uses
+`base-spot-quality-review.2`, `nonpriceRatioReviewed:true`, and the explicit
+`maxNonpriceBps` restriction in `thresholds`. The exact window proof includes
+all event audits. A policy ratio rejects an hour rather than lowering a
+threshold or inventing observations; `.1` review/proof remains unchanged.
+
+For a virgin installation or reinstatement **after explicit revocation** of
+all previous sources, `install-source-v2` uses the same protected v2 evidence
+and new UUID but no previous-source/reset keys. Any nonrevoked source, even
+an expired or disabled one, blocks installation. The prospective anchor must
+advance beyond all retained terminal source finality, with no rolling quota
+reset and no quality/history inheritance. A revoked UUID cannot be reused.
+`inspect` reports the maximum observed nonprice ratio (rounded up in basis
+points over valid priced hours; null when no priced hours), to support separate
+operator quality review, not automatic thresholds.
