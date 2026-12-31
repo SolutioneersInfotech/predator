@@ -47,6 +47,8 @@ test("spot migration seeds no grants; immutable source, rolling quota, cursor fe
   swaps:[{block:3,blockHash:hash(3),logIndex:0,time:from+1000,price:"2100",baseAtoms:"1000000000000000000",quoteAtoms:"2100000000"}]};
  const first=advanceSpotCursor(terms,r,{...c,last:h(3,from+1000)},Date.now());
  assert.equal(first.bars.length,0);
+ for(const patch of [{open:"0001"},{open:"1".repeat(21)},{trades:10000001},{receipt:1e63},{baseAtoms:"9".repeat(39)},{quoteAtoms:"9".repeat(27)}])
+  await assert.rejects(a.commit(r,{...first,partial:{...first.partial,...patch}}),{code:"22023"});
  assert.equal(await a.commit(r,first),true);
  assert.equal((await a.status()).lastSealedCut,null);
  await db.query("update ta.onchain_spot_scan set due=clock_timestamp() where id=$1",[id]);
@@ -56,6 +58,7 @@ test("spot migration seeds no grants; immutable source, rolling quota, cursor fe
  await assert.rejects(b.commit(l,commit),{code:"42501"});
  await assert.rejects(a.commit(follow,{...commit,firstParentHash:hash(9)}),{code:"22023"});
  await assert.rejects(a.commit(follow,{...commit,bars:commit.bars.slice(1)}),{code:"22023"});
+ await assert.rejects(a.commit(follow,{...commit,lastBlock:follow.nextBlock+follow.chunkBlocks,finalizedBlock:follow.nextBlock+follow.chunkBlocks}),{code:"22023"});
  await assert.rejects(a.commit(follow,{...commit,partial:null}),{code:"22023"});
  await assert.rejects(a.commit(follow,{...commit,partial:{...commit.partial,rawLogs:[]}}),{code:"22023"});
  assert.equal(await a.commit(follow,commit),true);

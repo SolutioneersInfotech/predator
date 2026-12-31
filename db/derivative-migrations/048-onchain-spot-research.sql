@@ -151,7 +151,7 @@ BEGIN
    v:=b->'candle';
    IF jsonb_typeof(b) IS DISTINCT FROM 'object' OR (SELECT count(*) FROM jsonb_object_keys(b))<>3
       OR (b->>'opensAt')::bigint IS DISTINCT FROM cursor_hour
-      OR coalesce(b->>'proof','') !~ '^[0-9a-f]{64}$'
+      OR jsonb_typeof(b->'proof') IS DISTINCT FROM 'string' OR coalesce(b->>'proof','') !~ '^[0-9a-f]{64}$'
       OR v IS NULL THEN RAISE invalid_parameter_value;END IF;
    IF v<>'null'::jsonb AND (
       jsonb_typeof(v) IS DISTINCT FROM 'object' OR pg_column_size(v)>2048
@@ -161,13 +161,13 @@ BEGIN
       OR v->>'termsEvidenceHash' IS DISTINCT FROM job.terms->>'termsEvidenceHash'
       OR v->>'poolEvidenceHash' IS DISTINCT FROM job.terms->>'poolEvidenceHash'
       OR v->>'pool' IS DISTINCT FROM job.terms->>'pool'
-      OR (v->>'opensAt')::bigint IS DISTINCT FROM cursor_hour
-      OR (v->>'closesAt')::bigint IS DISTINCT FROM cursor_hour+3600000
-      OR coalesce((v->>'availableAt')::bigint,-1) NOT BETWEEN cursor_hour+3600000 AND ms
-      OR v->>'receipt' IS DISTINCT FROM b->>'proof'
-      OR jsonb_typeof(v->'trades') IS DISTINCT FROM 'number' OR coalesce(v->>'trades','') !~ '^[1-9][0-9]{0,7}$'
+      OR jsonb_typeof(v->'opensAt') IS DISTINCT FROM 'number' OR (v->>'opensAt')::bigint IS DISTINCT FROM cursor_hour
+      OR jsonb_typeof(v->'closesAt') IS DISTINCT FROM 'number' OR (v->>'closesAt')::bigint IS DISTINCT FROM cursor_hour+3600000
+      OR jsonb_typeof(v->'availableAt') IS DISTINCT FROM 'number' OR coalesce((v->>'availableAt')::bigint,-1) NOT BETWEEN cursor_hour+3600000 AND ms
+      OR jsonb_typeof(v->'receipt') IS DISTINCT FROM 'string' OR v->>'receipt' IS DISTINCT FROM b->>'proof'
+      OR jsonb_typeof(v->'trades') IS DISTINCT FROM 'number' OR coalesce(v->>'trades','') !~ '^[1-9][0-9]{0,7}$' OR (v->>'trades')::bigint>10000000
       OR EXISTS (SELECT FROM jsonb_each(v) e WHERE e.key IN ('open','high','low','close','volume','quoteVolume')
-        AND (jsonb_typeof(e.value)<>'string' OR (e.value#>>'{}') !~ '^[0-9]{1,38}(\.[0-9]{1,18})?$' OR (e.value#>>'{}')::numeric<=0))
+        AND (jsonb_typeof(e.value)<>'string' OR (e.value#>>'{}') !~ '^(0|[1-9][0-9]{0,19})(\.[0-9]{1,18})?$' OR (e.value#>>'{}')::numeric<=0))
       OR NOT(v ?& ARRAY['open','high','low','close','volume','quoteVolume'])
       OR (v->>'low')::numeric>least((v->>'open')::numeric,(v->>'close')::numeric)
       OR (v->>'high')::numeric<greatest((v->>'open')::numeric,(v->>'close')::numeric)
@@ -184,16 +184,16 @@ BEGIN
    OR NOT(v ?& ARRAY['opensAt','receivedAt','receipt','trades','open','high','low','close','baseAtoms','quoteAtoms'])
    OR jsonb_typeof(v->'opensAt') IS DISTINCT FROM 'number' OR (v->>'opensAt')::bigint IS DISTINCT FROM nextopen
    OR jsonb_typeof(v->'receivedAt') IS DISTINCT FROM 'number' OR coalesce((v->>'receivedAt')::bigint,-1) NOT BETWEEN lastat AND ms
-   OR coalesce(v->>'receipt','') !~ '^[0-9a-f]{64}$'
-   OR jsonb_typeof(v->'trades') IS DISTINCT FROM 'number' OR coalesce(v->>'trades','') !~ '^(0|[1-9][0-9]{0,7})$'
-   OR coalesce(v->>'baseAtoms','') !~ '^(0|[1-9][0-9]{0,85})$' OR coalesce(v->>'quoteAtoms','') !~ '^(0|[1-9][0-9]{0,85})$'
+   OR jsonb_typeof(v->'receipt') IS DISTINCT FROM 'string' OR coalesce(v->>'receipt','') !~ '^[0-9a-f]{64}$'
+   OR jsonb_typeof(v->'trades') IS DISTINCT FROM 'number' OR coalesce(v->>'trades','') !~ '^(0|[1-9][0-9]{0,7})$' OR (v->>'trades')::bigint>10000000
+   OR coalesce(v->>'baseAtoms','') !~ '^(0|[1-9][0-9]{0,37})$' OR coalesce(v->>'quoteAtoms','') !~ '^(0|[1-9][0-9]{0,25})$'
    OR jsonb_typeof(v->'baseAtoms') IS DISTINCT FROM 'string' OR jsonb_typeof(v->'quoteAtoms') IS DISTINCT FROM 'string'
    OR ((v->>'trades')::bigint=0 AND (v->>'baseAtoms'<>'0' OR v->>'quoteAtoms'<>'0'
        OR v->'open'<>'null'::jsonb OR v->'high'<>'null'::jsonb OR v->'low'<>'null'::jsonb OR v->'close'<>'null'::jsonb))
    OR ((v->>'trades')::bigint>0 AND (
        (v->>'baseAtoms')::numeric<=0 OR (v->>'quoteAtoms')::numeric<=0
        OR EXISTS(SELECT FROM jsonb_each(v) e WHERE e.key IN ('open','high','low','close')
-         AND (jsonb_typeof(e.value)<>'string' OR (e.value#>>'{}') !~ '^[0-9]{1,38}(\.[0-9]{1,18})?$' OR (e.value#>>'{}')::numeric<=0))
+         AND (jsonb_typeof(e.value)<>'string' OR (e.value#>>'{}') !~ '^(0|[1-9][0-9]{0,19})(\.[0-9]{1,18})?$' OR (e.value#>>'{}')::numeric<=0))
        OR (v->>'low')::numeric>least((v->>'open')::numeric,(v->>'close')::numeric)
        OR (v->>'high')::numeric<greatest((v->>'open')::numeric,(v->>'close')::numeric)))
  ) THEN RAISE invalid_parameter_value;END IF;
