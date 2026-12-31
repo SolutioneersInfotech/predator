@@ -1,6 +1,7 @@
 import {readFinalizedSwapChunk,type ReadRpc} from "../../../marketData/onchain/uniswapV3.js";
 import {basePublicNodeRpc} from "../../../marketData/onchain/publicNode.js";
-import {advanceSpotCursor,qualifySpotGrant,validateProspectiveCursor} from "./ingestion.js";
+import {hourSliceVersion,readFinalizedHourSlice} from "../../../marketData/onchain/hourSlice.js";
+import {advanceHourSlice,advanceSpotCursor,qualifySpotGrant,validateProspectiveCursor} from "./ingestion.js";
 import {onchainSpotStore,type SpotStore,type Lease} from "./store.js";
 // Base Denim canonical block cadence is 200ms: 432,000 blocks / UTC day.
 // The prospective read path requires at least thirteen calls per normal range,
@@ -9,11 +10,18 @@ export function prospectiveDailyCapacity(maxRequestsPerDay:number,maxChunkBlocks
  const claimsPerDay=Math.ceil(blocksPerDay/maxChunkBlocks),minimumRequestsPerDay=claimsPerDay*13;
  return {blocksPerDay,claimsPerDay,minimumRequestsPerDay,feasible:Number.isSafeInteger(maxRequestsPerDay)&&maxRequestsPerDay>=minimumRequestsPerDay};
 }
+// Exact 30h/24h mock evidence: 2092 adapter calls + 150 scheduler reads,
+// 20% reserve => 2691. Not a provider quota or real density guarantee.
+export function hourSliceCapacity(job:Lease){
+ const p=job.terms.hourSlicePolicy;
+ return job.terms.wireMode===hourSliceVersion&&p?.maxBlocks===4096&&p.maxLogs===1000&&p.metadataAgeMs===900000&&
+   job.chunkBlocks===4096&&job.terms.maxRequestsPer5m===142&&job.terms.maxRequestsPerDay>=2700;
+}
 // No broker credentials, shared TESTNET quota or order paths. No source
 // transport is constructed before a live operator-qualified receipt.
 export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
  store:SpotStore=onchainSpotStore(env),rpcFactory:(signal:AbortSignal)=>ReadRpc=basePublicNodeRpc,
- readChunk=readFinalizedSwapChunk,now=Date.now,capacity=(job:Lease)=>prospectiveDailyCapacity(job.terms.maxRequestsPerDay).feasible){
+ readChunk=readFinalizedSwapChunk,now=Date.now,capacity=(job:Lease)=>job.terms.wireMode===hourSliceVersion?hourSliceCapacity(job):prospectiveDailyCapacity(job.terms.maxRequestsPerDay).feasible,readSlice=readFinalizedHourSlice){
  let pending:Promise<void>|undefined,next=0,closed=false;
  const abort=new AbortController(),stop=AbortSignal.any([signal,abort.signal]);
  async function run(){
@@ -25,7 +33,7 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
   const consume=async()=>{const ok=await store.consume(r);if(!ok){delay=300000;budgetDenied=true;}else used++;return ok;};
   try{
    qualifySpotGrant(job.terms,job.until,now());validateProspectiveCursor(job.terms,job);
-   if(!Number.isInteger(job.chunkBlocks)||job.chunkBlocks<16||job.chunkBlocks>1024)
+   if(!Number.isInteger(job.chunkBlocks)||job.chunkBlocks<16||job.chunkBlocks>(job.terms.wireMode===hourSliceVersion?4096:1024))
     throw Error("Spot source not qualified");
    await guard();
    if(!capacity(job)){await store.blockCapacity(r);return;}
@@ -38,10 +46,16 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
    if(block<job.nextBlock){await store.defer(r);return;}
    const last=Math.min(block,job.nextBlock+job.chunkBlocks-1);
    shrink=true;
+   if(job.terms.wireMode===hourSliceVersion){
+     const slice=await readSlice({...job.terms,validUntil:job.until},job.terms.hourSlicePolicy!,job.nextBlock,last,job.priorHash,rpc,guard,consume,now,job.cachedMetadata??undefined);
+     const commit=advanceHourSlice(job.terms,job.until,job,slice,now());
+     await guard();await store.commit(r,commit);return;
+   }
    const chunk=await readChunk({...job.terms,validUntil:job.until},job.nextBlock,last,rpc,guard,consume,now,job.priorHash);
    const commit=advanceSpotCursor(job.terms,job,chunk,now());
    await guard();await store.commit(r,commit);
   }catch(error){
+   if(job.terms.wireMode===hourSliceVersion)shrink=false;
    if(error instanceof Error&&error.message==="Spot RPC rate limited"){delay=900000;shrink=false;}
    // Only shrink for a quota-denied chunk if this very claim consumed its
    // entire five-minute allocation. Otherwise older requests may still be
