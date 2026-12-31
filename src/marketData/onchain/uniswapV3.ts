@@ -86,22 +86,36 @@ function block(raw:unknown,expected?:number):Block {
 }
 function wordResult(r:unknown):string {must(typeof r==="string"&&/^0x[0-9a-f]{64}$/.test(r));return r.slice(2);}
 export type DecodedPoolSwap=Readonly<{block:number;blockHash:string;transactionIndex:number;logIndex:number;price:string;baseAtoms:string;quoteAtoms:string}>;
-export function decodePoolSwapLog(raw:unknown,pool:string,chainId:ChainId):DecodedPoolSwap {
- const r=obj(raw);
+export type SwapDecodePhase="swap_decode_scope"|"swap_decode_block_metadata"|"swap_decode_topics"|"swap_decode_abi"|"swap_decode_both_zero"|"swap_decode_zero_side"|"swap_decode_direction"|"swap_decode_state"|"swap_decode_price"|"swap_decode_log_index";
+export function decodePoolSwapLog(raw:unknown,pool:string,chainId:ChainId,onPhase:(phase:SwapDecodePhase)=>void=()=>{}):DecodedPoolSwap {
+ onPhase("swap_decode_scope");const r=obj(raw);
  must((chainId===1||chainId===8453)&&r.removed===false&&r.address===pool);
+ onPhase("swap_decode_block_metadata");
  const block=hex(r.blockNumber),blockHash=checkedHash(r.blockHash),transactionIndex=hex(r.transactionIndex);
  checkedHash(r.transactionHash);
+ onPhase("swap_decode_topics");
  must(Array.isArray(r.topics)&&r.topics.length===3&&r.topics[0]===SWAP_TOPIC&&r.topics.slice(1).every(t=>typeof t==="string"&&/^0x0{24}[0-9a-f]{40}$/.test(t)));
+ onPhase("swap_decode_abi");
  must(typeof r.data==="string"&&/^0x[0-9a-f]{320}$/.test(r.data));
  const words=r.data.slice(2).match(/.{64}/g)!;
  const quote=signed(words[chainId===1?0:1]!),base=signed(words[chainId===1?1:0]!),sqrt=uint(words[2]!),liquidity=uint(words[3]!),tick=signed(words[4]!);
- must(quote!==0n&&base!==0n&&(quote>0n)!==(base>0n)&&sqrt>0n&&sqrt<2n**160n&&liquidity<2n**128n&&tick>=-887272n&&tick<=887272n);
+ // Diagnostic only: zero-side Swap events have no two-sided execution
+ // average. Keep rejecting them under this exact reviewed wire mode.
+ if(base===0n&&quote===0n)onPhase("swap_decode_both_zero");
+ else if(base===0n||quote===0n)onPhase("swap_decode_zero_side");
+ must(quote!==0n&&base!==0n);
+ onPhase("swap_decode_direction");must((quote>0n)!==(base>0n));
+ onPhase("swap_decode_state");must(sqrt>0n&&sqrt<2n**160n&&liquidity<2n**128n&&tick>=-887272n&&tick<=887272n);
  // Trade execution average from actual token amounts, NOT post-swap sqrt spot or oracle price.
  // Both sides include pool swap effects. This is observed USDC per WETH, never USD.
+ onPhase("swap_decode_price");
  const quoteAtoms=abs(quote),baseAtoms=abs(base);
  const price=round(quoteAtoms*10n**18n*SCALE,baseAtoms*10n**6n);
  must(price>0n);
- return {block,blockHash,transactionIndex,logIndex:hex(r.logIndex),price:format(price),baseAtoms:String(baseAtoms),quoteAtoms:String(quoteAtoms)};
+ // Retain the same price bound and index checks; only describe which fails.
+ onPhase("swap_decode_log_index");const logIndex=hex(r.logIndex);
+ onPhase("swap_decode_price");const formattedPrice=format(price);
+ return {block,blockHash,transactionIndex,logIndex,price:formattedPrice,baseAtoms:String(baseAtoms),quoteAtoms:String(quoteAtoms)};
 }
 function swap(raw:unknown,pool:string,b:Block,chainId:ChainId):Swap {
  const {transactionIndex:_,...value}=decodePoolSwapLog(raw,pool,chainId);

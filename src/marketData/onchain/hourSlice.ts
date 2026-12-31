@@ -3,7 +3,7 @@
 import {createHash} from "node:crypto";
 import {decimal,round,SCALE} from "../../quantitative/decimal.js";
 import {SWAP_TOPIC,HOUR,spotIdentity,spotSourceIdentity,decodePoolSwapLog,validateSpotAuthorization,validateCurrentSpotMetadata,
- type Block,type ReadRpc,type SpotAuthorization,type DecodedPoolSwap} from "./uniswapV3.js";
+ type Block,type ReadRpc,type SpotAuthorization,type DecodedPoolSwap,type SwapDecodePhase} from "./uniswapV3.js";
 import {observeProspectivePool,validateProspectiveObservation,verifyProspectiveRange,type ProspectivePoolObservation} from "./prospectivePool.js";
 
 export const hourSliceVersion="base-finalized-hour-slice.1" as const;
@@ -80,22 +80,24 @@ function receiptFor(s:Omit<HourSlice,"receipt">){
   facts(s.first),facts(s.last),facts(s.finalized),facts(s.finalizedAfter),s.sampled.map(facts),s.nextHourBoundary?facts(s.nextHourBoundary):null,
   s.metadataObservation.evidenceHash,s.receivedAt,s.trades.map(tradeFacts),s.evidence,s.perSwapTimestamp,s.executionAuthority]);
 }
-function validateTrades(trades:readonly DecodedPoolSwap[],first:Block,last:Block,sampled:readonly Block[],maxLogs:number){
- must(Array.isArray(trades)&&trades.length<maxLogs);
+type SwapValidationPhase="swap_trade_count"|"swap_trade_range"|"swap_trade_order"|"swap_trade_canonical_hash"|"swap_trade_block_hash"|"swap_trade_amounts"|"swap_trade_price"|"swap_trade_shape"|"swap_trade_samples";
+function validateTrades(trades:readonly DecodedPoolSwap[],first:Block,last:Block,sampled:readonly Block[],maxLogs:number,onPhase:(phase:SwapValidationPhase)=>void=()=>{}){
+ onPhase("swap_trade_count");must(Array.isArray(trades)&&trades.length<maxLogs);
  const known=new Map([first,last,...sampled].map(b=>[b.number,b.hash]));
  const hashes=new Map<number,string>();
  let previous:DecodedPoolSwap|undefined;
  for(const t of trades){
-  must(t&&integer(t.block)&&t.block>=first.number&&t.block<=last.number&&hash.test(t.blockHash)&&integer(t.transactionIndex)&&integer(t.logIndex)&&
-   (!previous||t.block>previous.block||t.block===previous.block&&t.logIndex>previous.logIndex&&t.transactionIndex>=previous.transactionIndex)&&
-   (!known.has(t.block)||known.get(t.block)===t.blockHash)&&(!hashes.has(t.block)||hashes.get(t.block)===t.blockHash)&&
-   /^[1-9]\d{0,77}$/.test(t.baseAtoms)&&/^[1-9]\d{0,77}$/.test(t.quoteAtoms)&&decimal(t.price)>0n&&
-   decimal(t.price)===round(BigInt(t.quoteAtoms)*10n**18n*SCALE,BigInt(t.baseAtoms)*10n**6n));
+  onPhase("swap_trade_range");must(t&&integer(t.block)&&t.block>=first.number&&t.block<=last.number&&hash.test(t.blockHash)&&integer(t.transactionIndex)&&integer(t.logIndex));
+  onPhase("swap_trade_order");must(!previous||t.block>previous.block||t.block===previous.block&&t.logIndex>previous.logIndex&&t.transactionIndex>=previous.transactionIndex);
+  onPhase("swap_trade_canonical_hash");must(!known.has(t.block)||known.get(t.block)===t.blockHash);
+  onPhase("swap_trade_block_hash");must(!hashes.has(t.block)||hashes.get(t.block)===t.blockHash);
+  onPhase("swap_trade_amounts");must(/^[1-9]\d{0,77}$/.test(t.baseAtoms)&&/^[1-9]\d{0,77}$/.test(t.quoteAtoms));
+  onPhase("swap_trade_price");must(decimal(t.price)>0n&&decimal(t.price)===round(BigInt(t.quoteAtoms)*10n**18n*SCALE,BigInt(t.baseAtoms)*10n**6n));
   // No time field or wallet/address/hash of the submitting transaction is retained.
-  must(keys(t,["baseAtoms","block","blockHash","logIndex","price","quoteAtoms","transactionIndex"]));
+  onPhase("swap_trade_shape");must(keys(t,["baseAtoms","block","blockHash","logIndex","price","quoteAtoms","transactionIndex"]));
   hashes.set(t.block,t.blockHash);previous=t;
  }
- must(JSON.stringify(sampled.map(b=>b.number))===JSON.stringify(sampleHeights(trades,first.number,last.number)));
+ onPhase("swap_trade_samples");must(JSON.stringify(sampled.map(b=>b.number))===JSON.stringify(sampleHeights(trades,first.number,last.number)));
 }
 
 /** Durable storage/replay boundary: require the exact protected policy/rights
@@ -121,7 +123,7 @@ export function validateHourSlice(s:HourSlice,a:SpotAuthorization,p:HourSlicePol
  must(s.receipt===receiptFor(s));
 }
 
-export type HourSlicePhase="slice_authorization"|"chain_identity"|"slice_finalized_head"|"slice_finality_floor"|"range_boundary"|"swap_logs"|"swap_validation"|"sample_headers"|"metadata"|"end_header_recheck"|"finalized_after_recheck"|"checked_slot_phase"|"final_authorization"|"slice_validation";
+export type HourSlicePhase=SwapDecodePhase|SwapValidationPhase|"slice_authorization"|"chain_identity"|"slice_finalized_head"|"slice_finality_floor"|"range_boundary"|"swap_logs"|"swap_validation"|"sample_headers"|"metadata"|"end_header_recheck"|"finalized_after_recheck"|"checked_slot_phase"|"final_authorization"|"slice_validation";
 /** Read one explicit prospective hour slice. Every network call uses the
  * protected lease and shared daily/burst quota. The caller persists one
  * contiguous result, never advances failed or uncommitted ranges. */
@@ -184,15 +186,14 @@ export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePoli
   onPhase("range_boundary");
   end=await header(first+Math.floor((end.number-first)/2));nextHourBoundary=null;
  }
- onPhase("swap_validation");
- const trades=(raw as unknown[]).map(r=>decodePoolSwapLog(r,a.pool,8453)).sort((x,y)=>x.block-y.block||x.logIndex-y.logIndex);
+ onPhase("swap_decode_scope");
+ const trades=(raw as unknown[]).map(r=>decodePoolSwapLog(r,a.pool,8453,onPhase)).sort((x,y)=>x.block-y.block||x.logIndex-y.logIndex);
  onPhase("sample_headers");
  const sampled:Block[]=[];
  for(const height of sampleHeights(trades,first,end.number)){
   must(height>=first&&height<=end.number);sampled.push(await header(height));
  }
- onPhase("swap_validation");
- validateTrades(trades,start,end,sampled,p.maxLogs);
+ validateTrades(trades,start,end,sampled,p.maxLogs,onPhase);
  onPhase("metadata");
  // Reuse only an explicit verified observation from the same protected source.
  // Invalid proof rejects; ordinary staleness or finalized-head progression
