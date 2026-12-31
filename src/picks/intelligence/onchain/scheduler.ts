@@ -12,10 +12,10 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
  async function run(){
   const claimed=await store.claim();if(!claimed.id)return;
   const job=claimed as Lease,r={id:job.id,lease:job.lease};
-  let shrink=false,delay=300000,budgetDenied=false;
+  let shrink=false,delay=300000,budgetDenied=false,used=0;
   const runSignal=AbortSignal.any([stop,AbortSignal.timeout(75000)]);
   const guard=async()=>{if(runSignal.aborted||now()>=job.leaseUntil||!await store.valid(r))throw Error("Spot lease unavailable");};
-  const consume=async()=>{const ok=await store.consume(r);if(!ok){delay=300000;budgetDenied=true;}return ok;};
+  const consume=async()=>{const ok=await store.consume(r);if(!ok){delay=300000;budgetDenied=true;}else used++;return ok;};
   try{
    qualifySpotGrant(job.terms,job.until,now());
    if(!Number.isInteger(job.chunkBlocks)||job.chunkBlocks<16||job.chunkBlocks>1024)
@@ -34,7 +34,12 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
    await guard();await store.commit(r,commit);
   }catch(error){
    if(error instanceof Error&&error.message==="Spot RPC rate limited"){delay=900000;shrink=false;}
-   if(!stop.aborted&&await store.valid(r))await store.fail(r,delay,shrink&&!budgetDenied);
+   // Only shrink for a quota-denied chunk if this very claim consumed its
+   // entire five-minute allocation. Otherwise older requests may still be
+   // in the rolling window; back off without reducing range on that evidence.
+   const exceedsClaimBudget=budgetDenied&&used>=job.terms.maxRequestsPer5m;
+   const terminal=exceedsClaimBudget&&job.chunkBlocks===16;
+   if(!stop.aborted&&await store.valid(r))await store.fail(r,delay,!terminal&&(shrink&&!budgetDenied||exceedsClaimBudget),terminal);
   }
  }
  return {poll(){if(env.TA_ONCHAIN_SPOT_PICKS!=="1"||closed||stop.aborted||pending||now()<next)return pending;

@@ -7,6 +7,7 @@ const H=3600000,from=1800000000000,now=from+3*H;
 const hash=n=>"0x"+BigInt(n).toString(16).padStart(64,"0");
 const terms={chainId:8453,pool:"0xd0b53d9277642d899df5c87a3966a349a798f224",identity:spotSourceIdentity(8453,"0xd0b53d9277642d899df5c87a3966a349a798f224"),
  termsEvidenceHash:"2".repeat(64),poolEvidenceHash:"3".repeat(64),budgetEvidenceHash:"4".repeat(64),
+ anchorEvidenceHash:"5".repeat(64),anchorBlock:0,anchorHash:hash(0),anchorAt:from-2000,startHour:from,
  endpoint:"base-publicnode-keyless.1",maxRequestsPer5m:100,maxRequestsPerDay:1000,
  reviewedAt:now-1,automatedRead:true,derivedDisplay:true,internalRetention:true,authenticatedAudience:true,completenessReviewed:true};
 const header=(n,t)=>({number:n,hash:hash(n),parentHash:hash(n-1),timestamp:t});
@@ -42,7 +43,7 @@ const lease={...start,terms,id:"a",lease:"b",until:now+H,leaseUntil:now+60000,ch
 function mockStore(overrides={}){
  const events=[];
  const store={claim:async()=>{events.push("claim");return lease;},valid:async()=>true,consume:async()=>true,
- commit:async()=>{events.push("commit");return true;},fail:async(_r,delay,shrink)=>{events.push(["fail",delay,shrink]);return true;},
+ commit:async()=>{events.push("commit");return true;},fail:async(_r,delay,shrink,terminal)=>{events.push(["fail",delay,shrink,terminal]);return true;},
  defer:async()=>{events.push("defer");return true;},close:async()=>{},...overrides};
  return {events,store};
 }
@@ -61,7 +62,7 @@ test("disabled/empty grant/revoked/budget denied never construct or call network
  await s3.poll();await s3.close();assert.equal(factory,0);
  const denied=mockStore({consume:async()=>false});let calls=0;
  const s4=onchainSpotScheduler({TA_ONCHAIN_SPOT_PICKS:"1"},controller.signal,denied.store,()=>async()=>{calls++;throw Error("unexpected");},undefined,()=>now);
- await s4.poll();await s4.close();assert.equal(calls,0);assert.deepEqual(denied.events.at(-1),["fail",300000,false]);
+ await s4.poll();await s4.close();assert.equal(calls,0);assert.deepEqual(denied.events.at(-1),["fail",300000,false,false]);
 });
 test("scheduler commits bounded contiguous chunk, coalesces calls, and defers if finalized head not advanced",async()=>{
  const controller=new AbortController(),m=mockStore();
@@ -72,4 +73,17 @@ test("scheduler commits bounded contiguous chunk, coalesces calls, and defers if
  const a=scheduler.poll(),b=scheduler.poll();assert.equal(a,b);await a;assert.equal(reads,1);assert.deepEqual(m.events,["claim","commit"]);await scheduler.close();
  const wait=mockStore(),s2=onchainSpotScheduler({TA_ONCHAIN_SPOT_PICKS:"1"},controller.signal,wait.store,()=>async()=>({number:"0x0"}),undefined,()=>now);
  await s2.poll();await s2.close();assert.deepEqual(wait.events,["claim","defer"]);
+});
+
+test("budget exhausted by this claim shrinks range, minimum range becomes explicitly blocked",async()=>{
+ for(const chunkBlocks of [64,16]){
+  const l={...lease,chunkBlocks,terms:{...terms,maxRequestsPer5m:16,maxRequestsPerDay:20}};
+  let used=0;
+  const m=mockStore({claim:async()=>l,consume:async()=>used++<16});
+  const ctl=new AbortController(),sched=onchainSpotScheduler({TA_ONCHAIN_SPOT_PICKS:"1"},ctl.signal,m.store,
+   ()=>async()=>({number:"0x63"}),async(_a,_f,_l,_rpc,_guard,consume)=>{
+    while(await consume()){};throw Error("budget unavailable");
+   },()=>now);
+  await sched.poll();assert.deepEqual(m.events.at(-1),["fail",300000,chunkBlocks>16,chunkBlocks===16]);await sched.close();
+ }
 });
