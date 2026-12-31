@@ -237,6 +237,9 @@ export class TestnetError extends Error {
   }
 }
 
+type BotCommandResult={bot:TestnetBotReport|null;board:TestnetBotBoard};
+export type BotCommandFence=(work:()=>Promise<BotCommandResult>)=>Promise<BotCommandResult>;
+
 export type AuthorizeScopeFn = (scope: TestnetScope) => Promise<boolean>;
 
 // C1 capability is an in-process composition/transport restriction, not
@@ -1699,7 +1702,12 @@ function buildTestnetService(
       },pinned?.venueUserId??undefined);
     },
 
-    async command(scope: TestnetScope, cmd: TestnetBotCommand, requestKey?: string, identity?:ResumeIdentity): Promise<{ bot: TestnetBotReport | null; board: TestnetBotBoard }> {
+    async command(scope: TestnetScope, cmd: TestnetBotCommand, requestKey?: string, identity?:ResumeIdentity,fence?:BotCommandFence): Promise<BotCommandResult> {
+      // Only keyed create/start admission can use the prepare-then-current
+      // authority path. Existing direct fixtures, resume and other controls
+      // retain their prior semantics; no unfenced fallback for this path.
+      if(fence&&(!requestKey||(cmd.action!=="create"&&cmd.action!=="start")))
+        throw new TestnetError(403,"Session authority required.");
       let expected:StoredBrokerRecord|null|undefined;
       const prepare=async()=>{
         if(cmd.action==="create"||cmd.action==="start"||cmd.action==="resume"){
@@ -1836,7 +1844,7 @@ function buildTestnetService(
         // another mutation. A different session cannot replay an old review
         // decision even with the original idempotency key and proof.
         const fingerprint=createHash("sha256").update(canonical(cmd.action==="resume"?{cmd,identity}:cmd)).digest("hex");
-        return store.withCommand(scope,requestKey,fingerprint,commit,prepare);
+        return store.withCommand(scope,requestKey,fingerprint,commit,prepare,fence);
       }
       await prepare();
       return commit();

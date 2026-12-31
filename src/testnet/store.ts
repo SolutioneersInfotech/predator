@@ -215,7 +215,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
           :"select fingerprint,response from ta_testnet.command_receipt where tenant_id=$1 and member_id=$2 and request_key=$3",params);
         if(prior.rows[0]){
           const observed=prior.rows[0];
-          // Retirement's authority fence also guards an existing receipt
+          // Staged authority fence also guards an existing receipt
           // and even a conflict result. A changed/deleted receipt cannot
           // fall into an unprepared mutation or cause a new venue read.
           if(fence&&(observed.fingerprint!==fingerprint||observed.response!==null)){

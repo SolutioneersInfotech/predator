@@ -103,7 +103,7 @@ function createMemoryStore() {
     },
     async hasOrders(scope) {return [...intents.values()].some(i=>i.tenantId===scope.tenantId&&i.memberId===scope.memberId);},
     async cancelAttempted(id) {return events.some(row=>row.clientId===id&&row.kind==="canceling");},
-    async withCommand(_scope,_key,_fingerprint,fn,prepare) {await prepare?.();return fn();},
+    async withCommand(_scope,_key,_fingerprint,fn,prepare,fence) {await prepare?.();return fence?fence(fn):fn();},
     async listBots(scope) {
       return [...bots.values()]
         .filter((b) => b.tenantId === scope.tenantId && b.memberId === scope.memberId)
