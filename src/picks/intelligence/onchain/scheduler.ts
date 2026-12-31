@@ -1,6 +1,6 @@
-import {readFinalizedSwapChunk,type ReadRpc} from "../../../marketData/onchain/uniswapV3.js";
+import {readFinalizedSwapChunk,type ReadRpc,type Block} from "../../../marketData/onchain/uniswapV3.js";
 import {basePublicNodeRpc,SpotRpcError} from "../../../marketData/onchain/publicNode.js";
-import {hourSliceVersion,readFinalizedHourSlice,type HourSlicePhase} from "../../../marketData/onchain/hourSlice.js";
+import {hourSliceVersion,readFinalizedHourSlice,validateBaseSlotPhase,type HourSlicePhase} from "../../../marketData/onchain/hourSlice.js";
 import {advanceHourSlice,advanceSpotCursor,qualifySpotGrant,validateProspectiveCursor,type AdvanceHourPhase} from "./ingestion.js";
 import {onchainSpotStore,type SpotStore,type Lease} from "./store.js";
 // Base Denim canonical block cadence is 200ms: 432,000 blocks / UTC day.
@@ -16,6 +16,49 @@ export function hourSliceCapacity(job:Lease){
  const p=job.terms.hourSlicePolicy;
  return job.terms.wireMode===hourSliceVersion&&p?.maxBlocks===4096&&p.maxLogs===1000&&p.metadataAgeMs===900000&&
    job.chunkBlocks===4096&&job.terms.maxRequestsPer5m===142&&job.terms.maxRequestsPerDay>=2700;
+}
+// A near-head full-size request saves repeated metadata/finality reads.
+// This is only a scheduler hint, never inferred swap times or coverage.
+export const HOUR_SLICE_MIN_BATCH_BLOCKS=4096;
+export const HOUR_SLICE_MAX_NEAR_HEAD_DELAY_MS=180000;
+const HOUR=3600000;
+function probeQuantity(value:unknown):number{
+ if(typeof value!=="string"||!/^0x(?:0|[1-9a-f][0-9a-f]*)$/.test(value)||value.length>16)throw Error("Invalid finalized header");
+ const n=Number(BigInt(value));if(!Number.isSafeInteger(n)||n<0)throw Error("Invalid finalized header");
+ return n;
+}
+export function qualifiedHourSliceProbe(raw:unknown,now:number):Block{
+ const r=raw as {number?:unknown;hash?:unknown;parentHash?:unknown;timestamp?:unknown};
+ if(!r||typeof r!=="object"||Array.isArray(r))throw Error("Invalid finalized header");
+ const b={number:probeQuantity(r.number),hash:r.hash,parentHash:r.parentHash,timestamp:probeQuantity(r.timestamp)*1000} as Block;
+ validateBaseSlotPhase([b]);
+ if(b.timestamp>now)throw Error("Invalid finalized header");
+ return b;
+}
+export function hourSliceProbeWait(job:Lease,head:Block):number{
+ // Only called for structurally valid nonregressing heads with new blocks.
+ // A boundary already finalized overrides the batch threshold.
+ const prior=job.lastFinalized,anchor=job.terms.poolProspective.observation.block;
+ if(head.number<prior.number||head.timestamp<prior.timestamp||
+   head.number===prior.number&&(head.hash!==prior.hash||head.parentHash!==prior.parentHash||head.timestamp!==prior.timestamp))
+   throw Error("Unqualified finalized head");
+ validateBaseSlotPhase([anchor,prior,head]);
+ // Reject a head inconsistent with the complete persisted slot phase rather
+ // than silently deferring it. Full receipt validation is still independent.
+ if(job.phase!=null){
+  const [lower,upper]=job.phase;
+  if(!Number.isInteger(lower)||!Number.isInteger(upper)||lower<0||upper>999||lower>upper)throw Error("Invalid stored slot phase");
+  const phase=BigInt(head.timestamp)-BigInt(anchor.timestamp)-(BigInt(head.number)-BigInt(anchor.number))*200n;
+  if(phase>BigInt(upper)||phase+999n<BigInt(lower))throw Error("Unqualified finalized head");
+ }
+ const available=head.number-job.nextBlock+1;
+ const remaining=HOUR_SLICE_MIN_BATCH_BLOCKS-available;
+ const untilSeal=job.openHour+HOUR-head.timestamp;
+ if(available<=0||remaining<=0||untilSeal<=0)return 0;
+ // Finalized heads advance in batches, not continuously. These deltas are
+ // bounded scheduling hints only, not a promised arrival time. Durable
+ // defer remains one minute and release/restart may only lose this hint.
+ return Math.max(60000,Math.min(HOUR_SLICE_MAX_NEAR_HEAD_DELAY_MS,remaining*200,untilSeal));
 }
 type SpotPhase=HourSlicePhase|AdvanceHourPhase|"finalized_head_regression"|"claim"|"grant"|"cursor"|"capacity"|"transport"|"finalized_head"|"strict_slice"|"advance"|"commit"|"defer"|"failure_record";
 const rpcCategories:ReadonlySet<string>=new Set(["request_unavailable","request_timeout","rate_limited","access_denied","http_unavailable","response_size","response_invalid","response_unavailable"]);
@@ -131,6 +174,13 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
    const value=(head as {number?:unknown})?.number;
    if(typeof value!=="string"||!/^0x(?:0|[1-9a-f][0-9a-f]*)$/.test(value))throw Error("Invalid finalized head");
    const block=Number(BigInt(value));if(!Number.isSafeInteger(block)||block<0)throw Error("Invalid finalized height");
+   const hourHead=job.terms.wireMode===hourSliceVersion?qualifiedHourSliceProbe(head,now()):null;
+   // A valid unchanged finalized head keeps the legacy no-new-block defer.
+   // Contradictory facts at the accepted exact height are never "no data".
+   if(hourHead&&block===job.lastFinalized.number&&
+      (hourHead.hash!==job.lastFinalized.hash||hourHead.parentHash!==job.lastFinalized.parentHash||hourHead.timestamp!==job.lastFinalized.timestamp)){
+    phase="finalized_head_regression";throw Error("Unqualified finalized head");
+   }
    if(block<job.nextBlock){phase="defer";await store.defer(r);return;}
    // An already-read finalized tip below the accepted floor cannot qualify
    // a slice from this observation. Fail closed before expensive RPCs;
@@ -138,6 +188,14 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
    // remain unchanged. The adapter and durable advance also check the floor.
    if(job.terms.wireMode===hourSliceVersion&&block<job.lastFinalized.number){
     phase="finalized_head_regression";throw Error("Unqualified finalized head");
+   }
+   if(hourHead){
+    const wait=hourSliceProbeWait(job,hourHead);
+    if(wait>0){
+     phase="defer";
+     if(await store.defer(r)&&!stop.aborted&&await admitted())next=Math.max(next,now()+wait);
+     return;
+    }
    }
    const last=Math.min(block,job.nextBlock+job.chunkBlocks-1);
    shrink=true;
