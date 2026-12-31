@@ -66,7 +66,10 @@ function warnFailure(phase:SpotPhase,category:string){
   case "swap_validation":console.warn("onchain_spot_failure stage=swap_validation");break;
   case "sample_headers":console.warn("onchain_spot_failure stage=sample_headers");break;
   case "metadata":console.warn("onchain_spot_failure stage=metadata");break;
-  case "finality_recheck":console.warn("onchain_spot_failure stage=finality_recheck");break;
+  case "end_header_recheck":console.warn("onchain_spot_failure stage=end_header_recheck");break;
+  case "finalized_after_recheck":console.warn("onchain_spot_failure stage=finalized_after_recheck");break;
+  case "checked_slot_phase":console.warn("onchain_spot_failure stage=checked_slot_phase");break;
+  case "final_authorization":console.warn("onchain_spot_failure stage=final_authorization");break;
   case "slice_validation":console.warn("onchain_spot_failure stage=slice_validation");break;
   default:console.warn("onchain_spot_failure stage=unknown");
  }

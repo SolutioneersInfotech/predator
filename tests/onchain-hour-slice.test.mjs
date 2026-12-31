@@ -212,7 +212,7 @@ test("hour slice diagnostic stages distinguish log, metadata and finality failur
   if(m==="eth_getBlockByNumber"&&p[0]==="finalized"&&++heads===2)throw Error("private");
   return f.rpc(m,p);
  },guard,consume,clock,undefined,p=>phases.push(p)));
- assert.equal(heads,2);assert.equal(phases.at(-1),"finality_recheck");
+ assert.equal(heads,2);assert.equal(phases.at(-1),"finalized_after_recheck");
 });
 
 test("stale finalized replicas reject before log reads and unchanged durable cursor later recovers",async t=>{
@@ -272,4 +272,21 @@ test("metadata ahead of first but behind second finalized header has distinct du
  assert.ok(slice.metadataObservation.block.number<slice.finalizedAfter.number);
  assert.throws(()=>advanceHourSlice(grant,auth.validUntil,start,slice,clock(),p=>phases.push(p)));
  assert.equal(phases.at(-1),"advance_metadata_finality");
+});
+
+test("finality recheck identifies end mismatch, head rollback, slot incoherence and final authorization",async()=>{
+ const clock=()=>epoch+2*HOUR,first=anchor+100,last=first+4095;
+ for(const [mode,expected] of [["end","end_header_recheck"],["rollback","finalized_after_recheck"],["phase","checked_slot_phase"],["guard","final_authorization"]]){
+  const f=fixture(clock,5),phases=[];let ends=0,heads=0;
+  await assert.rejects(readFinalizedHourSlice(auth,policy,first,last,hash(first-1),async(m,p)=>{
+   const result=await f.rpc(m,p);
+   if(m==="eth_getBlockByNumber"&&p[0]===qty(last)&&++ends===2&&mode==="end")return {...result,hash:hash(1)};
+   if(m==="eth_getBlockByNumber"&&p[0]==="finalized"&&++heads===2){
+    if(mode==="rollback")return rpcHeader(atTime(clock()-20*60_000)-1);
+    if(mode==="phase")return {...result,timestamp:qty(Number(BigInt(result.timestamp))+3)};
+   }
+   return result;
+  },async()=>{if(mode==="guard"&&phases.at(-1)==="final_authorization")throw Error("private");},consume,clock,undefined,p=>phases.push(p)));
+  assert.equal(phases.at(-1),expected);
+ }
 });
