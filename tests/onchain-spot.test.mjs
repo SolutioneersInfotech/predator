@@ -122,6 +122,11 @@ test("spot-only model emits a descriptive observation, no execution, leverage, t
  assert.equal(a.executionAuthority,"NONE");assert.equal(a.confidencePct,null);assert.equal(a.leverageSuggestion,null);
  assert.equal(a.takeProfit,null);assert.equal(a.stopLoss,null);
  assert.deepEqual(a,evaluateSpotConsensus(bars,policy,now));
+ const altered=[...bars.slice(0,-1),{...bars.at(-1),close:String(Number(bars.at(-1).close)-0.5)}];
+ const b=evaluateSpotConsensus(altered,policy,now);
+ assert.deepEqual(b.votes,a.votes);assert.notEqual(b.referencePrice,a.referencePrice);assert.notEqual(b.receipt,a.receipt);
+ const alteredVolume=[...bars.slice(0,-1),{...bars.at(-1),quoteVolume:"1001"}];
+ assert.notEqual(evaluateSpotConsensus(alteredVolume,policy,now).receipt,a.receipt);
  assert.throws(()=>evaluateSpotConsensus(bars.slice(1),policy,now));
  assert.throws(()=>evaluateSpotConsensus(bars,policy,cut+HOUR));
  assert.throws(()=>evaluateSpotConsensus([{...bars[0],trades:0},...bars.slice(1)],policy,now));

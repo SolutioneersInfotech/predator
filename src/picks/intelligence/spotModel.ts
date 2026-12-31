@@ -57,5 +57,10 @@ export function evaluateSpotConsensus(bars:readonly SpotBar[],policy:SpotResearc
   cut,asOf:now,market:"on-chain-spot",base:"WETH",quote:"USDC",direction,votes,referencePrice:format(decimal(bars.at(-1)!.close)),
   confidencePct:null,confidenceReason:"prospective_calibration_required",takeProfit:null,stopLoss:null,levelsReason:"reviewed_spot_cost_and_liquidity_model_required",
   leverageSuggestion:null,executionAuthority:"NONE",hypothetical:true,
-  receipt:createHash("sha256").update(JSON.stringify([spotModel,policy,cut,bars.map(b=>b.receipt),votes])).digest("hex")};
+  receipt:createHash("sha256").update(JSON.stringify([spotModel,
+   [policy.identity,policy.termsEvidenceHash,policy.poolEvidenceHash,policy.qualityEvidenceHash,policy.reviewedAt,policy.validUntil,
+    policy.minTradesPerHour,format(decimal(policy.minQuoteVolume)),format(decimal(policy.maxHourlyRangeRatio))],cut,now,
+   bars.map(b=>[b.identity,b.chainId,b.pool,b.termsEvidenceHash,b.poolEvidenceHash,b.opensAt,b.closesAt,b.availableAt,
+    format(decimal(b.open)),format(decimal(b.high)),format(decimal(b.low)),format(decimal(b.close)),
+    format(decimal(b.volume)),format(decimal(b.quoteVolume)),b.trades,b.base,b.quote,b.basis,b.executionAuthority,b.receipt]),votes])).digest("hex")};
 }
