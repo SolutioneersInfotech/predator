@@ -479,3 +479,50 @@ test("deterministic zero-sided fixture never skips event or advances cursor, emi
  assert.equal(failures,3);assert.equal(commits,0);assert.equal(logReads,3);assert.equal(total,18);assert.equal(JSON.stringify(start),saved);
  assert.deepEqual(logs,Array.from({length:3},()=>[["onchain_spot_failure stage=swap_decode_zero_side"],["onchain_spot_failure category=evidence_rejected"]]).flat());
 });
+
+import {decodePoolSwapEventV2,validatePoolSwapEventV2,decodePoolSwapLog} from "../src/marketData/onchain/uniswapV3.ts";
+import {hourSliceVersionV2,hourSlicePolicyDigestV2,readFinalizedHourSliceV2,validateHourSliceV2} from "../src/marketData/onchain/hourSlice.ts";
+import {advanceHourSliceV2} from "../src/picks/intelligence/onchain/ingestion.ts";
+const p2={...policy,version:hourSliceVersionV2,nonpriceSemantics:"pool-positive-input-or-zero-deltas.1"};
+const g2={...grant,wireMode:hourSliceVersionV2,hourSlicePolicy:p2,hourSlicePolicyHash:hourSlicePolicyDigestV2(p2)};
+const a2={...g2,validUntil:auth.validUntil};
+const deltas=(n,a,b,i=0)=>({...event(n,i),data:"0x"+[a,b,2n**96n,123n,0n].map(word).join("")});
+test("explicit v2 zero-side classification preserves signed evidence, v1 unchanged",()=>{
+ for(const [a,b,kind] of [[1n,0n,"positive_input_zero_output"],[0n,1n,"positive_input_zero_output"],[0n,0n,"zero_deltas"]]){
+  const raw=deltas(anchor+1,a,b),v=decodePoolSwapEventV2(raw,pool,chain);
+  assert.equal(v.disposition,kind);assert.equal(v.price,null);assert.equal(v.baseDeltaAtoms,String(a));assert.equal(v.quoteDeltaAtoms,String(b));
+  assert.throws(()=>decodePoolSwapLog(raw,pool,chain));assert.throws(()=>validatePoolSwapEventV2({...v,price:"1"}));
+ }
+ for(const [a,b] of [[-1n,0n],[0n,-1n],[1n,1n],[-1n,-1n]])assert.throws(()=>decodePoolSwapEventV2(deltas(anchor+1,a,b),pool,chain));
+ const priced=decodePoolSwapEventV2(event(anchor+1),pool,chain);assert.equal(priced.disposition,"priced");assert.equal(priced.price,decodePoolSwapLog(event(anchor+1),pool,chain).price);
+});
+test("v2 receipt retains sampled nonprice events; cross-version and altered event fail closed",async()=>{
+ const clock=()=>epoch+2*HOUR,f=fixture(clock),first=anchor+101,last=first+4095;
+ const rpc=async(m,p)=>m==="eth_getLogs"?[deltas(first+1,0n,1n),event(first+2),deltas(first+3,0n,0n)]:f.rpc(m,p);
+ const s=await readFinalizedHourSliceV2(a2,p2,first,last,hash(first-1),rpc,guard,consume,clock);
+ assert.equal(s.events.length,3);assert.equal(s.evidence,"finalized-hour-range-all-events");assert.equal(s.sampled.length,2);
+ validateHourSliceV2(s,a2,p2,hash(first-1),clock());
+ assert.throws(()=>validateHourSlice(s,a2,policy,hash(first-1),clock()));
+ assert.throws(()=>validateHourSliceV2({...s,events:s.events.map((e,i)=>i?e:{...e,quoteDeltaAtoms:"2"})},a2,p2,hash(first-1),clock()));
+ assert.throws(()=>validateHourSliceV2({...s,events:s.events.slice(1)},a2,p2,hash(first-1),clock()));
+ await assert.rejects(readFinalizedHourSliceV2(auth,p2,first,last,hash(first-1),rpc,guard,consume,clock));
+ await assert.rejects(readFinalizedHourSlice(a2,policy,first,last,hash(first-1),rpc,guard,consume,clock));
+});
+test("v2 accumulator restart and all-zero hour stays missing; priced hours exclude nonprice deltas",async()=>{
+ const clock=()=>epoch+4*HOUR,f=fixture(clock,32),last=anchor+3*18000+1;
+ const rpc=async(m,p)=>{
+  const r=await f.rpc(m,p);if(m!=="eth_getLogs")return r;
+  return r.map((e,i)=>header(Number(BigInt(e.blockNumber))).timestamp<g2.startHour+HOUR?deltas(Number(BigInt(e.blockNumber)),1n,0n):i%3===0?deltas(Number(BigInt(e.blockNumber)),0n,0n):e);
+ };
+ let c=start;const sealed=[];
+ for(let i=0;c.nextBlock<=last;i++){
+  assert.ok(i<30);const s=await readFinalizedHourSliceV2(a2,p2,c.nextBlock,Math.min(last,c.nextBlock+4095),c.priorHash,rpc,guard,consume,clock,c.cachedMetadata??undefined,()=>{},c.lastFinalized);
+  const r=advanceHourSliceV2(g2,a2.validUntil,c,s,clock());assert.equal(r.slice.version,hourSliceVersionV2);
+  assert.ok(!JSON.stringify(r).includes("baseDeltaAtoms"));sealed.push(...r.bars);
+  if(c.partial){const {eventCount,...bad}=c.partial;assert.throws(()=>advanceHourSliceV2(g2,a2.validUntil,{...c,partial:bad},s,clock()));}
+  c=JSON.parse(JSON.stringify(apply(c,r)));
+ }
+ assert.equal(sealed.length,2);assert.equal(sealed[0].candle,null);assert.ok(sealed[0].eventAudit.eventCount>0);assert.equal(sealed[0].eventAudit.pricedCount,0);
+ assert.equal(sealed[0].eventAudit.positiveInputZeroOutputCount,sealed[0].eventAudit.eventCount);assert.equal(sealed[0].eventAudit.receipt,sealed[0].proof);
+ assert.ok(sealed[1].eventAudit.zeroDeltasCount>0);assert.equal(sealed[1].candle.trades,sealed[1].eventAudit.pricedCount);assert.equal(sealed[1].candle.volume,String(sealed[1].candle.trades));
+});

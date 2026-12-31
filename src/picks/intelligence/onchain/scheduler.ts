@@ -1,8 +1,8 @@
 import {readFinalizedSwapChunk,type ReadRpc,type Block} from "../../../marketData/onchain/uniswapV3.js";
 import {basePublicNodeRpc,SpotRpcError} from "../../../marketData/onchain/publicNode.js";
-import {hourSliceVersion,readFinalizedHourSlice,validateBaseSlotPhase,type HourSlicePhase} from "../../../marketData/onchain/hourSlice.js";
-import {advanceHourSlice,advanceSpotCursor,qualifySpotGrant,validateProspectiveCursor,type AdvanceHourPhase} from "./ingestion.js";
-import {onchainSpotStore,type SpotStore,type Lease} from "./store.js";
+import {hourSliceVersion,hourSliceVersionV2,readFinalizedHourSlice,readFinalizedHourSliceV2,validateBaseSlotPhase,type HourSlicePhase} from "../../../marketData/onchain/hourSlice.js";
+import {advanceHourSlice,advanceHourSliceV2,advanceSpotCursor,qualifySpotGrant,qualifySpotGrantV2,validateProspectiveCursor,type AdvanceHourPhase} from "./ingestion.js";
+import {onchainSpotStore,type SpotStore,type Lease,type LeaseV1,type LeaseV2} from "./store.js";
 // Base Denim canonical block cadence is 200ms: 432,000 blocks / UTC day.
 // The prospective read path requires at least thirteen calls per normal range,
 // before extra swap-block headers; coverage cannot keep up on today's cap.
@@ -12,9 +12,10 @@ export function prospectiveDailyCapacity(maxRequestsPerDay:number,maxChunkBlocks
 }
 // Exact 30h/24h mock evidence: 2092 adapter calls + 150 scheduler reads,
 // 20% reserve => 2691. Not a provider quota or real density guarantee.
+const hourMode=(job:Lease)=>job.terms.wireMode===hourSliceVersion||job.terms.wireMode===hourSliceVersionV2;
 export function hourSliceCapacity(job:Lease){
  const p=job.terms.hourSlicePolicy;
- return job.terms.wireMode===hourSliceVersion&&p?.maxBlocks===4096&&p.maxLogs===1000&&p.metadataAgeMs===900000&&
+ return hourMode(job)&&p?.maxBlocks===4096&&p.maxLogs===1000&&p.metadataAgeMs===900000&&
    job.chunkBlocks===4096&&job.terms.maxRequestsPer5m===142&&job.terms.maxRequestsPerDay>=2700;
 }
 // A near-head full-size request saves repeated metadata/finality reads.
@@ -156,8 +157,8 @@ function warnFailure(phase:SpotPhase,category:string){
 // transport is constructed before a live operator-qualified receipt.
 export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
  store:SpotStore=onchainSpotStore(env),rpcFactory:(signal:AbortSignal)=>ReadRpc=basePublicNodeRpc,
- readChunk=readFinalizedSwapChunk,now=Date.now,capacity=(job:Lease)=>job.terms.wireMode===hourSliceVersion?hourSliceCapacity(job):prospectiveDailyCapacity(job.terms.maxRequestsPerDay).feasible,readSlice=readFinalizedHourSlice,
- admissionOpen:()=>Promise<boolean>=async()=>env.TA_PROFILE!=="gcp-loopback"){
+ readChunk=readFinalizedSwapChunk,now=Date.now,capacity=(job:Lease)=>hourMode(job)?hourSliceCapacity(job):prospectiveDailyCapacity(job.terms.maxRequestsPerDay).feasible,readSlice=readFinalizedHourSlice,
+ admissionOpen:()=>Promise<boolean>=async()=>env.TA_PROFILE!=="gcp-loopback",readSliceV2=readFinalizedHourSliceV2){
  let pending:Promise<void>|undefined,next=0,closed=false;
  const abort=new AbortController(),stop=AbortSignal.any([signal,abort.signal]);
  // GCP refuses claims and provider transport while the existing durable
@@ -181,8 +182,8 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
   };
   const consume=async()=>{await requireAdmission();let ok:boolean;try{ok=await store.consume(r);}catch(error){storageDenied=true;throw error;}if(!ok){delay=300000;budgetDenied=true;}else used++;return ok;};
   try{
-   phase="grant";qualifySpotGrant(job.terms,job.until,now());phase="cursor";validateProspectiveCursor(job.terms,job);
-   if(!Number.isInteger(job.chunkBlocks)||job.chunkBlocks<16||job.chunkBlocks>(job.terms.wireMode===hourSliceVersion?4096:1024))
+   phase="grant";if(job.terms.wireMode===hourSliceVersionV2)qualifySpotGrantV2(job.terms,job.until,now());else qualifySpotGrant(job.terms,job.until,now());phase="cursor";validateProspectiveCursor(job.terms,job);
+   if(!Number.isInteger(job.chunkBlocks)||job.chunkBlocks<16||job.chunkBlocks>(hourMode(job)?4096:1024))
     throw Error("Spot source not qualified");
    await guard();
    phase="capacity";if(!capacity(job)){try{await store.blockCapacity(r);}catch(error){storageDenied=true;throw error;}return;}
@@ -193,7 +194,7 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
    const value=(head as {number?:unknown})?.number;
    if(typeof value!=="string"||!/^0x(?:0|[1-9a-f][0-9a-f]*)$/.test(value))throw Error("Invalid finalized head");
    const block=Number(BigInt(value));if(!Number.isSafeInteger(block)||block<0)throw Error("Invalid finalized height");
-   const hourHead=job.terms.wireMode===hourSliceVersion?qualifiedHourSliceProbe(head,now()):null;
+   const hourHead=hourMode(job)?qualifiedHourSliceProbe(head,now()):null;
    // A valid unchanged finalized head keeps the legacy no-new-block defer.
    // Contradictory facts at the accepted exact height are never "no data".
    if(hourHead&&block===job.lastFinalized.number&&
@@ -205,7 +206,7 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
    // a slice from this observation. Fail closed before expensive RPCs;
    // the existing no-new-block defer above and five-minute failure policy
    // remain unchanged. The adapter and durable advance also check the floor.
-   if(job.terms.wireMode===hourSliceVersion&&block<job.lastFinalized.number){
+   if(hourMode(job)&&block<job.lastFinalized.number){
     phase="finalized_head_regression";throw Error("Unqualified finalized head");
    }
    if(hourHead){
@@ -218,20 +219,27 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
    }
    const last=Math.min(block,job.nextBlock+job.chunkBlocks-1);
    shrink=true;
-   if(job.terms.wireMode===hourSliceVersion){
-     phase="slice_authorization";const slice=await readSlice({...job.terms,validUntil:job.until},job.terms.hourSlicePolicy!,job.nextBlock,last,job.priorHash,rpc,guard,consume,now,job.cachedMetadata??undefined,value=>{phase=value;},job.lastFinalized);
-     phase="advance";const commit=advanceHourSlice(job.terms,job.until,job,slice,now(),value=>{phase=value;});
+   if(job.terms.wireMode===hourSliceVersionV2){
+     const j=job as LeaseV2;
+     phase="slice_authorization";const slice=await readSliceV2({...j.terms,validUntil:j.until},j.terms.hourSlicePolicy,j.nextBlock,last,j.priorHash,rpc,guard,consume,now,j.cachedMetadata??undefined,value=>{phase=value;},j.lastFinalized);
+     phase="advance";const commit=advanceHourSliceV2(j.terms,j.until,j,slice,now(),value=>{phase=value;});
      await guard();phase="commit";if(!await store.commit(r,commit)&&!stop.aborted)warnFailure(phase,"commit_rejected");return;
    }
-   phase="strict_slice";const chunk=await readChunk({...job.terms,validUntil:job.until},job.nextBlock,last,rpc,guard,consume,now,job.priorHash);
-   phase="advance";const commit=advanceSpotCursor(job.terms,job,chunk,now());
+   if(job.terms.wireMode===hourSliceVersion){
+     phase="slice_authorization";const slice=await readSlice({...job.terms,validUntil:job.until},job.terms.hourSlicePolicy!,job.nextBlock,last,job.priorHash,rpc,guard,consume,now,job.cachedMetadata??undefined,value=>{phase=value;},job.lastFinalized);
+     phase="advance";const commit=advanceHourSlice(job.terms,job.until,job as LeaseV1,slice,now(),value=>{phase=value;});
+     await guard();phase="commit";if(!await store.commit(r,commit)&&!stop.aborted)warnFailure(phase,"commit_rejected");return;
+   }
+   const strict=job as LeaseV1;
+   phase="strict_slice";const chunk=await readChunk({...strict.terms,validUntil:strict.until},job.nextBlock,last,rpc,guard,consume,now,job.priorHash);
+   phase="advance";const commit=advanceSpotCursor(strict.terms,strict,chunk,now());
    await guard();phase="commit";if(!await store.commit(r,commit)&&!stop.aborted)warnFailure(phase,"commit_rejected");
   }catch(error){
    // Planned deployment does not represent data/provider failure. An in-flight
    // read may have completed, but every subsequent guarded call is denied.
    if(admissionDenied){if(!stop.aborted&&await store.valid(r))await store.defer(r);return;}
    if(!stop.aborted)warnFailure(phase,failureCategory(error,phase,budgetDenied,leaseDenied,storageDenied));
-   if(job.terms.wireMode===hourSliceVersion)shrink=false;
+   if(hourMode(job))shrink=false;
    if(error instanceof Error&&error.message==="Spot RPC rate limited"){delay=900000;shrink=false;}
    // Only shrink for a quota-denied chunk if this very claim consumed its
    // entire five-minute allocation. Otherwise older requests may still be

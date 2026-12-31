@@ -1,13 +1,16 @@
 import pg from "pg";
 import {privatePaperConnection} from "../../../staging/database.js";
-import type {Commit,Cursor,GrantTerms,Sealed} from "./ingestion.js";
-export type Lease=Cursor&{id:string;lease:string;until:number;leaseUntil:number;terms:GrantTerms;chunkBlocks:number};
+import type {Commit,Cursor,GrantTerms,Sealed,CommitV2,CursorV2,GrantTermsV2,SealedV2} from "./ingestion.js";
+type LeaseCommon={id:string;lease:string;until:number;leaseUntil:number;chunkBlocks:number};
+export type LeaseV1=Cursor&LeaseCommon&{terms:GrantTerms};
+export type LeaseV2=CursorV2&LeaseCommon&{terms:GrantTermsV2};
+export type Lease=LeaseV1|LeaseV2;
 export type Receipt=Pick<Lease,"id"|"lease">;
 export type Status={health:"unavailable"|"warming"|"ready"|"degraded";sourceCount:number;lastSuccess:number|null;lastSealedCut:number|null;reason:"minimum_chunk_budget_insufficient"|"source_capacity_insufficient"|null};
 export interface SpotStore {
  claim:()=>Promise<Lease|Record<string,never>>; valid:(r:Receipt)=>Promise<boolean>;consume:(r:Receipt)=>Promise<boolean>;
- commit:(r:Receipt,b:Commit)=>Promise<boolean>;fail:(r:Receipt,delayMs:number,shrink:boolean,terminal:boolean)=>Promise<boolean>;
- defer:(r:Receipt)=>Promise<boolean>;blockCapacity:(r:Receipt)=>Promise<boolean>;status:()=>Promise<Status>;window:(r:Receipt)=>Promise<Sealed[]>;close:()=>Promise<void>;
+ commit:(r:Receipt,b:Commit|CommitV2)=>Promise<boolean>;fail:(r:Receipt,delayMs:number,shrink:boolean,terminal:boolean)=>Promise<boolean>;
+ defer:(r:Receipt)=>Promise<boolean>;blockCapacity:(r:Receipt)=>Promise<boolean>;status:()=>Promise<Status>;window:(r:Receipt)=>Promise<(Sealed|SealedV2)[]>;close:()=>Promise<void>;
 }
 export function onchainSpotStore(env:NodeJS.ProcessEnv):SpotStore {
  const remote=privatePaperConnection(env),password=env.B12_LINEAR_PAPER_PASSWORD,port=Number(env.B03_PORT);

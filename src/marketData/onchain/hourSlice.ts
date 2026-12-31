@@ -2,8 +2,8 @@
 // Does not invent a swap timestamp from a block number, or masquerade as strict per-log-header data.
 import {createHash} from "node:crypto";
 import {decimal,round,SCALE} from "../../quantitative/decimal.js";
-import {SWAP_TOPIC,HOUR,spotIdentity,spotSourceIdentity,decodePoolSwapLog,validateSpotAuthorization,validateCurrentSpotMetadata,
- type Block,type ReadRpc,type SpotAuthorization,type DecodedPoolSwap,type SwapDecodePhase} from "./uniswapV3.js";
+import {SWAP_TOPIC,HOUR,spotIdentity,spotSourceIdentity,decodePoolSwapLog,decodePoolSwapEventV2,validatePoolSwapEventV2,validateSpotAuthorization,validateCurrentSpotMetadata,
+ type Block,type ReadRpc,type SpotAuthorization,type DecodedPoolSwap,type SwapDecodePhase,type PoolSwapEventV2} from "./uniswapV3.js";
 import {observeProspectivePool,validateProspectiveObservation,verifyProspectiveRange,type ProspectivePoolObservation} from "./prospectivePool.js";
 
 export const hourSliceVersion="base-finalized-hour-slice.1" as const;
@@ -68,7 +68,42 @@ export type HourSlice=Readonly<{
  trades:readonly DecodedPoolSwap[];receipt:string;evidence:"finalized-hour-range-sampled-hashes";perSwapTimestamp:null;executionAuthority:"NONE";
 }>;
 
-function sampleHeights(trades:readonly DecodedPoolSwap[],first:number,last:number){
+export const hourSliceVersionV2="base-finalized-hour-slice.2" as const;
+export const nonpriceSemanticsV2="pool-positive-input-or-zero-deltas.1" as const;
+export type HourSlicePolicyV2=Readonly<Omit<HourSlicePolicy,"version">&{
+ version:typeof hourSliceVersionV2;nonpriceSemantics:typeof nonpriceSemanticsV2;
+}>;
+export function hourSlicePolicyDigestV2(p:HourSlicePolicyV2){
+ must(p&&keys(p,["version","qualificationEvidenceHash","maxBlocks","maxLogs","metadataAgeMs","nonpriceSemantics"])&&
+  p.version===hourSliceVersionV2&&p.nonpriceSemantics===nonpriceSemanticsV2&&digest.test(p.qualificationEvidenceHash)&&
+  integer(p.maxBlocks)&&p.maxBlocks>0&&p.maxBlocks<=MAX_SLICE_BLOCKS&&integer(p.maxLogs)&&p.maxLogs>=2&&p.maxLogs<=MAX_SLICE_LOGS&&
+  integer(p.metadataAgeMs)&&p.metadataAgeMs>0&&p.metadataAgeMs<=MAX_METADATA_AGE_MS);
+ return sha([p.version,p.qualificationEvidenceHash,p.maxBlocks,p.maxLogs,p.metadataAgeMs,p.nonpriceSemantics]);
+}
+type SliceEnvelope=Omit<HourSlice,"version"|"trades"|"receipt">;
+export const hourSliceEvidenceV2="finalized-hour-range-all-events" as const;
+export type HourSliceV2=Readonly<Omit<SliceEnvelope,"evidence">&{
+ version:typeof hourSliceVersionV2;evidence:typeof hourSliceEvidenceV2;events:readonly PoolSwapEventV2[];receipt:string;
+}>;
+export type SpotAuthorizationV2=SpotAuthorization&Readonly<{
+ wireMode:typeof hourSliceVersionV2;hourSlicePolicy:HourSlicePolicyV2;hourSlicePolicyHash:string;capacityEvidenceHash:string;
+}>;
+function authorizePolicyV2(a:SpotAuthorizationV2,p:HourSlicePolicyV2,now:number){
+ validateSpotAuthorization(a,now);
+ const policyHash=hourSlicePolicyDigestV2(p);
+ must(a.wireMode===hourSliceVersionV2&&a.hourSlicePolicyHash===policyHash&&hourSlicePolicyDigestV2(a.hourSlicePolicy)===policyHash&&digest.test(a.capacityEvidenceHash));
+ return policyHash;
+}
+function eventFactsV2(e:PoolSwapEventV2){
+ return [e.block,e.blockHash,e.transactionIndex,e.logIndex,e.baseDeltaAtoms,e.quoteDeltaAtoms,e.sqrtPriceX96,e.liquidity,e.tick,e.disposition,e.price];
+}
+function receiptForV2(s:Omit<HourSliceV2,"receipt">){
+ return sha([s.version,s.identity,s.chainId,s.pool,s.termsEvidenceHash,s.poolEvidenceHash,s.policyHash,s.hourOpenAt,
+  facts(s.first),facts(s.last),facts(s.finalized),facts(s.finalizedAfter),s.sampled.map(facts),s.nextHourBoundary?facts(s.nextHourBoundary):null,
+  s.metadataObservation.evidenceHash,s.receivedAt,s.events.map(eventFactsV2),s.evidence,s.perSwapTimestamp,s.executionAuthority]);
+}
+
+function sampleHeights(trades:readonly {block:number}[],first:number,last:number){
  const distinct=[...new Set(trades.map(t=>t.block).filter(n=>n>first&&n<last))].sort((a,b)=>a-b);
  return distinct.length<=2?distinct:[distinct[0]!,distinct.at(-1)!];
 }
@@ -100,6 +135,22 @@ function validateTrades(trades:readonly DecodedPoolSwap[],first:Block,last:Block
  onPhase("swap_trade_samples");must(JSON.stringify(sampled.map(b=>b.number))===JSON.stringify(sampleHeights(trades,first.number,last.number)));
 }
 
+function validateEventsV2(events:readonly PoolSwapEventV2[],first:Block,last:Block,sampled:readonly Block[],maxLogs:number,onPhase:(phase:HourSlicePhase)=>void=()=>{}){
+ onPhase("swap_trade_count");must(Array.isArray(events)&&events.length<maxLogs);
+ const known=new Map([first,last,...sampled].map(b=>[b.number,b.hash]));
+ const hashes=new Map<number,string>();
+ let previous:PoolSwapEventV2|undefined;
+ for(const e of events){
+  validatePoolSwapEventV2(e,onPhase);
+  onPhase("swap_trade_range");must(e.block>=first.number&&e.block<=last.number);
+  onPhase("swap_trade_order");must(!previous||e.block>previous.block||e.block===previous.block&&e.logIndex>previous.logIndex&&e.transactionIndex>=previous.transactionIndex);
+  onPhase("swap_trade_canonical_hash");must(!known.has(e.block)||known.get(e.block)===e.blockHash);
+  onPhase("swap_trade_block_hash");must(!hashes.has(e.block)||hashes.get(e.block)===e.blockHash);
+  hashes.set(e.block,e.blockHash);previous=e;
+ }
+ onPhase("swap_trade_samples");must(JSON.stringify(sampled.map(b=>b.number))===JSON.stringify(sampleHeights(events,first.number,last.number)));
+}
+
 /** Durable storage/replay boundary: require the exact protected policy/rights
  * and predecessor hash. Evidence digests detect changes; not a cryptographic
  * guarantee a trusted RPC returned every log. */
@@ -123,15 +174,38 @@ export function validateHourSlice(s:HourSlice,a:SpotAuthorization,p:HourSlicePol
  must(s.receipt===receiptFor(s));
 }
 
+/** .2 preserves every normalized event, including nonprice events. Never
+ * accepts a .1 grant/policy or substitutes a price from post-swap state. */
+export function validateHourSliceV2(s:HourSliceV2,a:SpotAuthorizationV2,p:HourSlicePolicyV2,expectedParentHash:string,asOf:number){
+ const policyHash=authorizePolicyV2(a,p,asOf);
+ must(s&&keys(s,["version","identity","chainId","pool","termsEvidenceHash","poolEvidenceHash","policyHash","hourOpenAt","first","last",
+  "finalized","finalizedAfter","sampled","nextHourBoundary","metadataObservation","receivedAt","events","receipt","evidence","perSwapTimestamp","executionAuthority"])&&
+  a.chainId===8453&&a.poolProspective&&a.poolCreation===undefined&&s.version===hourSliceVersionV2&&s.chainId===8453&&
+  s.identity===spotSourceIdentity(8453,a.pool)&&s.pool===a.pool&&s.termsEvidenceHash===a.termsEvidenceHash&&s.poolEvidenceHash===a.poolEvidenceHash&&
+  s.policyHash===policyHash&&s.evidence===hourSliceEvidenceV2&&s.perSwapTimestamp===null&&s.executionAuthority==="NONE"&&
+  integer(s.hourOpenAt)&&s.hourOpenAt%HOUR===0&&s.first.timestamp>=s.hourOpenAt&&s.last.timestamp<s.hourOpenAt+HOUR&&s.first.timestamp<=s.last.timestamp&&
+  s.first.number<=s.last.number&&s.last.number-s.first.number<p.maxBlocks&&s.last.number<=s.finalized.number&&s.finalized.number<=s.finalizedAfter.number&&
+  integer(s.receivedAt)&&s.receivedAt<=asOf&&s.receivedAt>=s.finalizedAfter.timestamp&&Array.isArray(s.sampled)&&s.sampled.length<=2);
+ verifyProspectiveRange(spotIdentity(8453),a.pool,a.poolProspective,a.poolEvidenceHash,s.first,s.finalized,expectedParentHash,asOf);
+ if(s.nextHourBoundary!==null)must(s.nextHourBoundary.number===s.last.number+1&&s.nextHourBoundary.timestamp>=s.hourOpenAt+HOUR&&
+  s.nextHourBoundary.number<=s.finalized.number);
+ validateBaseSlotPhase([s.first,s.last,s.finalized,s.finalizedAfter,...s.sampled,s.metadataObservation.block,...(s.nextHourBoundary?[s.nextHourBoundary]:[])]);
+ validateCurrentSpotMetadata(8453,s.pool,s.metadataObservation,s.finalized,s.receivedAt);
+ must(s.receivedAt-s.metadataObservation.observedAt<=p.metadataAgeMs);
+ validateEventsV2(s.events,s.first,s.last,s.sampled,p.maxLogs);
+ must(s.receipt===receiptForV2(s));
+}
+
 export type HourSlicePhase=SwapDecodePhase|SwapValidationPhase|"slice_authorization"|"chain_identity"|"slice_finalized_head"|"slice_finality_floor"|"range_boundary"|"swap_logs"|"swap_validation"|"sample_headers"|"metadata"|"end_header_recheck"|"finalized_after_recheck"|"checked_slot_phase"|"final_authorization"|"slice_validation";
 /** Read one explicit prospective hour slice. Every network call uses the
  * protected lease and shared daily/burst quota. The caller persists one
  * contiguous result, never advances failed or uncommitted ranges. */
-export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePolicy,first:number,requestedLast:number,expectedParentHash:string,
- rpc:ReadRpc,guard:()=>Promise<void>,consume:()=>Promise<boolean>,now=Date.now,cachedMetadata?:ProspectivePoolObservation,onPhase:(phase:HourSlicePhase)=>void=()=>{},minimumFinalized?:Block):Promise<HourSlice>{
- onPhase("slice_authorization");
- a=structuredClone(a);p=structuredClone(p);cachedMetadata=cachedMetadata===undefined?undefined:structuredClone(cachedMetadata);
- validateSpotAuthorization(a,now());const policyHash=hourSlicePolicyDigest(p);
+type ReadItem={block:number;logIndex:number};
+type ReadPolicy=Pick<HourSlicePolicy,"maxBlocks"|"maxLogs"|"metadataAgeMs">;
+async function readHourSliceEnvelope<E extends ReadItem>(a:SpotAuthorization,p:ReadPolicy,policyHash:string,first:number,requestedLast:number,expectedParentHash:string,
+ rpc:ReadRpc,guard:()=>Promise<void>,consume:()=>Promise<boolean>,now:()=>number,cachedMetadata:ProspectivePoolObservation|undefined,
+ onPhase:(phase:HourSlicePhase)=>void,minimumFinalized:Block|undefined,
+ decode:(raw:unknown)=>E,validate:(events:readonly E[],first:Block,last:Block,sampled:readonly Block[],maxLogs:number)=>void):Promise<{envelope:SliceEnvelope;items:E[]}>{
  must(a.chainId===8453&&a.poolProspective&&a.poolCreation===undefined&&integer(first)&&integer(requestedLast)&&first>a.poolProspective.observation.block.number&&
   requestedLast>=first&&requestedLast-first<p.maxBlocks&&hash.test(expectedParentHash));
  const market=spotIdentity(8453);
@@ -187,13 +261,13 @@ export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePoli
   end=await header(first+Math.floor((end.number-first)/2));nextHourBoundary=null;
  }
  onPhase("swap_decode_scope");
- const trades=(raw as unknown[]).map(r=>decodePoolSwapLog(r,a.pool,8453,onPhase)).sort((x,y)=>x.block-y.block||x.logIndex-y.logIndex);
+ const items=(raw as unknown[]).map(decode).sort((x,y)=>x.block-y.block||x.logIndex-y.logIndex);
  onPhase("sample_headers");
  const sampled:Block[]=[];
- for(const height of sampleHeights(trades,first,end.number)){
+ for(const height of sampleHeights(items,first,end.number)){
   must(height>=first&&height<=end.number);sampled.push(await header(height));
  }
- validateTrades(trades,start,end,sampled,p.maxLogs,onPhase);
+ validate(items,start,end,sampled,p.maxLogs);
  onPhase("metadata");
  // Reuse only an explicit verified observation from the same protected source.
  // Invalid proof rejects; ordinary staleness or finalized-head progression
@@ -227,9 +301,33 @@ export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePoli
  onPhase("final_authorization");
  await guard();const receivedAt=now();validateSpotAuthorization(a,receivedAt);
  onPhase("slice_validation");
- const output:Omit<HourSlice,"receipt">={version:hourSliceVersion,identity:spotSourceIdentity(8453,a.pool),chainId:8453,pool:a.pool,
+ const envelope:SliceEnvelope={identity:spotSourceIdentity(8453,a.pool),chainId:8453,pool:a.pool,
   termsEvidenceHash:a.termsEvidenceHash,poolEvidenceHash:a.poolEvidenceHash,policyHash,hourOpenAt,first:start,last:end,finalized,finalizedAfter,
-  sampled,nextHourBoundary,metadataObservation,receivedAt,trades,evidence:"finalized-hour-range-sampled-hashes",perSwapTimestamp:null,executionAuthority:"NONE"};
+  sampled,nextHourBoundary,metadataObservation,receivedAt,evidence:"finalized-hour-range-sampled-hashes",perSwapTimestamp:null,executionAuthority:"NONE"};
+ return {envelope,items};
+}
+
+export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePolicy,first:number,requestedLast:number,expectedParentHash:string,
+ rpc:ReadRpc,guard:()=>Promise<void>,consume:()=>Promise<boolean>,now=Date.now,cachedMetadata?:ProspectivePoolObservation,onPhase:(phase:HourSlicePhase)=>void=()=>{},minimumFinalized?:Block):Promise<HourSlice>{
+ onPhase("slice_authorization");
+ a=structuredClone(a);p=structuredClone(p);cachedMetadata=cachedMetadata===undefined?undefined:structuredClone(cachedMetadata);
+ validateSpotAuthorization(a,now());const policyHash=hourSlicePolicyDigest(p);
+ const {envelope,items}=await readHourSliceEnvelope(a,p,policyHash,first,requestedLast,expectedParentHash,rpc,guard,consume,now,cachedMetadata,onPhase,minimumFinalized,
+  raw=>decodePoolSwapLog(raw,a.pool,8453,onPhase),(items,f,l,s,m)=>validateTrades(items,f,l,s,m,onPhase));
+ const {evidence,perSwapTimestamp,executionAuthority,...core}=envelope;
+ const output:Omit<HourSlice,"receipt">={version:hourSliceVersion,...core,trades:items,evidence,perSwapTimestamp,executionAuthority};
  const slice={...output,receipt:receiptFor(output)};
- validateHourSlice(slice,a,p,expectedParentHash,receivedAt);return slice;
+ validateHourSlice(slice,a,p,expectedParentHash,envelope.receivedAt);return slice;
+}
+export async function readFinalizedHourSliceV2(a:SpotAuthorizationV2,p:HourSlicePolicyV2,first:number,requestedLast:number,expectedParentHash:string,
+ rpc:ReadRpc,guard:()=>Promise<void>,consume:()=>Promise<boolean>,now=Date.now,cachedMetadata?:ProspectivePoolObservation,onPhase:(phase:HourSlicePhase)=>void=()=>{},minimumFinalized?:Block):Promise<HourSliceV2>{
+ onPhase("slice_authorization");
+ a=structuredClone(a);p=structuredClone(p);cachedMetadata=cachedMetadata===undefined?undefined:structuredClone(cachedMetadata);
+ const policyHash=authorizePolicyV2(a,p,now());
+ const {envelope,items}=await readHourSliceEnvelope(a,p,policyHash,first,requestedLast,expectedParentHash,rpc,guard,consume,now,cachedMetadata,onPhase,minimumFinalized,
+  raw=>decodePoolSwapEventV2(raw,a.pool,8453,onPhase),(items,f,l,s,m)=>validateEventsV2(items,f,l,s,m,onPhase));
+ const {evidence,perSwapTimestamp,executionAuthority,...core}=envelope;
+ const output:Omit<HourSliceV2,"receipt">={version:hourSliceVersionV2,...core,events:items,evidence:hourSliceEvidenceV2,perSwapTimestamp,executionAuthority};
+ const slice={...output,receipt:receiptForV2(output)};
+ validateHourSliceV2(slice,a,p,expectedParentHash,envelope.receivedAt);return slice;
 }

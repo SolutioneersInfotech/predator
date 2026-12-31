@@ -7,7 +7,7 @@ export type SpotBoard={
  source:"tradeastra-spot";status:"disabled"|"unconfigured"|"warming"|"ready"|"healthy-empty"|"degraded"|"stale";
  reason:"feature_disabled"|"source_unconfigured"|"source_degraded"|"minimum_chunk_budget_insufficient"|"source_capacity_insufficient"|"waiting_for_complete_hours"|
   "quality_policy_required"|"insufficient_quality"|"awaiting_evaluation"|"finalized_data_stale"|"evaluation_failed"|null;
- sourceCount:0|1;instrument:{chainId:8453;pool:string;identity:string;base:"WETH";quote:"USDC";basis:"finalized_pool_swap_average";timeframe:"1h";evidence:"finalized-hour-range-sampled-hashes"|"finalized-per-swap-block-headers"}|null;
+ sourceCount:0|1;instrument:{chainId:8453;pool:string;identity:string;base:"WETH";quote:"USDC";basis:"finalized_pool_swap_average";timeframe:"1h";evidence:"finalized-hour-range-all-events"|"finalized-hour-range-sampled-hashes"|"finalized-per-swap-block-headers"}|null;
  observation:SpotObservation|null;historyAvailable:false;validUntil:number|null;
  coverage:{completeHours:number;missingHours:number;unscannedHours:number;qualifiedHours:number|null;requiredHours:192;lastSealedCut:number|null;lastIngestionAt:number|null};
 };

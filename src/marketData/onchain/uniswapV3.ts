@@ -117,6 +117,69 @@ export function decodePoolSwapLog(raw:unknown,pool:string,chainId:ChainId,onPhas
  onPhase("swap_decode_price");const formattedPrice=format(price);
  return {block,blockHash,transactionIndex,logIndex,price:formattedPrice,baseAtoms:String(baseAtoms),quoteAtoms:String(quoteAtoms)};
 }
+// Explicit .2 wire evidence only. Signed pool deltas are normalized, not
+// interpreted as fee amounts. No address, tx hash or raw log is retained.
+export type SwapDispositionV2="priced"|"positive_input_zero_output"|"zero_deltas";
+export type PoolSwapEventV2=Readonly<{
+ block:number;blockHash:string;transactionIndex:number;logIndex:number;
+ baseDeltaAtoms:string;quoteDeltaAtoms:string;sqrtPriceX96:string;liquidity:string;tick:number;
+ disposition:SwapDispositionV2;price:string|null;
+}>;
+const canonicalSignedAtom=/^(?:0|-?[1-9][0-9]{0,76})$/;
+const canonicalUintAtom=/^(?:0|[1-9][0-9]{0,76})$/;
+function boundedSignedAtom(x:unknown):bigint{
+ must(typeof x==="string"&&canonicalSignedAtom.test(x));
+ const n=BigInt(x);must(n>=-(2n**255n)&&n<2n**255n);return n;
+}
+function boundedUintAtom(x:unknown):bigint{
+ must(typeof x==="string"&&canonicalUintAtom.test(x));return BigInt(x);
+}
+function eventDisposition(base:bigint,quote:bigint):SwapDispositionV2{
+ if(base===0n&&quote===0n)return "zero_deltas";
+ if(base!==0n&&quote!==0n){must((base>0n)!==(quote>0n));return "priced";}
+ // Pool input deltas are positive, output deltas negative. A zero output
+ // is protocol possible, but an output-only delta is not admitted.
+ must(base>0n||quote>0n);return "positive_input_zero_output";
+}
+function executionAverage(base:bigint,quote:bigint):string{
+ const price=round(abs(quote)*10n**18n*SCALE,abs(base)*10n**6n);
+ must(price>0n);return format(price);
+}
+export function validatePoolSwapEventV2(e:PoolSwapEventV2,onPhase:(phase:SwapDecodePhase)=>void=()=>{}){
+ onPhase("swap_decode_block_metadata");
+ must(e&&typeof e==="object"&&!Array.isArray(e)&&JSON.stringify(Object.keys(e).sort())===JSON.stringify(
+ ["block","blockHash","transactionIndex","logIndex","baseDeltaAtoms","quoteDeltaAtoms","sqrtPriceX96","liquidity","tick","disposition","price"].sort())&&
+ integer(e.block)&&typeof e.blockHash==="string"&&hash.test(e.blockHash)&&integer(e.transactionIndex)&&integer(e.logIndex));
+ onPhase("swap_decode_abi");const base=boundedSignedAtom(e.baseDeltaAtoms),quote=boundedSignedAtom(e.quoteDeltaAtoms);
+ onPhase("swap_decode_state");const sqrt=boundedUintAtom(e.sqrtPriceX96),liquidity=boundedUintAtom(e.liquidity);
+ must(sqrt>0n&&sqrt<2n**160n&&liquidity<2n**128n&&Number.isSafeInteger(e.tick)&&e.tick>=-887272&&e.tick<=887272);
+ onPhase("swap_decode_direction");const disposition=eventDisposition(base,quote);must(e.disposition===disposition);
+ onPhase("swap_decode_price");must(disposition==="priced"?e.price===executionAverage(base,quote):e.price===null);
+}
+export function decodePoolSwapEventV2(raw:unknown,pool:string,chainId:ChainId,onPhase:(phase:SwapDecodePhase)=>void=()=>{}):PoolSwapEventV2{
+ onPhase("swap_decode_scope");const r=obj(raw);
+ must((chainId===1||chainId===8453)&&r.removed===false&&r.address===pool);
+ onPhase("swap_decode_block_metadata");
+ const block=hex(r.blockNumber),blockHash=checkedHash(r.blockHash),transactionIndex=hex(r.transactionIndex);
+ checkedHash(r.transactionHash);
+ onPhase("swap_decode_topics");
+ must(Array.isArray(r.topics)&&r.topics.length===3&&r.topics[0]===SWAP_TOPIC&&r.topics.slice(1).every(t=>typeof t==="string"&&/^0x0{24}[0-9a-f]{40}$/.test(t)));
+ onPhase("swap_decode_abi");
+ must(typeof r.data==="string"&&/^0x[0-9a-f]{320}$/.test(r.data));
+ const words=r.data.slice(2).match(/.{64}/g)!;
+ const quote=signed(words[chainId===1?0:1]!),base=signed(words[chainId===1?1:0]!),sqrt=uint(words[2]!),liquidity=uint(words[3]!),tick=signed(words[4]!);
+ onPhase("swap_decode_state");must(sqrt>0n&&sqrt<2n**160n&&liquidity<2n**128n&&tick>=-887272n&&tick<=887272n);
+ onPhase("swap_decode_direction");const disposition=eventDisposition(base,quote);
+ onPhase("swap_decode_log_index");const logIndex=hex(r.logIndex);
+ onPhase("swap_decode_price");
+ // .2 priced events use the exact v1 implementation, preserving all its
+ // price/ABI/amount bounds, with no fallback from failed priced evidence.
+ const price=disposition==="priced"?decodePoolSwapLog(raw,pool,chainId,onPhase).price:null;
+ const event:PoolSwapEventV2={block,blockHash,transactionIndex,logIndex,baseDeltaAtoms:String(base),quoteDeltaAtoms:String(quote),
+  sqrtPriceX96:String(sqrt),liquidity:String(liquidity),tick:Number(tick),disposition,price};
+ validatePoolSwapEventV2(event,onPhase);return event;
+}
+
 function swap(raw:unknown,pool:string,b:Block,chainId:ChainId):Swap {
  const {transactionIndex:_,...value}=decodePoolSwapLog(raw,pool,chainId);
  must(value.block===b.number&&value.blockHash===b.hash);

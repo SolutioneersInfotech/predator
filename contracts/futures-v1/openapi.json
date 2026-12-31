@@ -15887,7 +15887,7 @@
           "evidence": {
             "type": "string",
             "enum": [
-              "finalized-hour-range-sampled-hashes",
+              "finalized-hour-range-sampled-hashes","finalized-hour-range-all-events",
               "finalized-per-swap-block-headers"
             ],
             "description": "Actual source verification mode; sampled hour-range evidence has no per-swap timestamps and does not independently verify every log."

@@ -5,7 +5,7 @@ import {spotSourceIdentity,spotIdentity,validateCurrentSpotMetadata,type Block,t
 
 import {compoundProspectiveEvidence,verifyProspectiveRange,type ProspectivePoolAttestation,type ProspectivePoolObservation} from "../../../marketData/onchain/prospectivePool.js";
 
-import {hourSliceVersion,hourSlicePolicyDigest,validateBaseSlotPhase,validateHourSlice,type HourSlice,type HourSlicePolicy} from "../../../marketData/onchain/hourSlice.js";
+import {hourSliceVersion,hourSliceVersionV2,hourSlicePolicyDigest,hourSlicePolicyDigestV2,validateBaseSlotPhase,validateHourSlice,validateHourSliceV2,type HourSlice,type HourSlicePolicy,type HourSliceV2,type HourSlicePolicyV2} from "../../../marketData/onchain/hourSlice.js";
 
 const HOUR=3600000;
 const hash=/^[0-9a-f]{64}$/,blockHash=/^0x[0-9a-f]{64}$/;
@@ -13,12 +13,17 @@ const atoms=/^(?:0|[1-9][0-9]{0,85})$/;
 const int=(x:unknown):x is number=>typeof x==="number"&&Number.isSafeInteger(x)&&x>=0;
 const sha=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
 function must(ok:unknown):asserts ok{if(!ok)throw Error("Invalid spot cursor or chunk");}
-export type GrantTerms=Readonly<Omit<SpotAuthorization,"validUntil">&{
+export type GrantBaseTerms=Readonly<Omit<SpotAuthorization,"validUntil">&{
  proofMode:"pool-prospective.1";poolProspective:ProspectivePoolAttestation;poolCreation?:never;
  identity:string;endpoint:"base-publicnode-keyless.1";budgetEvidenceHash:string;
  maxRequestsPer5m:number;maxRequestsPerDay:number;
- wireMode?:typeof hourSliceVersion;hourSlicePolicy?:HourSlicePolicy;hourSlicePolicyHash?:string;capacityEvidenceHash?:string;
  anchorBlock:number;anchorHash:string;anchorAt:number;startHour:number;anchorEvidenceHash:string;
+}>;
+export type GrantTerms=GrantBaseTerms&Readonly<{
+ wireMode?:typeof hourSliceVersion;hourSlicePolicy?:HourSlicePolicy;hourSlicePolicyHash?:string;capacityEvidenceHash?:string;
+}>;
+export type GrantTermsV2=GrantBaseTerms&Readonly<{
+ wireMode:typeof hourSliceVersionV2;hourSlicePolicy:HourSlicePolicyV2;hourSlicePolicyHash:string;capacityEvidenceHash:string;
 }>;
 export type Partial=Readonly<{opensAt:number;receivedAt:number;receipt:string;trades:number;
  open:string|null;high:string|null;low:string|null;close:string|null;baseAtoms:string;quoteAtoms:string}>;
@@ -28,7 +33,7 @@ export type Commit={firstBlock:number;firstParentHash:string;firstAt:number;last
  finalizedBlock:number;finalizedHash:string;finalizedParentHash:string;finalizedAt:number;metadataEvidenceHash:string;
  slice?:{firstHeader:Block;lastHeader:Block;nextBoundary:Block|null;cachedMetadata:ProspectivePoolObservation;phase:readonly [number,number];policyHash:string;receipt:string};
  metadataBlock:number;metadataBlockHash:string;metadataParentHash:string;metadataBlockAt:number;metadataObservedAt:number;identity:string;termsEvidenceHash:string;poolEvidenceHash:string;bars:Sealed[];partial:Partial|null};
-export function qualifySpotGrant(t:GrantTerms,until:number,now:number){
+function qualifySpotGrantBase(t:GrantBaseTerms,until:number,now:number){
  must(t&&t.chainId===8453&&t.pool==="0xd0b53d9277642d899df5c87a3966a349a798f224"&&
   t.identity===spotSourceIdentity(t.chainId,t.pool)&&t.endpoint==="base-publicnode-keyless.1"&&
   hash.test(t.termsEvidenceHash)&&hash.test(t.poolEvidenceHash)&&hash.test(t.budgetEvidenceHash)&&hash.test(t.anchorEvidenceHash)&&blockHash.test(t.anchorHash)&&
@@ -42,13 +47,21 @@ export function qualifySpotGrant(t:GrantTerms,until:number,now:number){
    t.poolProspective.confirmedAt<=t.reviewedAt&&t.reviewedAt<t.startHour&&
    t.anchorBlock===t.poolProspective.observation.block.number&&t.anchorHash===t.poolProspective.observation.block.hash&&
    t.anchorAt===t.poolProspective.observation.block.timestamp&&t.anchorEvidenceHash===t.poolProspective.finalityEvidenceHash);
+}
+export function qualifySpotGrant(t:GrantTerms,until:number,now:number){
+ qualifySpotGrantBase(t,until,now);
  if(t.wireMode!==undefined)must(t.wireMode===hourSliceVersion&&t.hourSlicePolicy&&hourSlicePolicyDigest(t.hourSlicePolicy)===t.hourSlicePolicyHash&&
    typeof t.capacityEvidenceHash==="string"&&hash.test(t.capacityEvidenceHash));
  else must(t.hourSlicePolicy===undefined&&t.hourSlicePolicyHash===undefined&&t.capacityEvidenceHash===undefined);
 
 }
+export function qualifySpotGrantV2(t:GrantTermsV2,until:number,now:number){
+ qualifySpotGrantBase(t,until,now);
+ must(t.wireMode===hourSliceVersionV2&&t.hourSlicePolicy&&hourSlicePolicyDigestV2(t.hourSlicePolicy)===t.hourSlicePolicyHash&&
+  typeof t.capacityEvidenceHash==="string"&&hash.test(t.capacityEvidenceHash));
+}
 const same=(a:Block,b:Block)=>a.number===b.number&&a.hash===b.hash&&a.parentHash===b.parentHash&&a.timestamp===b.timestamp;
-export function validateProspectiveCursor(t:GrantTerms,cursor:Cursor){
+export function validateProspectiveCursor(t:GrantBaseTerms,cursor:Cursor){
  must(int(cursor.nextBlock)&&cursor.nextBlock>t.anchorBlock&&int(cursor.priorAt)&&cursor.priorAt%1000===0&&cursor.priorAt>=t.anchorAt&&
    int(cursor.openHour)&&cursor.openHour>=t.startHour&&blockHash.test(cursor.priorHash)&&cursor.lastFinalized&&
    int(cursor.lastFinalized.number)&&cursor.lastFinalized.number>=t.poolProspective.finalized.number&&
@@ -199,4 +212,91 @@ export function advanceHourSlice(t:GrantTerms,until:number,cursor:Cursor,s:HourS
    metadataBlockHash:s.metadataObservation.block.hash,metadataParentHash:s.metadataObservation.block.parentHash,metadataBlockAt:s.metadataObservation.block.timestamp,
    metadataObservedAt:s.metadataObservation.observedAt,identity:t.identity,termsEvidenceHash:t.termsEvidenceHash,poolEvidenceHash:t.poolEvidenceHash,bars,partial,
    slice:{firstHeader:s.first,lastHeader:s.last,nextBoundary:s.nextHourBoundary,cachedMetadata:s.metadataObservation,phase:[Number(lo),Number(hi)],policyHash:s.policyHash,receipt:s.receipt}};
+}
+
+// .2 is a separate cursor/receipt schema. No .1 partial or sealed evidence
+// is reinterpreted. A fresh approved grant starts at its own prospective anchor.
+export type PartialV2=Partial&Readonly<{eventCount:number;positiveInputZeroOutputCount:number;zeroDeltasCount:number}>;
+export type EventAuditV2=Readonly<{version:"spot-hour-event-audit.1";eventCount:number;pricedCount:number;positiveInputZeroOutputCount:number;zeroDeltasCount:number;receipt:string}>;
+export type CursorV2=Omit<Cursor,"partial">&Readonly<{partial:PartialV2|null}>;
+export type SealedV2=Sealed&Readonly<{eventAudit:EventAuditV2}>;
+export type CommitV2=Omit<Commit,"slice"|"partial"|"bars">&{
+ slice:NonNullable<Commit["slice"]>&Readonly<{version:typeof hourSliceVersionV2}>;partial:PartialV2|null;bars:SealedV2[];
+};
+const countsV2=(p:PartialV2)=>[p.eventCount,p.trades,p.positiveInputZeroOutputCount,p.zeroDeltasCount];
+function checkPartialV2(p:PartialV2,hour:number,now:number){
+ checkPartial(p,hour,now);
+ must(JSON.stringify(Object.keys(p).sort())===JSON.stringify(["opensAt","receivedAt","receipt","trades","open","high","low","close","baseAtoms","quoteAtoms",
+  "eventCount","positiveInputZeroOutputCount","zeroDeltasCount"].sort())&&
+  countsV2(p).every(n=>int(n)&&n<=10_000_000)&&p.eventCount===p.trades+p.positiveInputZeroOutputCount+p.zeroDeltasCount);
+}
+const emptyV2=(hour:number,t:GrantTermsV2,priorHash:string):PartialV2=>({opensAt:hour,receivedAt:0,
+ receipt:sha(["spot-hour-event-coverage.2",t.identity,t.termsEvidenceHash,t.poolEvidenceHash,t.hourSlicePolicyHash,hour,priorHash]),
+ trades:0,eventCount:0,positiveInputZeroOutputCount:0,zeroDeltasCount:0,open:null,high:null,low:null,close:null,baseAtoms:"0",quoteAtoms:"0"});
+export function advanceHourSliceV2(t:GrantTermsV2,until:number,cursor:CursorV2,s:HourSliceV2,now:number,onPhase:(phase:AdvanceHourPhase)=>void=()=>{}):CommitV2{
+ onPhase("advance_grant");qualifySpotGrantV2(t,until,now);
+ onPhase("advance_cursor");validateProspectiveCursor(t,cursor);
+ const anchor=t.poolProspective.observation.block;
+ const initial=cursor.nextBlock===t.anchorBlock+1;
+ const previous=initial?anchor:cursor.lastHeader;
+ must(previous&&previous.number===cursor.nextBlock-1&&previous.hash===cursor.priorHash&&previous.timestamp===cursor.priorAt&&
+  (initial?cursor.phase==null&&cursor.cachedMetadata==null&&cursor.nextBoundary==null:
+    Array.isArray(cursor.phase)&&cursor.phase.length===2&&cursor.phase.every(Number.isInteger)&&cursor.cachedMetadata&&cursor.cachedMetadata.evidenceHash===cursor.lastMetadataEvidence));
+ onPhase("advance_receipt");validateHourSliceV2(s,{...t,validUntil:until},t.hourSlicePolicy,cursor.priorHash,now);
+ onPhase("advance_adjacency");must(s.first.number===cursor.nextBlock&&s.first.parentHash===previous.hash&&(!cursor.nextBoundary||same(cursor.nextBoundary,s.first)));
+ onPhase("advance_finality");must(s.finalized.number>=cursor.lastFinalized.number&&s.finalized.timestamp>=cursor.lastFinalized.timestamp&&
+  (s.finalized.number!==cursor.lastFinalized.number||same(s.finalized,cursor.lastFinalized)));
+ const headers=[anchor,previous,cursor.lastFinalized,s.first,s.last,s.finalized,s.finalizedAfter,...s.sampled,s.metadataObservation.block,...(s.nextHourBoundary?[s.nextHourBoundary]:[])];
+ onPhase("advance_slot_phase");validateBaseSlotPhase(headers);
+ onPhase("advance_metadata_finality");validateCurrentSpotMetadata(8453,t.pool,s.metadataObservation,s.finalizedAfter,s.receivedAt);
+ onPhase("advance_cumulative_phase");
+ let lo=BigInt(cursor.phase?.[0]??0),hi=BigInt(cursor.phase?.[1]??999);
+ must(lo>=0n&&hi<=999n&&lo<=hi);
+ for(const b of headers){const phase=BigInt(b.timestamp)-BigInt(anchor.timestamp)-(BigInt(b.number)-BigInt(anchor.number))*200n;
+  if(phase>lo)lo=phase;if(phase+999n<hi)hi=phase+999n;must(lo<=hi);}
+ let partial=cursor.partial;const bars:SealedV2[]=[];
+ const seal=(p:PartialV2,boundary:Block)=>{
+  checkPartialV2(p,p.opensAt,now);
+  const proof=sha(["spot-hour-event-cut.2",p.receipt,s.receipt,boundary.number,boundary.hash,countsV2(p)]);
+  const eventAudit:EventAuditV2={version:"spot-hour-event-audit.1",eventCount:p.eventCount,pricedCount:p.trades,
+   positiveInputZeroOutputCount:p.positiveInputZeroOutputCount,zeroDeltasCount:p.zeroDeltasCount,receipt:proof};
+  const candle:SpotBar|null=p.trades?{identity:t.identity,termsEvidenceHash:t.termsEvidenceHash,poolEvidenceHash:t.poolEvidenceHash,
+    opensAt:p.opensAt,closesAt:p.opensAt+HOUR,availableAt:s.receivedAt,open:p.open!,high:p.high!,low:p.low!,close:p.close!,
+    volume:format(BigInt(p.baseAtoms)),quoteVolume:format(BigInt(p.quoteAtoms)*10n**12n),trades:p.trades,receipt:proof,
+    chainId:8453,pool:t.pool,base:"WETH",quote:"USDC",basis:"finalized_pool_swap_average",executionAuthority:"NONE"}:null;
+  bars.push({opensAt:p.opensAt,proof,candle,eventAudit});
+ };
+ let hour=cursor.openHour;
+ if(partial){
+  onPhase("advance_partial");checkPartialV2(partial,hour,now);must(partial.receivedAt<=s.receivedAt);
+  onPhase("advance_boundary");if(s.hourOpenAt>hour){
+   must(s.hourOpenAt===hour+HOUR&&s.first.timestamp>=hour+HOUR&&previous.timestamp<hour+HOUR);
+   seal(partial,s.first);partial=null;hour+=HOUR;
+  }
+ }else{onPhase("advance_boundary");must(previous.timestamp<hour);}
+ must(s.hourOpenAt<=hour);
+ if(s.hourOpenAt===hour){
+  onPhase("advance_aggregate");const base=partial??emptyV2(hour,t,cursor.priorHash);
+  let o=base.open,h=base.high,l=base.low,c=base.close,v=BigInt(base.baseAtoms),q=BigInt(base.quoteAtoms),
+   priced=base.trades,positive=base.positiveInputZeroOutputCount,zero=base.zeroDeltasCount;
+  for(const e of s.events){
+   if(e.disposition==="positive_input_zero_output"){positive++;continue;}
+   if(e.disposition==="zero_deltas"){zero++;continue;}
+   must(e.disposition==="priced"&&typeof e.price==="string");
+   o??=e.price;c=e.price;h=h===null||decimal(e.price)>decimal(h)?e.price:h;l=l===null||decimal(e.price)<decimal(l)?e.price:l;
+   const bv=BigInt(e.baseDeltaAtoms),qv=BigInt(e.quoteDeltaAtoms);v+=bv<0n?-bv:bv;q+=qv<0n?-qv:qv;priced++;
+  }
+  const eventCount=base.eventCount+s.events.length;
+  const receipt=sha(["spot-hour-event-coverage.2",base.receipt,hour,s.policyHash,s.receipt,[eventCount,priced,positive,zero]]);
+  partial={opensAt:hour,receivedAt:s.receivedAt,receipt,trades:priced,eventCount,positiveInputZeroOutputCount:positive,zeroDeltasCount:zero,
+   open:o,high:h,low:l,close:c,baseAtoms:String(v),quoteAtoms:String(q)};
+  checkPartialV2(partial,hour,now);
+  if(s.nextHourBoundary){seal(partial,s.nextHourBoundary);partial=null;}
+ }
+ return {firstBlock:s.first.number,firstParentHash:s.first.parentHash,firstAt:s.first.timestamp,lastBlock:s.last.number,lastHash:s.last.hash,lastAt:s.last.timestamp,
+  finalizedBlock:s.finalizedAfter.number,finalizedHash:s.finalizedAfter.hash,finalizedParentHash:s.finalizedAfter.parentHash,finalizedAt:s.finalizedAfter.timestamp,
+  metadataEvidenceHash:s.metadataObservation.evidenceHash,metadataBlock:s.metadataObservation.block.number,metadataBlockHash:s.metadataObservation.block.hash,
+  metadataParentHash:s.metadataObservation.block.parentHash,metadataBlockAt:s.metadataObservation.block.timestamp,metadataObservedAt:s.metadataObservation.observedAt,
+  identity:t.identity,termsEvidenceHash:t.termsEvidenceHash,poolEvidenceHash:t.poolEvidenceHash,bars,partial,
+  slice:{version:hourSliceVersionV2,firstHeader:s.first,lastHeader:s.last,nextBoundary:s.nextHourBoundary,cachedMetadata:s.metadataObservation,phase:[Number(lo),Number(hi)],policyHash:s.policyHash,receipt:s.receipt}};
 }
