@@ -18,7 +18,6 @@ export function hourSliceCapacity(job:Lease){
    job.chunkBlocks===4096&&job.terms.maxRequestsPer5m===142&&job.terms.maxRequestsPerDay>=2700;
 }
 type SpotPhase=HourSlicePhase|"claim"|"grant"|"cursor"|"capacity"|"transport"|"finalized_head"|"strict_slice"|"advance"|"commit"|"defer"|"failure_record";
-const phases:ReadonlySet<string>=new Set(["claim","grant","cursor","capacity","transport","finalized_head","strict_slice","advance","commit","defer","failure_record","slice_authorization","chain_identity","slice_finalized_head","range_boundary","swap_logs","swap_validation","sample_headers","metadata","finality_recheck","slice_validation"]);
 const rpcCategories:ReadonlySet<string>=new Set(["request_unavailable","request_timeout","rate_limited","access_denied","http_unavailable","response_size","response_invalid","response_unavailable"]);
 function failureCategory(error:unknown,phase:SpotPhase,budgetDenied:boolean,leaseDenied:boolean,storageDenied:boolean){
  if(budgetDenied)return "budget_denied";
@@ -30,11 +29,50 @@ function failureCategory(error:unknown,phase:SpotPhase,budgetDenied:boolean,leas
  if(phase==="transport")return "request_unavailable";
  return "evidence_rejected";
 }
-const failureCategories:ReadonlySet<string>=new Set([...rpcCategories,"budget_denied","lease_unavailable","storage_unavailable","evidence_rejected","commit_rejected"]);
 function warnFailure(phase:SpotPhase,category:string){
- // Only enum-like internal constants are emitted. Never print exception,
- // parameters, source/tenant identity, block/hash, or data.
- console.warn("onchain_spot_failure stage="+(phases.has(phase)?phase:"unknown")+" category="+(failureCategories.has(category)?category:"unknown"));
+ // Containment requires every logger argument to be a static literal.
+ // Two adjacent synchronous emissions preserve phase/category without
+ // interpolation, raw exception, parameters, source identity or data.
+ switch(phase){
+  case "claim":console.warn("onchain_spot_failure stage=claim");break;
+  case "grant":console.warn("onchain_spot_failure stage=grant");break;
+  case "cursor":console.warn("onchain_spot_failure stage=cursor");break;
+  case "capacity":console.warn("onchain_spot_failure stage=capacity");break;
+  case "transport":console.warn("onchain_spot_failure stage=transport");break;
+  case "finalized_head":console.warn("onchain_spot_failure stage=finalized_head");break;
+  case "strict_slice":console.warn("onchain_spot_failure stage=strict_slice");break;
+  case "advance":console.warn("onchain_spot_failure stage=advance");break;
+  case "commit":console.warn("onchain_spot_failure stage=commit");break;
+  case "defer":console.warn("onchain_spot_failure stage=defer");break;
+  case "failure_record":console.warn("onchain_spot_failure stage=failure_record");break;
+  case "slice_authorization":console.warn("onchain_spot_failure stage=slice_authorization");break;
+  case "chain_identity":console.warn("onchain_spot_failure stage=chain_identity");break;
+  case "slice_finalized_head":console.warn("onchain_spot_failure stage=slice_finalized_head");break;
+  case "range_boundary":console.warn("onchain_spot_failure stage=range_boundary");break;
+  case "swap_logs":console.warn("onchain_spot_failure stage=swap_logs");break;
+  case "swap_validation":console.warn("onchain_spot_failure stage=swap_validation");break;
+  case "sample_headers":console.warn("onchain_spot_failure stage=sample_headers");break;
+  case "metadata":console.warn("onchain_spot_failure stage=metadata");break;
+  case "finality_recheck":console.warn("onchain_spot_failure stage=finality_recheck");break;
+  case "slice_validation":console.warn("onchain_spot_failure stage=slice_validation");break;
+  default:console.warn("onchain_spot_failure stage=unknown");
+ }
+ switch(category){
+  case "request_unavailable":console.warn("onchain_spot_failure category=request_unavailable");break;
+  case "request_timeout":console.warn("onchain_spot_failure category=request_timeout");break;
+  case "rate_limited":console.warn("onchain_spot_failure category=rate_limited");break;
+  case "access_denied":console.warn("onchain_spot_failure category=access_denied");break;
+  case "http_unavailable":console.warn("onchain_spot_failure category=http_unavailable");break;
+  case "response_size":console.warn("onchain_spot_failure category=response_size");break;
+  case "response_invalid":console.warn("onchain_spot_failure category=response_invalid");break;
+  case "response_unavailable":console.warn("onchain_spot_failure category=response_unavailable");break;
+  case "budget_denied":console.warn("onchain_spot_failure category=budget_denied");break;
+  case "lease_unavailable":console.warn("onchain_spot_failure category=lease_unavailable");break;
+  case "storage_unavailable":console.warn("onchain_spot_failure category=storage_unavailable");break;
+  case "evidence_rejected":console.warn("onchain_spot_failure category=evidence_rejected");break;
+  case "commit_rejected":console.warn("onchain_spot_failure category=commit_rejected");break;
+  default:console.warn("onchain_spot_failure category=unknown");
+ }
 }
 // No broker credentials, shared TESTNET quota or order paths. No source
 // transport is constructed before a live operator-qualified receipt.

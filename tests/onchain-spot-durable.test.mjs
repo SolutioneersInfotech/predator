@@ -129,11 +129,11 @@ test("scheduler emits only fixed diagnostic stage/category, retaining backoff an
  for(const [error,category,delay] of [[new SpotRpcError("access_denied","PRIVATE payload user hash 0x123"),"access_denied",300000],[new SpotRpcError("rate_limited","Spot RPC rate limited"),"rate_limited",900000],[new Error("PRIVATE payload user hash 0x123"),"evidence_rejected",300000]]){
    const m=mockStore(),s=onchainSpotScheduler(env,ctl.signal,m.store,()=>async()=>{throw error;},undefined,()=>now,fixtureCapacity,undefined,async()=>true);
    await s.poll();await s.close();
-   assert.deepEqual(logs.pop(),["onchain_spot_failure stage=finalized_head category="+category]);
+   assert.deepEqual(logs.splice(0),[["onchain_spot_failure stage=finalized_head"],["onchain_spot_failure category="+category]]);
    assert.deepEqual(m.events.at(-1),["fail",delay,false,false]);
  }
  const m=mockStore({consume:async()=>false}),s=onchainSpotScheduler(env,ctl.signal,m.store,()=>async()=>{throw Error("must not call");},undefined,()=>now,fixtureCapacity,undefined,async()=>true);
- await s.poll();await s.close();assert.deepEqual(logs.pop(),["onchain_spot_failure stage=finalized_head category=budget_denied"]);
+ await s.poll();await s.close();assert.deepEqual(logs.splice(0),[["onchain_spot_failure stage=finalized_head"],["onchain_spot_failure category=budget_denied"]]);
  const closed=mockStore(),noReads=onchainSpotScheduler(env,ctl.signal,closed.store,()=>{throw Error("must not call");},undefined,()=>now,fixtureCapacity,undefined,async()=>false);
  await noReads.poll();await noReads.close();assert.deepEqual(closed.events,[]);assert.deepEqual(logs,[]);
  let checks=0;const gated=mockStore(),defer=onchainSpotScheduler(env,ctl.signal,gated.store,()=>{throw Error("must not call");},undefined,()=>now,fixtureCapacity,undefined,async()=>++checks<2);
