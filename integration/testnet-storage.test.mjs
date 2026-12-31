@@ -682,14 +682,14 @@ test("confirmed daily-loss journal preserves scoped immutable receipts and atomi
     reservation:"1"});
   const first=make();
   await store.withLock(scope,"17",async()=>{
-    await assert.rejects(store.beginIntent(first,account.generation,today),TestnetBusyError);
+    await assert.rejects(store.beginExecutionIntent(first,account.generation,today),TestnetBusyError);
     assert.equal(await store.beginDailyRiskEvaluation(bot,yesterday),"pending");
     assert.equal(await store.completeDailyRiskEvaluation(bot,yesterday,false),true);
-    await assert.rejects(store.beginIntent(first,account.generation,yesterday),TestnetBusyError);
+    await assert.rejects(store.beginExecutionIntent(first,account.generation,yesterday),TestnetBusyError);
     assert.equal(await store.beginDailyRiskEvaluation(bot,today),"pending");
     assert.equal(await store.completeDailyRiskEvaluation(bot,today,false),true);
-    await assert.rejects(store.beginIntent({...first,terms:{...first.terms,riskBasis:{...first.terms.riskBasis,venueUserId:"999"}}},account.generation,today),TestnetBusyError);
-    await store.beginIntent(first,account.generation,today);
+    await assert.rejects(store.beginExecutionIntent({...first,terms:{...first.terms,riskBasis:{...first.terms.riskBasis,venueUserId:"999"}}},account.generation,today),TestnetBusyError);
+    await store.beginExecutionIntent(first,account.generation,today);
     const product={id:"17",contract_type:"perpetual_futures",notional_type:"vanilla",contract_value:"0.5",
       quoting_asset:{symbol:"USD"},settling_asset:{symbol:"USD"},underlying_asset:{symbol:"BTC"},contract_unit_currency:"BTC"};
     const fill={id:randomUUID(),order_id:"123",product_id:"17",side:"buy",size:"1",price:"100",
@@ -710,15 +710,15 @@ test("confirmed daily-loss journal preserves scoped immutable receipts and atomi
     assert.equal(result.breached,true);
     assert.equal(await store.beginDailyRiskEvaluation(bot,today),"pending");
     assert.equal(await store.completeDailyRiskEvaluation(bot,today,true),true);
-    await assert.rejects(store.beginIntent(make(),account.generation,today),TestnetBusyError);
+    await assert.rejects(store.beginExecutionIntent(make(),account.generation,today),TestnetBusyError);
     const candleExit=make("close");
     candleExit.terms.candleClose=Math.floor(Date.now()/1000);
-    await assert.rejects(store.beginIntent(candleExit,account.generation,today),TestnetBusyError);
+    await assert.rejects(store.beginExecutionIntent(candleExit,account.generation,today),TestnetBusyError);
     // Same verified authority permits protective reduction despite the entry halt.
     const close=make("close");
     close.terms.riskBasis.protectiveObservation={observedAt:close.terms.riskBasis.admittedAt,
       positionSize:"1",entryPrice:"100",mark:"98",maxLoss:"1"};
-    await store.beginIntent(close,account.generation);
+    await store.beginExecutionIntent(close,account.generation);
     assert.equal(await rival.entryRecorded(bot,candleExit.terms.candleClose-1,true),true);
     assert.equal(await rival.entryRecorded({...bot,memberId:randomUUID()},candleExit.terms.candleClose-1,true),false);
     const favorable={...fill,id:randomUUID(),order_id:"124",side:"sell",price:"101",created_at:String(Date.now()*1000)};
