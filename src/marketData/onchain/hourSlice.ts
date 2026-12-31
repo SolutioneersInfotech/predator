@@ -156,6 +156,7 @@ function validateEventsV2(events:readonly PoolSwapEventV2[],first:Block,last:Blo
  * guarantee a trusted RPC returned every log. */
 export function validateHourSlice(s:HourSlice,a:SpotAuthorization,p:HourSlicePolicy,expectedParentHash:string,asOf:number){
  validateSpotAuthorization(a,asOf);
+ must((a as {wireMode?:unknown}).wireMode!==hourSliceVersionV2);
  must(s&&keys(s,["version","identity","chainId","pool","termsEvidenceHash","poolEvidenceHash","policyHash","hourOpenAt","first","last",
   "finalized","finalizedAfter","sampled","nextHourBoundary","metadataObservation","receivedAt","trades","receipt","evidence","perSwapTimestamp","executionAuthority"])&&
   a.chainId===8453&&a.poolProspective&&a.poolCreation===undefined&&s.version===hourSliceVersion&&s.chainId===8453&&
@@ -311,7 +312,7 @@ export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePoli
  rpc:ReadRpc,guard:()=>Promise<void>,consume:()=>Promise<boolean>,now=Date.now,cachedMetadata?:ProspectivePoolObservation,onPhase:(phase:HourSlicePhase)=>void=()=>{},minimumFinalized?:Block):Promise<HourSlice>{
  onPhase("slice_authorization");
  a=structuredClone(a);p=structuredClone(p);cachedMetadata=cachedMetadata===undefined?undefined:structuredClone(cachedMetadata);
- validateSpotAuthorization(a,now());const policyHash=hourSlicePolicyDigest(p);
+ validateSpotAuthorization(a,now());must((a as {wireMode?:unknown}).wireMode!==hourSliceVersionV2);const policyHash=hourSlicePolicyDigest(p);
  const {envelope,items}=await readHourSliceEnvelope(a,p,policyHash,first,requestedLast,expectedParentHash,rpc,guard,consume,now,cachedMetadata,onPhase,minimumFinalized,
   raw=>decodePoolSwapLog(raw,a.pool,8453,onPhase),(items,f,l,s,m)=>validateTrades(items,f,l,s,m,onPhase));
  const {evidence,perSwapTimestamp,executionAuthority,...core}=envelope;

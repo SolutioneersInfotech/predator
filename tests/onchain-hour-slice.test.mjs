@@ -506,7 +506,9 @@ test("v2 receipt retains sampled nonprice events; cross-version and altered even
  assert.throws(()=>validateHourSliceV2({...s,events:s.events.map((e,i)=>i?e:{...e,quoteDeltaAtoms:"2"})},a2,p2,hash(first-1),clock()));
  assert.throws(()=>validateHourSliceV2({...s,events:s.events.slice(1)},a2,p2,hash(first-1),clock()));
  await assert.rejects(readFinalizedHourSliceV2(auth,p2,first,last,hash(first-1),rpc,guard,consume,clock));
- await assert.rejects(readFinalizedHourSlice(a2,policy,first,last,hash(first-1),rpc,guard,consume,clock));
+ let legacyReads=0;
+ await assert.rejects(readFinalizedHourSlice(a2,policy,first,last,hash(first-1),async(m,p)=>{legacyReads++;return f.rpc(m,p);},guard,consume,clock));
+ assert.equal(legacyReads,0);
 });
 test("v2 accumulator restart and all-zero hour stays missing; priced hours exclude nonprice deltas",async()=>{
  const clock=()=>epoch+4*HOUR,f=fixture(clock,32),last=anchor+3*18000+1;
@@ -525,4 +527,22 @@ test("v2 accumulator restart and all-zero hour stays missing; priced hours exclu
  assert.equal(sealed.length,2);assert.equal(sealed[0].candle,null);assert.ok(sealed[0].eventAudit.eventCount>0);assert.equal(sealed[0].eventAudit.pricedCount,0);
  assert.equal(sealed[0].eventAudit.positiveInputZeroOutputCount,sealed[0].eventAudit.eventCount);assert.equal(sealed[0].eventAudit.receipt,sealed[0].proof);
  assert.ok(sealed[1].eventAudit.zeroDeltasCount>0);assert.equal(sealed[1].candle.trades,sealed[1].eventAudit.pricedCount);assert.equal(sealed[1].candle.volume,String(sealed[1].candle.trades));
+});
+test("v2 all-event mock 30h/24h catch-up respects request cap and rolling reserve",async(t)=>{
+ let now=epoch+6*HOUR+20*60_000+1000,cursor=start,used=0,rolling=[],count=0,bars=[],peak=0;
+ const initial=now,wall=()=>now,f=fixture(wall,5),target=anchor+30*18000;
+ const rpc=async(m,p)=>{const r=await f.rpc(m,p);return m==="eth_getLogs"?r.map((e,i)=>i%10===0?deltas(Number(BigInt(e.blockNumber)),0n,0n):i%10===1?deltas(Number(BigInt(e.blockNumber)),1n,0n):e):r;};
+ const take=async()=>{rolling.push(now);peak=Math.max(peak,rolling.length);return ++used<=3000&&rolling.length<=142;};
+ assert.equal(hourSliceCapacity({terms:g2,chunkBlocks:4096}),true);
+ while(cursor.nextBlock<=target){
+  const first=cursor.nextBlock,last=Math.min(target,first+4095);now=Math.max(now,header(last).timestamp+20*60_000+1000);
+  while(true){while(rolling.length&&rolling[0]<=now-300000)rolling.shift();if(rolling.length+41<=142)break;now=rolling[0]+300000;}
+  await take();await rpc("eth_getBlockByNumber",["finalized",false]);
+  if(count===3){await assert.rejects(readFinalizedHourSliceV2(a2,p2,first,last,cursor.priorHash,async(m,p)=>{if(m==="eth_getLogs")throw Error("Spot RPC rate limited");return rpc(m,p);},guard,take,wall,cursor.cachedMetadata??undefined));now+=900000;while(rolling.length&&rolling[0]<=now-300000)rolling.shift();}
+  const slice=await readFinalizedHourSliceV2(a2,p2,first,last,cursor.priorHash,rpc,guard,take,wall,cursor.cachedMetadata??undefined),commit=advanceHourSliceV2(g2,a2.validUntil,cursor,slice,now);
+  bars.push(...commit.bars);cursor=JSON.parse(JSON.stringify(apply(cursor,commit)));count++;if(cursor.nextBlock<=target)now+=60000;
+ }
+ assert.equal(cursor.nextBlock,target+1);assert.equal(bars.length,28);assert.ok(bars.every(b=>b.eventAudit.eventCount===3600&&b.eventAudit.pricedCount<3600&&b.candle.trades===b.eventAudit.pricedCount));
+ assert.equal(used,2251);assert.equal(peak,71);assert.ok(now-initial<=24*HOUR);
+ t.diagnostic(JSON.stringify({count,sealed:bars.length,used,peak,elapsed:now-initial}));
 });

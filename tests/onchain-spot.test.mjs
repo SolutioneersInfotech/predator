@@ -123,6 +123,9 @@ test("spot-only model emits a descriptive observation, no execution, leverage, t
  assert.equal(a.executionAuthority,"NONE");assert.equal(a.confidencePct,null);assert.equal(a.leverageSuggestion,null);
  assert.equal(a.takeProfit,null);assert.equal(a.stopLoss,null);
  assert.deepEqual(a,evaluateSpotConsensus(bars,policy,now));
+ // SQL fences the per-hour audit; model receipt also binds exact reviewed limit.
+ assert.notEqual(evaluateSpotConsensus(bars,{...policy,maxNonpriceBps:100},now).receipt,evaluateSpotConsensus(bars,{...policy,maxNonpriceBps:200},now).receipt);
+ assert.throws(()=>evaluateSpotConsensus(bars,{...policy,maxNonpriceBps:10001},now));
  const altered=[...bars.slice(0,-1),{...bars.at(-1),close:String(Number(bars.at(-1).close)-0.5)}];
  const b=evaluateSpotConsensus(altered,policy,now);
  assert.deepEqual(b.votes,a.votes);assert.notEqual(b.referencePrice,a.referencePrice);assert.notEqual(b.receipt,a.receipt);

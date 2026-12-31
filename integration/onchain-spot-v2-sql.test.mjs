@@ -3,15 +3,15 @@ import assert from "node:assert/strict";
 import {createHash,randomUUID} from "node:crypto";
 import pg from "pg";
 import {admin} from "../db/scripts/admin.mjs";
+import {readSpotBoard} from "../src/picks/intelligence/onchain/board.ts";
 import {onchainSpotStore} from "../src/picks/intelligence/onchain/store.ts";
 import {fixtureTerms,header,hash,meta} from "../tests/fixtures/onchain-prospective.mjs";
-import {hourSliceVersion,hourSlicePolicyDigest,readFinalizedHourSlice} from "../src/marketData/onchain/hourSlice.ts";
+import {hourSliceVersion,hourSlicePolicyDigest,readFinalizedHourSlice,readFinalizedHourSliceV2} from "../src/marketData/onchain/hourSlice.ts";
 import {spotIdentity,SWAP_TOPIC} from "../src/marketData/onchain/uniswapV3.ts";
-import {advanceHourSlice} from "../src/picks/intelligence/onchain/ingestion.ts";
+import {advanceHourSlice,advanceHourSliceV2} from "../src/picks/intelligence/onchain/ingestion.ts";
 
-// SQL boundary fixtures only. No live provider, grant, or .1 evidence is reused
-// by deployed code. The .1 geometry mock constructs canonical headers, while
-// synthetic .2 audit receipts explicitly exercise the database contract.
+// Disposable SQL boundary fixtures only. Synthetic canonical geometry and actual
+// .2 decoder/adapter/accumulator exercise the worker DB contract. No live RPC.
 const H=3600000,V2="base-finalized-hour-slice.2",semantics="pool-positive-input-or-zero-deltas.1";
 const sha=x=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
 const policy1={version:hourSliceVersion,qualificationEvidenceHash:"d".repeat(64),maxBlocks:4096,maxLogs:1000,metadataAgeMs:900000};
@@ -72,8 +72,8 @@ test("versioned .2 grant, atomic replacement rollback, old fenced lease and shar
  await db.query("insert into ta.onchain_spot_request(endpoint,requested_at) select 'base-publicnode-keyless.1',clock_timestamp()-interval '6 minutes' from generate_series(1,2858)");
  assert.deepEqual(await store.claim(),{}); // 2960 debt +41 >3000
  await db.query("delete from ta.onchain_spot_request where requested_at<=clock_timestamp()-interval '5 minutes'");
- // A canonical empty-priced slice stands for v2 accepted nonprice dispositions;
- // each exact nonprice count and synthetic receipt constructed only in fixture.
+ // Actual versioned adapter decodes canonical synthetic nonprice logs and
+ // persists its exact receipt through the real worker DB boundary.
  const now=Date.now(),h=n=>header(n,terms.anchorAt+Math.floor((n-1)/5)*1000),qty=n=>"0x"+n.toString(16),atTime=t=>1+Math.floor((t-terms.anchorAt)/1000)*5;
  const canonical=n=>({number:qty(n),hash:hash(n),parentHash:hash(n-1),timestamp:qty(h(n).timestamp/1000)}),
  words=n=>BigInt.asUintN(256,BigInt(n)).toString(16).padStart(64,"0"),market=spotIdentity(8453);
@@ -81,23 +81,18 @@ test("versioned .2 grant, atomic replacement rollback, old fenced lease and shar
   if(m==="eth_chainId")return qty(8453);
   if(m==="eth_getBlockByNumber")return canonical(p[0]==="finalized"?atTime(now-1200000):p[0]==="latest"?atTime(now):Number(BigInt(p[0])));
   if(m==="eth_call")return p[0].to===market.factory?"0x"+terms.pool.slice(2).padStart(64,"0"):"0x"+words(p[0].to===market.baseToken?18:6);
-  if(m==="eth_getLogs")return [];throw Error("unexpected mock method");
+  if(m==="eth_getLogs"){
+   const first=Number(BigInt(p[0].fromBlock)),last=Number(BigInt(p[0].toBlock));
+   return [first,first+1,first+2].filter(n=>n<=last).map((n,i)=>({address:terms.pool,removed:false,blockNumber:qty(n),blockHash:hash(n),transactionHash:hash(n+1000000),transactionIndex:qty(0),logIndex:qty(i),topics:[SWAP_TOPIC,hash(1),hash(2)],data:"0x"+[i===0?1n:0n,0n,2n**96n,123n,0n].map(words).join("")}));
+  }throw Error("unexpected mock method");
  };
- let sealed=0,rejected=0,zeroOutput=0,zeroDeltas=0;
+ let sealed=0,rejected=0;
  for(let i=0;i<7;i++){
   await db.query("update ta.onchain_spot_scan set due=clock_timestamp() where id=$1",[fresh]);
   lease=await store.claim();assert.equal(lease.id,fresh);
-  const slice=await readFinalizedHourSlice({...legacy,validUntil:lease.until},policy1,lease.nextBlock,lease.nextBlock+4095,lease.priorHash,rpc,
+  const slice=await readFinalizedHourSliceV2({...terms,validUntil:lease.until},policy2,lease.nextBlock,lease.nextBlock+4095,lease.priorHash,rpc,
    async()=>assert.equal(await store.valid(lease),true),()=>store.consume(lease),Date.now,lease.cachedMetadata??undefined);
-  const c=advanceHourSlice(legacy,lease.until,lease,slice,Date.now());
-  const commit={...c,slice:{...c.slice,version:V2,policyHash:terms.hourSlicePolicyHash,receipt:sha(["fixture.2",c.slice.receipt])}};
-  // For a sealed previous hour, carry prior counts; for the newly traded
-  // partial add current slice's explicitly synthetic non-price count.
-  if(c.bars.length){
-   commit.bars=c.bars.map(b=>{const proof=sha(["fixture.2",b.proof,zeroOutput+1,zeroDeltas+2]);return {...b,proof,eventAudit:audit(proof,0,zeroOutput+1,zeroDeltas+2)};});
-   zeroOutput=0;zeroDeltas=0;
-  }
-  if(c.partial){zeroOutput++;zeroDeltas+=2;commit.partial=partialAudit({...c.partial,receipt:sha(["fixture.2",c.partial.receipt,zeroOutput,zeroDeltas])},zeroOutput,zeroDeltas);}
+  const commit=advanceHourSliceV2(terms,lease.until,lease,slice,Date.now());
   const saved=await snapshot(db,fresh);
   const invalid=[];
   invalid.push({...commit,slice:{...commit.slice,version:"base-finalized-hour-slice.1"}});
@@ -143,6 +138,7 @@ test("v2 quality threshold and exact event audit digest fence read board and can
  for(const [i,c] of bars.entries())await db.query("insert into ta.onchain_spot_bar(scan_id,opens_at,candle,proof,event_audit) values($1,$2,$3,$4,$5)",
  [id,c.opensAt,JSON.stringify(c),c.receipt,JSON.stringify(audit(c.receipt,3,1,i===0?1:0))]);
  let board=await evalOp("read");assert.equal(board.instrument.evidence,"finalized-hour-range-all-events");assert.equal(board.coverage.completeHours,192);assert.equal(board.reason,"quality_policy_required");
+ const projected=await readSpotBoard({TA_ONCHAIN_SPOT_PICKS:"1"},{read:()=>evalOp("read")});assert.equal(projected.instrument.evidence,"finalized-hour-range-all-events");assert.equal(projected.observation,null);
  const policy={qualityEvidenceHash:"f".repeat(64),reviewedAt:now-1000,minTradesPerHour:3,minQuoteVolume:"100",maxHourlyRangeRatio:"0.2"};
  const install=async (qid,p)=>db.query("insert into ta.onchain_spot_quality(id,scan_id,policy,valid_from,valid_until,enabled) values($1,$2,$3,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes',true)",[qid,id,JSON.stringify(p)]);
  await install(qid,policy);assert.equal((await evalOp("read")).reason,"quality_policy_required");assert.deepEqual(await evalOp("claim"),{});

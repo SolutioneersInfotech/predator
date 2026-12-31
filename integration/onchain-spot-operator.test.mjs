@@ -83,6 +83,38 @@ test("protected operator manifest, readonly dry run, exact approval, and revoke"
  await manageSpot(db,revoke,r,rd,emergency.approvalDigest,markerPath);
  await assert.rejects(manageSpot(db,replacement,replacementPrepared,replacementDigest,replacementPreview.approvalDigest,markerPath),{message:"CONFIG_RELOAD_PENDING"});
  await assert.rejects(manageSpot(db,replacement,replacementPrepared,replacementDigest,null,markerPath),{message:"CONFIG_RELOAD_PENDING"});
+ // Fresh test-only .1 source, then exact .2 reset. Protected manifest uses
+ // independently new proof at a greater finalized height; no live provider.
+ await rm(markerPath);
+ const thirdId=randomUUID(),baseInstall={...p,sourceId:thirdId};
+ t.after(async()=>{const cleanup=await admin("ta_paper");try{await cleanup.query("delete from ta.onchain_spot_scan where id=$1",[thirdId]);await cleanup.query("delete from ta.onchain_spot_request where endpoint='base-publicnode-keyless.1'");}finally{await cleanup.end();}});
+ const bd=sha(JSON.stringify(baseInstall)),bp=await manageSpot(db,baseInstall,prepared,bd),ba=await manageSpot(db,baseInstall,prepared,bd,bp.approvalDigest);
+ const observation2=meta(h(18010),h(18010).timestamp+100),finalized2=h(24000),confirmedAt2=finalized2.timestamp+2000;
+ const proof2={...proof,observation:observation2,finalized:finalized2,confirmedAt:confirmedAt2,finalityEvidenceHash:sha(JSON.stringify(["pool-prospective.1",observation2.evidenceHash,[finalized2.number,finalized2.hash,finalized2.parentHash,finalized2.timestamp],confirmedAt2]))};
+ const ev2={...evidence};ev2.phaseA=await write("phaseA2",{type:"base-current-proof-observation.1",observation:proof2.observation});
+ ev2.phaseB=await write("phaseB2",{type:"base-finality-proof.1",finalized:proof2.finalized,confirmedAt:proof2.confirmedAt,finalityEvidenceHash:proof2.finalityEvidenceHash});
+ for(const size of [1024,4096]){
+  const prior=JSON.parse(await readFile(join(dir,evidence["sample"+size].file),"utf8"));
+  ev2["sample"+size]=await write("sample2-"+size,{...prior,first:h(18020),last:h(18019+size),finalized:h(24001),sampled:h(18030),splitAt:18019+size/2});
+ }
+ const sr2={sample1024Hash:ev2.sample1024.sha256,sample4096Hash:ev2.sample4096.sha256};
+ ev2.capacity=await write("capacity2",review("base-hour-capacity-review.2",{...sr2,dailyCap:3000,rollingFiveMinuteCap:142,mockHoursCovered:30,mockElapsedHours:24,mockRequestsIncludingHeadAnd429:2251,mockPeakFiveMinutes:71,mockAllEvents:true,noProviderQuotaClaim:true,actualDensityRiskReviewed:true,pauseOnCapacityFailure:true}));
+ ev2.qualification=await write("qualification2",review("base-hour-range-review.2",{...sr2,trustedRpcCompletenessSemantics:true,noIndependentEveryLogProof:true,noSlaClaim:true,nonpriceSemantics:"pool-positive-input-or-zero-deltas.1",allEventsCounted:true,noNonpricePriceOrVolume:true,freshWarmup:true}));
+ const replace={...p,action:"replace-source",sourceId:replacementId,previousSourceId:thirdId,previousSourceTermsDigest:ba.sourceTermsDigest,resetAcknowledged:true,proof:proof2,evidence:ev2};
+ await assert.rejects(prepareManifest({...replace,resetAcknowledged:false},dir,now));
+ const prep2=await prepareManifest(replace,dir,now),dig2=sha(JSON.stringify(replace));
+ // The real worker claim holds lease; operator cannot interrupt it.
+ const oldStore=onchainSpotStore(process.env);try{const lease=await oldStore.claim();assert.equal(lease.id,thirdId);assert.equal(await oldStore.consume(lease),true);await assert.rejects(manageSpot(db,replace,prep2,dig2),{message:"PREVIOUS_SOURCE_CHANGED"});await oldStore.defer(lease);}finally{await oldStore.close();}
+ const debt=(await db.query("select count(*)::int n from ta.onchain_spot_request")).rows[0].n;
+ const prev2=await manageSpot(db,replace,prep2,dig2);assert.equal(prev2.wireMode,"base-finalized-hour-slice.2");
+ // Simulate failed insertion at SQL constraint after old revocation; transaction rollback preserves old.
+ await assert.rejects(manageSpot(db,replace,{...prep2,terms:{...prep2.terms,hourSlicePolicy:{...prep2.terms.hourSlicePolicy,nonpriceSemantics:"invalid"}}},dig2,prev2.approvalDigest));
+ assert.equal((await db.query("select revoked from ta.onchain_spot_scan where id=$1",[thirdId])).rows[0].revoked,false);
+ const new2=await manageSpot(db,replace,prep2,dig2,prev2.approvalDigest);assert.ok(new2.sourceTermsDigest);
+ assert.equal((await db.query("select revoked from ta.onchain_spot_scan where id=$1",[thirdId])).rows[0].revoked,true);
+ assert.equal((await db.query("select count(*)::int n from ta.onchain_spot_request")).rows[0].n,debt);
+ const newState=await manageSpot(db,{...inspect,sourceId:replacementId},{},sha("fixture-new-inspect"));assert.equal(newState.completeHours,0);assert.equal(newState.unscannedHours,192);assert.equal(newState.wireMode,"base-finalized-hour-slice.2");
+ const revoke2={...revoke,sourceId:replacementId,sourceTermsDigest:new2.sourceTermsDigest},rvd2=sha(JSON.stringify(revoke2)),rvp2=await prepareManifest(revoke2,dir,now),rv2=await manageSpot(db,revoke2,rvp2,rvd2);await manageSpot(db,revoke2,rvp2,rvd2,rv2.approvalDigest);
  const {n}=(await db.query("select count(*)::int n from ta.onchain_spot_scan where enabled and not revoked")).rows[0];
  assert.equal(n,0);
  const store=onchainSpotStore(process.env);let rpcConstructed=0;
