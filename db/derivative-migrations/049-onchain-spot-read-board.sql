@@ -92,7 +92,8 @@ BEGIN
    'qualifiedHours',qualified,'requiredHours',192,'lastSealedCut',lastcut,'lastIngestionAt',
    CASE WHEN g.last_success IS NULL THEN NULL ELSE floor(extract(epoch FROM g.last_success)*1000) END);
   inst:=jsonb_build_object('chainId',8453,'pool',g.terms->>'pool','identity',g.terms->>'identity','base','WETH','quote','USDC',
-    'basis','finalized_pool_swap_average','timeframe','1h');
+    'basis','finalized_pool_swap_average','timeframe','1h','evidence',
+    CASE WHEN g.terms->>'wireMode'='base-finalized-hour-slice.1' THEN 'finalized-hour-range-sampled-hashes' ELSE 'finalized-per-swap-block-headers' END);
   pub:=NULL;state:='warming';reason:='waiting_for_complete_hours';
   IF g.health='degraded' THEN state:='degraded';reason:=coalesce(g.reason,'source_degraded');
   ELSIF complete=192 AND lastcut<target THEN state:='stale';reason:='finalized_data_stale';
