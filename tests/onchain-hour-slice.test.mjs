@@ -212,5 +212,81 @@ test("hour slice diagnostic stages distinguish log, metadata and finality failur
   if(m==="eth_getBlockByNumber"&&p[0]==="finalized"&&++heads===2)throw Error("private");
   return f.rpc(m,p);
  },guard,consume,clock,undefined,p=>phases.push(p)));
- assert.equal(heads,2);assert.equal(phases.at(-1),"finality_recheck");
+ assert.equal(heads,2);assert.equal(phases.at(-1),"finalized_after_recheck");
+});
+
+test("stale finalized replicas reject before log reads and unchanged durable cursor later recovers",async t=>{
+ const clock=()=>epoch+2*HOUR,f=fixture(clock,5);
+ const first=await readFinalizedHourSlice(auth,policy,start.nextBlock,start.nextBlock+4095,start.priorHash,f.rpc,guard,consume,clock);
+ const cursor=apply(start,advanceHourSlice(grant,auth.validUntil,start,first,clock())),saved=JSON.stringify(cursor),next=cursor.nextBlock,last=next+4095;
+ const oldClock=()=>clock()-1000,old=fixture(oldClock,5),phases=[];
+ // Internally coherent but stale replica read would pass adapter-alone checks.
+ const staleSlice=await readFinalizedHourSlice(auth,policy,next,last,cursor.priorHash,old.rpc,guard,consume,clock);
+ assert.ok(staleSlice.finalized.number<cursor.lastFinalized.number);
+ assert.throws(()=>advanceHourSlice(grant,auth.validUntil,cursor,staleSlice,clock(),p=>phases.push(p)));
+ assert.equal(phases.at(-1),"advance_finality");assert.equal(JSON.stringify(cursor),saved);
+ // New adapter floor stops after chain identity + finalized head, no logs.
+ const guarded=fixture(oldClock,5),early=[];
+ await assert.rejects(readFinalizedHourSlice(auth,policy,next,last,cursor.priorHash,guarded.rpc,guard,consume,clock,undefined,p=>early.push(p),cursor.lastFinalized));
+ assert.equal(early.at(-1),"slice_finality_floor");assert.equal(guarded.count(),2);assert.equal(JSON.stringify(cursor),saved);
+ // A same-height conflicting header also fails without data requests.
+ const conflicting=fixture(clock,5);
+ await assert.rejects(readFinalizedHourSlice(auth,policy,next,last,cursor.priorHash,async(m,p)=>{
+  const result=await conflicting.rpc(m,p);
+  return m==="eth_getBlockByNumber"&&p[0]==="finalized"?{...result,hash:hash(1)}:result;
+ },guard,consume,clock,undefined,p=>early.push(p),cursor.lastFinalized));
+ assert.equal(early.at(-1),"slice_finality_floor");assert.equal(conflicting.count(),2);
+ // A later correct replica can still commit the same untouched cursor.
+ const recovered=fixture(clock,5);
+ const healthy=await readFinalizedHourSlice(auth,policy,next,last,cursor.priorHash,recovered.rpc,guard,consume,clock,cursor.cachedMetadata,undefined,cursor.lastFinalized);
+ assert.ok(advanceHourSlice(grant,auth.validUntil,cursor,healthy,clock()).lastBlock>=next);
+ // Cumulative phase is a separate durable invariant, not a finality regression.
+ const incompatible=cursor.phase[0]>0?[0,0]:[999,999];assert.notDeepEqual(incompatible,cursor.phase);
+ assert.throws(()=>advanceHourSlice(grant,auth.validUntil,{...cursor,phase:incompatible},healthy,clock(),p=>phases.push(p)));
+ assert.equal(phases.at(-1),"advance_cumulative_phase");
+
+ // The scheduler's existing preliminary finalized read can stop even sooner.
+ const {onchainSpotScheduler}=await import("../src/picks/intelligence/onchain/scheduler.ts");
+ const logs=[];t.mock.method(console,"warn",(...args)=>logs.push(args));
+ const ctl=new AbortController();let calls=0,consumed=0,slices=0,fails=[];
+ const store={claim:async()=>({...cursor,id:"private",lease:"private",terms:grant,until:auth.validUntil,leaseUntil:clock()+60000,chunkBlocks:4096}),
+  valid:async()=>true,consume:async()=>{consumed++;return true;},commit:async()=>assert.fail("stale commit"),defer:async()=>assert.fail("unexpected defer"),
+  fail:async(_r,...args)=>{fails.push(args);return true;},close:async()=>{}};
+ const runner=onchainSpotScheduler({TA_ONCHAIN_SPOT_PICKS:"1"},ctl.signal,store,()=>async()=>{calls++;return rpcHeader(cursor.lastFinalized.number-1);},
+  undefined,clock,undefined,async()=>{slices++;throw Error("unexpected expensive slice");});
+ await runner.poll();await runner.close();
+ assert.equal(calls,1);assert.equal(consumed,1);assert.equal(slices,0);assert.deepEqual(fails,[[300000,false,false]]);
+ assert.deepEqual(logs,[["onchain_spot_failure stage=finalized_head_regression"],["onchain_spot_failure category=evidence_rejected"]]);assert.equal(JSON.stringify(cursor),saved);
+});
+
+test("metadata ahead of first but behind second finalized header has distinct durable diagnosis",async()=>{
+ const clock=()=>epoch+2*HOUR,f=fixture(clock,5),phases=[];
+ const initial=atTime(clock()-10000),latest=atTime(clock()-5000),after=atTime(clock()-3000);
+ let heads=0;
+ const slice=await readFinalizedHourSlice(auth,policy,start.nextBlock,start.nextBlock+4095,start.priorHash,async(m,p)=>{
+  if(m==="eth_getBlockByNumber"&&p[0]==="finalized")return rpcHeader(++heads===1?initial:after);
+  if(m==="eth_getBlockByNumber"&&p[0]==="latest")return rpcHeader(latest);
+  return f.rpc(m,p);
+ },guard,consume,clock);
+ assert.ok(slice.metadataObservation.block.number>=slice.finalized.number);
+ assert.ok(slice.metadataObservation.block.number<slice.finalizedAfter.number);
+ assert.throws(()=>advanceHourSlice(grant,auth.validUntil,start,slice,clock(),p=>phases.push(p)));
+ assert.equal(phases.at(-1),"advance_metadata_finality");
+});
+
+test("finality recheck identifies end mismatch, head rollback, slot incoherence and final authorization",async()=>{
+ const clock=()=>epoch+2*HOUR,first=anchor+100,last=first+4095;
+ for(const [mode,expected] of [["end","end_header_recheck"],["rollback","finalized_after_recheck"],["phase","checked_slot_phase"],["guard","final_authorization"]]){
+  const f=fixture(clock,5),phases=[];let ends=0,heads=0;
+  await assert.rejects(readFinalizedHourSlice(auth,policy,first,last,hash(first-1),async(m,p)=>{
+   const result=await f.rpc(m,p);
+   if(m==="eth_getBlockByNumber"&&p[0]===qty(last)&&++ends===2&&mode==="end")return {...result,hash:hash(1)};
+   if(m==="eth_getBlockByNumber"&&p[0]==="finalized"&&++heads===2){
+    if(mode==="rollback")return rpcHeader(atTime(clock()-20*60_000)-1);
+    if(mode==="phase")return {...result,timestamp:qty(Number(BigInt(result.timestamp))+3)};
+   }
+   return result;
+  },async()=>{if(mode==="guard"&&phases.at(-1)==="final_authorization")throw Error("private");},consume,clock,undefined,p=>phases.push(p)));
+  assert.equal(phases.at(-1),expected);
+ }
 });

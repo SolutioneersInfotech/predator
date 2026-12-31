@@ -137,25 +137,28 @@ export function advanceSpotCursor(t:GrantTerms,cursor:Cursor,chunk:Chunk,now:num
    identity:t.identity,termsEvidenceHash:t.termsEvidenceHash,poolEvidenceHash:t.poolEvidenceHash,bars,partial};
 }
 
+export type AdvanceHourPhase="advance_grant"|"advance_cursor"|"advance_receipt"|"advance_adjacency"|"advance_finality"|"advance_slot_phase"|"advance_metadata_finality"|"advance_cumulative_phase"|"advance_partial"|"advance_boundary"|"advance_aggregate";
 /** Separate wire mode: aggregate observed hour-bounded trades with no inferred timestamps.
  * Keep cumulative integer phase bounds relative to immutable observation. */
-export function advanceHourSlice(t:GrantTerms,until:number,cursor:Cursor,s:HourSlice,now:number):Commit {
- qualifySpotGrant(t,until,now);validateProspectiveCursor(t,cursor);
+export function advanceHourSlice(t:GrantTerms,until:number,cursor:Cursor,s:HourSlice,now:number,onPhase:(phase:AdvanceHourPhase)=>void=()=>{}):Commit {
+ onPhase("advance_grant");qualifySpotGrant(t,until,now);
  must(t.wireMode===hourSliceVersion&&t.hourSlicePolicy);
+ onPhase("advance_cursor");validateProspectiveCursor(t,cursor);
  const anchor=t.poolProspective.observation.block;
  const initial=cursor.nextBlock===t.anchorBlock+1;
  const previous=initial?anchor:cursor.lastHeader;
  must(previous&&previous.number===cursor.nextBlock-1&&previous.hash===cursor.priorHash&&previous.timestamp===cursor.priorAt&&
    (initial?cursor.phase==null&&cursor.cachedMetadata==null&&cursor.nextBoundary==null:
      Array.isArray(cursor.phase)&&cursor.phase.length===2&&cursor.phase.every(Number.isInteger)&&cursor.cachedMetadata&&cursor.cachedMetadata.evidenceHash===cursor.lastMetadataEvidence));
- validateHourSlice(s,{...t,validUntil:until},t.hourSlicePolicy,cursor.priorHash,now);
- must(s.first.number===cursor.nextBlock&&s.first.parentHash===previous.hash&&
-   (!cursor.nextBoundary||same(cursor.nextBoundary,s.first))&&
-   s.finalized.number>=cursor.lastFinalized.number&&s.finalized.timestamp>=cursor.lastFinalized.timestamp&&
+ onPhase("advance_receipt");validateHourSlice(s,{...t,validUntil:until},t.hourSlicePolicy,cursor.priorHash,now);
+ onPhase("advance_adjacency");must(s.first.number===cursor.nextBlock&&s.first.parentHash===previous.hash&&
+   (!cursor.nextBoundary||same(cursor.nextBoundary,s.first)));
+ onPhase("advance_finality");must(s.finalized.number>=cursor.lastFinalized.number&&s.finalized.timestamp>=cursor.lastFinalized.timestamp&&
    (s.finalized.number!==cursor.lastFinalized.number||same(s.finalized,cursor.lastFinalized)));
  const headers=[anchor,previous,cursor.lastFinalized,s.first,s.last,s.finalized,s.finalizedAfter,...s.sampled,s.metadataObservation.block,...(s.nextHourBoundary?[s.nextHourBoundary]:[])];
- validateBaseSlotPhase(headers);
- validateCurrentSpotMetadata(8453,t.pool,s.metadataObservation,s.finalizedAfter,s.receivedAt);
+ onPhase("advance_slot_phase");validateBaseSlotPhase(headers);
+ onPhase("advance_metadata_finality");validateCurrentSpotMetadata(8453,t.pool,s.metadataObservation,s.finalizedAfter,s.receivedAt);
+ onPhase("advance_cumulative_phase");
  let lo=BigInt(cursor.phase?.[0]??0),hi=BigInt(cursor.phase?.[1]??999);
  must(lo>=0n&&hi<=999n&&lo<=hi);
  for(const b of headers){
@@ -172,14 +175,15 @@ export function advanceHourSlice(t:GrantTerms,until:number,cursor:Cursor,s:HourS
  };
  let hour=cursor.openHour;
  if(partial){
-   checkPartial(partial,hour,now);must(partial.receivedAt<=s.receivedAt);
-   if(s.hourOpenAt>hour){
+   onPhase("advance_partial");checkPartial(partial,hour,now);must(partial.receivedAt<=s.receivedAt);
+   onPhase("advance_boundary");if(s.hourOpenAt>hour){
      must(s.hourOpenAt===hour+HOUR&&s.first.timestamp>=hour+HOUR&&previous.timestamp<hour+HOUR);
      seal(partial,sha(["spot-hour-slice-cut.1",partial.receipt,s.receipt,s.first.number,s.first.hash]));partial=null;hour+=HOUR;
    }
- }else must(previous.timestamp<hour);
+ }else{onPhase("advance_boundary");must(previous.timestamp<hour);}
  must(s.hourOpenAt<=hour);
  if(s.hourOpenAt===hour){
+   onPhase("advance_aggregate");
    const base=partial??empty(hour,t,cursor.priorHash);
    let o=base.open,h=base.high,l=base.low,c=base.close,v=BigInt(base.baseAtoms),q=BigInt(base.quoteAtoms);
    for(const trade of s.trades){o??=trade.price;c=trade.price;h=h===null||decimal(trade.price)>decimal(h)?trade.price:h;

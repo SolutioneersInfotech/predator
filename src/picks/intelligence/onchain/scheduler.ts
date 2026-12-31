@@ -1,7 +1,7 @@
 import {readFinalizedSwapChunk,type ReadRpc} from "../../../marketData/onchain/uniswapV3.js";
 import {basePublicNodeRpc,SpotRpcError} from "../../../marketData/onchain/publicNode.js";
 import {hourSliceVersion,readFinalizedHourSlice,type HourSlicePhase} from "../../../marketData/onchain/hourSlice.js";
-import {advanceHourSlice,advanceSpotCursor,qualifySpotGrant,validateProspectiveCursor} from "./ingestion.js";
+import {advanceHourSlice,advanceSpotCursor,qualifySpotGrant,validateProspectiveCursor,type AdvanceHourPhase} from "./ingestion.js";
 import {onchainSpotStore,type SpotStore,type Lease} from "./store.js";
 // Base Denim canonical block cadence is 200ms: 432,000 blocks / UTC day.
 // The prospective read path requires at least thirteen calls per normal range,
@@ -17,7 +17,7 @@ export function hourSliceCapacity(job:Lease){
  return job.terms.wireMode===hourSliceVersion&&p?.maxBlocks===4096&&p.maxLogs===1000&&p.metadataAgeMs===900000&&
    job.chunkBlocks===4096&&job.terms.maxRequestsPer5m===142&&job.terms.maxRequestsPerDay>=2700;
 }
-type SpotPhase=HourSlicePhase|"claim"|"grant"|"cursor"|"capacity"|"transport"|"finalized_head"|"strict_slice"|"advance"|"commit"|"defer"|"failure_record";
+type SpotPhase=HourSlicePhase|AdvanceHourPhase|"finalized_head_regression"|"claim"|"grant"|"cursor"|"capacity"|"transport"|"finalized_head"|"strict_slice"|"advance"|"commit"|"defer"|"failure_record";
 const rpcCategories:ReadonlySet<string>=new Set(["request_unavailable","request_timeout","rate_limited","access_denied","http_unavailable","response_size","response_invalid","response_unavailable"]);
 function failureCategory(error:unknown,phase:SpotPhase,budgetDenied:boolean,leaseDenied:boolean,storageDenied:boolean){
  if(budgetDenied)return "budget_denied";
@@ -48,12 +48,28 @@ function warnFailure(phase:SpotPhase,category:string){
   case "slice_authorization":console.warn("onchain_spot_failure stage=slice_authorization");break;
   case "chain_identity":console.warn("onchain_spot_failure stage=chain_identity");break;
   case "slice_finalized_head":console.warn("onchain_spot_failure stage=slice_finalized_head");break;
+  case "finalized_head_regression":console.warn("onchain_spot_failure stage=finalized_head_regression");break;
+  case "slice_finality_floor":console.warn("onchain_spot_failure stage=slice_finality_floor");break;
+  case "advance_grant":console.warn("onchain_spot_failure stage=advance_grant");break;
+  case "advance_cursor":console.warn("onchain_spot_failure stage=advance_cursor");break;
+  case "advance_receipt":console.warn("onchain_spot_failure stage=advance_receipt");break;
+  case "advance_adjacency":console.warn("onchain_spot_failure stage=advance_adjacency");break;
+  case "advance_finality":console.warn("onchain_spot_failure stage=advance_finality");break;
+  case "advance_slot_phase":console.warn("onchain_spot_failure stage=advance_slot_phase");break;
+  case "advance_metadata_finality":console.warn("onchain_spot_failure stage=advance_metadata_finality");break;
+  case "advance_cumulative_phase":console.warn("onchain_spot_failure stage=advance_cumulative_phase");break;
+  case "advance_partial":console.warn("onchain_spot_failure stage=advance_partial");break;
+  case "advance_boundary":console.warn("onchain_spot_failure stage=advance_boundary");break;
+  case "advance_aggregate":console.warn("onchain_spot_failure stage=advance_aggregate");break;
   case "range_boundary":console.warn("onchain_spot_failure stage=range_boundary");break;
   case "swap_logs":console.warn("onchain_spot_failure stage=swap_logs");break;
   case "swap_validation":console.warn("onchain_spot_failure stage=swap_validation");break;
   case "sample_headers":console.warn("onchain_spot_failure stage=sample_headers");break;
   case "metadata":console.warn("onchain_spot_failure stage=metadata");break;
-  case "finality_recheck":console.warn("onchain_spot_failure stage=finality_recheck");break;
+  case "end_header_recheck":console.warn("onchain_spot_failure stage=end_header_recheck");break;
+  case "finalized_after_recheck":console.warn("onchain_spot_failure stage=finalized_after_recheck");break;
+  case "checked_slot_phase":console.warn("onchain_spot_failure stage=checked_slot_phase");break;
+  case "final_authorization":console.warn("onchain_spot_failure stage=final_authorization");break;
   case "slice_validation":console.warn("onchain_spot_failure stage=slice_validation");break;
   default:console.warn("onchain_spot_failure stage=unknown");
  }
@@ -116,11 +132,18 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
    if(typeof value!=="string"||!/^0x(?:0|[1-9a-f][0-9a-f]*)$/.test(value))throw Error("Invalid finalized head");
    const block=Number(BigInt(value));if(!Number.isSafeInteger(block)||block<0)throw Error("Invalid finalized height");
    if(block<job.nextBlock){phase="defer";await store.defer(r);return;}
+   // An already-read finalized tip below the accepted floor cannot qualify
+   // a slice from this observation. Fail closed before expensive RPCs;
+   // the existing no-new-block defer above and five-minute failure policy
+   // remain unchanged. The adapter and durable advance also check the floor.
+   if(job.terms.wireMode===hourSliceVersion&&block<job.lastFinalized.number){
+    phase="finalized_head_regression";throw Error("Unqualified finalized head");
+   }
    const last=Math.min(block,job.nextBlock+job.chunkBlocks-1);
    shrink=true;
    if(job.terms.wireMode===hourSliceVersion){
-     phase="slice_authorization";const slice=await readSlice({...job.terms,validUntil:job.until},job.terms.hourSlicePolicy!,job.nextBlock,last,job.priorHash,rpc,guard,consume,now,job.cachedMetadata??undefined,value=>{phase=value;});
-     phase="advance";const commit=advanceHourSlice(job.terms,job.until,job,slice,now());
+     phase="slice_authorization";const slice=await readSlice({...job.terms,validUntil:job.until},job.terms.hourSlicePolicy!,job.nextBlock,last,job.priorHash,rpc,guard,consume,now,job.cachedMetadata??undefined,value=>{phase=value;},job.lastFinalized);
+     phase="advance";const commit=advanceHourSlice(job.terms,job.until,job,slice,now(),value=>{phase=value;});
      await guard();phase="commit";if(!await store.commit(r,commit)&&!stop.aborted)warnFailure(phase,"commit_rejected");return;
    }
    phase="strict_slice";const chunk=await readChunk({...job.terms,validUntil:job.until},job.nextBlock,last,rpc,guard,consume,now,job.priorHash);
