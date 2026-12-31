@@ -26,7 +26,13 @@ test("root config temporary source fence prevents actual DB claim/RPC until veri
    [id,JSON.stringify(terms),terms.reviewedAt,now+14*24*H,terms.anchorHash,terms.anchorAt,terms.startHour,JSON.stringify(terms.poolProspective.finalized)]);
  const {digest}=(await db.query("select encode(sha256(convert_to(terms::text,'UTF8')),'hex') as digest from ta.onchain_spot_scan where id=$1",[id])).rows[0];
  const eligible=async(stage,d=digest)=>(await db.query("select count(*)=1 as yes from ta.onchain_spot_scan where "+condition(id,d,stage))).rows[0].yes;
- const toggle=async(stage,enable,d=digest)=>(await db.query("with changed as (update ta.onchain_spot_scan set enabled="+(enable?"true":"false")+" where "+condition(id,d,stage)+" returning id) select count(*)=1 as yes from changed")).rows[0].yes;
+ const toggle=async(stage,enable,d=digest)=>{
+   const sql=execFileSync("python3",["-B","-c",
+     "import sys;sys.path.insert(0,'deploy/gcp');import activate;print(activate.spot_source_change_sql(activate.spot_source_condition(*sys.argv[1:4]),sys.argv[4]=='true'))",
+     id,d,stage,String(enable)],{encoding:"utf8"});
+   const results=await db.query(sql);
+   return Object.values(results.find(r=>r.rows?.length===1&&typeof Object.values(r.rows[0])[0]==="boolean").rows[0])[0];
+ };
  assert.equal(await eligible("initial"),true);assert.equal(await eligible("initial","0".repeat(64)),false);
  assert.equal(await toggle("initial",false,"0".repeat(64)),false);
  // Active lease must reject initial config fence, not interrupt an active scan.

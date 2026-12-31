@@ -864,6 +864,8 @@ class Deployment(unittest.TestCase):
             receive.unpack(archive,self.new,self.new.name)
         self.assertFalse((cd.BASE/'escape').exists())
 
+_real_verify_spot_runtime=cd.verify_spot_runtime
+
 class SpotConfiguration(unittest.TestCase):
     """Service/gate fixture: real private marker, exact env bytes and backup archive."""
     SOURCE='0bab5388-8044-4ba0-98b9-958a5ad50712'
@@ -894,6 +896,7 @@ class SpotConfiguration(unittest.TestCase):
         self.enterContext(patch.object(cd,'doctor',side_effect=lambda *_:self.events.append('doctor')))
         self.enterContext(patch.object(cd,'start',side_effect=self.start))
         self.enterContext(patch.object(cd,'verify_spot_runtime',side_effect=self.verify))
+        self.enterContext(patch.object(cd,'spot_runtime_identity',return_value=('verified-process-identity',)))
         self.enterContext(patch.object(cd,'spot_file_flag',side_effect=self.flag))
         self.enterContext(patch.object(cd,'spot_source_ready',side_effect=self.source_ready))
         self.enterContext(patch.object(cd,'spot_source_fence',side_effect=self.source_fence))
@@ -936,7 +939,7 @@ class SpotConfiguration(unittest.TestCase):
         self.assertFalse(self.source_enabled);self.events.append('start')
         self.hold.unlink();self.running=True;self.effective=self.flag(self.runtime)
         if self.fail=='start': raise RuntimeError('start failed after flag')
-    def verify(self,active,expected,digest,exact_owner=False):
+    def verify(self,active,expected,digest,exact_owner=False,drain=None):
         self.assertEqual(active,self.active);self.assertTrue(self.running)
         self.assertEqual(self.effective,expected);self.assertEqual(self.flag(self.runtime),expected)
         self.assertEqual(hashlib.sha256(self.runtime.read_bytes()).hexdigest(),digest)
@@ -944,6 +947,7 @@ class SpotConfiguration(unittest.TestCase):
         if expected=='1':
             if self.fail=='verify': raise RuntimeError('verification fail')
             if self.fail=='expired': self.source_expired=True
+        return ('verified-process-identity',)
     def source_ready(self,source,terms,stage='active'):
         self.assertEqual((source,terms),(self.SOURCE,self.TERMS))
         if self.source_expired: raise RuntimeError('expired')
@@ -1042,6 +1046,26 @@ class SpotConfiguration(unittest.TestCase):
         with patch.object(receive,'ROOT',self.root),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command:
             with self.assertRaisesRegex(SystemExit,'unresolved recovery'):receive.activate(self.active.name,None)
             command.assert_not_called()
+
+
+    def test_process_restart_during_health_or_reconciliation_rejects_exact_verification(self):
+        for during in ('health','reconcile'):
+            with self.subTest(during=during):
+                original=('api-pid','api-inv','api-start','worker','worker-inv','worker-start','child','child-start',self.active)
+                restarted=('replacement-api-pid','replacement-inv','replacement-start',*original[3:])
+                with (patch.object(cd,'spot_runtime_identity',side_effect=[original,restarted]),
+                      patch.object(cd,'schema',return_value=['schema']*2),patch.object(cd,'manifest',return_value='schema'),
+                      patch.object(cd,'health'),patch.object(cd,'host_environment'),patch.object(cd,'effective_spot_flag'),
+                      patch.object(cd,'check_release'),patch.object(cd,'drain_state',return_value=self.active.name)):
+                    # Replacement has the same effective flags but is a different invocation.
+                    with self.assertRaises(RuntimeError):
+                        _real_verify_spot_runtime(self.active,'0',hashlib.sha256(self.original).hexdigest(),True,self.active.name)
+
+    def test_restart_between_health_verification_and_final_enable_keeps_source_fenced(self):
+        with patch.object(cd,'spot_runtime_identity',return_value=('replacement-invocation',)):
+            with self.assertRaises(RuntimeError):self.invoke()
+        self.assertFalse(self.source_enabled);self.assertTrue(cd.spot_marker_present())
+        self.assertEqual(self.gate,self.active.name);self.assertNotIn('source-enabled',self.events)
 
 
 if __name__=='__main__':

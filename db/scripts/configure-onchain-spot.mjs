@@ -1,7 +1,7 @@
 // Protected operator-only source review; no provider, broker or execution path.
 // Run from the exact built deployed release. Manifest review + approval are separate.
 import {createHash} from "node:crypto";
-import {open,realpath,stat} from "node:fs/promises";
+import {open,realpath,stat,lstat} from "node:fs/promises";
 import {constants} from "node:fs";
 import {dirname,resolve} from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
@@ -178,15 +178,41 @@ async function execute(db,p,prepared){
   const {rows:[remaining]}=await db.query("select count(*)::int as n from ta.onchain_spot_bar where scan_id=$1",[p.sourceId]);check(remaining.n===0,"REVOKE_PURGE_FAILED");
  }
 }
-export async function manageSpot(db,p,prepared,manifestDigest,approval=null){
+// The root config helper writes its private durable marker BEFORE touching
+// admission, then shares the DB advisory lock for every source mutation.
+// All production apply paths check the actual marker under that same lock;
+// a prior dry-run digest cannot authorize a replacement during recovery.
+export async function spotConfigFence(path,p){
+ if(path===null)return null; // disposable fixtures only; production passes fixed root path
+ let st;
+ try{st=await lstat(path);}catch(e){if(e?.code==="ENOENT")return null;throw e;}
+ check(st.isFile()&&!st.isSymbolicLink()&&st.uid===process.getuid()&&st.nlink===1&&(st.mode&0o077)===0,"CONFIG_MARKER_UNSAFE");
+ const bytes=await protectedRead(path),marker=parse(bytes);
+ // No new source or quality policy while a config operation/recovery is
+ // pending. Emergency revocation is allowed ONLY for this exact source.
+ check(p.action==="revoke-source"&&exact(marker,["version","release","source","terms","backup","old","new","old_flag","prior_source_enabled","stage"])&&
+   marker.version===1&&marker.prior_source_enabled===true&&marker.source===p.sourceId&&marker.terms===p.sourceTermsDigest&&
+   ["intent","backup-verified","enabled-verified","rollback-verified"].includes(marker.stage),"CONFIG_RELOAD_PENDING");
+ return sha(bytes);
+}
+export async function verifyDeployedOperator(script,current="/opt/tradeastra/current"){
+ const release=await realpath(current),expected=resolve(release,"db/scripts/configure-onchain-spot.mjs");
+ // A retained prior release is not a valid production entry point.
+ check(await realpath(script)===expected,"DEPLOYED_OPERATOR_REQUIRED");
+ const st=await lstat(expected);check(st.isFile()&&!st.isSymbolicLink()&&st.uid===process.getuid()&&st.nlink===1&&(st.mode&0o022)===0,"DEPLOYED_OPERATOR_UNSAFE");
+}
+export async function manageSpot(db,p,prepared,manifestDigest,approval=null,configMarker=null,deploymentGuard=null){
  const apply=approval!==null;check(!(apply&&p.action==="inspect"),"INSPECT_READ_ONLY");
  await db.query(apply?"begin isolation level serializable":"begin isolation level repeatable read read only");
  try{
   await db.query("set local lock_timeout='1s'");await db.query("set local statement_timeout='5s'");
   if(apply)await db.query("select pg_advisory_xact_lock(42104859)");
+  // Revalidate deployed invocation and pending marker inside the shared lock.
+  if(deploymentGuard!==null)await deploymentGuard();
+  const configFence=p.action==="inspect"?null:await spotConfigFence(configMarker,p);
   const scope=(await db.query("select encode(sha256(convert_to(system_identifier::text,'UTF8')),'hex') as cluster_fingerprint from pg_control_system()")).rows[0];
   check(hash(scope.cluster_fingerprint),"DB_CLUSTER_UNVERIFIED");
-  const state={...await inspectOperatorAction(db,p,prepared,apply),clusterFingerprint:scope.cluster_fingerprint},approvalDigest=encode([manifestDigest,state]);
+  const state={...await inspectOperatorAction(db,p,prepared,apply),clusterFingerprint:scope.cluster_fingerprint,...(configFence===null?{}:{configFence})},approvalDigest=encode([manifestDigest,state]);
   if(apply){check(approval===approvalDigest,"APPROVAL_OR_STATE_CHANGED");await execute(db,p,prepared);}
   const result={...state,dryRun:!apply,manifestDigest,approvalDigest};
   if(apply&&p.action==="install-source"){
@@ -205,9 +231,11 @@ export async function manageSpot(db,p,prepared,manifestDigest,approval=null){
  }catch(e){await db.query("rollback");throw e;}
 }
 async function main(){
- const profile=process.env.TA_SPOT_OPERATOR_PROFILE;
+ const profile=process.env.TA_SPOT_OPERATOR_PROFILE;let deploymentGuard=null;
  if(profile==="gcp-loopback"){
-  check(process.getuid()===0&&await realpath("/opt/tradeastra/current")===await realpath(resolve(dirname(fileURLToPath(import.meta.url)),"../..")),"DEPLOYED_OPERATOR_REQUIRED");
+  check(process.getuid()===0,"DEPLOYED_OPERATOR_REQUIRED");
+  deploymentGuard=()=>verifyDeployedOperator(fileURLToPath(import.meta.url));
+  await deploymentGuard();
   const password=(await protectedRead("/etc/tradeastra/deploy-password",4096)).toString("utf8").trim();
   check(password.length>=24&&!password.includes("\n"),"OPERATOR_CREDENTIAL_INVALID");
   Object.assign(process.env,{B03_HOST:"127.0.0.1",B03_PORT:"5432",B03_ADMIN_USER:"tradeastra_admin",B03_ADMIN_PASSWORD:password});
@@ -217,7 +245,7 @@ async function main(){
  const path=resolve(process.env.TA_SPOT_OPERATOR_MANIFEST??"/nonexistent"),dir=dirname(path);await protectedDir(dir);
  const raw=await protectedRead(path),p=parse(raw),prepared=await prepareManifest(p,dir);
  const db=await admin("ta_paper");
- try{console.log(JSON.stringify(await manageSpot(db,p,prepared,sha(raw),apply?approval:null)));}finally{await db.end();}
+ try{console.log(JSON.stringify(await manageSpot(db,p,prepared,sha(raw),apply?approval:null,profile==="gcp-loopback"?"/opt/tradeastra/.spot-config":null,deploymentGuard)));}finally{await db.end();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)
  main().catch(()=>{console.error("Spot operator action rejected; verify reviewed evidence, exact manifest, migration/role state and approval digest.");process.exitCode=1;});
