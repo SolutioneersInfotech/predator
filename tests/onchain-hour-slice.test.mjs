@@ -1,8 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {spotIdentity,SWAP_TOPIC,HOUR} from "../src/marketData/onchain/uniswapV3.ts";
+import {spotIdentity,spotSourceIdentity,SWAP_TOPIC,HOUR} from "../src/marketData/onchain/uniswapV3.ts";
 import {canonicalBasePool,prospectivePoolVersion,prospectiveObservationDigest,confirmProspectivePool,compoundProspectiveEvidence} from "../src/marketData/onchain/prospectivePool.ts";
-import {hourSliceVersion,readFinalizedHourSlice,validateHourSlice,validateBaseSlotPhase,MAX_SLICE_CALLS} from "../src/marketData/onchain/hourSlice.ts";
+import {hourSliceVersion,hourSlicePolicyDigest,readFinalizedHourSlice,validateHourSlice,validateBaseSlotPhase,MAX_SLICE_CALLS} from "../src/marketData/onchain/hourSlice.ts";
 
 const chain=8453,id=spotIdentity(chain),pool=canonicalBasePool(),epoch=Date.parse("2026-12-01T00:00:00Z"),anchor=100_000,anchorTime=epoch-1000;
 const hash=n=>"0x"+BigInt(n).toString(16).padStart(64,"0");
@@ -20,6 +20,15 @@ const auth={chainId:8453,pool,termsEvidenceHash:"a".repeat(64),poolEvidenceHash:
  reviewedAt:epoch-1000,validUntil:epoch+3*86400000,automatedRead:true,derivedDisplay:true,internalRetention:true,
  authenticatedAudience:true,completenessReviewed:true,poolProspective:proof};
 const policy={version:hourSliceVersion,qualificationEvidenceHash:"e".repeat(64),maxBlocks:4096,maxLogs:1000,metadataAgeMs:15*60_000};
+import {advanceHourSlice} from "../src/picks/intelligence/onchain/ingestion.ts";
+import {hourSliceCapacity} from "../src/picks/intelligence/onchain/scheduler.ts";
+const grant={...auth,reviewedAt:epoch+21*60_000,identity:spotSourceIdentity(chain,pool),proofMode:"pool-prospective.1",endpoint:"base-publicnode-keyless.1",
+  budgetEvidenceHash:"b".repeat(64),capacityEvidenceHash:"c".repeat(64),anchorBlock:anchor,anchorAt:anchorTime,anchorHash:hash(anchor),anchorEvidenceHash:proof.finalityEvidenceHash,
+  startHour:epoch+HOUR,maxRequestsPer5m:142,maxRequestsPerDay:3000,wireMode:hourSliceVersion,hourSlicePolicy:policy,hourSlicePolicyHash:hourSlicePolicyDigest(policy)};
+const start={nextBlock:anchor+1,priorHash:hash(anchor),priorAt:anchorTime,openHour:grant.startHour,lastFinalized:proof.finalized,lastMetadataEvidence:null,partial:null};
+const apply=(c,r)=>({nextBlock:r.lastBlock+1,priorHash:r.lastHash,priorAt:r.lastAt,openHour:c.openHour+r.bars.length*HOUR,partial:r.partial,
+ lastFinalized:{number:r.finalizedBlock,hash:r.finalizedHash,parentHash:r.finalizedParentHash,timestamp:r.finalizedAt},lastMetadataEvidence:r.metadataEvidenceHash,
+ lastHeader:r.slice.lastHeader,nextBoundary:r.slice.nextBoundary,cachedMetadata:r.slice.cachedMetadata,phase:r.slice.phase});
 const guard=async()=>{};
 const consume=async()=>true;
 const event=(n,logIndex=0,price=2000)=>({address:pool,removed:false,blockNumber:qty(n),blockHash:hash(n),
@@ -153,4 +162,38 @@ test("24h plus six-hour catch-up stays inside hard 3000 calls in plausible 200ms
  assert.equal(cursor,target);assert.equal(tradeCount,108_000);assert.ok(used<=3000);
  assert.equal(used,f.count());assert.ok(maxSlice<=MAX_SLICE_CALLS);assert.ok(peakBurst<=142);assert.ok(now-initialNow<=24*HOUR);
  t.diagnostic(JSON.stringify({coveredHours:30,slices,calls:used,metadataRefreshes:f.metadataCalls(),closedBoundaryCount,trades:tradeCount,maxCallsPerSlice:maxSlice,peakRollingFiveMinutes:peakBurst,elapsedMs:now-initialNow}));
+});
+
+test("durable hour slice accumulation, restart, 30 hours catch-up and real rolling reservation",async(t)=>{
+ let now=epoch+6*HOUR+20*60_000+1000,cursor=start,used=0,rolling=[],count=0,bars=[],peak=0;
+ const initialNow=now,wall=()=>now,f=fixture(wall,5),target=anchor+30*18000;
+ assert.equal(hourSliceCapacity({terms:grant,chunkBlocks:4096}),true);
+ assert.equal(hourSliceCapacity({terms:{...grant,maxRequestsPerDay:2699},chunkBlocks:4096}),false);
+ const take=async()=>{rolling.push(now);peak=Math.max(peak,rolling.length);return ++used<=3000&&rolling.length<=142;};
+ while(cursor.nextBlock<=target){
+   const first=cursor.nextBlock,last=Math.min(target,first+4095);
+   now=Math.max(now,header(last).timestamp+20*60_000+1000);
+   while(true){
+     while(rolling.length&&rolling[0]<=now-300000)rolling.shift();
+     if(rolling.length+41<=142)break;
+     now=rolling[0]+300000;
+   }
+   await take();await f.rpc("eth_getBlockByNumber",["finalized",false]);
+   if(count===3){
+     const before=JSON.stringify(cursor);let logCalls=0;
+     await assert.rejects(readFinalizedHourSlice({...grant,validUntil:auth.validUntil},policy,first,last,cursor.priorHash,async(m,p)=>{
+       if(m==="eth_getLogs"){logCalls++;throw Error("Spot RPC rate limited");}return f.rpc(m,p);
+     },guard,take,wall,cursor.cachedMetadata??undefined));
+     assert.equal(logCalls,1);assert.equal(JSON.stringify(cursor),before);now+=900000;
+     while(rolling.length&&rolling[0]<=now-300000)rolling.shift();
+   }
+   const slice=await readFinalizedHourSlice({...grant,validUntil:auth.validUntil},policy,first,last,cursor.priorHash,f.rpc,guard,take,wall,cursor.cachedMetadata??undefined),
+     commit=advanceHourSlice(grant,auth.validUntil,cursor,slice,now);
+   assert.equal(JSON.stringify(commit).includes("logIndex"),false);
+   bars.push(...commit.bars);cursor=JSON.parse(JSON.stringify(apply(cursor,commit)));count++;if(cursor.nextBlock<=target)now+=60_000;
+ }
+ assert.equal(cursor.nextBlock,target+1);assert.equal(bars.length,28); // final hour waits actual next header
+ assert.ok(bars.every((b,i)=>b.opensAt===grant.startHour+i*HOUR&&b.candle.trades===3600&&b.candle.open==="2000"));
+ assert.ok(used<=2700&&peak<=142&&now-initialNow<=24*HOUR);
+ t.diagnostic(JSON.stringify({count,sealed:bars.length,used,peak,elapsed:now-initialNow}));
 });
