@@ -421,3 +421,61 @@ test("24h representative six-minute finalized steps: old demand versus paced ful
  assert.ok(batched.maxSealLagMs<=35*60000);
  assert.ok(higherFailure.requests<=3000);
 });
+
+test("swap decode and trade validation diagnostic stages retain exact rejection constraints",async()=>{
+ const clock=()=>epoch+2*HOUR,first=anchor+100,last=first+4095,n=first+10;
+ const encode=(base,quote,sqrt=2n**96n,liquidity=123n,tick=0n)=>"0x"+[base,quote,sqrt,liquidity,tick].map(word).join("");
+ const good=event(n);
+ const cases=[
+  ["swap_decode_scope",[{...good,removed:true}]],
+  ["swap_decode_block_metadata",[{...good,transactionHash:"private-invalid"}]],
+  ["swap_decode_topics",[{...good,topics:[SWAP_TOPIC,hash(1)]}]],
+  ["swap_decode_abi",[{...good,data:"0x1234"}]],
+  ["swap_decode_both_zero",[{...good,data:encode(0n,0n)}]],
+  ["swap_decode_zero_side",[{...good,data:encode(1n,0n)}]],
+  ["swap_decode_zero_side",[{...good,data:encode(0n,1n)}]],
+  ["swap_decode_direction",[{...good,data:encode(1n,1n)}]],
+  ["swap_decode_state",[{...good,data:encode(1n,-1n,0n)}]],
+  ["swap_decode_price",[{...good,data:encode(2n**254n,-1n)}]], // positive rational rounds to zero
+  ["swap_decode_price",[{...good,data:encode(1n,-(2n**254n))}]], // exceeds decimal bound
+  ["swap_decode_log_index",[{...good,logIndex:"private-invalid"}]],
+  ["swap_trade_range",[event(last+1)]],
+  ["swap_trade_order",[good,good]],
+  ["swap_trade_canonical_hash",[{...good,blockHash:hash(1)}]],
+  ["swap_trade_block_hash",[event(n-1),good,{...event(n,1),blockHash:hash(1)},event(n+1)]],
+ ];
+ for(const [expected,logs] of cases){
+  const f=fixture(clock,5),phases=[];let logCalls=0;
+  await assert.rejects(readFinalizedHourSlice(auth,policy,first,last,hash(first-1),async(m,p)=>{
+   const result=await f.rpc(m,p);
+   if(m==="eth_getLogs"){logCalls++;return logs;}
+   return result;
+  },guard,consume,clock,undefined,p=>phases.push(p)));
+  assert.equal(phases.at(-1),expected);assert.equal(logCalls,1);
+ }
+ // No progress/UI observation from a rejected event and no change to valid output.
+ const f=fixture(clock,5);
+ const plain=await readFinalizedHourSlice(auth,policy,first,last,hash(first-1),f.rpc,guard,consume,clock);
+ const diagnostic=await readFinalizedHourSlice(auth,policy,first,last,hash(first-1),f.rpc,guard,consume,clock,undefined,()=>{});
+ assert.deepEqual(plain,diagnostic);
+});
+
+test("deterministic zero-sided fixture never skips event or advances cursor, emits only static category",async t=>{
+ const {onchainSpotScheduler}=await import("../src/picks/intelligence/onchain/scheduler.ts");
+ const initial=epoch+2*HOUR,logs=[];t.mock.method(console,"warn",(...args)=>logs.push(args));
+ let now=initial,due=initial,failures=0,commits=0,logReads=0,total=0;
+ const saved=JSON.stringify(start),clock=()=>now;
+ const store={claim:async()=>now>=due?{...start,id:"private",lease:"private",terms:grant,until:auth.validUntil,leaseUntil:now+60000,chunkBlocks:4096}:{},
+  valid:async()=>true,consume:async()=>true,commit:async()=>{commits++;return true;},defer:async()=>assert.fail("unexpected defer"),
+  fail:async(_r,...args)=>{assert.deepEqual(args,[300000,false,false]);failures++;due=now+300000;return true;},close:async()=>{}};
+ const scheduler=onchainSpotScheduler({TA_ONCHAIN_SPOT_PICKS:"1"},new AbortController().signal,store,()=>{
+  const f=fixture(clock,5);
+  return async(m,p)=>{total++;const result=await f.rpc(m,p);
+   if(m==="eth_getLogs"){logReads++;return [{...event(start.nextBlock+1),data:"0x"+[1n,0n,2n**96n,123n,0n].map(word).join("")}];}
+   return result;};
+ },undefined,clock);
+ for(let i=0;i<3;i++){await scheduler.poll();now+=300000;}
+ await scheduler.close();
+ assert.equal(failures,3);assert.equal(commits,0);assert.equal(logReads,3);assert.equal(total,18);assert.equal(JSON.stringify(start),saved);
+ assert.deepEqual(logs,Array.from({length:3},()=>[["onchain_spot_failure stage=swap_decode_zero_side"],["onchain_spot_failure category=evidence_rejected"]]).flat());
+});
