@@ -29,6 +29,48 @@ test("live intent admission requires exact active canonical lock, scope, generat
  const hold=new Promise(resolve=>{release=resolve;});
  await store.withLock(scope,"17",async()=>{leaked=hold.then(()=>begin(candidate()));});
  const denied=assert.rejects(leaked,TestnetBusyError);release();await denied;
+ // A detached transaction started *before* callback exit must be
+ // drained before the session unlocks. Pause BEGIN, locked claim, and
+ // completed COMMIT response deterministically; concurrent admission on
+ // the same session may not start another transaction.
+ for(const phase of ["begin","claim","commit"]){
+   let resume,entered,detached;
+   const paused=new Promise(resolve=>{entered=resolve;});
+   const wait=new Promise(resolve=>{resume=resolve;});
+   const transcript=[],i=candidate("close");
+   delete i.terms.riskBasis;
+   const leader=store.withLock(scope,"17",async client=>{
+      const query=client.query.bind(client);
+      client.query=async(text,...args)=>{
+        const tag=text==="begin"?"begin":text==="commit"?"commit":text==="rollback"?"rollback":
+          text.includes("select b.id from ta_testnet.bot")?"claim":text.includes("pg_advisory_unlock")?"unlock":"other";
+        transcript.push(tag);
+        if(tag===phase){
+          const result=await query(text,...args);
+          entered();await wait;return result;
+        }
+        return query(text,...args);
+      };
+      detached=assert.rejects(store.beginExecutionIntent(i,generation),TestnetBusyError);
+      await assert.rejects(store.beginExecutionIntent(candidate("close"),generation),TestnetBusyError);
+      await paused;
+   });
+   await paused;
+   await new Promise(resolve=>setImmediate(resolve));
+   try{
+     assert.ok(!transcript.includes("unlock"),phase);
+     await assert.rejects(rival.withLock(scope,"17",()=>assert.fail("session lock released early")),TestnetBusyError);
+   }finally{resume();await leader;await detached;}
+   assert.equal(transcript.filter(x=>x==="begin").length,1,phase);
+   assert.equal(transcript.at(-1),"unlock",phase);
+   if(phase!=="commit")assert.ok(transcript.includes("rollback"),phase);
+   const rows=(await db.query("select state from ta_testnet.intent where client_id=$1",[i.clientId])).rows;
+   assert.deepEqual(rows,phase==="commit"?[{state:"submitting"}]:[],phase);
+   // Keep the later admission fixture independent of the committed
+   // detached receipt, which is unresolved and was never authorized.
+   if(phase==="commit")await store.recordEvent(i.clientId,"unknown","unknown",{reason:"fixture_commit_ack_lost"});
+ }
+ const initialCount=(await db.query("select count(*)::int as n from ta_testnet.event e join ta_testnet.intent i using(client_id) where i.bot_id=$1",[bot.id])).rows[0].n;
  const accepted=candidate();
  await store.withLock(scope,"17",async()=>{
    await assert.rejects(rival.withLock(scope,"other-product",()=>assert.fail("canonical lock overlap")),TestnetBusyError);
@@ -46,8 +88,8 @@ test("live intent admission requires exact active canonical lock, scope, generat
    await assert.rejects(begin(accepted),{code:"23505"});
  });
  const durable=async()=>(await db.query("select i.client_id,i.state,i.terms,e.kind,e.facts from ta_testnet.intent i join ta_testnet.event e using(client_id) where i.bot_id=$1",[bot.id])).rows;
- assert.deepEqual(await durable(),[{client_id:accepted.clientId,state:"submitting",terms:accepted.terms,kind:"submitting",facts:accepted.terms}]);
- assert.equal((await rival.listUnresolvedIntents(bot.id)).length,1);
+ assert.deepEqual((await durable()).filter(r=>r.client_id===accepted.clientId),[{client_id:accepted.clientId,state:"submitting",terms:accepted.terms,kind:"submitting",facts:accepted.terms}]);
+ assert.equal((await rival.listUnresolvedIntents(bot.id)).length,2);
  // The preexisting fence must serialize through COMMIT even on strict path.
  const sha="c".repeat(40);
  try{
@@ -67,12 +109,12 @@ test("live intent admission requires exact active canonical lock, scope, generat
    await db.query("rollback").catch(()=>{});
    await db.query("update ta_testnet.release_admission set attempt_sha=null,requested_at=null where singleton and attempt_sha=$1",[sha]);
  }
- assert.equal((await durable()).length,2);
+ assert.equal((await durable()).length,initialCount+2);
  const fresh=await store.getBot(scope,bot.id);
  await store.updateBot({...fresh,state:"paused"},fresh.revision);
  await store.withLock(scope,"17",()=>assert.rejects(begin(candidate("close")),TestnetBusyError));
  // Explicit legacy fixture seam still accepts historical rows; strict live path does not.
  const historical=candidate("close");delete historical.terms.riskBasis;
  await store.beginIntent(historical);
- assert.equal((await durable()).length,3);
+ assert.equal((await durable()).length,initialCount+3);
 });

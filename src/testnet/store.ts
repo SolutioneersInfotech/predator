@@ -134,14 +134,16 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
   const lockedConnection = new AsyncLocalStorage<PoolClient>();
   // This is a witnessed session lock, not a durable ownership epoch. Never
   // let an inherited async context outlive its lock callback.
-  const executionLock = new AsyncLocalStorage<{tenantId:string;memberId:string;venue:string|null;active:boolean}>();
+  type ExecutionLock={tenantId:string;memberId:string;venue:string|null;active:boolean;pending:Promise<void>|null};
+  const executionLock = new AsyncLocalStorage<ExecutionLock>();
   const db = () => transaction.getStore() ?? lockedConnection.getStore() ?? pool;
   async function persistIntent(intent: Omit<StoredIntentRecord,"state"|"venueOrderId">,
-      mayDispatch:()=>Promise<boolean>,generation?:string,riskDay?:string,strictVenue?:string):Promise<void>{
+      mayDispatch:()=>Promise<boolean>,generation?:string,riskDay?:string,strictLock?:ExecutionLock):Promise<void>{
     const held = lockedConnection.getStore();
     const db = held ?? await pool.connect();
     try {
       await db.query("begin");
+      if(strictLock&&!strictLock.active)throw new TestnetBusyError();
       // The administrator's exclusive fence update serializes with this
       // shared singleton lock through COMMIT. A previously journaled entry
       // remains an unresolved intent; a post-fence entry cannot be journaled.
@@ -154,12 +156,12 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       if (generation !== undefined) {
         // Serialize durable admission with the scoped stop mutation. The
         // scheduler's venue lock also excludes credential rotation.
-        const claim = strictVenue!==undefined
+        const claim = strictLock!==undefined
           ? await db.query(`select b.id from ta_testnet.bot b join ta_testnet.broker_account a using(tenant_id,member_id)
             where b.tenant_id=$1 and b.member_id=$2 and b.id=$3 and b.instrument_id=$4
               and b.state='running' and not b.stop_pending and a.state='connected'
               and a.generation::text=$5 and a.verified_venue_id=$6
-            for update of b for share of a`,[intent.tenantId,intent.memberId,intent.botId,intent.instrumentId,generation,strictVenue])
+            for update of b for share of a`,[intent.tenantId,intent.memberId,intent.botId,intent.instrumentId,generation,strictLock.venue])
           : await db.query(`select id from ta_testnet.bot
           where tenant_id=$1 and member_id=$2 and id=$3 and state='running' and not stop_pending
           for update`, [intent.tenantId,intent.memberId,intent.botId]);
@@ -184,6 +186,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         "insert into ta_testnet.event (client_id, kind, facts) values ($1, 'submitting', $2)",
         [intent.clientId, JSON.stringify(intent.terms)],
       );
+      if(strictLock&&!strictLock.active)throw new TestnetBusyError();
       await db.query("commit");
     } catch (error) {
       await db.query("rollback").catch(() => {});
@@ -258,9 +261,14 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         );
         locked = Boolean(res.rows[0]?.locked);
         if (!locked) throw new TestnetBusyError();
-        const context={tenantId:scope.tenantId,memberId:scope.memberId,venue:account??null,active:true};
+        const context:ExecutionLock={tenantId:scope.tenantId,memberId:scope.memberId,venue:account??null,active:true,pending:null};
         try{return await lockedConnection.run(db,()=>executionLock.run(context,()=>fn(db)));}
-        finally{context.active=false;}
+        finally{
+          context.active=false;
+          // An unawaited admission cannot race session unlock/release. If
+          // already committing, preserve possible durable unresolved receipt.
+          await context.pending?.catch(()=>{});
+        }
       } finally {
         if (locked) {
           await db.query("select pg_advisory_unlock($1, $2)", [LOCK_DOMAIN, key]).catch(() => {});
@@ -860,17 +868,21 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
 
     // Live admission requires the current canonical account lock, matching
     // durable bot/product and exact connected broker generation.
-    async beginExecutionIntent(intent:Omit<StoredIntentRecord,"state"|"venueOrderId">,generation:string,riskDay?:string):Promise<void>{
+    beginExecutionIntent(intent:Omit<StoredIntentRecord,"state"|"venueOrderId">,generation:string,riskDay?:string):Promise<void>{
       const lock=executionLock.getStore();
-      if(!lockedConnection.getStore()||transaction.getStore()||!lock?.active||!lock.venue||
+      if(!lockedConnection.getStore()||transaction.getStore()||!lock?.active||!lock.venue||lock.pending||
         lock.tenantId!==intent.tenantId||lock.memberId!==intent.memberId||
         typeof generation!=="string"||!(/^[1-9][0-9]{0,18}$/).test(generation)||
         !intent.terms||intent.terms.product!==intent.instrumentId||
         !/^[0-9a-f]{32}$/.test(intent.clientId)||
         !["open","close"].includes(intent.terms.action)||!["buy","sell"].includes(intent.terms.side)||
         !Number.isSafeInteger(intent.terms.size)||intent.terms.size<=0||intent.terms.limit!==null||
-        intent.reservation!==String(intent.terms.size))throw new TestnetBusyError();
-      return persistIntent(intent,()=>this.mayDispatch(intent,intent.botId,generation),generation,riskDay,lock.venue);
+        intent.reservation!==String(intent.terms.size))return Promise.reject(new TestnetBusyError());
+      const pending=persistIntent(intent,()=>this.mayDispatch(intent,intent.botId,generation),generation,riskDay,lock)
+        .then(()=>{if(!lock.active)throw new TestnetBusyError();})
+        .finally(()=>{lock.pending=null;});
+      lock.pending=pending;
+      return pending;
     },
 
     // Called only by the live process before any POST is attempted, under
