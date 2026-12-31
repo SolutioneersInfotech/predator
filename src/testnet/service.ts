@@ -1031,7 +1031,7 @@ function buildTestnetService(
     if(now()+5000>=expiresAt || !await admit(protective?"emergency":"entry",0) || now()+5000>=expiresAt)return false;
     onCandidate?.(clientId,terms);
     try{
-      await store.beginIntent({
+      await store.beginExecutionIntent({
         clientId,
         botId: bot.id,
         tenantId: scope.tenantId,
@@ -1265,7 +1265,7 @@ function buildTestnetService(
 
     // Do not change a running bot's state during a release drain. Mark-based
     // protection and order reconciliation already ran above; only new entry
-    // evaluation is held. beginIntent performs the atomic final gate check.
+    // evaluation is held. beginExecutionIntent performs the atomic final gate check.
     const admission=await store.entryAdmissionOpen().catch(()=>false);
     if(!admission){
       bot.lastError=drainNotice;

@@ -196,6 +196,10 @@ function createMemoryStore() {
       intents.set(intent.clientId, { ...structuredClone(intent), state: "submitting", venueOrderId: null });
       events.push({ clientId: intent.clientId, kind: "submitting", facts: intent.terms });
     },
+    async beginExecutionIntent(intent,generation,riskDay) {
+      assert.equal(typeof generation,"string");
+      return store.beginIntent(intent,generation,riskDay);
+    },
     async recordEvent(clientId, kind, nextState, facts, venueOrderId) {
       events.push({ clientId, kind, facts });
       const cur = intents.get(clientId);
@@ -1611,8 +1615,8 @@ test("TESTNET candle strategies fail closed on invalid responses and expiration 
         return {time:end-(22-i)*300-(failure==="shifted"?1:0),high:close,low:close,close};
       })});
     };
-    const insert=store.beginIntent;
-    store.beginIntent=async(...args)=>{
+    const insert=store.beginExecutionIntent;
+    store.beginExecutionIntent=async(...args)=>{
       await insert(...args);
       if(failure==="expiry")now=end+300;
     };
@@ -1801,8 +1805,8 @@ test("expired Grid layer is terminal local non-dispatch; restart protects confir
     }
     return mock.fn(url,init);
   };
-  const insert=store.beginIntent;
-  store.beginIntent=async(...args)=>{await insert(...args);if(expireLayer)now=now-now%300+300;};
+  const insert=store.beginExecutionIntent;
+  store.beginExecutionIntent=async(...args)=>{await insert(...args);if(expireLayer)now=now-now%300+300;};
   const service=()=>createTestnetService(SECRET_ENV,store,transport,()=>now*1000);
   let svc=service();t.after(()=>svc.close());
   await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
@@ -2339,4 +2343,46 @@ test("contradictory observed order ID is evidence only, retains original durable
    assert.deepEqual(store._debug.events.at(-1).facts,{reason:"order_mismatch",observedVenueId:"778"});
    assert.equal(store._debug.fills.size,0);
  }finally{svc.close();}
+});
+
+test("live intent admission failure never falls back to legacy insert or sends an order; lost commit remains unresolved",async()=>{
+ for(const committed of [false,true]){
+  const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()},mock=mockDeltaTransport();
+  let lookups=0;
+  const svc=createTestnetService(SECRET_ENV,store,async(url,init)=>{
+    if(url.pathname.includes("/client_order_id/")){
+      lookups++;
+      return Response.json({success:false,error:{code:"order_not_found"}},{status:400});
+    }
+    return mock.fn(url,init);
+  },()=>1700000000000);
+  try{
+    await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+    const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+      positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4",leverage:"2"});
+    await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+    const insert=store.beginIntent;
+    let calls=0,legacyCalls=0;
+    store.beginIntent=async()=>{legacyCalls++;throw Error("legacy admission forbidden");};
+    store.beginExecutionIntent=async(i,generation,day)=>{
+      calls++;
+      assert.equal(i.tenantId,scope.tenantId);assert.equal(i.memberId,scope.memberId);
+      assert.equal(i.botId,bot.id);assert.equal(i.instrumentId,"27");
+      assert.equal(i.terms.product,"27");assert.equal(i.reservation,String(i.terms.size));
+      assert.equal(generation,"1");assert.equal(i.terms.riskBasis.generation,generation);
+      assert.equal(day,"2023-11-14");
+      if(committed)await insert(i,generation,day);
+      throw Error("fixture admission response lost");
+    };
+    mock.calls.length=0;await svc.tickAll(async()=>true);
+    assert.equal(calls,1);assert.equal(legacyCalls,0);
+    assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+    assert.equal(store._debug.intents.size,committed?1:0);
+    mock.calls.length=0;await svc.reconcileOnStartup(async()=>true);
+    assert.equal(lookups,committed?1:0);
+    assert.ok(mock.calls.every(c=>c.method==="GET"));
+    assert.equal(calls,1);assert.equal(legacyCalls,0);
+    if(committed)assert.equal((await store.listUnresolvedIntents(bot.id)).length,1);
+  }finally{svc.close();}
+ }
 });
