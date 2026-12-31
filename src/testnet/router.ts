@@ -276,7 +276,15 @@ export function testnetRouter(service: TestnetControlService,auth?:Pick<ReturnTy
     try {
       const scope={tenantId:session.tenantId,memberId:session.userId},command=req.body as TestnetBotCommand;
       let reply;
-      if(command.action==="start"||command.action==="resume"){
+      if(command.action==="create"||command.action==="start"){
+        if(!auth)throw new TestnetError(403,"Session authority required.");
+        const token=res.locals.token,identity=resumeIdentity(session,token);
+        // Existing GET preparation runs outside the authority transaction.
+        // Recheck current identity/grants *before* preparation, then again
+        // for the exact receipt replay/conflict or the local commit.
+        await auth.withSession(token,session,async()=>{});
+        reply=await service.command(scope,command,idempotency!,identity,work=>auth.withSession(token,session,work));
+      }else if(command.action==="resume"){
         if(!auth)throw new TestnetError(403,"Session authority required.");
         const token=res.locals.token,identity=resumeIdentity(session,token);
         reply=await auth.withSession(token,session,()=>service.command(scope,command,idempotency!,identity));
