@@ -1,0 +1,105 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {randomUUID,createHash} from "node:crypto";
+import {mkdtemp,writeFile,readFile,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {admin} from "../db/scripts/admin.mjs";
+import {fixtureTerms,header,meta,hash} from "../tests/fixtures/onchain-prospective.mjs";
+import {hourSliceVersion,hourSlicePolicyDigest} from "../src/marketData/onchain/hourSlice.ts";
+import {prepareManifest,manageSpot} from "../db/scripts/configure-onchain-spot.mjs";
+const H=3600000,sha=b=>createHash("sha256").update(b).digest("hex");
+test("protected operator manifest, readonly dry run, exact approval, and revoke",{timeout:60000},async t=>{
+ const dir=await mkdtemp(join(tmpdir(),"spot-operator-fixture-")),db=await admin("ta_paper"),sourceId=randomUUID(),qualityId=randomUUID();
+ t.after(async()=>{try{
+  await db.query("delete from ta.onchain_spot_quality where scan_id=$1",[sourceId]);
+  await db.query("delete from ta.onchain_spot_bar where scan_id=$1",[sourceId]);await db.query("delete from ta.onchain_spot_scan where id=$1",[sourceId]);
+ }finally{await db.end();await rm(dir,{recursive:true,force:true});}});
+ const now=Date.now(),cut=Math.floor(now/H)*H,from=cut-2*H,terms=fixtureTerms(from,142,3000),identity=terms.identity,pool=terms.pool;
+ // Keep a full future UTC hour even when test starts at the exact boundary.
+ const reviewedAt=now;
+ const review=(type,extra={})=>({type,sourceIdentity:identity,reviewedAt,approved:true,reviewer:"disposable fixture",rationale:"Synthetic fixture approval only for local contract verification",...extra});
+ const write=async(name,body)=>{const file=name+".json",raw=Buffer.from(JSON.stringify(body));await writeFile(join(dir,file),raw,{mode:0o600});return {file,sha256:sha(raw)};};
+ const evidence={terms:await write("terms",review("base-publicnode-terms-review.1",{endpoint:terms.endpoint,publicTermsUrl:"https://publicnode.com/terms",
+   automatedRead:true,derivedDisplay:true,internalRetention:true,authenticatedAudience:true,revocationAndExpiryCleanup:true,zeroProviderQuotaClaim:true})),
+  token:await write("token",review("base-token-provenance-review.1",{chainId:8453,pool,base:"WETH",quote:"USDC",baseDecimals:18,quoteDecimals:6}))};
+ const h=n=>header(n,terms.anchorAt+Math.floor((n-1)/5)*1000),finalized=h(18000),confirmedAt=finalized.timestamp+2000;
+ const proof={...terms.poolProspective,tokenProvenanceHash:evidence.token.sha256,finalized,confirmedAt,
+   finalityEvidenceHash:sha(JSON.stringify(["pool-prospective.1",terms.poolProspective.observation.evidenceHash,[finalized.number,finalized.hash,finalized.parentHash,finalized.timestamp],confirmedAt]))};
+ evidence.phaseA=await write("phaseA",{type:"base-current-proof-observation.1",observation:proof.observation});
+ evidence.phaseB=await write("phaseB",{type:"base-finality-proof.1",finalized:proof.finalized,confirmedAt:proof.confirmedAt,finalityEvidenceHash:proof.finalityEvidenceHash});
+ for(const size of [1024,4096]){
+  evidence["sample"+size]=await write("sample"+size,{type:"base-log-split-consistency.1",chainId:8453,pool,endpoint:terms.endpoint,
+    first:h(11),last:h(10+size),finalized:h(18010),observedAt:now-5000,swapCount:10,leftCount:4,rightCount:6,splitAt:10+size/2,distinctLoggedBlocks:10,sampled:h(20),
+    normalizedDigest:"d".repeat(64),splitDigest:"d".repeat(64),normalizedBytes:4000,responseBytes:5000,halfResponseBytes:[2500,2500],successfulCalls:size===1024?6:7,callsMs:size===1024?[1,2,3,4,5,6]:[1,2,3,4,5,6,7],noRetries:true});
+ }
+ const sampleRefs={sample1024Hash:evidence.sample1024.sha256,sample4096Hash:evidence.sample4096.sha256};
+ evidence.capacity=await write("capacity",review("base-hour-capacity-review.1",{...sampleRefs,dailyCap:3000,rollingFiveMinuteCap:142,mockHoursCovered:30,mockElapsedHours:24,mockRequestsIncludingHeadAnd429:2251,mockPeakFiveMinutes:71,noProviderQuotaClaim:true,actualDensityRiskReviewed:true,pauseOnCapacityFailure:true}));
+ evidence.qualification=await write("qualification",review("base-hour-range-review.1",{...sampleRefs,trustedRpcCompletenessSemantics:true,noIndependentEveryLogProof:true,noSlaClaim:true}));
+ const p={version:"tradeastra-spot-operator.1",action:"install-source",sourceId,identity,reviewedAt,validUntil:now+14*24*H,dailyCap:3000,proof,evidence};
+ const actualRole=(await db.query("select current_user as actor,has_function_privilege(current_user,'pg_catalog.pg_control_system()','EXECUTE') as allowed")).rows[0];
+ assert.equal(actualRole.actor,process.env.B03_ADMIN_USER??"postgres");assert.equal(actualRole.allowed,true);
+ const prepared=await prepareManifest(p,dir,now);assert.equal(prepared.startHour,cut+H);
+ await assert.rejects(prepareManifest({...p,evidence:{...evidence,token:{...evidence.token,sha256:"0".repeat(64)}}},dir,now));
+ await assert.rejects(prepareManifest({...p,dailyCap:2000},dir,now));
+ const sample=JSON.parse(await readFile(join(dir,evidence.sample1024.file),"utf8"));
+ for(const [i,patch] of [{successfulCalls:1,callsMs:[1]},{successfulCalls:5,callsMs:[1,2,3,4,5]},
+    {finalized:h(17999)},{finalized:{...proof.finalized,hash:hash(91)}},{observedAt:proof.confirmedAt-1},{callsMs:[1,2,3,-1,5,6]}].entries()){
+   const wrong=await write("wrong-sample-"+i,{...sample,...patch});
+   await assert.rejects(prepareManifest({...p,evidence:{...evidence,sample1024:wrong}},dir,now),{message:"SAMPLE_NOT_QUALIFIED"});
+ }
+ await assert.rejects(prepareManifest(p,dir,cut+H));
+ const manifestDigest=sha(JSON.stringify(p)),dry=await manageSpot(db,p,prepared,manifestDigest);assert.equal(dry.dryRun,true);
+ assert.equal((await db.query("select count(*)::int n from ta.onchain_spot_scan where id=$1",[sourceId])).rows[0].n,0);
+ await assert.rejects(manageSpot(db,p,prepared,manifestDigest,"0".repeat(64)));
+ const applied=await manageSpot(db,p,prepared,manifestDigest,dry.approvalDigest);assert.ok(applied.sourceTermsDigest);
+ await assert.rejects(manageSpot(db,p,prepared,manifestDigest,dry.approvalDigest));
+ const inspect={version:p.version,action:"inspect",identity,sourceId},summary=await manageSpot(db,inspect,{},sha(JSON.stringify(inspect)));
+ assert.equal(summary.completeHours,0);assert.equal(summary.windowProof,null);assert.equal(summary.unscannedHours,192);assert.equal(summary.sourceTermsDigest,applied.sourceTermsDigest);
+ const badQuality={version:p.version,action:"review-quality",sourceId,identity,sourceTermsDigest:applied.sourceTermsDigest,qualityId,previousQualityId:null,reviewedAt,validUntil:now+H,cut,windowProof:"0".repeat(64),thresholds:{minTradesPerHour:3,minQuoteVolume:"100",maxHourlyRangeRatio:"0.2"}};
+ const qualityRef=await write("quality",review("base-spot-quality-review.1",{windowProof:badQuality.windowProof,cut,thresholds:badQuality.thresholds,liquidityAndManipulationReviewed:true,noExecutionOrConfidenceClaim:true}));
+ badQuality.evidence={quality:qualityRef};
+ const q=await prepareManifest(badQuality,dir,now);await assert.rejects(manageSpot(db,badQuality,q,sha(JSON.stringify(badQuality))));
+ const revoke={version:p.version,action:"revoke-source",sourceId,identity,sourceTermsDigest:applied.sourceTermsDigest,reason:"operator-revoked"};
+ const r=await prepareManifest(revoke,dir,now),rd=sha(JSON.stringify(revoke)),preview=await manageSpot(db,revoke,r,rd);
+ await manageSpot(db,revoke,r,rd,preview.approvalDigest);
+ assert.equal((await db.query("select revoked,enabled from ta.onchain_spot_scan where id=$1",[sourceId])).rows[0].revoked,true);
+});
+test("quality approval binds 192 real fixture window even when stringent threshold fails, renewal and revoke purge",{timeout:60000},async t=>{
+ const dir=await mkdtemp(join(tmpdir(),"spot-quality-fixture-")),db=await admin("ta_paper"),sourceId=randomUUID(),qualityId=randomUUID(),renewalId=randomUUID();
+ t.after(async()=>{try{
+  await db.query("delete from ta.onchain_spot_quality where scan_id=$1",[sourceId]);await db.query("delete from ta.onchain_spot_bar where scan_id=$1",[sourceId]);
+  await db.query("delete from ta.onchain_spot_scan where id=$1",[sourceId]);
+ }finally{await db.end();await rm(dir,{recursive:true,force:true});}});
+ const now=Date.now(),cut=Math.floor(now/H)*H,from=cut-192*H,policy={version:hourSliceVersion,qualificationEvidenceHash:"d".repeat(64),maxBlocks:4096,maxLogs:1000,metadataAgeMs:900000},
+  terms={...fixtureTerms(from,142,3000),wireMode:hourSliceVersion,hourSlicePolicy:policy,hourSlicePolicyHash:hourSlicePolicyDigest(policy),capacityEvidenceHash:"e".repeat(64)};
+ const identity=terms.identity,prior=header(999,cut-1000),cached=meta(header(1000,Math.floor(now/1000)*1000),now);
+ // Privileged synthetic fixture represents already elapsed warmup, never actual activation.
+ await db.query("insert into ta.onchain_spot_scan(id,terms,valid_from,valid_until,next_block,prior_hash,prior_at,open_hour,enabled,last_success,health,last_finalized,last_metadata_evidence,chunk_blocks,last_header,cached_metadata,phase) values($1,$2,to_timestamp($3/1000.0),clock_timestamp()+interval '2 hours',1000,$4,$5,$6,true,clock_timestamp(),'ready',$7,$8,4096,$9,$10,'[0,199]')",
+ [sourceId,JSON.stringify(terms),terms.reviewedAt,prior.hash,prior.timestamp,cut,JSON.stringify(prior),cached.evidenceHash,JSON.stringify(prior),JSON.stringify(cached)]);
+ for(let i=0;i<192;i++){
+  const opensAt=from+i*H,price=1000+i,v={identity,termsEvidenceHash:terms.termsEvidenceHash,poolEvidenceHash:terms.poolEvidenceHash,chainId:8453,pool:terms.pool,opensAt,closesAt:opensAt+H,
+    availableAt:now,open:String(price),high:String(price+1),low:String(price-1),close:String(price),trades:i===0?1:3,volume:"1",quoteVolume:"1000",base:"WETH",quote:"USDC",
+    basis:"finalized_pool_swap_average",receipt:(i+1).toString(16).padStart(64,"0"),executionAuthority:"NONE"};
+  await db.query("insert into ta.onchain_spot_bar(scan_id,opens_at,candle,proof) values($1,$2,$3,$4)",[sourceId,opensAt,JSON.stringify(v),v.receipt]);
+ }
+ const base={version:"tradeastra-spot-operator.1",identity,sourceId},inspect={...base,action:"inspect"};
+ const summary=await manageSpot(db,inspect,{},sha(JSON.stringify(inspect)));assert.equal(summary.completeHours,192);assert.equal(summary.minTrades,1);
+ const reviewedAt=now,thresholds={minTradesPerHour:3,minQuoteVolume:"100",maxHourlyRangeRatio:"0.2"};
+ const evidenceBody={type:"base-spot-quality-review.1",sourceIdentity:identity,reviewedAt,approved:true,reviewer:"disposable fixture",rationale:"Synthetic fixture demonstrates independent thresholds need not be lowered to produce a result.",
+  windowProof:summary.windowProof,cut,thresholds,liquidityAndManipulationReviewed:true,noExecutionOrConfidenceClaim:true};
+ const raw=Buffer.from(JSON.stringify(evidenceBody));await writeFile(join(dir,"quality.json"),raw,{mode:0o600});
+ const p={...base,action:"review-quality",sourceTermsDigest:summary.sourceTermsDigest,qualityId,previousQualityId:null,reviewedAt,validUntil:now+H,cut,windowProof:summary.windowProof,thresholds,evidence:{quality:{file:"quality.json",sha256:sha(raw)}}};
+ const q=await prepareManifest(p,dir,now),digest=sha(JSON.stringify(p)),preview=await manageSpot(db,p,q,digest);assert.equal(preview.qualifiedHours,191);
+ await db.query("update ta.onchain_spot_bar set candle=jsonb_set(candle,'{open}','\"1000.1\"'::jsonb) where scan_id=$1 and opens_at=$2",[sourceId,from]);
+ await assert.rejects(manageSpot(db,p,q,digest,preview.approvalDigest));
+ await db.query("update ta.onchain_spot_bar set candle=jsonb_set(candle,'{open}','\"1000\"'::jsonb) where scan_id=$1 and opens_at=$2",[sourceId,from]);
+ await manageSpot(db,p,q,digest,preview.approvalDigest);
+ const renew={...p,qualityId:renewalId,previousQualityId:qualityId},renewed=await prepareManifest(renew,dir,now),renewDigest=sha(JSON.stringify(renew));
+ const renewPreview=await manageSpot(db,renew,renewed,renewDigest);await manageSpot(db,renew,renewed,renewDigest,renewPreview.approvalDigest);
+ assert.equal((await db.query("select revoked from ta.onchain_spot_quality where id=$1",[qualityId])).rows[0].revoked,true);
+ const revoke={...base,action:"revoke-source",sourceTermsDigest:summary.sourceTermsDigest,reason:"operator-revoked"},r=await prepareManifest(revoke,dir,now),rd=sha(JSON.stringify(revoke)),rp=await manageSpot(db,revoke,r,rd);
+ await manageSpot(db,revoke,r,rd,rp.approvalDigest);
+ assert.equal((await db.query("select count(*)::int n from ta.onchain_spot_bar where scan_id=$1",[sourceId])).rows[0].n,0);
+ assert.equal((await db.query("select revoked from ta.onchain_spot_quality where id=$1",[renewalId])).rows[0].revoked,true);
+});

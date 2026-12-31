@@ -4182,6 +4182,38 @@
           }
         }
       }
+    },
+    "/expert-picks/intelligence/spot": {
+      "get": {
+        "operationId": "getTradeAstraSpotBoard",
+        "summary": "Read current independently sourced finalized spot observations",
+        "description": "Stored research only for active authenticated memberships. No provider request, broker connection, private data, synthetic fallback, outcome history or execution authority.",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Explicit source/coverage state and current qualified descriptive observation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TradeAstraSpotBoard"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable, denied or invalid request"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -15723,6 +15755,379 @@
             },
             "minItems": 0,
             "maxItems": 4
+          }
+        }
+      },
+      "TradeAstraSpotCoverage": {
+        "type": "object",
+        "required": [
+          "completeHours",
+          "missingHours",
+          "unscannedHours",
+          "qualifiedHours",
+          "requiredHours",
+          "lastSealedCut",
+          "lastIngestionAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "completeHours": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 192
+          },
+          "missingHours": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 192
+          },
+          "unscannedHours": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 192
+          },
+          "qualifiedHours": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 192
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requiredHours": {
+            "type": "integer",
+            "enum": [
+              192
+            ]
+          },
+          "lastSealedCut": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastIngestionAt": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "TradeAstraSpotInstrument": {
+        "type": "object",
+        "required": [
+          "chainId",
+          "pool",
+          "identity",
+          "base",
+          "quote",
+          "basis",
+          "timeframe",
+          "evidence"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "chainId": {
+            "type": "integer",
+            "enum": [
+              8453
+            ]
+          },
+          "pool": {
+            "type": "string",
+            "enum": [
+              "0xd0b53d9277642d899df5c87a3966a349a798f224"
+            ]
+          },
+          "identity": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "base": {
+            "type": "string",
+            "enum": [
+              "WETH"
+            ]
+          },
+          "quote": {
+            "type": "string",
+            "enum": [
+              "USDC"
+            ]
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "finalized_pool_swap_average"
+            ]
+          },
+          "timeframe": {
+            "type": "string",
+            "enum": [
+              "1h"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "enum": [
+              "finalized-hour-range-sampled-hashes",
+              "finalized-per-swap-block-headers"
+            ],
+            "description": "Actual source verification mode; sampled hour-range evidence has no per-swap timestamps and does not independently verify every log."
+          }
+        }
+      },
+      "TradeAstraSpotObservation": {
+        "type": "object",
+        "required": [
+          "model",
+          "cut",
+          "asOf",
+          "market",
+          "base",
+          "quote",
+          "direction",
+          "votes",
+          "referencePrice",
+          "confidencePct",
+          "confidenceReason",
+          "takeProfit",
+          "stopLoss",
+          "levelsReason",
+          "leverageSuggestion",
+          "executionAuthority",
+          "hypothetical"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "type": "string",
+            "enum": [
+              "tradeastra-spot-consensus.1"
+            ]
+          },
+          "cut": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "asOf": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "market": {
+            "type": "string",
+            "enum": [
+              "on-chain-spot"
+            ]
+          },
+          "base": {
+            "type": "string",
+            "enum": [
+              "WETH"
+            ]
+          },
+          "quote": {
+            "type": "string",
+            "enum": [
+              "USDC"
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "bullish",
+              "bearish",
+              "neutral"
+            ]
+          },
+          "votes": {
+            "type": "object",
+            "required": [
+              "trend",
+              "momentum",
+              "channel"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "trend": {
+                "type": "integer",
+                "minimum": -1,
+                "maximum": 1
+              },
+              "momentum": {
+                "type": "integer",
+                "minimum": -1,
+                "maximum": 1
+              },
+              "channel": {
+                "type": "integer",
+                "minimum": -1,
+                "maximum": 1
+              }
+            }
+          },
+          "referencePrice": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})(\\.[0-9]{1,18})?$"
+          },
+          "confidencePct": {
+            "type": "null"
+          },
+          "confidenceReason": {
+            "type": "string",
+            "enum": [
+              "prospective_calibration_required"
+            ]
+          },
+          "takeProfit": {
+            "type": "null"
+          },
+          "stopLoss": {
+            "type": "null"
+          },
+          "levelsReason": {
+            "type": "string",
+            "enum": [
+              "reviewed_spot_cost_and_liquidity_model_required"
+            ]
+          },
+          "leverageSuggestion": {
+            "type": "null"
+          },
+          "executionAuthority": {
+            "type": "string",
+            "enum": [
+              "NONE"
+            ]
+          },
+          "hypothetical": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        }
+      },
+      "TradeAstraSpotBoard": {
+        "type": "object",
+        "required": [
+          "source",
+          "status",
+          "reason",
+          "sourceCount",
+          "coverage",
+          "instrument",
+          "observation",
+          "historyAvailable",
+          "validUntil"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "tradeastra-spot"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "disabled",
+              "unconfigured",
+              "warming",
+              "ready",
+              "healthy-empty",
+              "degraded",
+              "stale"
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "feature_disabled",
+                  "source_unconfigured",
+                  "source_degraded",
+                  "minimum_chunk_budget_insufficient",
+                  "source_capacity_insufficient",
+                  "waiting_for_complete_hours",
+                  "quality_policy_required",
+                  "insufficient_quality",
+                  "awaiting_evaluation",
+                  "finalized_data_stale",
+                  "evaluation_failed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sourceCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/TradeAstraSpotCoverage"
+          },
+          "instrument": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TradeAstraSpotInstrument"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TradeAstraSpotObservation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "historyAvailable": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "validUntil": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       }

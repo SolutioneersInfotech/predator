@@ -1,3 +1,4 @@
+import {spotEvaluationScheduler} from "../picks/intelligence/onchain/evaluation.js";
 import {onchainSpotScheduler} from "../picks/intelligence/onchain/scheduler.js";
 import {intelligenceScheduler} from "../picks/intelligence/scheduler.js";
 import {strategyDailyScheduler} from "../strategyDaily/schedule.js";
@@ -66,6 +67,7 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
   }catch{return false;}
  }):undefined;
  const spot=env.TA_ONCHAIN_SPOT_PICKS==="1"?onchainSpotScheduler(env,signal):undefined;
+ const spotEvaluation=env.TA_ONCHAIN_SPOT_PICKS==="1"?spotEvaluationScheduler(env,signal):undefined;
  // Dedicated deterministic LAB scheduling neither depends on TESTNET reconciliation
  // nor uses its quota or public/private feed. Only primary persisted bindings.
  const labStop=new AbortController();
@@ -110,14 +112,14 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
    for(const job of jobs)if(job.started)discovered.push({scope,id:job.id,state:job.state});
   }
   await dispatcher.reconcile(discovered);
-  if(scanned()){scanner?.poll(scopes);intelligence?.poll();spot?.poll();}
+  if(scanned()){scanner?.poll(scopes);intelligence?.poll();spot?.poll();spotEvaluation?.poll();}
   // Research starts only after the normal startup/reconciliation pass is safe.
   if(scanned()&&strategyDaily&&!strategySync&&!signal.aborted)strategySync=strategyDaily.run();
   if(!signal.aborted)notices.poll(members);
 
   if(scanned()&&!announced&&!signal.aborted&&env.TA_PROFILE==="gcp-loopback"){console.info("tradeastra_worker_ready");if(supervised)process.send!("ready");announced=true;}
   if(!signal.aborted)await delay(250,undefined,{signal}).catch(()=>{});
- }}finally{labStop.abort();kernel?.stop();strategyStop.abort();await strategySync;await strategyDaily?.close();await labSync;await lab?.close();await dispatcher.close();await kernel?.join();await scanner?.close();await intelligence?.close();await spot?.close();await intelligenceQuota?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
+ }}finally{labStop.abort();kernel?.stop();strategyStop.abort();await strategySync;await strategyDaily?.close();await labSync;await lab?.close();await dispatcher.close();await kernel?.join();await scanner?.close();await intelligence?.close();await spot?.close();await spotEvaluation?.close();await intelligenceQuota?.close();await notices.close();testnet?.close();await runtime.close();await quota?.close();await directory?.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const c=new AbortController();
 if(process.env.TA_WORKER_HOST==="1")process.once("disconnect",()=>c.abort());
