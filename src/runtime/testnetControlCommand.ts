@@ -64,7 +64,11 @@ function authorized(r:CommandRequest,s:Session,origin:string,now:number){
 }
 function validResult(r:CommandRequest,v:unknown){
   if(!futuresValid("TestnetBotReply",v)||!record(v))return false;
-  return r.command.id?record(v.bot)&&v.bot.id===r.command.id:v.bot===null;
+  // UUIDs are already schema-validated; PostgreSQL serializes the same
+  // identity in lowercase. Compare canonical identity only, not the input
+  // itself (the existing receipt fingerprint keeps its exact spelling).
+  return r.command.id?id(r.command.id)&&record(v.bot)&&id(v.bot.id)&&
+    v.bot.id.toLowerCase()===r.command.id.toLowerCase():v.bot===null;
 }
 function errorReply(key:string|null,code:Failure){return encode({protocol:commandProtocol,operation:"bot-lifecycle",requestId:key,ok:false,code},readMaxReply);}
 function failure(error:unknown,started:boolean):Failure{

@@ -34,7 +34,7 @@ export function mockCommand(){
    }
    const revision=String((state.get(scope.memberId)??1)+1);state.set(scope.memberId,Number(revision));
    calls.push({scope,command,key,identity});
-   const reply={bot:command.id?report(command.id,command.action==="resume"?"running":command.action==="stop"?"stopped":command.action==="emergency_stop"?"emergency_stopped":"paused",revision):null,board};
+   const reply={bot:command.id?report(command.id.toLowerCase(),command.action==="resume"?"running":command.action==="stop"?"stopped":command.action==="emergency_stop"?"emergency_stopped":"paused",revision):null,board};
    receipts.set(scoped,{fingerprint,reply});
    if(mode==="delay")await new Promise(resolve=>setTimeout(resolve,3000));
    if(mode==="lost")throw Error("private fixture loss");

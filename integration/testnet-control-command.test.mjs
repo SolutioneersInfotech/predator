@@ -24,7 +24,7 @@ test("actual disposable PG lifecycle command authority, scoped receipt concurren
  const issued=await auth.issue("fixture",subject,a.tenantId),foreign=await auth.issue("fixture",subject,b.tenantId),otherSession=await auth.issue("fixture",subject,a.tenantId);
  const botFor=(scope,instrumentId="17")=>({...scope,id:randomUUID(),state:"running",revision:1,instrumentId,symbol:"BTCUSD",strategyId:"TA-001.futures@1",frame:"5m",
    positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"3",leverage:"1",cumulativeLoss:"0",lastSignal:null,lastError:null});
- const bot=botFor(a),other=botFor(b),peer={...botFor(a,"18"),state:"stopped",symbol:"ETHUSD"};
+ const bot={...botFor(a),id:"a"+randomUUID().slice(1)},other=botFor(b),peer={...botFor(a,"18"),state:"stopped",symbol:"ETHUSD"};
  await store.insertBot(bot);await store.insertBot(other);await store.insertBot(peer);
  const venueUserId="94321101",stamp=new Date().toISOString(),snapshot={provider:"delta-india",environment:"india-testnet",mode:"TESTNET",state:"connected",enrolled:true,
    accountHint:"fixture",lastVerifiedAt:stamp,lastError:null,balances:[],positions:[],orders:[],fills:[],
@@ -36,10 +36,12 @@ test("actual disposable PG lifecycle command authority, scoped receipt concurren
  const req=(who,command,extra={})=>({protocol:commandProtocol,operation:"bot-lifecycle",requestId:randomUUID(),sentAt:Date.now(),
    token:who.token,sessionRevision:who.session.sessionRevision,origin,csrf:who.session.csrfToken,fetchSite:"same-origin",idempotencyKey:randomUUID(),command,...extra});
  const normal=createCommandDispatcher(service,auth,origin),call=async(d,r)=>decodeCommandReply(await d(encodeCommand(r)),r);
- const p=req(issued,{action:"pause",id:bot.id,revision:"1"});
+ const p=req(issued,{action:"pause",id:bot.id.toUpperCase(),revision:"1"});
  const same={...p,requestId:randomUUID()};
  const result=await Promise.all([call(normal,p),call(normal,same)]);
  assert.deepEqual(result[0],result[1]);assert.equal(result[0].ok,true);assert.equal(result[0].value.bot.state,"paused");
+ assert.equal(result[0].value.bot.id,bot.id);
+ assert.deepEqual(await call(normal,{...p,requestId:randomUUID(),command:{...p.command,id:bot.id}}),{ok:false,code:"idempotency_conflict"});
  assert.equal((await store.getBot(a,bot.id)).revision,2);
  assert.equal((await store.listActivity(bot.id,20)).filter(x=>x.event==="pause").length,1);
  assert.deepEqual(await call(normal,req(issued,{action:"stop",id:bot.id,revision:"2"},{idempotencyKey:p.idempotencyKey})),{ok:false,code:"idempotency_conflict"});
@@ -73,6 +75,17 @@ test("actual disposable PG lifecycle command authority, scoped receipt concurren
  },withSession:auth.withSession},origin);
  assert.deepEqual(await call(revoked,stop),{ok:false,code:"forbidden"});
  assert.deepEqual(await call(normal,req(issued,{action:"emergency_stop"})),{ok:false,code:"forbidden"});
+ // Seed a historical tombstone directly in this disposable fixture only.
+ // Actual retirement trigger suppresses a targeted UPDATE, so no legitimate
+ // successful targeted reply is null and no receipt/mutation is committed.
+ const archived={...botFor(a,"19"),state:"stopped",symbol:"SOLUSD"};
+ await store.insertBot(archived);
+ await db.query("insert into ta_testnet.retirement(bot_id,tenant_id,member_id,generation,venue,instrument,kind,revision,evidence) values($1,$2,$3,1,$4,$5,'archive',1,'{}')",
+   [archived.id,a.tenantId,a.memberId,venueUserId,archived.instrumentId]);
+ const archivedStop=req(otherSession,{action:"emergency_stop",id:archived.id.toUpperCase()});
+ assert.deepEqual(await call(normal,archivedStop),{ok:false,code:"not_found"});
+ assert.equal((await db.query("select revision,stop_pending from ta_testnet.bot where id=$1",[archived.id])).rows[0].revision,1);
+ assert.equal((await db.query("select 1 from ta_testnet.command_receipt where tenant_id=$1 and member_id=$2 and request_key=$3",[a.tenantId,a.memberId,archivedStop.idempotencyKey])).rowCount,0);
  const emergency=req(otherSession,{action:"emergency_stop"});
  const en=await call(normal,emergency);assert.equal(en.ok,true);assert.equal(en.value.bot,null);
  assert.equal((await store.getBot(a,bot.id)).stopPending,true);assert.equal((await store.getBot(a,peer.id)).stopPending,true);

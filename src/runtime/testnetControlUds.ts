@@ -3,9 +3,9 @@
 import tls,{type TLSSocket} from "node:tls";
 import {lstatSync,realpathSync,chmodSync,type Stats} from "node:fs";
 import {basename,dirname,isAbsolute,resolve} from "node:path";
-import {readMaxRequest,readMaxReply,readMaxAge,encodeControlRead,decodeControlRead,type ReadRequest} from "./testnetControlReadV2.js";
+import {readMaxRequest,readMaxReply,readMaxAge,readProtocol,encodeControlRead,decodeControlRead,type ReadRequest} from "./testnetControlReadV2.js";
 
-import {encodeCommand,decodeCommandReply,type CommandRequest,type CommandReply,type createCommandDispatcher} from "./testnetControlCommand.js";
+import {commandProtocol,encodeCommand,decodeCommandReply,type CommandRequest,type CommandReply,type createCommandDispatcher} from "./testnetControlCommand.js";
 
 type LocalPeer={path:string;ownerUid:number;ca:Buffer;cert:Buffer;key:Buffer;peerFingerprint256:string};
 const pins=/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/;
@@ -153,13 +153,32 @@ async function startPrivateServer(config:LocalPeer,dispatch:(frame:Buffer)=>Prom
         if(!certain)throw unavailable();
     })()};
 }
+// Fixed protocol admission at the socket boundary, independent of the
+// structurally similar injected dispatcher. A mispaired dispatcher cannot see
+// a frame for the other capability; no client-selected protocol negotiation.
+function bindPrivateProtocol(expected:typeof readProtocol|typeof commandProtocol,dispatch:(frame:Buffer)=>Promise<Buffer>){
+    return async(frame:Buffer)=>{
+        try{
+            if(!Buffer.isBuffer(frame)||frame.length<2||frame.length>readMaxRequest)throw unavailable();
+            const text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(frame),v:unknown=JSON.parse(text);
+            if(!v||typeof v!=="object"||Array.isArray(v)||JSON.stringify(v)!==text||
+               (v as {protocol?:unknown}).protocol!==expected)throw unavailable();
+        }catch{
+            return Buffer.from(JSON.stringify({protocol:expected,...(expected===commandProtocol?{operation:"bot-lifecycle"}:{}),
+                requestId:null,ok:false,code:"invalid_request"}),"utf8");
+        }
+        return dispatch(frame);
+    };
+}
+export function bindPrivateReadProtocol(dispatch:(frame:Buffer)=>Promise<Buffer>){return bindPrivateProtocol(readProtocol,dispatch);}
+export function bindPrivateCommandProtocol(dispatch:ReturnType<typeof createCommandDispatcher>){return bindPrivateProtocol(commandProtocol,dispatch);}
 export function startPrivateReadServer(config:LocalPeer,dispatch:(frame:Buffer)=>Promise<Buffer>){
     if(basename(config.path)==="command.sock")return Promise.reject(unavailable());
-    return startPrivateServer(config,dispatch);
+    return startPrivateServer(config,bindPrivateReadProtocol(dispatch));
 }
 export function startPrivateCommandServer(config:LocalPeer,dispatch:ReturnType<typeof createCommandDispatcher>){
     if(basename(config.path)!=="command.sock")return Promise.reject(unavailable());
-    return startPrivateServer(config,dispatch);
+    return startPrivateServer(config,bindPrivateCommandProtocol(dispatch));
 }
 function privateClient(config:LocalPeer){
     try{validatePrivateReadPath(config,"ready");}catch{throw unavailable();}

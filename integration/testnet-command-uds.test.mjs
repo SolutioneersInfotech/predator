@@ -6,9 +6,11 @@ import {fork,execFileSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {once} from "node:events";
 import {randomUUID} from "node:crypto";
+import tls from "node:tls";
+import {encodeControlRead,readMaxReply} from "../src/runtime/testnetControlReadV2.ts";
 import {commandRequest,id,tokenB,scopeB} from "../tests/fixtures/b29-command-uds-process.mjs";
-import {config} from "../tests/fixtures/b29-read-uds-process.mjs";
-import {createPrivateCommandClient,createPrivateReadClient} from "../src/runtime/testnetControlUds.ts";
+import {config,request} from "../tests/fixtures/b29-read-uds-process.mjs";
+import {createPrivateCommandClient,createPrivateReadClient,createReadFrameDecoder} from "../src/runtime/testnetControlUds.ts";
 
 test("fixed command UDS mTLS: lost reply and API replacement retain kernel and immutable same-key result",{timeout:30000},async t=>{
  const dir=mkdtempSync("/tmp/b29-command-");chmodSync(dir,0o700);
@@ -41,6 +43,18 @@ test("fixed command UDS mTLS: lost reply and API replacement retain kernel and i
  assert.throws(()=>createPrivateCommandClient(config(dir,"api","kernel")));
  // A read client on the command endpoint cannot invoke the command ABI.
  assert.throws(()=>createPrivateReadClient({...config(dir,"api","kernel"),path:join(dir,"command.sock")}),/testnet_control_unavailable/);
+ // Raw mTLS peer cannot bypass the fixed server-side command ABI by
+ // writing a read protocol frame; no command receipt is reached.
+ const validPeer=config(dir,"api","kernel");
+ const raw=tls.connect({path:join(dir,"command.sock"),ca:validPeer.ca,cert:validPeer.cert,key:validPeer.key,
+   minVersion:"TLSv1.3",rejectUnauthorized:true,checkServerIdentity:()=>undefined});
+ raw.on("error",()=>{});await once(raw,"secureConnect");
+ const wire=encodeControlRead(request("board")),h=Buffer.alloc(4);h.writeUInt32BE(wire.length);
+ const decode=createReadFrameDecoder(readMaxReply),replies=[];
+ raw.on("data",chunk=>{const result=decode(chunk);if(result)replies.push(JSON.parse(result));});
+ const closed=once(raw,"close");raw.write(Buffer.concat([h,wire]));await closed;
+ assert.deepEqual(replies,[{protocol:"testnet-control-command.1",operation:"bot-lifecycle",requestId:null,ok:false,code:"invalid_request"}]);
+ assert.equal((await ask(kernel,"calls")).calls.length,2);
  await ask(kernel,"revoked");
  assert.deepEqual(await ask(api,first),{result:{ok:false,code:"forbidden"}});
  await ask(kernel,"delay");

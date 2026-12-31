@@ -69,3 +69,39 @@ test("bounded admission and deadline: expired before authority starts no mutatio
  },origin,()=>now);
  assert.equal(JSON.parse(await beforeExpiry(encodeCommand(fresh))).code,"expired");
 });
+
+test("UUID reply identity is case-insensitive after validation, while original command fingerprint remains exact",async()=>{
+ const f=mockCommand(),call=async r=>decodeCommandReply(await f.dispatch(encodeCommand(r)),r);
+ const target="AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
+ const first=commandRequest({action:"pause",id:target,revision:"1"});
+ const accepted=await call(first);
+ assert.equal(accepted.ok,true);assert.equal(accepted.value.bot.id,target.toLowerCase());
+ assert.equal(f.calls()[0].command.id,target);
+ assert.deepEqual(await call({...first,requestId:randomUUID(),sentAt:Date.now()}),accepted);
+ assert.deepEqual(await call({...first,requestId:randomUUID(),command:{...first.command,id:target.toLowerCase()}}),{ok:false,code:"idempotency_conflict"});
+ assert.equal(f.calls().length,1);
+ const targeted=commandRequest({action:"emergency_stop",id:target});
+ assert.throws(()=>decodeCommandReply(Buffer.from(JSON.stringify({protocol:commandProtocol,operation:targeted.operation,
+   requestId:targeted.requestId,ok:true,value:{bot:null,board}})),targeted),/outcome_unknown/);
+});
+
+test("fixed socket protocol gates block cross-boundary frame even with accidentally mispaired dispatcher",async()=>{
+ const {bindPrivateReadProtocol,bindPrivateCommandProtocol}=await import("../src/runtime/testnetControlUds.ts");
+ const {encodeControlRead,readProtocol}=await import("../src/runtime/testnetControlReadV2.ts");
+ const {request}=await import("./fixtures/b29-read-uds-process.mjs");
+ const f=mockCommand();
+ const command=encodeCommand(commandRequest({action:"pause",id,revision:"1"}));
+ const read=encodeControlRead(request("board"));
+ const wrongRead=bindPrivateReadProtocol(f.dispatch);
+ assert.deepEqual(JSON.parse(await wrongRead(command)),{protocol:readProtocol,requestId:null,ok:false,code:"invalid_request"});
+ assert.equal(f.calls().length,0);
+ let reads=0;
+ const wrongCommand=bindPrivateCommandProtocol(async()=>{reads++;throw Error("must not enter read dispatcher");});
+ assert.deepEqual(JSON.parse(await wrongCommand(read)),{protocol:commandProtocol,operation:"bot-lifecycle",requestId:null,ok:false,code:"invalid_request"});
+ assert.equal(reads,0);
+ const duplicate=Buffer.from(command.toString().replace('"protocol":"testnet-control-command.1"','"protocol":"testnet-control-read.2","protocol":"testnet-control-command.1"'));
+ assert.equal(JSON.parse(await bindPrivateCommandProtocol(f.dispatch)(duplicate)).code,"invalid_request");
+ assert.equal(f.calls().length,0);
+ assert.equal(JSON.parse(await bindPrivateCommandProtocol(f.dispatch)(command)).ok,true);
+ assert.equal(f.calls().length,1);
+});
