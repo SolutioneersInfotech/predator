@@ -5,7 +5,7 @@ import {spotBoardRouter} from "../src/picks/intelligence/onchain/router.ts";
 import {SpotBoardBusy} from "../src/picks/intelligence/onchain/evaluationStore.ts";
 import assert from "node:assert/strict";
 import {spotSourceIdentity} from "../src/marketData/onchain/uniswapV3.ts";
-import {disabledSpotBoard,readSpotBoard} from "../src/picks/intelligence/onchain/board.ts";
+import {disabledSpotBoard,readSpotBoard,finalizeSpotBoard} from "../src/picks/intelligence/onchain/board.ts";
 import {spotEvaluationScheduler} from "../src/picks/intelligence/onchain/evaluation.ts";
 const H=3600000,cut=1800000000000,now=cut+1000,pool="0xd0b53d9277642d899df5c87a3966a349a798f224",env={TA_ONCHAIN_SPOT_PICKS:"1"};
 const active={source:"tradeastra-spot",status:"ready",reason:null,sourceCount:1,
@@ -15,17 +15,22 @@ const active={source:"tradeastra-spot",status:"ready",reason:null,sourceCount:1,
   votes:{trend:1,momentum:1,channel:0},referencePrice:"2000",confidencePct:null,confidenceReason:"prospective_calibration_required",
  takeProfit:null,stopLoss:null,levelsReason:"reviewed_spot_cost_and_liquidity_model_required",leverageSuggestion:null,executionAuthority:"NONE",hypothetical:true},
  historyAvailable:false,validUntil:cut+H};
+const stored=b=>({...b,sourceValidUntil:b.sourceCount?cut+2*H:null,qualityValidUntil:b.sourceCount?cut+2*H:null});
 test("disabled board makes no DB read, old or unauthorized observation never emitted",async()=>{
  let reads=0;
  assert.deepEqual(await readSpotBoard({}, {read:async()=>{reads++;return active;}},()=>now),disabledSpotBoard());assert.equal(reads,0);
- assert.deepEqual(await readSpotBoard(env,{read:async()=>active},()=>now),active);
+ assert.deepEqual(await readSpotBoard(env,{read:async()=>stored(active)},()=>now),active);
  const empty={...active,status:"healthy-empty",observation:{...active.observation,direction:"neutral",votes:{trend:0,momentum:0,channel:0}}};
- assert.deepEqual(await readSpotBoard(env,{read:async()=>empty},()=>now),empty);
- const stale=await readSpotBoard(env,{read:async()=>active},()=>cut+H);
+ assert.deepEqual(await readSpotBoard(env,{read:async()=>stored(empty)},()=>now),empty);
+ const stale=await readSpotBoard(env,{read:async()=>stored(active)},()=>cut+H);
  assert.equal(stale.status,"stale");assert.equal(stale.observation,null);
+ const expired=finalizeSpotBoard({board:active,sourceValidUntil:now+1,qualityValidUntil:now+1},()=>now+2);
+ assert.equal(expired.status,"unconfigured");assert.equal(expired.instrument,null);
+ const expiredQuality=finalizeSpotBoard({board:active,sourceValidUntil:now+H,qualityValidUntil:now+1},()=>now+2);
+ assert.equal(expiredQuality.status,"warming");assert.equal(expiredQuality.observation,null);assert.equal(expiredQuality.coverage.qualifiedHours,null);
  for(const patch of [{observation:{...active.observation,confidencePct:90}},{coverage:{...active.coverage,qualifiedHours:191}},
-  {instrument:{...active.instrument,identity:"b".repeat(64)}},{observation:{...active.observation,termsEvidenceHash:"x"}},{status:"unconfigured"}])
-  await assert.rejects(readSpotBoard(env,{read:async()=>({...active,...patch})},()=>now));
+  {instrument:{...active.instrument,identity:"b".repeat(64)}},{observation:{...active.observation,termsEvidenceHash:"x"}},{status:"unconfigured"},{status:"warming",observation:null,validUntil:null,reason:"feature_disabled"}])
+  await assert.rejects(readSpotBoard(env,{read:async()=>stored({...active,...patch})},()=>now));
 });
 test("coalesced evaluation never computes with no claim or revoked lease",async()=>{
  const signal=new AbortController().signal;let computed=0,claims=0;
@@ -41,7 +46,7 @@ test("HTTP spot API enforces session CSRF, membership and exact no-query GET, in
  let member=true,reads=0,busy=false;
  const auth={withSession:async(id,s,fn)=>{assert.equal(s,sessions[id]);if(!member)throw Error("unauthorized");return fn();}};
  const stored={...disabledSpotBoard(),status:"unconfigured",reason:"source_unconfigured"};
- const store={read:async()=>{if(busy)throw new SpotBoardBusy("busy");reads++;return stored;},close:async()=>{}};
+ const store={read:async()=>{if(busy)throw new SpotBoardBusy("busy");reads++;return {...stored,sourceValidUntil:null,qualityValidUntil:null};},close:async()=>{}};
  const app=express();app.use((req,res,next)=>{const id=req.get("X-Test-Session");if(sessions[id]){res.locals.token=id;res.locals.session=sessions[id];}next();});
  app.use("/expert-picks/intelligence/spot",spotBoardRouter(env,auth,store).router);
  const server=app.listen(0,"127.0.0.1");t.after(()=>server.close());await once(server,"listening");

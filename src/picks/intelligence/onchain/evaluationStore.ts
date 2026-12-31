@@ -1,13 +1,13 @@
 import pg from "pg";
 import {privatePaperConnection} from "../../../staging/database.js";
-import type {SpotBoard} from "./board.js";
+import type {StoredSpotBoard} from "./board.js";
 import type {SpotConsensus,SpotResearchPolicy} from "../spotModel.js";
 import type {SpotBar} from "../../../marketData/onchain/uniswapV3.js";
 export class SpotBoardBusy extends Error {}
 export type EvalJob={id:string;lease:string;cut:number;bars:SpotBar[];policy:SpotResearchPolicy};
 export type EvalReceipt=Pick<EvalJob,"id"|"lease">;
 export interface SpotEvaluationStore {
- read:()=>Promise<SpotBoard>;claim:()=>Promise<EvalJob|Record<string,never>>;valid:(r:EvalReceipt)=>Promise<boolean>;
+ read:()=>Promise<StoredSpotBoard>;claim:()=>Promise<EvalJob|Record<string,never>>;valid:(r:EvalReceipt)=>Promise<boolean>;
  commit:(r:EvalReceipt,o:SpotConsensus)=>Promise<boolean>;fail:(r:EvalReceipt)=>Promise<boolean>;close:()=>Promise<void>;
 }
 export function spotEvaluationStore(env:NodeJS.ProcessEnv):SpotEvaluationStore{
@@ -18,7 +18,7 @@ export function spotEvaluationStore(env:NodeJS.ProcessEnv):SpotEvaluationStore{
  pool.on("error",()=>console.error("Idle spot evaluation DB connection lost"));
  const call=async<T>(op:string,p:object={})=>(await pool.query<{value:T}>("select ta.onchain_spot_eval_job($1,$2) as value",[op,JSON.stringify(p)])).rows[0]!.value;
  let reading=false;
- const read=async():Promise<SpotBoard>=>{
+ const read=async():Promise<StoredSpotBoard>=>{
   if(reading||pool.waitingCount!==0||pool.totalCount!==pool.idleCount)throw new SpotBoardBusy("Spot board busy");
   reading=true;try{return await call("read");}finally{reading=false;}
  };
