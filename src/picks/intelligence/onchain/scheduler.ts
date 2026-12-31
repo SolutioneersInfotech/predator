@@ -1,6 +1,6 @@
 import {readFinalizedSwapChunk,type ReadRpc} from "../../../marketData/onchain/uniswapV3.js";
-import {basePublicNodeRpc} from "../../../marketData/onchain/publicNode.js";
-import {hourSliceVersion,readFinalizedHourSlice} from "../../../marketData/onchain/hourSlice.js";
+import {basePublicNodeRpc,SpotRpcError} from "../../../marketData/onchain/publicNode.js";
+import {hourSliceVersion,readFinalizedHourSlice,type HourSlicePhase} from "../../../marketData/onchain/hourSlice.js";
 import {advanceHourSlice,advanceSpotCursor,qualifySpotGrant,validateProspectiveCursor} from "./ingestion.js";
 import {onchainSpotStore,type SpotStore,type Lease} from "./store.js";
 // Base Denim canonical block cadence is 200ms: 432,000 blocks / UTC day.
@@ -17,6 +17,63 @@ export function hourSliceCapacity(job:Lease){
  return job.terms.wireMode===hourSliceVersion&&p?.maxBlocks===4096&&p.maxLogs===1000&&p.metadataAgeMs===900000&&
    job.chunkBlocks===4096&&job.terms.maxRequestsPer5m===142&&job.terms.maxRequestsPerDay>=2700;
 }
+type SpotPhase=HourSlicePhase|"claim"|"grant"|"cursor"|"capacity"|"transport"|"finalized_head"|"strict_slice"|"advance"|"commit"|"defer"|"failure_record";
+const rpcCategories:ReadonlySet<string>=new Set(["request_unavailable","request_timeout","rate_limited","access_denied","http_unavailable","response_size","response_invalid","response_unavailable"]);
+function failureCategory(error:unknown,phase:SpotPhase,budgetDenied:boolean,leaseDenied:boolean,storageDenied:boolean){
+ if(budgetDenied)return "budget_denied";
+ if(leaseDenied)return "lease_unavailable";
+ if(storageDenied)return "storage_unavailable";
+ if(error instanceof SpotRpcError&&rpcCategories.has(error.category))return error.category;
+ if(error instanceof Error&&error.message==="Spot RPC rate limited")return "rate_limited";
+ if(["claim","commit","defer","failure_record"].includes(phase))return "storage_unavailable";
+ if(phase==="transport")return "request_unavailable";
+ return "evidence_rejected";
+}
+function warnFailure(phase:SpotPhase,category:string){
+ // Containment requires every logger argument to be a static literal.
+ // Two adjacent synchronous emissions preserve phase/category without
+ // interpolation, raw exception, parameters, source identity or data.
+ switch(phase){
+  case "claim":console.warn("onchain_spot_failure stage=claim");break;
+  case "grant":console.warn("onchain_spot_failure stage=grant");break;
+  case "cursor":console.warn("onchain_spot_failure stage=cursor");break;
+  case "capacity":console.warn("onchain_spot_failure stage=capacity");break;
+  case "transport":console.warn("onchain_spot_failure stage=transport");break;
+  case "finalized_head":console.warn("onchain_spot_failure stage=finalized_head");break;
+  case "strict_slice":console.warn("onchain_spot_failure stage=strict_slice");break;
+  case "advance":console.warn("onchain_spot_failure stage=advance");break;
+  case "commit":console.warn("onchain_spot_failure stage=commit");break;
+  case "defer":console.warn("onchain_spot_failure stage=defer");break;
+  case "failure_record":console.warn("onchain_spot_failure stage=failure_record");break;
+  case "slice_authorization":console.warn("onchain_spot_failure stage=slice_authorization");break;
+  case "chain_identity":console.warn("onchain_spot_failure stage=chain_identity");break;
+  case "slice_finalized_head":console.warn("onchain_spot_failure stage=slice_finalized_head");break;
+  case "range_boundary":console.warn("onchain_spot_failure stage=range_boundary");break;
+  case "swap_logs":console.warn("onchain_spot_failure stage=swap_logs");break;
+  case "swap_validation":console.warn("onchain_spot_failure stage=swap_validation");break;
+  case "sample_headers":console.warn("onchain_spot_failure stage=sample_headers");break;
+  case "metadata":console.warn("onchain_spot_failure stage=metadata");break;
+  case "finality_recheck":console.warn("onchain_spot_failure stage=finality_recheck");break;
+  case "slice_validation":console.warn("onchain_spot_failure stage=slice_validation");break;
+  default:console.warn("onchain_spot_failure stage=unknown");
+ }
+ switch(category){
+  case "request_unavailable":console.warn("onchain_spot_failure category=request_unavailable");break;
+  case "request_timeout":console.warn("onchain_spot_failure category=request_timeout");break;
+  case "rate_limited":console.warn("onchain_spot_failure category=rate_limited");break;
+  case "access_denied":console.warn("onchain_spot_failure category=access_denied");break;
+  case "http_unavailable":console.warn("onchain_spot_failure category=http_unavailable");break;
+  case "response_size":console.warn("onchain_spot_failure category=response_size");break;
+  case "response_invalid":console.warn("onchain_spot_failure category=response_invalid");break;
+  case "response_unavailable":console.warn("onchain_spot_failure category=response_unavailable");break;
+  case "budget_denied":console.warn("onchain_spot_failure category=budget_denied");break;
+  case "lease_unavailable":console.warn("onchain_spot_failure category=lease_unavailable");break;
+  case "storage_unavailable":console.warn("onchain_spot_failure category=storage_unavailable");break;
+  case "evidence_rejected":console.warn("onchain_spot_failure category=evidence_rejected");break;
+  case "commit_rejected":console.warn("onchain_spot_failure category=commit_rejected");break;
+  default:console.warn("onchain_spot_failure category=unknown");
+ }
+}
 // No broker credentials, shared TESTNET quota or order paths. No source
 // transport is constructed before a live operator-qualified receipt.
 export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
@@ -31,40 +88,49 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
  const admitted=async()=>{try{return await admissionOpen()===true;}catch{return false;}};
  async function run(){
   if(!await admitted()||stop.aborted)return;
-  const claimed=await store.claim();if(!claimed.id)return;
+  let phase:SpotPhase="claim";
+  let claimed:Awaited<ReturnType<SpotStore["claim"]>>;
+  try{claimed=await store.claim();}catch{if(!stop.aborted)warnFailure("claim","storage_unavailable");return;}
+  if(!claimed.id)return;
   const job=claimed as Lease,r={id:job.id,lease:job.lease};
-  let shrink=false,delay=300000,budgetDenied=false,used=0,admissionDenied=false;
+  let shrink=false,delay=300000,budgetDenied=false,used=0,admissionDenied=false,leaseDenied=false,storageDenied=false;
   const runSignal=AbortSignal.any([stop,AbortSignal.timeout(75000)]);
   const requireAdmission=async()=>{if(!await admitted()){admissionDenied=true;throw Error("Spot deployment admission unavailable");}};
-  const guard=async()=>{await requireAdmission();if(runSignal.aborted||now()>=job.leaseUntil||!await store.valid(r))throw Error("Spot lease unavailable");};
-  const consume=async()=>{await requireAdmission();const ok=await store.consume(r);if(!ok){delay=300000;budgetDenied=true;}else used++;return ok;};
+  const guard=async()=>{await requireAdmission();
+   if(runSignal.aborted||now()>=job.leaseUntil){leaseDenied=true;throw Error("Spot lease unavailable");}
+   let valid:boolean;try{valid=await store.valid(r);}catch(error){storageDenied=true;throw error;}
+   if(!valid){leaseDenied=true;throw Error("Spot lease unavailable");}
+  };
+  const consume=async()=>{await requireAdmission();let ok:boolean;try{ok=await store.consume(r);}catch(error){storageDenied=true;throw error;}if(!ok){delay=300000;budgetDenied=true;}else used++;return ok;};
   try{
-   qualifySpotGrant(job.terms,job.until,now());validateProspectiveCursor(job.terms,job);
+   phase="grant";qualifySpotGrant(job.terms,job.until,now());phase="cursor";validateProspectiveCursor(job.terms,job);
    if(!Number.isInteger(job.chunkBlocks)||job.chunkBlocks<16||job.chunkBlocks>(job.terms.wireMode===hourSliceVersion?4096:1024))
     throw Error("Spot source not qualified");
    await guard();
-   if(!capacity(job)){await store.blockCapacity(r);return;}
-   await requireAdmission();const rpc=rpcFactory(runSignal);
+   phase="capacity";if(!capacity(job)){try{await store.blockCapacity(r);}catch(error){storageDenied=true;throw error;}return;}
+   phase="transport";await requireAdmission();const rpc=rpcFactory(runSignal);
+   phase="finalized_head";
    await guard();if(!await consume())throw Error("Spot budget unavailable");
    await guard();const head=await rpc("eth_getBlockByNumber",["finalized",false]);await guard();
    const value=(head as {number?:unknown})?.number;
    if(typeof value!=="string"||!/^0x(?:0|[1-9a-f][0-9a-f]*)$/.test(value))throw Error("Invalid finalized head");
    const block=Number(BigInt(value));if(!Number.isSafeInteger(block)||block<0)throw Error("Invalid finalized height");
-   if(block<job.nextBlock){await store.defer(r);return;}
+   if(block<job.nextBlock){phase="defer";await store.defer(r);return;}
    const last=Math.min(block,job.nextBlock+job.chunkBlocks-1);
    shrink=true;
    if(job.terms.wireMode===hourSliceVersion){
-     const slice=await readSlice({...job.terms,validUntil:job.until},job.terms.hourSlicePolicy!,job.nextBlock,last,job.priorHash,rpc,guard,consume,now,job.cachedMetadata??undefined);
-     const commit=advanceHourSlice(job.terms,job.until,job,slice,now());
-     await guard();await store.commit(r,commit);return;
+     phase="slice_authorization";const slice=await readSlice({...job.terms,validUntil:job.until},job.terms.hourSlicePolicy!,job.nextBlock,last,job.priorHash,rpc,guard,consume,now,job.cachedMetadata??undefined,value=>{phase=value;});
+     phase="advance";const commit=advanceHourSlice(job.terms,job.until,job,slice,now());
+     await guard();phase="commit";if(!await store.commit(r,commit)&&!stop.aborted)warnFailure(phase,"commit_rejected");return;
    }
-   const chunk=await readChunk({...job.terms,validUntil:job.until},job.nextBlock,last,rpc,guard,consume,now,job.priorHash);
-   const commit=advanceSpotCursor(job.terms,job,chunk,now());
-   await guard();await store.commit(r,commit);
+   phase="strict_slice";const chunk=await readChunk({...job.terms,validUntil:job.until},job.nextBlock,last,rpc,guard,consume,now,job.priorHash);
+   phase="advance";const commit=advanceSpotCursor(job.terms,job,chunk,now());
+   await guard();phase="commit";if(!await store.commit(r,commit)&&!stop.aborted)warnFailure(phase,"commit_rejected");
   }catch(error){
    // Planned deployment does not represent data/provider failure. An in-flight
    // read may have completed, but every subsequent guarded call is denied.
    if(admissionDenied){if(!stop.aborted&&await store.valid(r))await store.defer(r);return;}
+   if(!stop.aborted)warnFailure(phase,failureCategory(error,phase,budgetDenied,leaseDenied,storageDenied));
    if(job.terms.wireMode===hourSliceVersion)shrink=false;
    if(error instanceof Error&&error.message==="Spot RPC rate limited"){delay=900000;shrink=false;}
    // Only shrink for a quota-denied chunk if this very claim consumed its
@@ -76,7 +142,7 @@ export function onchainSpotScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,
   }
  }
  return {poll(){if(env.TA_ONCHAIN_SPOT_PICKS!=="1"||closed||stop.aborted||pending||now()<next)return pending;
-    next=now()+1000;pending=run().catch(()=>console.warn("onchain_spot_pass_unavailable")).finally(()=>{pending=undefined;});return pending;},
+    next=now()+1000;pending=run().catch(()=>{if(!stop.aborted)warnFailure("failure_record","storage_unavailable");}).finally(()=>{pending=undefined;});return pending;},
    async close(){closed=true;abort.abort();await pending;await store.close();}};
 }
 

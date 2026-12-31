@@ -197,3 +197,20 @@ test("durable hour slice accumulation, restart, 30 hours catch-up and real rolli
  assert.ok(used<=2700&&peak<=142&&now-initialNow<=24*HOUR);
  t.diagnostic(JSON.stringify({count,sealed:bars.length,used,peak,elapsed:now-initialNow}));
 });
+
+test("hour slice diagnostic stages distinguish log, metadata and finality failures without data",async()=>{
+ const clock=()=>epoch+2*HOUR,first=anchor+100,last=first+4095;
+ for(const [method,expected] of [["eth_getLogs","swap_logs"],["eth_call","metadata"]]){
+  const f=fixture(clock,5),phases=[];let denied=0;
+  await assert.rejects(readFinalizedHourSlice(auth,policy,first,last,hash(first-1),async(m,p)=>{
+    if(m===method){denied++;throw Error("private");}return f.rpc(m,p);
+  },guard,consume,clock,undefined,p=>phases.push(p)));
+  assert.equal(denied,1);assert.equal(phases.at(-1),expected);
+ }
+ const f=fixture(clock,5),phases=[];let heads=0;
+ await assert.rejects(readFinalizedHourSlice(auth,policy,first,last,hash(first-1),async(m,p)=>{
+  if(m==="eth_getBlockByNumber"&&p[0]==="finalized"&&++heads===2)throw Error("private");
+  return f.rpc(m,p);
+ },guard,consume,clock,undefined,p=>phases.push(p)));
+ assert.equal(heads,2);assert.equal(phases.at(-1),"finality_recheck");
+});

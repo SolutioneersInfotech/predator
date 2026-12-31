@@ -40,6 +40,8 @@ sudo flock -n /run/tradeastra-release.lock env \
   node /opt/tradeastra/current/db/scripts/configure-onchain-spot.mjs --apply
 ```
 
+The CLI recognizes the symlinked active release entry point under Node 24. An empty successful stdout is not a valid operator receipt; require its sanitized JSON result before relying on a dry run or apply.
+
 Serializable apply shares claim advisory fence, rechecks scope/state/expiry/budget, installs only immutable source at exact prospective anchor and returns sourceTermsDigest. Ambiguous command receipt: inspect exact UUID, do not create replacement or retry blindly. Nothing changes broker or user permissions.
 
 ## 3. Runtime and quality
@@ -53,3 +55,7 @@ Once actual 192 current hours exist, independently review source liquidity/manip
 ## 4. Expiry/revocation
 
 Manifest common version/action revoke-source/sourceId/identity, exact sourceTermsDigest, reason expired (actual expiry), rights-changed, capacity-unsustainable, identity-changed or operator-revoked. Same read-only dry run and separate digest apply. Atomic revoke/disable source and quality, lease fences, verify bars/partial/cache purge even if feature off, trigger clears candidate. Shared rolling request ledger prunes only entries >24h, never resets active quotas across source revision. Preserve minimal immutable review receipts only as actually allowed. Expired/revoked board omits source and observation. Adjust flags only through approved release. Immutable source lifetime renewal requires separate new proof/grant and current implementation resets warmup; formally reviewed same-source successor continuity is future work, not silent rights extension.
+
+### Scanner diagnostics
+
+The worker journal emits two adjacent static lines, `onchain_spot_failure stage=<fixed-category>` then `onchain_spot_failure category=<fixed-category>`, for failed passes. Both are literal containment-safe messages. Categories distinguish grant/cursor checks, initial finalized head, exact hour-slice phases (boundary, logs, validation, metadata, finality), durable advancement and storage, including provider rate limit/access denial, response bound/invalid and transport availability. No raw exception, data, provider response, identifiers, hashes or secrets are logged. A closed/unavailable release admission gate is a planned defer, not a source failure. Existing quotas, retries/cooldowns and fail-closed qualification are unchanged; use the sanitized category and durable status together, never infer provider guarantees.

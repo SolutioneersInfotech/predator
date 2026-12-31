@@ -121,11 +121,13 @@ export function validateHourSlice(s:HourSlice,a:SpotAuthorization,p:HourSlicePol
  must(s.receipt===receiptFor(s));
 }
 
+export type HourSlicePhase="slice_authorization"|"chain_identity"|"slice_finalized_head"|"range_boundary"|"swap_logs"|"swap_validation"|"sample_headers"|"metadata"|"finality_recheck"|"slice_validation";
 /** Read one explicit prospective hour slice. Every network call uses the
  * protected lease and shared daily/burst quota. The caller persists one
  * contiguous result, never advances failed or uncommitted ranges. */
 export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePolicy,first:number,requestedLast:number,expectedParentHash:string,
- rpc:ReadRpc,guard:()=>Promise<void>,consume:()=>Promise<boolean>,now=Date.now,cachedMetadata?:ProspectivePoolObservation):Promise<HourSlice>{
+ rpc:ReadRpc,guard:()=>Promise<void>,consume:()=>Promise<boolean>,now=Date.now,cachedMetadata?:ProspectivePoolObservation,onPhase:(phase:HourSlicePhase)=>void=()=>{}):Promise<HourSlice>{
+ onPhase("slice_authorization");
  a=structuredClone(a);p=structuredClone(p);cachedMetadata=cachedMetadata===undefined?undefined:structuredClone(cachedMetadata);
  validateSpotAuthorization(a,now());const policyHash=hourSlicePolicyDigest(p);
  must(a.chainId===8453&&a.poolProspective&&a.poolCreation===undefined&&integer(first)&&integer(requestedLast)&&first>a.poolProspective.observation.block.number&&
@@ -137,7 +139,9 @@ export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePoli
   await guard();validateSpotAuthorization(a,now());const result=await rpc(method,params);
   await guard();validateSpotAuthorization(a,now());return result;
  };
+ onPhase("chain_identity");
  must(number(await read("eth_chainId",[]))===8453);
+ onPhase("slice_finalized_head");
  const finalized=block(await read("eth_getBlockByNumber",["finalized",false]));
  must(finalized.timestamp<=now()&&finalized.number>=first);
  const headers=new Map<number,Block>();
@@ -145,6 +149,7 @@ export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePoli
   let b=headers.get(n);if(!b){b=block(await read("eth_getBlockByNumber",[quantity(n),false]),n);headers.set(n,b);}
   must(b.number<=finalized.number&&b.timestamp<=finalized.timestamp);return b;
  }
+ onPhase("range_boundary");
  const start=await header(first);
  verifyProspectiveRange(market,a.pool,a.poolProspective,a.poolEvidenceHash,start,finalized,expectedParentHash,now());
  const hourOpenAt=Math.floor(start.timestamp/HOUR)*HOUR,hourEnd=hourOpenAt+HOUR;
@@ -161,20 +166,26 @@ export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePoli
  must(start.timestamp>=hourOpenAt&&end.timestamp<hourEnd&&end.timestamp>=start.timestamp);
  let raw:unknown,splits=0;
  for(;;){
+  onPhase("swap_logs");
   raw=await read("eth_getLogs",[{address:a.pool,topics:[SWAP_TOPIC],fromBlock:quantity(first),toBlock:quantity(end.number)}]);
   must(Array.isArray(raw));
   if(raw.length<p.maxLogs)break;
   // Only a successful array at/over the local cap permits shrinking.
   // A transport timeout/429/403/response size error propagates without retry.
   must(++splits<=MAX_SLICE_SPLITS&&end.number>first);
+  onPhase("range_boundary");
   end=await header(first+Math.floor((end.number-first)/2));nextHourBoundary=null;
  }
+ onPhase("swap_validation");
  const trades=(raw as unknown[]).map(r=>decodePoolSwapLog(r,a.pool,8453)).sort((x,y)=>x.block-y.block||x.logIndex-y.logIndex);
+ onPhase("sample_headers");
  const sampled:Block[]=[];
  for(const height of sampleHeights(trades,first,end.number)){
   must(height>=first&&height<=end.number);sampled.push(await header(height));
  }
+ onPhase("swap_validation");
  validateTrades(trades,start,end,sampled,p.maxLogs);
+ onPhase("metadata");
  // Reuse only an explicit verified observation from the same protected source.
  // Invalid proof rejects; ordinary staleness or finalized-head progression
  // requires a new hash-pinned current observation, never a latest-tag fallback.
@@ -197,11 +208,13 @@ export async function readFinalizedHourSlice(a:SpotAuthorization,p:HourSlicePoli
   must(same(canonical,cachedBlock));
  }
  validateCurrentSpotMetadata(8453,a.pool,metadataObservation,finalized,now());
+ onPhase("finality_recheck");
  const again=block(await read("eth_getBlockByNumber",[quantity(end.number),false]),end.number);must(same(end,again));
  const finalizedAfter=block(await read("eth_getBlockByNumber",["finalized",false]));
  must(finalizedAfter.number>=finalized.number&&finalizedAfter.timestamp<=now());
  validateBaseSlotPhase([...headers.values(),finalized,finalizedAfter,again,metadataObservation.block]);
  await guard();const receivedAt=now();validateSpotAuthorization(a,receivedAt);
+ onPhase("slice_validation");
  const output:Omit<HourSlice,"receipt">={version:hourSliceVersion,identity:spotSourceIdentity(8453,a.pool),chainId:8453,pool:a.pool,
   termsEvidenceHash:a.termsEvidenceHash,poolEvidenceHash:a.poolEvidenceHash,policyHash,hourOpenAt,first:start,last:end,finalized,finalizedAfter,
   sampled,nextHourBoundary,metadataObservation,receivedAt,trades,evidence:"finalized-hour-range-sampled-hashes",perSwapTimestamp:null,executionAuthority:"NONE"};
