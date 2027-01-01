@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
-import {attestSplitConfiguration,SplitConfigError} from "../src/runtime/splitConfigAttestation.ts";
+import {attestSplitConfiguration,validateSplitApiProfile,SplitConfigError} from "../src/runtime/splitConfigAttestation.ts";
 
 const token=()=>randomBytes(32).toString("hex");
 const common=()=>({TA_PROFILE:"gcp-loopback",TA_RUNTIME:"postgres",B03_HOST:"127.0.0.1",B03_PORT:"5432",TA_IDENTITY_STORE:"database",TA_EXECUTION_MODE:"PAPER"});
@@ -180,4 +180,17 @@ test("configured notices preserve legacy sources with immutable capability and n
  cap.marketPicks=false;cap.testnetConfigured=false;projector.poll([owner]);await projector.close();
  assert.deepEqual(got,["picks","market","paper","testnet"]);
  assert.deepEqual(noticeAccessForCapabilities({marketPicks:true,testnetConfigured:true},["picks.read"]),["picks","market"]);
+});
+
+
+test("API-only profile must match sanitized split attestation without receiving other service secrets",()=>{
+ const f=fixture(),a=attestSplitConfiguration(f);
+ const selected=validateSplitApiProfile(f.api,a);assert.equal(selected.uid,f.api.uid);
+ assert.deepEqual(selected.env,f.api.env);assert.ok(Object.isFrozen(selected.env));
+ assert.equal(Object.hasOwn(selected.env,"TA_TESTNET_SECRET_KEY"),false);
+ for(const mutate of [
+  p=>p.uid++,p=>p.env.B03_PORT="5433",p=>p.env.TA_MARKET_PICKS="1",
+  p=>p.env.TA_TESTNET_SECRET_KEY=token(),p=>p.env.TA_API_PAPER_LINEAR_PASSWORD="x".repeat(32)+"!",
+  p=>delete p.env.TA_API_BACKTEST_REPLAY_PASSWORD
+ ]){const p=structuredClone(f.api);mutate(p);assert.throws(()=>validateSplitApiProfile(p,a),SplitConfigError);}
 });

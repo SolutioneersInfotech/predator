@@ -4,7 +4,7 @@ import {X509Certificate} from "node:crypto";
 import readline from "node:readline";
 import tls from "node:tls";
 import {once} from "node:events";
-import {createPrivateReadClient,startPrivateReadServer,createReadFrameDecoder} from "../../src/runtime/testnetControlUds.ts";
+import {createPrivateReadClient,startPrivateReadServer,createReadFrameDecoder,probeSplitPrivatePeer} from "../../src/runtime/testnetControlUds.ts";
 import {crossUidPath,crossUidRoot,crossUidSocketNames} from "../../src/runtime/testnetCrossUidPath.ts";
 import {fixture,request} from "./b29-read-uds-process.mjs";
 import {bindDedicatedKernelListener} from "../../src/runtime/dedicatedTestnetProcess.ts";
@@ -31,6 +31,11 @@ if(server||client||all.length===8){
    if(m.action==="close"){if(server)await server.close();for(const h of all.reverse())await h.close();await new Promise(resolve=>process.stdout.write(JSON.stringify({closed:true})+"\n",resolve));process.exit(0);}
    if(m.action==="receipt"&&client){send({verified:createKernelOwnerReceiptReader(m.pin).verified()});continue;}
    if(m.action==="all-count"&&all.length===8){send({calls:[...allCalls]});continue;}
+   if(m.action==="probe-all"&&client){
+    const own=config("api",m.wrong?"rogue":"kernel");
+    await Promise.all(crossUidSocketNames.map(name=>probeSplitPrivatePeer({...own,path:crossUidPath(name)},name)));
+    send({probed:true});continue;
+   }
    if(m.action==="raw-all"&&client){
     const name=m.name;if(!crossUidSocketNames.includes(name))throw Error("fixture invalid");
     const own=config("api","kernel"),s=tls.connect({path:crossUidPath(name),ca:own.ca,cert:own.cert,key:own.key,minVersion:"TLSv1.3",rejectUnauthorized:true,checkServerIdentity:()=>undefined});

@@ -11,6 +11,7 @@ import {Client} from "pg";
 import {verifier} from "../../db/scripts/admin.mjs";
 import {createStagedApiIdentityPorts,stagedApiIdentityRoles} from "../../src/runtime/stagedApiIdentity.ts";
 import {createStagedApiDataPorts,stagedApiDataRoles,apiDataReadWrappers,apiDataWrapperOwner} from "../../src/runtime/stagedApiDataPorts.ts";
+import {assembleStagedApi} from "../../src/runtime/stagedApiComposition.ts";
 import {futuresRouter} from "../../src/derivatives/api/router.ts";
 import {bindSessionAccounts,experiment,draftTerms} from "../../src/demo/profile.ts";
 import {syntheticExperiment} from "../../src/backtest/synthetic.ts";
@@ -18,6 +19,7 @@ import {createBacktest} from "../../src/backtest/engine.ts";
 import {configHash,strategy as paperStrategy,policy as paperPolicy} from "../../src/paper/config.ts";
 import {hash} from "../../src/backtest/manifest.ts";
 import express from "express";
+import {request as httpRequest} from "node:http";
 const bin=realpathSync(process.argv[2]??"");assert.equal(process.argv.length,3);
 const root=realpathSync(new URL("../../",import.meta.url)),tmp=realpathSync(mkdtempSync(join(tmpdir(),"b29-api-identity-"))),data=join(tmp,"data");
 const pw=()=>randomBytes(32).toString("hex"),adminPassword=pw();
@@ -26,7 +28,7 @@ function execute(program,args,env=shellEnv){const r=spawnSync(program,args,{cwd:
 const port=await new Promise((done,reject)=>{const s=createServer();s.once("error",reject);s.listen(0,"127.0.0.1",()=>{const n=s.address().port;s.close(()=>done(n));});});
 const config={host:"127.0.0.1",port,user:"postgres",password:adminPassword,ssl:false};
 const env={B03_HOST:"127.0.0.1",B03_PORT:String(port),TA_IDENTITY_STORE:"database",...Object.fromEntries([...Object.values(stagedApiIdentityRoles),...Object.values(stagedApiDataRoles)].map(s=>[s.key,pw()]))};
-let paper,back,ports,dataPorts,started=false;const clients=[];
+let paper,back,ports,dataPorts,composition,started=false;const clients=[];
 const denied=(c,q)=>assert.rejects(c.query(q),{code:"42501"});
 try{
  writeFileSync(join(tmp,"pw"),adminPassword+"\n",{mode:0o600});
@@ -153,8 +155,93 @@ try{
  ]){await paper.query(add);try{await assert.rejects(p.api(actor("PAPER"),"list",null),/unavailable/);await assert.rejects(createStagedApiDataPorts(env),/unavailable/);}finally{await paper.query(remove);}}
  assert.equal(await dataPorts.verify(),true);
  await p.close();await p.close();await strategy.close();await intelligence.close();await spot.close();
+
+ // Rehearse the composed staged API through actual session-cookie/origin/
+ // CSRF middleware and every dedicated data lane. Kernel transport here is
+ // explicitly mocked; real split-UID mTLS is a separate hosted rehearsal.
+ await dataPorts.close();await ports.close();
+ ports=await createStagedApiIdentityPorts(env);dataPorts=await createStagedApiDataPorts(env);
+ const stagedEnv={...env,TA_ORIGIN:"https://tradeastra.solutioneers.in",TA_OIDC_ISSUER:"https://auth.solutioneers.in",TA_OIDC_CLIENT_ID:"fixture-web",
+  TA_MARKET_PICKS:"1",TA_INTELLIGENCE_PICKS:"1",TA_ONCHAIN_SPOT_PICKS:"1",TA_SYNTHETIC_PICKS:"1",TA_STRATEGY_SIMULATION:"1"};
+ const health={fresh:false,state:"disconnected",lastVerifiedAt:null,failures:0,retryAt:null};
+ const calls=[];let available=true;
+ const noMutation=async()=>{throw Error("Unexpected fixture mutation");};
+ const clientsMock={read:async r=>{calls.push(r);assert.equal(r.operation,"sync-health");return {ok:true,value:health};},
+  command:noMutation,admission:noMutation,retirement:noMutation,refresh:noMutation,reveal:noMutation,enroll:noMutation,disconnect:noMutation};
+ const issuerMock={clientId:"fixture-web",authorizationEndpoint:"https://auth.solutioneers.in/authorize",exchange:async()=>({issuer:a.issuer,subject:a.subject,tenantId:a.tenantId})};
+ composition=await assembleStagedApi(stagedEnv,ports,dataPorts,clientsMock,issuerMock,async()=>{if(!available)throw Error("fixture unavailable");});
+ const composedServer=await new Promise(resolve=>{const s=composition.app.listen(0,"127.0.0.1",()=>resolve(s));});
+ try{
+  const base="http://127.0.0.1:"+composedServer.address().port;
+  const ingress={Host:"tradeastra.solutioneers.in","X-Forwarded-Proto":"https"};
+  // Node Fetch intentionally rewrites Host; use raw loopback HTTP to exercise
+  // the exact HTTPS reverse-proxy ingress contract without changing it.
+  const local=(path,options={})=>new Promise((resolve,reject)=>{
+   const req=httpRequest(base+path,{method:options.method??"GET",headers:{...options.headers,...(options.body?{"Content-Length":Buffer.byteLength(options.body)}:{})}},res=>{
+    const chunks=[];res.on("data",buf=>chunks.push(buf));res.once("end",()=>resolve(new Response(chunks.length?Buffer.concat(chunks):null,{status:res.statusCode,headers:res.headers})));
+   });req.once("error",reject);req.end(options.body);
+  });
+  const anonymous=async path=>local(path,{headers:ingress});
+  const cookie={...ingress,Cookie:"__Host-ta_session="+issued.token};
+  const get=async(path,headers={})=>local(path,{headers:{...cookie,...headers}});
+  const post=async(path,body,headers={})=>local(path,{method:"POST",headers:{...cookie,Origin:stagedEnv.TA_ORIGIN,"Content-Type":"application/json",...headers},body:JSON.stringify(body)});
+  assert.equal((await local("/health")).status,403);
+  assert.equal((await anonymous("/api/v1/session")).status,401);
+  const readyResponse=await anonymous("/health");assert.equal(readyResponse.status,200);
+  assert.deepEqual(await readyResponse.json(),{status:"ready",scope:"staged_api_fixture",databaseRoles:"verified",privateTransport:"fixture_unverified",live:false,productionActivated:false,executionHealth:"unverified"});
+  // Existing one-use login/callback is exercised without external issuer.
+  const login=await anonymous("/api/v1/auth/login");assert.equal(login.status,303);
+  const loginCookie=login.headers.get("set-cookie").split(";")[0];
+  const state=new URL(login.headers.get("location")).searchParams.get("state");assert.ok(state);
+  const callbackPath="/api/v1/auth/callback?code=synthetic&state="+encodeURIComponent(state);
+  const callback=await local(callbackPath,{headers:{...ingress,Cookie:loginCookie}});
+  assert.equal(callback.status,303);
+  const sessionCookie=callback.headers.get("set-cookie").match(/__Host-ta_session=[A-Za-z0-9_-]+/)?.[0];assert.ok(sessionCookie);
+  const newSession=await local("/api/v1/session",{headers:{...ingress,Cookie:sessionCookie}});assert.equal(newSession.status,200);
+  assert.equal((await newSession.json()).userId,a.memberId);
+  assert.equal((await local(callbackPath,{headers:{...ingress,Cookie:loginCookie}})).status,400);
+  const sessionResponse=await get("/api/v1/session");assert.equal(sessionResponse.status,200);
+  const session=await sessionResponse.json(),csrf={"X-CSRF-Token":session.csrfToken};
+  assert.equal(session.userId,a.memberId);assert.equal(session.tenantId,a.tenantId);assert.ok(session.permissions.includes("picks.read"));
+  const profile=await get("/api/v1/profile");assert.equal(profile.status,200);
+  assert.equal((await post("/api/v1/profile",{displayName:"Synthetic scoped API"})).status,403);
+  assert.equal((await post("/api/v1/profile",{displayName:"Synthetic scoped API"},csrf)).status,200);
+  assert.equal((await (await get("/api/v1/profile")).json()).displayName,"Synthetic scoped API");
+  for(const mode of ["PAPER","BACKTEST"]){
+   const response=await get("/api/v1/futures/"+mode+"/resources");assert.equal(response.status,200);assert.ok(Array.isArray((await response.json()).items));
+  }
+  for(const path of ["/api/v1/strategy-backtests","/api/v1/expert-picks/intelligence","/api/v1/expert-picks/intelligence/spot"]){
+   const response=await get(path,csrf);assert.equal(response.status,200,path);
+   assert.equal(response.headers.get("cache-control")?.includes("no-store"),true);
+  }
+  const access=await get("/api/v1/workspace-access");assert.equal(access.status,200);assert.equal((await access.json()).protectedStorage,false);
+  assert.equal((await post("/api/v1/demo/paper/"+b.accounts.PAPER+"/advance",{},csrf)).status,404);
+  assert.equal((await post("/api/v1/demo/paper/"+a.accounts.PAPER+"/advance",{},csrf)).status,503);
+  assert.equal((await post("/api/v1/workspace-access",{action:"save"},csrf)).status,503);
+  assert.equal((await get("/api/v1/market")).status,503);
+  assert.equal((await post("/api/v1/ws-tickets",{},csrf)).status,503);
+  const monitoring=await get("/api/v1/testnet/sync-health");
+  assert.equal(monitoring.status,200);assert.deepEqual(await monitoring.json(),health);
+  assert.equal(calls.length,1);assert.equal(calls[0].token,issued.token);assert.equal(calls[0].sessionRevision,session.sessionRevision);
+  assert.equal(Object.hasOwn(calls[0],"tenantId"),false);assert.equal(Object.hasOwn(calls[0],"memberId"),false);
+  assert.equal((await get("/api/v1/testnet/sync-health",{Origin:"https://other.invalid"})).status,403);
+  assert.equal((await post("/api/v1/testnet/broker/refresh",{})).status,403);assert.equal(calls.length,1);
+  available=false;assert.equal((await anonymous("/health")).status,503);
+  assert.equal((await get("/api/v1/session")).status,503);assert.equal(calls.length,1);
+  available=true;assert.equal((await anonymous("/health")).status,200);
+  await paper.query("grant select on ta.account to "+stagedApiDataRoles.paperLinear.role);
+  try{assert.equal((await anonymous("/health")).status,503);assert.equal((await get("/api/v1/testnet/sync-health")).status,503);assert.equal(calls.length,1);}
+  finally{await paper.query("revoke select on ta.account from "+stagedApiDataRoles.paperLinear.role);}
+  assert.equal((await anonymous("/health")).status,200);
+  assert.equal((await post("/api/v1/session/revoke",{},csrf)).status,204);
+  assert.equal((await get("/api/v1/testnet/sync-health")).status,401);assert.equal(calls.length,1);
+  await composition.close();assert.equal(await composition.verify(),false);
+  assert.equal((await anonymous("/health")).status,503);
+ }finally{await new Promise(resolve=>composedServer.close(resolve));await composition.close();}
+ console.log("PASS composed staged API with actual isolated cookie session, scoped data routers, mock kernel IPC, readiness/closed/role drift and denied provider routes");
+
  console.log("PASS disposable PG16 dedicated API data roles, read-only mixed-job wrappers, actual synthetic linear/PAPER stores and complete 735-event replay, routed resource list, no worker or TESTNET privilege");
 }finally{
- await dataPorts?.close().catch(()=>{});await ports?.close().catch(()=>{});await Promise.allSettled(clients.map(c=>c.end()));await paper?.end().catch(()=>{});await back?.end().catch(()=>{});
+ await composition?.close().catch(()=>{});await dataPorts?.close().catch(()=>{});await ports?.close().catch(()=>{});await Promise.allSettled(clients.map(c=>c.end()));await paper?.end().catch(()=>{});await back?.end().catch(()=>{});
  if(started)execute(join(bin,"pg_ctl"),["-D",data,"-m","immediate","-w","stop"]);rmSync(tmp,{recursive:true,force:true});
 }

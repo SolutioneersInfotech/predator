@@ -149,3 +149,15 @@ export function validateSplitPaperProfile(input:unknown,expected:SplitConfigAtte
  if(!prior||prior.configuredUid!==p.summary.configuredUid||JSON.stringify(prior.databaseRoles)!==JSON.stringify(p.summary.databaseRoles)||p.dbPort!==expected.paper.dbPort||!p.paired)return fail("invalid_configuration");
  return Object.freeze({env:p.env,flags:p.paired});
 }
+
+
+// API receives only its own protected map plus the sanitized operator
+// attestation. It must never receive the kernel or PAPER secrets.
+export function validateSplitApiProfile(input:unknown,expected:SplitConfigAttestation){
+ if(expected.revision!==splitConfigRevision||expected.status!=="configuration_only"||expected.actualPrivileges!=="unverified"||
+ expected.testnet.configured!==true||expected.testnet.runtimeHealth!=="unverified"||expected.testnet.physicalOwner!=="unverified")return fail("invalid_configuration");
+ const p=inspectProfile("api",input,new Set<string>(),expected.paper.flags);
+ const prior=expected.services.find(x=>x.service==="api");
+ if(!prior||prior.configuredUid!==p.summary.configuredUid||JSON.stringify(prior.databaseRoles)!==JSON.stringify(p.summary.databaseRoles)||p.dbPort!==expected.paper.dbPort||!p.paired)return fail("invalid_configuration");
+ return Object.freeze({env:p.env,flags:p.paired,uid:p.summary.configuredUid});
+}
