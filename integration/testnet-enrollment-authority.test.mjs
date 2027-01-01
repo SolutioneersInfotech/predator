@@ -74,7 +74,7 @@ test("HTTP enrollment authenticates before GET-only preparation and finally unde
  await tick();phase=0;const rotated=await enroll(issued,newKey,newSecret);assert.equal(rotated.status,200);assert.equal((await record()).venueUserId,String(venue));assert.notEqual((await record()).generation,rotatedExternally.generation);
  await tick();phase=0;assert.equal((await enroll(other)).status,409);assert.equal(await store.getBroker(foreign),null);
  before=calls;phase=0;assert.equal((await request("reveal-key",{},other)).status,403);
- const reveal=await request("reveal-key",{});assert.equal(reveal.status,200);assert.deepEqual(reveal.body,{apiKey:newKey});assert.equal(reveal.headers.has("etag"),false);assert.equal(calls,before);
+ phase=0;const reveal=await request("reveal-key",{});assert.equal(reveal.status,200);assert.deepEqual(reveal.body,{apiKey:newKey});assert.equal(reveal.headers.has("etag"),false);assert.equal(calls,before);
  phase=0;mode="revoke-after";assert.equal((await request("reveal-key",{},await issue())).status,403);
  phase=0;mode="generation";assert.equal((await request("reveal-key",{})).status,403);assert.equal(calls,before);
  const dispatcher=createRevealDispatcher(service,{readPassive:auth.readPassive,withSession},origin,()=>flags);
