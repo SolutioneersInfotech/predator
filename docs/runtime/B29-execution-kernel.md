@@ -239,3 +239,30 @@ Neither protective cancellation, flattening, parallel submission nor native
 conditional orders are implemented/enabled here. No deployment safeguard is
 relaxed; continuous protection for partially filled or unresolved orders
 remains unproven.
+
+### Staged broker enrollment and rotation capability
+
+`testnet-control-enroll.1` is an independent, opt-in private protocol on fixed
+`enroll.sock`; it is not a general command/read forwarder. It defaults disabled
+and is not wired to either production process. It carries only the existing
+`TestnetEnrollRequest` through locally pinned mutual TLS, with scope derived
+from the current session, origin/CSRF, revision, and required account/bot/audit
+grants. The existing authorized HTTPS API necessarily receives plaintext
+credentials in request memory before forwarding; this boundary does **not**
+isolate in-flight enrollment from a hostile API process. JS strings and runtime
+copies cannot be guaranteed zeroized. Never log, cache or persist the frame,
+request or credential outside the existing encrypted kernel broker record.
+
+The dispatcher releases the preflight identity transaction before GET-only
+preparation. Existing enrollment code owns the final canonical venue lock,
+current identity fence, generation CAS, watermark, deployment admission, and
+15-second preparation evidence bound; the capability rechecks expiry, signal
+and flag at the final fence and requires current authorization again before
+disclosure. Neither the raw key nor signing secret is returned; the existing
+masked status is schema-checked and full credential echoes rejected. There is
+no receipt, implicit retry or cached response. A failure once preparation
+begins or transport loss after sending is outcome unknown, not evidence the
+mutation rolled back; verify current authorized status before any deliberate
+new enrollment. The mock GET and native AF_UNIX/mTLS fixtures use synthetic
+credentials only. No provider calls, database migrations or runtime wiring
+are introduced by this stage.
