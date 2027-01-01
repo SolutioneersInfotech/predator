@@ -2,7 +2,7 @@
 // process listener, live execution key, legacy database fallback or provider
 // adapter is created here. Production startRuntime remains unchanged.
 import express from "express";
-import type {IncomingMessage} from "node:http";
+import type {IncomingMessage,Server} from "node:http";
 import type {VerifiedIssuer} from "../session/login.js";
 import {verifiedOidc} from "../session/oidc/issuer.js";
 import {sessionRouter} from "../session/router.js";
@@ -15,7 +15,7 @@ import {picksRouter} from "../picks/router.js";
 import {strategyDailyRouter} from "../strategyDaily/router.js";
 import {createStagedApiIdentityPorts} from "./stagedApiIdentity.js";
 import {createStagedApiDataPorts} from "./stagedApiDataPorts.js";
-import {createPrivateTestnetClients,type PrivateTestnetPeers} from "./testnetControlApi.js";
+import {createPrivateTestnetClients,createStagedPrivateTestnetApi,type PrivateTestnetPeers} from "./testnetControlApi.js";
 import {createStagedTestnetHttpRouter} from "./testnetControlHttp.js";
 import {probeSplitPrivatePeer} from "./testnetControlUds.js";
 import {crossUidPath,type CrossUidSocketName} from "./testnetCrossUidPath.js";
@@ -70,7 +70,8 @@ export function assembleStagedApi(env:Readonly<NodeJS.ProcessEnv>,identity:Ident
 }
 async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned"){
  const origin=env.TA_ORIGIN;
- let closed=false,ready=false,checking:Promise<boolean>|undefined,closing:Promise<void>|undefined;
+ let closed=false,ready=false,attached=false,checking:Promise<boolean>|undefined,closing:Promise<void>|undefined;
+ let closeStreams=()=>{};
  // Existing router types historically expose Promise<void[]> close.
  // The staged owner actually closes every lane once; adapt the unused
  // return shape while retaining the real shared idempotent close.
@@ -85,7 +86,7 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
    ready=!closed&&a.status==="fulfilled"&&a.value===true&&b.status==="fulfilled"&&b.value===true&&c.status==="fulfilled";return ready;
   }catch{return false;}
  })().finally(()=>{checking=undefined;});
- const close=()=>{closed=true;ready=false;return closing??=(async()=>{
+ const close=()=>{closed=true;ready=false;attached=false;closeStreams();return closing??=(async()=>{
   const pending=checking;if(pending)await pending.catch(()=>{});
   const outcomes=await Promise.allSettled(disposers.map(f=>Promise.resolve().then(f)));
   if(outcomes.some(r=>r.status==="rejected"))throw unavailable();
@@ -125,13 +126,28 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   extension.use("/continuous",bots.router);
   extension.use("/expert-picks",picks.router);
   extension.use("/testnet",createStagedTestnetHttpRouter(clients,auth,origin,()=>ready&&!closed));
-  // Uncomposed provider surfaces and streaming cannot claim healthy tickets.
-  extension.use(["/market","/broker-connections","/copilot","/ws-tickets","/snapshots"],noStoreUnavailable);
+  // Other provider surfaces remain uncomposed. Tickets require explicit attachment.
+  extension.use(["/market","/broker-connections","/copilot","/snapshots"],noStoreUnavailable);
+  extension.use("/ws-tickets",(req,res,next)=>attached&&ready&&!closed?next():noStoreUnavailable(req,res));
   extension.use(scoped.router);
   const ingress=(req:IncomingMessage)=>req.socket.remoteAddress==="127.0.0.1"&&req.headers["x-forwarded-proto"]==="https"&&
    req.headers.host===new URL(origin).host&&!req.headers.forwarded&&!req.headers["x-forwarded-for"]&&!req.headers["x-forwarded-host"];
-  const streams=createStreamFoundation({origin,ingress,readSession:auth.readPassive,authorize:async()=>false});
-  disposers.push(()=>streams.close());
+  const readCurrent=async(token:string)=>{
+   if(!ready||closed||!attached)return null;
+   const session=await auth.readPassive(token);return ready&&!closed&&attached?session:null;
+  };
+  const privateRead=createStagedPrivateTestnetApi(clients,auth,origin,()=>ready&&!closed&&attached);
+  const streams=createStreamFoundation({origin,ingress,maxClients:4,readSession:readCurrent,
+   authorize:async(token,requested)=>{
+    if(requested.mode!=="PAPER"||!ready||closed||!attached)return false;
+    const s=await readCurrent(token);if(!s||s.tenantId!==requested.tenantId)return false;
+    const b=await scope(s);return !!b&&b.accounts.PAPER===requested.accountId&&await auth.authorize(token,requested)&&ready&&!closed&&attached;
+   },delivery:{committed:bots.committed,notifications:picks.notifications.changes,
+    scopedWatermark:async(w,proof)=>{
+     const result=await privateRead({token:proof.token,session:proof.session,origin:proof.origin,csrf:null,fetchSite:proof.fetchSite}).watchWatermark(w.accountId);
+     if(typeof result!=="string")throw unavailable();return result;
+    }}});
+  closeStreams=()=>streams.close();
   const app=express();app.disable("x-powered-by");
   app.use((req,res,next)=>{
    res.set("Cache-Control","no-store");
@@ -149,7 +165,11 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   app.use("/api/v1",sessionRouter(origin,auth,streams,issuer,extension));
   app.use(noStoreUnavailable);
   app.use((_err:unknown,req:express.Request,res:express.Response,_next:express.NextFunction)=>noStoreUnavailable(req,res));
-  return Object.freeze({app,verify,close});
+  const attach=(server:Server)=>{
+   if(closed||!ready||attached||server.listening||server.listenerCount("upgrade")!==0||server.listeners("request").length!==1||server.listeners("request")[0]!==app)throw unavailable();
+   streams.attach(server);attached=true;
+  };
+  return Object.freeze({app,verify,close,attach});
  }catch{await close().catch(()=>{});throw unavailable();}
 }
 // The deliberate staged entry uses exact API-only profile and sanitized

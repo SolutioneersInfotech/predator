@@ -2,6 +2,7 @@
 import {createHash,randomUUID} from "node:crypto";
 import {openWatch,validWatch,withinBudget,type Watch,type DeliverySource} from "./delivery.js";
 import type {IncomingMessage,Server} from "node:http";
+import type {Session} from "./authority.js";
 import {WebSocketServer} from "ws";
 import {validateContract} from "../contracts/validation.js";
 
@@ -9,7 +10,6 @@ import {readCookie} from "./cookies.js";
 
 type Scope = {tenantId:string; mode:"PAPER"|"BACKTEST"; accountId:string};
 type Subscription = {topic:"risk.decision"; scope:Scope};
-type Principal = {userId:string;tenantId:string;sessionRevision:string;expiresAt:string;permissions:string[]};
 type JournalEvent = {scope:Scope; sequence:string; eventId:string; correlationId:string; occurredAt:string; recordedAt:string; payload:unknown};
 // Adapter must pin the scoped snapshot and commit watermark atomically. Return null
 // for a retention gap; never recover it by treating an incomplete batch as current.
@@ -21,7 +21,7 @@ export class StreamError extends Error {
     constructor(public status:number, public code:string) {super(code);}
 }
 type Options={
-    delivery?:DeliverySource; ingress?:(req:IncomingMessage)=>boolean;
+    delivery?:DeliverySource; ingress?:(req:IncomingMessage)=>boolean; maxClients?:number;
     origin:string; readSession:(token:string)=>Promise<unknown>;
     authorize:(token:string,scope:Scope)=>Promise<boolean>; source?:RiskStreamSource;
 };
@@ -30,6 +30,8 @@ const sameScope=(a:Scope,b:Scope)=>a?.tenantId===b.tenantId && a?.accountId===b.
 const fail=(status:number,code:string):never=>{throw new StreamError(status,code);};
 
 export function createStreamFoundation(options:Options) {
+    const maxClients=options.maxClients??128;
+    if(!Number.isSafeInteger(maxClients)||maxClients<1||maxClients>128)throw Error("Invalid stream client limit");
     type Bound={token:string; revision:string; until:number};
     type Cursor=Bound & {scope:Scope;sequence:string};
     type Snapshot=Cursor & {items:unknown[]};
@@ -44,7 +46,7 @@ export function createStreamFoundation(options:Options) {
     async function session(token:string) {
         const value=await options.readSession(token);
         if(!validateContract("Session",value)) fail(401,"session_expired");
-        const p=value as Principal;
+        const p=value as Session;
         if(Date.parse(p.expiresAt)<=Date.now()) fail(401,"session_expired");
         return p;
     }
@@ -101,14 +103,15 @@ export function createStreamFoundation(options:Options) {
         if(detach) throw Error("Stream gateway already attached");
         const wss=new WebSocketServer({noServer:true,maxPayload:8192,perMessageDeflate:false});
         const upgrade=(req,socket,head)=>{
+            const fetchSite=req.headers["sec-fetch-site"];
             if((options.ingress&&!options.ingress(req)) || req.url!=="/ws/v1" || req.headers.origin!==options.origin ||
-                req.headers["sec-websocket-protocol"]!=="tradeastra.v1" || wss.clients.size>=128) return socket.destroy();
+                Array.isArray(fetchSite)||fetchSite==="cross-site"||req.headers["sec-websocket-protocol"]!=="tradeastra.v1" || wss.clients.size>=maxClients) return socket.destroy();
             const browserToken=readCookie(req.headers.cookie,"__Host-ta_session");
             if(!browserToken) return socket.destroy();
-            wss.handleUpgrade(req,socket,head,ws=>wss.emit("connection",ws,browserToken));
+            wss.handleUpgrade(req,socket,head,ws=>wss.emit("connection",ws,browserToken,fetchSite??null));
         };
         server.on("upgrade",upgrade);
-        wss.on("connection",(ws,browserToken)=>{
+        wss.on("connection",(ws,browserToken,fetchSite:string|null)=>{
             let token="",revision="",busy=false,nonce="",pingAt=Date.now(),pending=0;
             const subs=new Map<string,{scope:Scope;sequence:string;cursor:string;seen:Map<string,string>}>();
             let chain=Promise.resolve();
@@ -142,7 +145,7 @@ export function createStreamFoundation(options:Options) {
                     for(const [id,w] of watches){
                         const principal=await permit(w.request);
                         if(watches.get(id)!==w)continue;
-                        const frame=await w.next(principal.permissions);
+                        const frame=await w.next(principal.permissions,{token,session:principal,origin:options.origin,fetchSite});
                         if(!frame||watches.get(id)!==w)continue;
                         const current=await permit(w.request);
                         if(current.userId!==principal.userId||principal.permissions.some(right=>!current.permissions.includes(right)))return stop();
