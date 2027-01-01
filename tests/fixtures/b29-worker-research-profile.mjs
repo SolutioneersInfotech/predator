@@ -9,7 +9,7 @@ export function workerResearchProfile(port=5432,enabled=true){
   kernel:{uid:2101,env:{...common,TA_TESTNET_ARMED:"0",TA_TESTNET_SECRET_KEY:secret(),...roles("TA_TESTNET_",["KERNEL","AUTHORITY","ATTESTATION","SESSION"])}},
   api:{uid:2102,env:{...common,...flags,PORT:"3000",TA_ORIGIN:"https://tradeastra.solutioneers.in",TA_OIDC_ISSUER:"https://auth.solutioneers.in",TA_OIDC_CLIENT_ID:"synthetic-fixture",TA_OIDC_CLIENT_AUTH_METHOD:"none",
    TA_WORKSPACE_SECRET_KEY:secret(),TA_DELTA_INDIA_PRODUCTION_READ:"0",TA_GROWW_PRODUCTION_READ:"0",TA_BREEZE_PRODUCTION_READ:"0",...roles("TA_API_",["PAPER_IDENTITY","BACKTEST_IDENTITY","PAPER_ONBOARDING","BACKTEST_ONBOARDING","PAPER_LINEAR","BACKTEST_LINEAR","BACKTEST_REPLAY","PAPER_OPERATOR"])}},
-  paper:{uid:2103,env:{...common,...flags,...roles("TA_PAPER_",["AUTHORITY","LINEAR","BACKTEST_LINEAR","BACKTEST_REPLAY","OPERATOR","FORWARD"]),
+  paper:{uid:2103,env:{...common,...flags,...roles("TA_PAPER_",["AUTHORITY","LINEAR"]),
    ...(enabled?{TA_DELTA_POLL_PASSWORD:secret(),TA_SPOT_ADMISSION_PASSWORD:secret()}:{})}}
  };
  return {profile:candidate.paper,expected:attestSplitConfiguration(candidate),flags};

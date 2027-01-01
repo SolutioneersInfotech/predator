@@ -1,6 +1,6 @@
 // Staged configuration validation only. No runtime composition, credential
 // loading, network, database, service, ownership election, or activation.
-export const splitConfigRevision="b29-split-config.2" as const;
+export const splitConfigRevision="b29-split-config.3" as const;
 const roles={
  kernel:{
   TA_TESTNET_KERNEL_PASSWORD:"ta_paper_testnet_kernel",
@@ -20,11 +20,7 @@ const roles={
  },
  paper:{
   TA_PAPER_AUTHORITY_PASSWORD:"ta_paper_worker_identity",
-  TA_PAPER_LINEAR_PASSWORD:"ta_paper_worker_linear",
-  TA_PAPER_BACKTEST_LINEAR_PASSWORD:"ta_backtest_worker_linear",
-  TA_PAPER_BACKTEST_REPLAY_PASSWORD:"ta_backtest_worker_replay",
-  TA_PAPER_OPERATOR_PASSWORD:"ta_paper_worker_operator",
-  TA_PAPER_FORWARD_PASSWORD:"ta_paper_worker_forward"
+  TA_PAPER_LINEAR_PASSWORD:"ta_paper_worker_linear"
  }
 } as const;
 const conditionalPaperRoles={

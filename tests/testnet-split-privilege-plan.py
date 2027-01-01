@@ -9,7 +9,7 @@ def descriptor(enabled=True):
  flags={k:"1" if enabled else "0" for k in m.FLAGS}
  roles={s:list(m.ROLES[s].values()) for s in m.SERVICES}
  if enabled:roles["paper"]+=list(m.CONDITIONAL.values())
- return {"revision":"b29-split-config.2","status":"configuration_only","actualPrivileges":"unverified",
+ return {"revision":"b29-split-config.3","status":"configuration_only","actualPrivileges":"unverified",
          "services":[{"service":s,"configuredUid":2101+i,"databaseRoles":roles[s]} for i,s in enumerate(m.SERVICES)],
          "paper":{"dbPort":"5432","flags":flags},"testnet":{"configured":True,"requestedArmed":True,"runtimeHealth":"unverified","physicalOwner":"unverified"}}
 def arguments(enabled=True):return [descriptor(enabled),SHA,DIGEST,3101,3102]
@@ -36,13 +36,18 @@ class Plan(unittest.TestCase):
   actual=dict(re.findall(r'\b(TA_[A-Z_]+_PASSWORD):"(ta_[a-z0-9_]+)"',(root/"src/runtime/splitConfigAttestation.ts").read_text()))
   expected={k:v for lane in m.ROLES.values() for k,v in lane.items()};expected.update(m.CONDITIONAL)
   self.assertEqual(actual,expected)
-  for enabled,count in [(True,20),(False,18)]:
+  for enabled,count in [(True,16),(False,14)]:
    p=m.build_plan(*arguments(enabled));self.assertEqual(sum(len(v["roleCredentialNames"]) for v in p["identities"].values()),count)
+   self.assertEqual(p["revision"],"b29-split-privilege-plan.2")
+   expected_paper=["ta_paper_worker_identity","ta_paper_worker_linear"]+(["ta_paper_poll","ta_paper_spot_admission"] if enabled else [])
+   self.assertEqual([v["role"] for v in p["identities"]["paper"]["roleCredentialNames"]],expected_paper)
+   self.assertIn("demo_forward_and_licensed_history_uncomposed",p["blockers"])
    self.assertEqual(p["activation"],"FORBIDDEN");self.assertEqual(p["status"],"plan_only");self.assertEqual(p["actualDatabasePrivileges"],"unverified")
    self.assertEqual(p["socketGroup"]["memberUids"],[2101,2102]);self.assertEqual(p["paperGroup"]["memberUids"],[2103])
    self.assertEqual(json.loads(json.dumps(p)),p);self.assertGreater(len(p["blockers"]),0)
  def test_bad_descriptor_and_key_field_refused_without_echo(self):
-  for mutate in [lambda a:a[0]["services"][1].update(configuredUid=2101),lambda a:a[0]["services"][1]["databaseRoles"].append("ta_paper_operator"),
+  for mutate in [lambda a:a[0].update(revision="b29-split-config.2"),lambda a:a[0]["services"][1].update(configuredUid=2101),
+                 *[lambda a,role=role:a[0]["services"][2]["databaseRoles"].append(role) for role in ("ta_backtest_worker_linear","ta_backtest_worker_replay","ta_paper_worker_operator","ta_paper_worker_forward","ta_paper_worker_history")],lambda a:a[0]["services"][1]["databaseRoles"].append("ta_paper_operator"),
                  lambda a:a[0]["services"][2]["databaseRoles"].pop(),lambda a:a[0]["paper"]["flags"].update(TA_ONCHAIN_SPOT_PICKS="0"),
                  lambda a:a[0]["services"][0].update(rawSecret="never-log-this"),
                  lambda a:a.__setitem__(4,3101),lambda a:a.__setitem__(2,"invalid")]:

@@ -42,11 +42,7 @@ ROLES={
   "TA_API_PAPER_OPERATOR_PASSWORD":"ta_paper_api_operator"},
  "paper":{
   "TA_PAPER_AUTHORITY_PASSWORD":"ta_paper_worker_identity",
-  "TA_PAPER_LINEAR_PASSWORD":"ta_paper_worker_linear",
-  "TA_PAPER_BACKTEST_LINEAR_PASSWORD":"ta_backtest_worker_linear",
-  "TA_PAPER_BACKTEST_REPLAY_PASSWORD":"ta_backtest_worker_replay",
-  "TA_PAPER_OPERATOR_PASSWORD":"ta_paper_worker_operator",
-  "TA_PAPER_FORWARD_PASSWORD":"ta_paper_worker_forward"}
+  "TA_PAPER_LINEAR_PASSWORD":"ta_paper_worker_linear"}
 }
 CONDITIONAL={"TA_DELTA_POLL_PASSWORD":"ta_paper_poll","TA_SPOT_ADMISSION_PASSWORD":"ta_paper_spot_admission"}
 ENV_ROOT="/etc/tradeastra/split"
@@ -60,6 +56,8 @@ BLOCKERS=(
  "split_unit_environment_and_tls_private_custody_unwired",
  "workspace_vault_ciphertext_compatibility_and_key_transition_unverified",
  "complete_api_paper_private_stream_and_protection_parity_unverified",
+ "demo_forward_and_licensed_history_uncomposed",
+ "provider_and_assistant_parity_unverified",
  "actual_identity_group_acl_and_release_proof_unverified",
  "protected_flat_held_first_adoption_and_authorization_required"
 )
@@ -67,7 +65,7 @@ BLOCKERS=(
 def build_plan(attestation,release,closure_digest,socket_gid,paper_gid):
     try:
         require(exact(attestation,("revision","status","services","paper","testnet","actualPrivileges")))
-        require(attestation["revision"]=="b29-split-config.2" and attestation["status"]=="configuration_only" and attestation["actualPrivileges"]=="unverified")
+        require(attestation["revision"]=="b29-split-config.3" and attestation["status"]=="configuration_only" and attestation["actualPrivileges"]=="unverified")
         t=attestation["testnet"];p=attestation["paper"]
         require(exact(t,("configured","requestedArmed","runtimeHealth","physicalOwner")) and t["configured"] is True and type(t["requestedArmed"]) is bool and t["runtimeHealth"]==t["physicalOwner"]=="unverified")
         require(exact(p,("dbPort","flags")) and token(p["dbPort"],r"[1-9][0-9]{0,4}") and int(p["dbPort"])<=65535 and exact(p["flags"],FLAGS) and all(v in ("0","1") for v in p["flags"].values()))
@@ -94,7 +92,7 @@ def build_plan(attestation,release,closure_digest,socket_gid,paper_gid):
             {"path":RELEASE_ROOT+"/"+release,"kind":"directory","uid":0,"gid":None,"mode":None},
             {"path":RELEASE_ROOT+"/.kernel-owner.lock","kind":"file","uid":0,"gid":0,"mode":0o600}))
         layout.extend({"path":v["protectedEnvironmentPath"],"kind":"file","uid":0,"gid":0,"mode":0o600} for v in identities.values())
-        return {"revision":"b29-split-privilege-plan.1","status":"plan_only","activation":"FORBIDDEN","physicalOwner":"unverified",
+        return {"revision":"b29-split-privilege-plan.2","status":"plan_only","activation":"FORBIDDEN","physicalOwner":"unverified",
             "actualDatabasePrivileges":"unverified","release":{"sha":release,"closureDigest":closure_digest,"path":RELEASE_ROOT+"/"+release},
             "dbPort":p["dbPort"],"paperFlags":dict(flags),"requestedArmed":t["requestedArmed"],
             "identities":identities,"socketGroup":{"gid":socket_gid,"memberUids":[identities[s]["uid"] for s in ("kernel","api")]},

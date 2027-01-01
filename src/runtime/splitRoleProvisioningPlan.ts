@@ -14,7 +14,7 @@ import {kernelSessionRole,kernelSessionPassword,kernelSessionDefiner,kernelSessi
 const unavailable=()=>Error("Split role provisioning plan unavailable");
 const sha=(s:string)=>createHash("sha256").update(s).digest("hex");
 const checkName=(s:string)=>/^[a-z_][a-z0-9_]*$/.test(s);
-type Facts={group:"kernel"|"api"|"paper";database:string;role:string;key:string;schema:string;grantFacts:readonly string[];qualification:"fixture_contract"|"unimplemented"};
+type Facts={group:"kernel"|"api"|"paper";database:string;role:string;key:string;schema:string;grantFacts:readonly string[];qualification:"fixture_contract"};
 const role=(group:Facts["group"],database:string,name:string,key:string,schema:string,facts:readonly string[],qualification:Facts["qualification"]="fixture_contract"):Facts=>{
  if(!checkName(name)||!["ta_paper","ta_backtest"].includes(database)||!/^TA_[A-Z0-9_]+_PASSWORD$/.test(key)||new Set(facts).size!==facts.length)throw unavailable();
  return Object.freeze({group,database,role:name,key,schema,grantFacts:Object.freeze([...facts].sort()),qualification});
@@ -38,14 +38,8 @@ export function buildSplitRoleProvisioningPlan(input:unknown){
   [...s.functions.map(exec),...s.tables.map(read),...s.columns.flatMap(c=>c.columns.map(k=>"column:ta."+c.table+"."+k+":SELECT"))]));
  const research=stagedPaperResearchRoles(flags),linear=stagedContinuousWorkerRole(flags);
  for(const s of [research.identity,linear])roles.push(role("paper",s.database,s.role,s.key,"ta",[...s.functions.map(exec),...s.tables.map(read)]));
- // These roles are declared in the split profile, but corresponding runtime
- // ports and exact grants have not been qualified. No invented ACLs.
- for(const [db,name,key] of [
-  ["ta_backtest","ta_backtest_worker_linear","TA_PAPER_BACKTEST_LINEAR_PASSWORD"],
-  ["ta_backtest","ta_backtest_worker_replay","TA_PAPER_BACKTEST_REPLAY_PASSWORD"],
-  ["ta_paper","ta_paper_worker_operator","TA_PAPER_OPERATOR_PASSWORD"],
-  ["ta_paper","ta_paper_worker_forward","TA_PAPER_FORWARD_PASSWORD"]])
-  roles.push(role("paper",db!,name!,key!,"ta",[],"unimplemented"));
+ // Only existing composed worker lanes are inventoried. No placeholder credentials
+ // for unused legacy demo-forward/BACKTEST worker paths or dormant history.
  if(flags.TA_MARKET_PICKS==="1"||flags.TA_INTELLIGENCE_PICKS==="1")
   roles.push(role("paper","ta_paper","ta_paper_poll","TA_DELTA_POLL_PASSWORD","ta_testnet",[exec("ta_testnet.admit_poll(integer)")]));
  if(flags.TA_ONCHAIN_SPOT_PICKS==="1")
@@ -62,10 +56,10 @@ export function buildSplitRoleProvisioningPlan(input:unknown){
  ];
  // PUBLIC effective facts (unreachable without schema usage) are not direct
  // grants to be copied from the kernel readiness inventory.
- return Object.freeze({revision:"b29-split-role-plan.1",status:"offline_only",activation:"FORBIDDEN",
+ return Object.freeze({revision:"b29-split-role-plan.2",status:"offline_only",activation:"FORBIDDEN",
   flags,roles:Object.freeze(roles),definerPlans:Object.freeze(definerPlans),
   conditionalDefiners:Object.freeze(roles.filter(r=>r.role==="ta_paper_poll"||r.role==="ta_paper_spot_admission").map(r=>r.role+"_definer")),
   kernelExpectedPublicFacts:Object.freeze(dedicatedKernelPrivilegeFacts.filter(v=>v.startsWith("function:ta."))),
   loginInitially:false,actualEffectivePrivileges:"unverified",
-  blockers:Object.freeze(["unimplemented_worker_ports","actual_role_and_definer_install","protected_host_and_key_adoption","effective_acl_readiness_and_runtime_acceptance"])});
+  blockers:Object.freeze(["demo_forward_and_licensed_history_uncomposed","provider_private_stream_and_assistant_parity_unverified","actual_role_and_definer_install","protected_host_and_key_adoption","effective_acl_readiness_and_runtime_acceptance"])});
 }
