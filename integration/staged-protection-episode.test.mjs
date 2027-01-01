@@ -72,6 +72,8 @@ test("disposable PG durable episode and child-process lost ACK/owner replacement
  await expectWait(f,"owner");await expectWait(f,"already_claimed",replacement);
  // Late entry fill before terminal status means exact residual two lots,
  // not the original one. Recovered mark does not erase the latch.
+ await cut(f,f.cut("entry-canceled-zero"));await expectWait(f,"unverified",replacement);
+ await cut(f,f.cut("entry-terminal",{firstPrice:"99",secondPrice:"101"}));await expectWait(f,"unverified",replacement);
  await cut(f,f.cut("entry-terminal"));assert.equal((await run(f,replacement)).message.phase,"entry_terminal");
  assert.equal((await run(f,replacement,"lost-ack")).code,24);
  assert.equal((await row(f)).phase,"close_claimed");
@@ -79,7 +81,9 @@ test("disposable PG durable episode and child-process lost ACK/owner replacement
    {kind:"reduce_only",payload:{kind:"reduce_only",clientId:f.closeClientId,side:"sell",lots:"2"}}]);
  const third=randomUUID();await owner(f,third);await expectWait(f,"owner",replacement);
  await expectWait(f,"already_claimed",third); // no exact close lookup yet
- await cut(f,f.cut("close-working"));await expectWait(f,"already_claimed",third);
+ await cut(f,f.cut("close-working"));assert.equal((await run(f,third)).message.phase,"close_claimed");
+ assert.equal((await row(f)).closeReceipts.length,1);assert.equal((await effects(f)).length,2);
+ await cut(f,f.cut("close-terminal-zero"));await expectWait(f,"unverified",third);
  await cut(f,f.cut("close-terminal"));assert.equal((await run(f,third)).message.phase,"complete");
  assert.equal((await effects(f)).length,2);
 
@@ -104,4 +108,20 @@ test("disposable PG durable episode and child-process lost ACK/owner replacement
  await cut(j,j.cut("partial",{authorized:false}));changed.child.send("resume");
  assert.equal((await changed.done).message.admitted,false);assert.deepEqual(await effects(j),[]);
  await expectWait(j,"authority");
+ // Independent connection cannot commit an owner/cut replacement between
+ // the locked current-authority check and fake effect commit.
+ const k=await make(),lock=launch(k,k.owner,"hold-after-effect-lock");
+ assert.deepEqual(await new Promise((resolve,reject)=>{lock.child.once("message",resolve);lock.done.catch(reject);}),
+   {kind:"effect_locked",current:true});
+ const rival=await admin("ta_paper"),rivalOwner=randomUUID();
+ try{
+   await rival.query("set lock_timeout='200ms'");
+   await assert.rejects(rival.query(`update ${schema}.episode set owner=$2,cut=$3 where id=$1`,
+     [k.episodeId,rivalOwner,k.cut("partial",{authorized:false})]),{code:"55P03"});
+   assert.deepEqual(await effects(k),[]);
+ }finally{await rival.end();lock.child.send("resume");}
+ assert.equal((await lock.done).message.admitted,true);
+ await owner(k,rivalOwner);
+ await expectWait(k,"already_claimed",rivalOwner);
+ assert.equal((await effects(k)).length,1);
 });

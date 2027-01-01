@@ -25,7 +25,11 @@ A latch records the exact policy revision, scope, bot revision, entry client
 and venue IDs, original breached mark/basis/lots, and a deterministic digest
 of the qualifying cut. The fixture stores the immutable original cut and
 re-verifies it before transitions. A change to current mark does not erase a
-valid latch. The pure decision's simulated effects are **not execution
+valid latch. Every accepted observation retains prior exact immutable raw
+fill IDs and canonical digests; a terminal entry additionally freezes its
+disposition and complete receipt-set digest. A later contradictory lookup or
+erased/changed partial fill cannot cause progression or fake flatness. The
+pure decision's simulated effects are **not execution
 authorization**. The fixture's durable CAS claims one exact cancellation or
 one exact reduce-only suggestion before the fake venue can observe it.
 
@@ -52,7 +56,7 @@ breach cut, current fixture owner, current evidence and simulated effects.
 Unique entry/active-product indexes and exact compare-and-swap revision/owner
 checks serialize competing claims. A child process commits the durable claim
 before independently admitting an effect into a synthetic venue table; its
-current owner, unchanged current cut and gate are checked again. All receipts
+current owner, unchanged current cut and gate are checked again under a row lock held through mock-effect commit. All receipts
 come from synthetic fixtures through the actual capture and validation code.
 Actual existing fixture PostgreSQL gate and emergency shared quota are
 exercised, but its simulated venue admission is **not** a real exchange

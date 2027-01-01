@@ -5,7 +5,7 @@ import {admin} from "../../db/scripts/admin.mjs";
 import {latchStagedProtection,decideStagedProtection} from "../../src/testnet/stagedProtectionEpisode.ts";
 const [schema,id,owner,closeId,mode]=process.argv.slice(2);
 if(process.env.B03_HOST!=="127.0.0.1"||process.env.B29_STAGED_EPISODE_FIXTURE!=="1"||
-  !/^b29_episode_[a-f0-9]{32}$/.test(schema)||!["normal","lost-ack","crash-after-claim","hold-after-claim"].includes(mode))
+  !/^b29_episode_[a-f0-9]{32}$/.test(schema)||!["normal","lost-ack","crash-after-claim","hold-after-claim","hold-after-effect-lock"].includes(mode))
   throw Error("disposable fixture required");
 const db=await admin("ta_paper");
 try{
@@ -17,9 +17,9 @@ try{
  // Recompute the original immutable breach receipt rather than trusting
  // a later mutable mark or a proposed episode from a caller.
  const original=latchStagedProtection(row.breach_cut,id);
- const {phase,version,close,...immutable}=row.episode;
- const {phase:_p,version:_v,close:_c,...initial}=original??{};
- if(!original||canonical(immutable)!==canonical(initial))throw Error("invalid original fixture breach");
+ const {phase,version,close,entryReceipts,closeReceipts,entryTerminalDigest,lastObservedAt,...immutable}=row.episode;
+ const {phase:_p,version:_v,close:_c,entryReceipts:originalReceipts,closeReceipts:_cr,entryTerminalDigest:_td,lastObservedAt:_oa,...initial}=original??{};
+ if(!original||canonical(immutable)!==canonical(initial)||!originalReceipts.every(f=>entryReceipts.some(x=>canonical(f)===canonical(x))))throw Error("invalid original fixture breach");
  const {rows:[gate]}=await db.query("select ta_testnet.release_entry_allowed() as open");
  const cut={...row.cut,ownerCurrent:true,gateOpen:row.cut.gateOpen&&gate.open};
  let decision=decideStagedProtection(row.episode,cut,closeId);
@@ -44,13 +44,20 @@ try{
    // Mock venue admission binds current owner+revision atomically. No
    // production side-effect guarantee is inferred from this synthetic fence.
    await db.query("begin");
-   const admitted=await db.query(`insert into ${schema}.effect(id,kind,payload,owner,claim_version)
-     select id,$3,$4,owner,(episode->>'version')::int from ${schema}.episode
-     where id=$1 and owner=$2 and (episode->>'version')::int=$5
-     and cut is not distinct from $6::jsonb
-     and cut->>'authorized'='true' and cut->>'policyAuthorized'='true' and cut->>'gateOpen'='true'
-     and ta_testnet.release_entry_allowed() on conflict(id,kind) do nothing returning 1`,
-     [id,owner,decision.simulatedEffect.kind,decision.simulatedEffect,decision.episode.version,row.cut]);
+   // Lock the identity/cut row through the mock venue effect commit. A
+   // READ COMMITTED SELECT without this lock can race with owner replacement.
+   const {rows:[locked]}=await db.query(`select * from ${schema}.episode where id=$1 for update`,[id]);
+   const {rows:[currentGate]}=await db.query("select ta_testnet.release_entry_allowed() as open");
+   const current=locked&&locked.owner===owner&&locked.episode.version===decision.episode.version&&
+     canonical(locked.cut)===canonical(row.cut)&&locked.cut.authorized===true&&
+     locked.cut.policyAuthorized===true&&locked.cut.gateOpen===true&&currentGate.open===true;
+   if(mode==="hold-after-effect-lock"){
+     process.send?.({kind:"effect_locked",current:!!current});
+     await new Promise(resolve=>process.once("message",resolve));
+   }
+   const admitted=current?await db.query(`insert into ${schema}.effect(id,kind,payload,owner,claim_version)
+     values($1,$2,$3,$4,$5) on conflict(id,kind) do nothing returning 1`,
+     [id,decision.simulatedEffect.kind,decision.simulatedEffect,owner,decision.episode.version]):{rowCount:0};
    await db.query("commit");
    if(mode==="lost-ack"){await db.end();process.exit(24);}
    process.send?.({kind:"advance",phase:decision.episode.phase,admitted:admitted.rowCount===1});

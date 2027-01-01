@@ -9,13 +9,24 @@ test("simulated breach latch, one cancel, late fill, one exact reduce-only, term
  const cancel=decideStagedProtection(episode,f.cut("recovered"),f.closeClientId);
  assert.deepEqual(cancel.simulatedEffect,{kind:"cancel",venueOrderId:f.entryVenueId});assert.equal(cancel.episode.phase,"cancel_claimed");
  assert.deepEqual(decideStagedProtection(cancel.episode,f.cut("recovered"),f.closeClientId),{kind:"wait",reason:"already_claimed"});
+ assert.deepEqual(decideStagedProtection(cancel.episode,f.cut("entry-canceled-zero"),f.closeClientId),{kind:"wait",reason:"unverified"});
+ // Even a newly self-consistent cut with matching aggregate basis
+ // cannot rewrite the price of an earlier immutable receipt.
+ assert.deepEqual(decideStagedProtection(cancel.episode,f.cut("entry-terminal",{firstPrice:"99",secondPrice:"101"}),f.closeClientId),{kind:"wait",reason:"unverified"});
+ const one=decideStagedProtection(cancel.episode,f.cut("entry-canceled-partial",{step:5000}),f.closeClientId);
+ assert.equal(one.episode.phase,"entry_terminal");
+ assert.deepEqual(decideStagedProtection(one.episode,f.cut("entry-terminal",{step:6000}),f.closeClientId),{kind:"wait",reason:"unverified"});
  const confirmed=decideStagedProtection(cancel.episode,f.cut("entry-terminal"),f.closeClientId);
  assert.equal(confirmed.episode.phase,"entry_terminal");assert.equal(confirmed.simulatedEffect,null);
  const close=decideStagedProtection(confirmed.episode,f.cut("entry-terminal"),f.closeClientId);
  assert.deepEqual(close.simulatedEffect,{kind:"reduce_only",clientId:f.closeClientId,side:"sell",lots:"2"});
  assert.deepEqual(decideStagedProtection(close.episode,f.cut("entry-terminal"),f.closeClientId),{kind:"wait",reason:"already_claimed"});
- assert.deepEqual(decideStagedProtection(close.episode,f.cut("close-working"),f.closeClientId),{kind:"wait",reason:"already_claimed"});
- const done=decideStagedProtection(close.episode,f.cut("close-terminal"),f.closeClientId);
+ const observed=decideStagedProtection(close.episode,f.cut("close-working"),f.closeClientId);
+ assert.equal(observed.episode.phase,"close_claimed");assert.equal(observed.simulatedEffect,null);
+ assert.equal(observed.episode.closeReceipts.length,1);
+ assert.equal(decideStagedProtection(observed.episode,f.cut("close-terminal-zero"),f.closeClientId).kind,"wait");
+ assert.deepEqual(decideStagedProtection(observed.episode,f.cut("close-terminal",{firstClosePrice:"99"}),f.closeClientId),{kind:"wait",reason:"unverified"});
+ const done=decideStagedProtection(observed.episode,f.cut("close-terminal"),f.closeClientId);
  assert.equal(done.episode.phase,"complete");assert.equal(done.simulatedEffect,null);
  const residual=decideStagedProtection(close.episode,f.cut("close-partial-terminal"),f.closeClientId);
  assert.equal(residual.episode.phase,"residual_requires_review");assert.equal(residual.simulatedEffect,null);
