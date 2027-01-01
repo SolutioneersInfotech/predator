@@ -2,6 +2,7 @@
 // transition function cannot perform I/O, acquire an order capability, call
 // a provider, or grant release admission. Its emitted decisions are only
 // consumed by the disposable fixture ledger. No real execution adapter.
+import {createHash} from "node:crypto";
 import {canonical} from "../backtest/manifest.js";
 import {decimal} from "../quantitative/decimal.js";
 import {classifyOrderEvidence,type OrderScope,type CandidateIdentity,type OrderCandidate} from "./orderEvidence.js";
@@ -18,7 +19,7 @@ type Direction="buy"|"sell";
 type Close={clientId:string;side:Direction;lots:string};
 export type ProtectionEpisode={revision:typeof protectionEpisodeRevision;id:string;scope:OrderScope;botId:string;
   botRevision:number;product:string;symbol:string;entryClientId:string;entryVenueId:string;
-  entrySide:Direction;entryLots:string;breachAt:string;breachLots:string;breachEntry:string;breachMark:string;stopLossPct:string;
+  entrySide:Direction;entryLots:string;breachAt:string;breachLots:string;breachEntry:string;breachMark:string;stopLossPct:string;breachDigest:string;
   phase:Phase;version:number;close:Close|null};
 export type StageCut={scope:OrderScope;authenticatedScope:OrderScope;bot:StoredBotRecord;
   snapshot:TestnetBrokerStatus;accountStamp:string;accountConnected:boolean;accountError:boolean;
@@ -34,7 +35,6 @@ const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const client=/^[a-f0-9]{32}$/;
 const integer=/^-?(0|[1-9]\d{0,14})$/;
 const positive=(v:unknown):v is string=>typeof v==="string"&&/^(0|[1-9]\d{0,19})(\.\d{1,18})?$/.test(v)&&decimal(v)>0n;
-const terminal=new Set(["observed_filled","observed_canceled"]);
 const validFill=(v:string)=>/^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(v);
 type Classified=Extract<ReturnType<typeof classifyOrderEvidence>,{kind:"classified"}>["orders"][number];
 type Qualified={orders:readonly Classified[];lots:bigint;position:TestnetBrokerStatus["positions"][number]|undefined};
@@ -54,7 +54,9 @@ function qualify(c:StageCut):Qualified{
     journal.fills.every(f=>validFill(f.venueId))&&new Set(journal.fills.map(f=>f.venueId.replaceAll("-",""))).size===journal.fills.length);
   const open=recoverOpenOrders(snapshot.sync.orderEvidence,scope,c.accountStamp,
     {positions:snapshot.positions,orders:snapshot.orders,fills:snapshot.fills},now);
-  need(open);
+  need(open&&snapshot.orders.length===open.orders.length&&snapshot.orders.every(p=>
+    p.symbol===bot.symbol&&open.orders.some(o=>o.id===p.id&&o.product_id===p.productId&&o.side===p.side&&
+      o.size===p.size&&o.unfilled_size===p.remaining&&o.state===p.state&&o.reduce_only===p.reduceOnly)));
   const candidates:OrderCandidate[]=[],expectedCandidates:CandidateIdentity[]=[];
   for(const i of journal.intents){
     need(c.index.some(r=>r.tenantId===scope.tenantId&&r.memberId===scope.memberId&&r.botId===bot.id&&r.product===bot.instrumentId&&r.clientId===i.clientId&&r.state===i.state));
@@ -115,6 +117,8 @@ export function latchStagedProtection(c:StageCut,episodeId:string):ProtectionEpi
       product:c.bot.instrumentId,symbol:c.bot.symbol,entryClientId:order.clientId,entryVenueId:order.venueOrderId,
       entrySide:order.side,entryLots:order.size,breachAt:c.accountStamp,breachLots:String(q.lots),
       breachEntry:position.entryPrice,breachMark:position.markPrice,stopLossPct:c.bot.stopLossPct,
+      breachDigest:createHash("sha256").update(canonical({scope:c.scope,botId:c.bot.id,botRevision:c.bot.revision,
+        stopLossPct:c.bot.stopLossPct,stamp:c.accountStamp,snapshot:c.snapshot,journal:c.journal,index:c.index})).digest("hex"),
       phase:"latched",version:1,close:null};
   }catch{return null;}
 }
@@ -129,11 +133,12 @@ export function decideStagedProtection(e:ProtectionEpisode,c:StageCut,closeClien
   try{
     if(!fence(c))return wait("authority");
     if(c.gateOpen!==true)return wait("gate");
-    need(e.revision===protectionEpisodeRevision&&uuid.test(e.id)&&sameOrderScope(e.scope,c.scope)&&
+    need(e.revision===protectionEpisodeRevision&&uuid.test(e.id)&&/^[a-f0-9]{64}$/.test(e.breachDigest)&&sameOrderScope(e.scope,c.scope)&&
       e.botId===c.bot.id&&e.botRevision===c.bot.revision&&e.product===c.bot.instrumentId&&e.symbol===c.bot.symbol&&
-      e.stopLossPct===c.bot.stopLossPct&&Number.isSafeInteger(e.version)&&e.version>0&&
+      e.stopLossPct===c.bot.stopLossPct&&positive(e.stopLossPct)&&Number.isSafeInteger(e.version)&&e.version>0&&e.version<Number.MAX_SAFE_INTEGER&&
       Date.parse(c.accountStamp)>=Date.parse(e.breachAt)&&positive(e.breachEntry)&&positive(e.breachMark)&&
-      integer.test(e.breachLots)&&BigInt(e.breachLots)!==0n&&
+      integer.test(e.breachLots)&&BigInt(e.breachLots)!==0n&&/^[1-9]\d{0,14}$/.test(e.entryLots)&&
+      (e.entrySide==="buy"?BigInt(e.breachLots)>0n&&BigInt(e.breachLots)<BigInt(e.entryLots):e.entrySide==="sell"&&BigInt(e.breachLots)<0n&&-BigInt(e.breachLots)<BigInt(e.entryLots))&&
       protectionMove(Number(e.breachEntry),Number(e.breachMark),Number(e.breachLots))<=-Number(e.stopLossPct));
     if(e.phase==="complete"||e.phase==="residual_requires_review")return wait("residual");
     const q=qualify(c),entry=q.orders[0]!;
