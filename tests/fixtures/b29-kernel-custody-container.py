@@ -9,7 +9,7 @@ assert list(Path('/sys/class/net').iterdir())==[Path('/sys/class/net/lo')]
 WORKER='''import net from "node:net";import fs from "node:fs";
 import {observeCrossUidCustody,crossUidPath,sameCrossUidAncestors,sameCrossUidSocket} from "./testnetCrossUidPath.js";
 const c={version:"testnet-cross-uid-path.1",kernelUid:2101,apiUid:2102,socketGid:2103},p=crossUidPath("control.sock"),pin="AA:".repeat(31)+"AA";
-process.umask(0o077);if(process.getuid()!==2101||process.getgid()!==2103||fs.fstatSync(7).uid!==0)throw Error("fixture identity");
+process.umask(0o077);if(process.getuid()!==2101||process.getgid()!==2103||fs.fstatSync(7).uid!==0||fs.fstatSync(8).ino!==fs.fstatSync(7).ino)throw Error("fixture identity");
 const pre=observeCrossUidCustody(c,"kernel",p,"control.sock",pin,"directory");const s=net.createServer(x=>x.destroy());s.listen(p,()=>{const bound=observeCrossUidCustody(c,"kernel",p,"control.sock",pin,"bound");if(!sameCrossUidAncestors(pre,bound))throw Error("fixture custody");fs.chmodSync(p,0o660);const ready=observeCrossUidCustody(c,"kernel",p,"control.sock",pin,"ready");if(!sameCrossUidSocket(bound,ready))throw Error("fixture custody");process.stdout.write("fixture-kernel-ready\\n");});
 '''
 API='''import fs from "node:fs";import {observeCrossUidCustody,crossUidPath} from "./testnetCrossUidPath.js";
@@ -46,7 +46,11 @@ def serve(role):
     if role=='kernel':
         fd=lockfd();fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         if fd!=LOCKFD:os.dup2(fd,LOCKFD,inheritable=True);os.close(fd)
-        os.set_inheritable(LOCKFD,True);release=ROOT/RELEASE;uid=KUID;script='worker.js'
+        os.set_inheritable(LOCKFD,True)
+        # Distinct open-file description on the same inode, deliberately not locked.
+        other=lockfd()
+        if other!=8:os.dup2(other,8,inheritable=True);os.close(other)
+        os.set_inheritable(8,True);release=ROOT/RELEASE;uid=KUID;script='worker.js'
     else:release=(ROOT/'current').resolve(strict=True);uid=AUID;script='api.js'
     assert release in (ROOT/RELEASE,ROOT/NEXT);os.chdir(release);os.umask(0o077);os.setgroups([]);os.setgid(GID);os.setuid(uid)
     os.execve(NODE,[NODE,str(release/'dist/runtime'/script)],{'PATH':'/usr/local/bin:/usr/bin:/bin'})
