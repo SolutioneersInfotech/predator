@@ -7,7 +7,7 @@ import {fileURLToPath} from "node:url";
 import {once} from "node:events";
 import {randomUUID} from "node:crypto";
 import tls from "node:tls";
-import {disconnectRequest,tokenB,scopeB,secret} from "../tests/fixtures/b29-disconnect-uds-process.mjs";
+import {disconnectRequest,tokenA,tokenB,scopeB,secret} from "../tests/fixtures/b29-disconnect-uds-process.mjs";
 import {config,request} from "../tests/fixtures/b29-read-uds-process.mjs";
 import {encodeControlRead,readMaxReply} from "../src/runtime/testnetControlReadV2.ts";
 import {createPrivateDisconnectClient,createPrivateEnrollClient,createPrivateCommandClient,createPrivateReadClient,createReadFrameDecoder} from "../src/runtime/testnetControlUds.ts";
@@ -59,5 +59,11 @@ test("fixed disconnect UDS mTLS: credential disconnect scope, API replacement du
  assert.equal((await ask(api,disconnectRequest())).result.ok,true);assert.equal((await ask(kernel,"state")).calls.length,4);
  await ask(kernel,"bad");const bad=await ask(api,disconnectRequest());assert.deepEqual(bad,{result:{ok:false,code:"outcome_unknown"}});assert.ok(!JSON.stringify(bad).includes(secret));
  await ask(kernel,"disabled");assert.deepEqual(await ask(api,disconnectRequest()),{result:{ok:false,code:"unavailable"}});assert.equal((await ask(kernel,"state")).calls.length,5);
+ // Actual API adapter composition against same fixed native socket.
+ await ask(kernel,"normal");
+ assert.equal((await ask(api,{bound:true,token:tokenB,expectedToken:tokenB})).result.value.state,"disconnected");
+ assert.deepEqual((await ask(kernel,"state")).calls.at(-1),{scope:scopeB});
+ assert.deepEqual(await ask(api,{bound:true,token:tokenB,expectedToken:tokenA}),{error:"forbidden"});
+ assert.equal((await ask(kernel,"state")).calls.length,6);
  const done=once(kernel,"exit");kernel.send("close");await done;
 });
