@@ -68,4 +68,20 @@ class Custody(unittest.TestCase):
   for path in ['/system.slice/kernel.service','/system.slice/kernel.service/child','/system.slice','/','/system.slice/../api']:
    args=fixture();args[0]['api']['cgroup']=path;args[4]['cgroup']=path
    with self.subTest(path=path),self.assertRaises(m.Unverified):m.verify_custody(*args)
+
+class StagedUnitPin(unittest.TestCase):
+ def test_exact_fixed_unit_no_discovery_or_reloaded_legacy(self):
+  values=dict(Id=m.STAGED_KERNEL_UNIT,LoadState='loaded',ActiveState='active',SubState='running',
+      MainPID='101',ExecMainPID='101',ControlGroup=m.STAGED_KERNEL_CGROUP,FragmentPath=m.STAGED_KERNEL_FRAGMENT,
+      DropInPaths='',NeedDaemonReload='no')
+  wire=lambda x:'\n'.join(f'{k}={v}' for k,v in x.items())
+  self.assertEqual(m.parse_staged_kernel_unit(wire(values)),{'pid':101,'cgroup':m.STAGED_KERNEL_CGROUP})
+  for key,value in [('Id','tradeastra@worker.service'),('LoadState','not-found'),('ActiveState','activating'),
+      ('SubState','dead'),('MainPID','1'),('MainPID','0101'),('ExecMainPID','102'),('ControlGroup','/other'),
+      ('FragmentPath','/tmp/unit'),('DropInPaths','/etc/systemd/system/foreign.conf'),('NeedDaemonReload','yes')]:
+   with self.subTest(key=key),self.assertRaises(m.Unverified):
+    m.parse_staged_kernel_unit(wire(dict(values,**{key:value})))
+  for raw in [wire(values)+'\nMainPID=102',wire(values)+'\nEnvironment=secret',wire(values).replace('NeedDaemonReload=no',''), '']:
+   with self.assertRaises(m.Unverified):m.parse_staged_kernel_unit(raw)
+
 if __name__=='__main__':unittest.main()

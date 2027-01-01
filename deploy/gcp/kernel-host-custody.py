@@ -491,3 +491,82 @@ def run_scan_readiness_heartbeat(expected,measured,paper_gid,stop):
             supervisor.refresh_once()
             stop.wait(0.25)
     finally:supervisor.close()
+
+# Future split service identity only; never query or retarget the active
+# legacy tradeastra@worker unit. This is a read-only pin builder, not a unit
+# installer/launcher, and is intentionally not invoked by deployment scripts.
+STAGED_KERNEL_UNIT='tradeastra-split-kernel.service'
+STAGED_KERNEL_CGROUP='/system.slice/'+STAGED_KERNEL_UNIT
+STAGED_KERNEL_FRAGMENT='/etc/systemd/system/'+STAGED_KERNEL_UNIT
+STAGED_KERNEL_LOCK='/opt/tradeastra/.kernel-owner.lock'
+STAGED_KERNEL_LOCK_FD=7
+_UNIT_KEYS=('Id','LoadState','ActiveState','SubState','MainPID','ExecMainPID','ControlGroup','FragmentPath','DropInPaths','NeedDaemonReload')
+
+def parse_staged_kernel_unit(raw):
+    """Exact sanitized systemd properties, no argv/environment or discovery."""
+    try:
+        require(type(raw) is str and len(raw)<=8192)
+        values={}
+        for line in raw.splitlines():
+            key,sep,value=line.partition('=')
+            require(sep=='=' and key in _UNIT_KEYS and key not in values and '\x00' not in value)
+            values[key]=value
+        require(set(values)==set(_UNIT_KEYS) and values['Id']==STAGED_KERNEL_UNIT and
+            values['LoadState']=='loaded' and values['ActiveState']=='active' and values['SubState']=='running' and
+            values['ControlGroup']==STAGED_KERNEL_CGROUP and values['FragmentPath']==STAGED_KERNEL_FRAGMENT and
+            values['DropInPaths']=='' and values['NeedDaemonReload']=='no')
+        pid=values['MainPID'];require(re.fullmatch('[1-9][0-9]{0,9}',pid) and int(pid)>1 and values['ExecMainPID']==pid)
+        return {'pid':int(pid),'cgroup':STAGED_KERNEL_CGROUP}
+    except Exception:raise Unverified() from None
+
+def _systemd_staged_kernel_identity():
+    import subprocess
+    command=['/usr/bin/systemctl','show','--no-pager',*['--property='+key for key in _UNIT_KEYS],STAGED_KERNEL_UNIT]
+    require(os.geteuid()==0)
+    try:
+        result=subprocess.run(command,check=True,capture_output=True,text=True,timeout=2,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+        return parse_staged_kernel_unit(result.stdout)
+    except Exception:raise Unverified() from None
+
+def _root_file_digest(path):
+    import hashlib
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        first=os.fstat(fd)
+        require(stat.S_ISREG(first.st_mode) and first.st_uid==0 and first.st_nlink==1 and not first.st_mode&0o7022 and first.st_size<=65536)
+        data=os.read(fd,65537);last=os.fstat(fd)
+        require(len(data)==first.st_size and pair(first)==pair(last) and first.st_mtime_ns==last.st_mtime_ns and first.st_ctime_ns==last.st_ctime_ns and pair(os.lstat(path))==pair(first))
+        return hashlib.sha256(data).hexdigest()
+    finally:os.close(fd)
+
+def capture_staged_kernel_pin(release,closure_digest,approved_fragment_digest,kernel_uid,socket_gid,measured):
+    """Read only: independently approved artifact + exact root systemd unit,
+    fixed inherited lock FD, fixed root lock and executable. Does not create
+    ownership, scan readiness, services, keys or a physical owner receipt.
+    Caller must supply previously approved artifact and unit digests.
+    """
+    try:
+        require(os.geteuid()==0 and re.fullmatch('[a-f0-9]{40}',release) and
+            re.fullmatch('[a-f0-9]{64}',closure_digest) and re.fullmatch('[a-f0-9]{64}',approved_fragment_digest))
+        require(integer(kernel_uid) and kernel_uid>=1000 and integer(socket_gid) and socket_gid>=1000)
+        require(measured['format']=='tradeastra-kernel-full-artifact-v1' and measured['release']==release and
+            measured['digest']==closure_digest and integer(measured['entries']) and measured['entries']>0 and integer(measured['bytes']))
+        require(_root_file_digest(STAGED_KERNEL_FRAGMENT)==approved_fragment_digest)
+        first=_systemd_staged_kernel_identity()
+        path='/opt/tradeastra/'+release
+        r=os.lstat(path);l=os.lstat(STAGED_KERNEL_LOCK);node=os.stat('/usr/bin/node');node_link=os.lstat('/usr/bin/node')
+        require(stat.S_ISDIR(r.st_mode) and r.st_uid==0 and not r.st_mode&0o7022 and
+          stat.S_ISREG(l.st_mode) and l.st_uid==0 and l.st_gid==0 and stat.S_IMODE(l.st_mode)==0o600 and l.st_nlink==1 and
+          stat.S_ISREG(node.st_mode) and node.st_uid==0 and not node.st_mode&0o7022 and node_link.st_uid==0)
+        snap=process_snapshot(first['pid'])
+        kernel=dict(pid=first['pid'],starttime=snap['starttime'],cgroup=first['cgroup'],cwd=pair(r),exe=pair(node))
+        verify_process(kernel,snap,kernel_uid,socket_gid)
+        require(snap['state'] in ('R','S'))
+        expected=dict(release=release,closureDigest=closure_digest,kernelUid=kernel_uid,socketGid=socket_gid,
+          kernel=kernel,lockFd=STAGED_KERNEL_LOCK_FD,lockIdentity=pair(l))
+        _verify_current_physical_kernel(expected,measured)
+        require(first==_systemd_staged_kernel_identity() and _root_file_digest(STAGED_KERNEL_FRAGMENT)==approved_fragment_digest and
+          pair(os.lstat(path))==pair(r) and pair(os.lstat(STAGED_KERNEL_LOCK))==pair(l) and pair(os.stat('/usr/bin/node'))==pair(node))
+        _verify_current_physical_kernel(expected,measured)
+        return expected
+    except Exception:raise Unverified() from None
