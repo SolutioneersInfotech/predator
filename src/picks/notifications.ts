@@ -7,17 +7,22 @@ import type {createSessionAuthority,Session} from "../session/authority.js";
 import type {Binding} from "../runtime/config.js";
 import type {AccountScope} from "../storage/operationalStore.js";
 
-export function noticeAccess(env:NodeJS.ProcessEnv,permissions:readonly string[]){
+export type NoticeCapabilities=Readonly<{marketPicks:boolean;testnetConfigured:boolean}>;
+export function noticeAccessForCapabilities(capabilities:NoticeCapabilities,permissions:readonly string[]){
     const sources:string[]=[];
     if(permissions.includes("picks.read")){
         sources.push("picks");
-        if(env.TA_MARKET_PICKS==="1")sources.push("market");
+        if(capabilities.marketPicks)sources.push("market");
     }
     if(permissions.includes("bot.manage")&&permissions.includes("audit.read")){
         sources.push("paper");
-        if((env.TA_TESTNET_SECRET_KEY?.length??0)>=32)sources.push("testnet");
+        if(capabilities.testnetConfigured)sources.push("testnet");
     }
     return sources;
+}
+
+export function noticeAccess(env:NodeJS.ProcessEnv,permissions:readonly string[]){
+ return noticeAccessForCapabilities({marketPicks:env.TA_MARKET_PICKS==="1",testnetConfigured:(env.TA_TESTNET_SECRET_KEY?.length??0)>=32},permissions);
 }
 
 export function notificationRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,
@@ -52,8 +57,8 @@ export function notificationRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof 
 }
 
 // One independent connection and at most one outstanding batch. Never queue trading work behind it.
-export function noticeProjector(env:NodeJS.ProcessEnv,now=Date.now){
-    const store=createFuturesStore("PAPER",env,1);
+export type NoticeStore=Pick<ReturnType<typeof createFuturesStore>,"projectNotices"|"close">;
+function projectNotices(store:NoticeStore,accessFor:(permissions:readonly string[])=>string[],now:()=>number){
     let pending:Promise<void>|undefined,index=0,due=0;
     const backoff=new Map<string,{until:number;failures:number}>();
     return {
@@ -64,7 +69,7 @@ export function noticeProjector(env:NodeJS.ProcessEnv,now=Date.now){
             const key=JSON.stringify([b.tenantId,b.memberId,b.accounts.PAPER]);
             const prior=backoff.get(key);
             if(prior&&prior.until>now())return;
-            const access=noticeAccess(env,b.permissions);
+            const access=accessFor(b.permissions);
             if(!access.length)return;
             pending=store.projectNotices({tenantId:b.tenantId,accountId:b.accounts.PAPER,memberId:b.memberId},access)
                 .then(()=>{backoff.delete(key);},()=>{
@@ -75,4 +80,12 @@ export function noticeProjector(env:NodeJS.ProcessEnv,now=Date.now){
         },
         async close(){await pending;await store.close();}
     };
+}
+
+export function configuredNoticeProjector(store:NoticeStore,capabilities:NoticeCapabilities,now=Date.now){
+ const fixed=Object.freeze({...capabilities});
+ return projectNotices(store,permissions=>noticeAccessForCapabilities(fixed,permissions),now);
+}
+export function noticeProjector(env:NodeJS.ProcessEnv,now=Date.now){
+ return projectNotices(createFuturesStore("PAPER",env,1),permissions=>noticeAccess(env,permissions),now);
 }

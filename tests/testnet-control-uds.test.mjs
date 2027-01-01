@@ -99,18 +99,26 @@ test("private endpoint path trust rejects mismatched euid, writable ancestors, p
  chmodSync(root,0o755);assert.throws(()=>validatePrivateReadPath(base,"directory"));
 });
 
-test("integrated read, admission and reveal capabilities have disjoint protocol and socket boundaries",async()=>{
-    const {bindPrivateReadProtocol,bindPrivateAdmissionProtocol,bindPrivateRevealProtocol,
-        createPrivateReadClient,createPrivateAdmissionClient,createPrivateRevealClient,
-        startPrivateReadServer,startPrivateAdmissionServer,startPrivateRevealServer}=await import("../src/runtime/testnetControlUds.ts");
+test("all staged private capabilities have disjoint protocol and socket boundaries",async()=>{
+    const uds=await import("../src/runtime/testnetControlUds.ts");
     const {readProtocol}=await import("../src/runtime/testnetControlReadV2.ts");
     const {admissionProtocol}=await import("../src/runtime/testnetControlAdmission.ts");
     const {revealProtocol}=await import("../src/runtime/testnetControlReveal.ts");
+    const {enrollProtocol}=await import("../src/runtime/testnetControlEnroll.ts");
+    const {disconnectProtocol}=await import("../src/runtime/testnetControlDisconnect.ts");
+    const {commandProtocol}=await import("../src/runtime/testnetControlCommand.ts");
+    const {retirementProtocol}=await import("../src/runtime/testnetControlRetirement.ts");
+    const {refreshProtocol}=await import("../src/runtime/testnetControlRefresh.ts");
     const sentinel=Buffer.from('{"fixture":true}'),seen=[];
     const capabilities=[
-        {protocol:readProtocol,bind:bindPrivateReadProtocol,client:createPrivateReadClient,start:startPrivateReadServer,socket:"control.sock"},
-        {protocol:admissionProtocol,bind:bindPrivateAdmissionProtocol,client:createPrivateAdmissionClient,start:startPrivateAdmissionServer,socket:"admission.sock"},
-        {protocol:revealProtocol,bind:bindPrivateRevealProtocol,client:createPrivateRevealClient,start:startPrivateRevealServer,socket:"reveal.sock"},
+        {protocol:readProtocol,bind:uds.bindPrivateReadProtocol,client:uds.createPrivateReadClient,start:uds.startPrivateReadServer,socket:"control.sock"},
+        {protocol:admissionProtocol,bind:uds.bindPrivateAdmissionProtocol,client:uds.createPrivateAdmissionClient,start:uds.startPrivateAdmissionServer,socket:"admission.sock"},
+        {protocol:revealProtocol,bind:uds.bindPrivateRevealProtocol,client:uds.createPrivateRevealClient,start:uds.startPrivateRevealServer,socket:"reveal.sock"},
+        {protocol:enrollProtocol,bind:uds.bindPrivateEnrollProtocol,client:uds.createPrivateEnrollClient,start:uds.startPrivateEnrollServer,socket:"enroll.sock"},
+        {protocol:disconnectProtocol,bind:uds.bindPrivateDisconnectProtocol,client:uds.createPrivateDisconnectClient,start:uds.startPrivateDisconnectServer,socket:"disconnect.sock"},
+        {protocol:commandProtocol,bind:uds.bindPrivateCommandProtocol,client:uds.createPrivateCommandClient,start:uds.startPrivateCommandServer,socket:"command.sock"},
+        {protocol:retirementProtocol,bind:uds.bindPrivateRetirementProtocol,client:uds.createPrivateRetirementClient,start:uds.startPrivateRetirementServer,socket:"retirement.sock"},
+        {protocol:refreshProtocol,bind:uds.bindPrivateRefreshProtocol,client:uds.createPrivateRefreshClient,start:uds.startPrivateRefreshServer,socket:"refresh.sock"},
     ];
     for(const owner of capabilities){
         const dispatch=owner.bind(async()=>{seen.push(owner.protocol);return sentinel;});

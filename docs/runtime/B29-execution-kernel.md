@@ -171,3 +171,169 @@ The factory is single-start/single-close and accepts cancellation of an **alread
 The opt-in **test-only dependency seam** permits a real restricted store with enumeration narrowed to the fixture's generated scope because hosted integration suites share a disposable database. Readiness, grants, actual PG transactions/locks, journal operations and shared quota remain real. The subprocess fixture uses a synthetic GET-only venue and separate representative v1/v2 read-only component processes with only the existing PAPER identity role (not the TESTNET key/operator password); they exercise different fixture read-policy paths, not two deployed API release binaries. Tests verify current directory grant removal, stable owner PID and serial cadence, one durable pending cancellation observation with no duplicate intent/venue write, failed startup with wrong identity/operator credentials or an already lost owner, no auto-restart, owner loss during an already admitted mocked GET, no following adapter admission and bounded cleanup. This is meaningful local current-engine/database process lifecycle evidence, not actual broker protection or OS custody.
 
 **Not production acceptance.** No root-pinned physical supervisor, separate service UID/cgroup, private control ingress, durable ownership epoch, complete credential or key-separation/rotation proof, real release-compatible component binary swap, working-order/partial-exposure protection or online safe adoption is established by this staged factory. It must not run beside the production worker, infer custody from same-process flags/signals, or be activated to relax existing release safeguards. Real split composition/rollback and unchanged protective ownership require the separate reviewed plan above. #105 remains open.
+### Staged mark-protection coverage diagnostic (not runtime activation)
+
+The current running TESTNET worker reconciles existing unresolved intents
+before evaluating stop-loss and take-profit marks. An unsettled lookup returns
+before that mark path; separate recovery traversal can also defer the bot for
+the current tick, and startup reconciliation can pause it. The two paths must
+not be confused: a known partially filled entry may already have exposure even
+while a remaining order can increase that exposure. An uncertain POST outcome
+must not be interpreted as no order and must not cause a second protective
+submission. The database's canonical execution context serializes an admitted
+intent insert, not an independent universal single-nonterminal-intent invariant.
+
+`collectProtectionCoverage` is **staged, read-only, not called by the running
+worker/API/release gate**. It reuses the existing committed signed-GET order
+collector, account snapshot freshness and receipt digest, exact scoped
+journal, complete fill history from flat genesis and existing directional
+mark function. It does not make a refresh, venue request, read credentials,
+reserve an intent, perform an action, or affect trading. Separate canonical
+lock acquisitions avoid nested collector locks; exact persisted account,
+bot, journal, index and watermark checks refuse a changed cut, including
+late receipts. The capture's original 15-second evidence interval is
+rechecked at the final cut. Scope and authorization are rechecked; histories
+over the existing 100-order or complete-fill bounds, explicit identity
+contradiction, duplicate UUID aliases, hidden/disposed same-instrument peers,
+unowned working orders, lost ACK, missing receipts or stale evidence cannot
+produce a positive coverage conclusion.
+
+A demonstrated narrow case is a single flat-genesis entry with one exact
+attributed partial fill and a verified working remainder. Matching net
+inventory and a breached mark allow the diagnostic to say that
+`reconciliation_blocks_mark_path`; the remaining entry lots are separately
+reported, not added to the current position or assumed filled. A terminal
+history additionally needs existing exact daily-loss replay, including cost
+basis; a paused bot cannot be called protected merely because the order
+settled. More complicated partial close/reopen and mixed historical
+nonterminal cases are explicitly unverified pending a qualified replay.
+All result kinds are diagnostic only, and every observed result carries
+`coverage: "not_proven"`. Even `mark_path_candidate` is not dispatch
+authorization, guaranteed execution, continuous protection, or a pass of
+the B29 release gate.
+
+The disposable PostgreSQL fixture uses the real current reconciliation and
+snapshot persistence with mock GET-only venue transport, a lost-ACK intent,
+partial entry and late fill, an unowned competing order, stale capture and
+same-instrument peer. It observes the prior mark-path gap, refuses incomplete
+ownership, and checks that collecting this diagnostic itself does not mutate
+the journal or issue any request. No real account or order is involved.
+
+Closing the remaining gap is a distinct policy decision, not an evidence
+classifier change. Options need separate review and representative tests:
+
+- Keep observing and reconcile the outstanding entry; no second send is
+  allowed, but a breached mark remains unprotected until settlement.
+- An explicitly authorized order-management policy could first prove and
+  cancel the outstanding entry remainder, then re-read exact fills and
+  current position before any protective reduce-only exit. Cancellation/ACK
+  loss, late fills between observations, repeated recovery, stale data,
+  emergency priority quota, and only-one-owner semantics require a durable
+  protocol; a cancel response alone is never proof of flatness.
+- Venue-native conditional protection could be considered only with verified
+  provider support, authenticated ownership, trigger and reduce-only semantics,
+  exact size adjustment/fill reconciliation and loss/restart tests. Its
+  availability is not established in this fixture.
+
+Neither protective cancellation, flattening, parallel submission nor native
+conditional orders are implemented/enabled here. No deployment safeguard is
+relaxed; continuous protection for partially filled or unresolved orders
+remains unproven.
+
+### Staged broker enrollment and rotation capability
+
+`testnet-control-enroll.1` is an independent, opt-in private protocol on fixed
+`enroll.sock`; it is not a general command/read forwarder. It defaults disabled
+and is not wired to either production process. It carries only the existing
+`TestnetEnrollRequest` through locally pinned mutual TLS, with scope derived
+from the current session, origin/CSRF, revision, and required account/bot/audit
+grants. The existing authorized HTTPS API necessarily receives plaintext
+credentials in request memory before forwarding; this boundary does **not**
+isolate in-flight enrollment from a hostile API process. JS strings and runtime
+copies cannot be guaranteed zeroized. Never log, cache or persist the frame,
+request or credential outside the existing encrypted kernel broker record.
+
+The dispatcher releases the preflight identity transaction before GET-only
+preparation. Existing enrollment code owns the final canonical venue lock,
+current identity fence, generation CAS, watermark, deployment admission, and
+15-second preparation evidence bound; the capability rechecks expiry, signal
+and flag at the final fence and requires current authorization again before
+disclosure. Neither the raw key nor signing secret is returned; the existing
+masked status is schema-checked and full credential echoes rejected. There is
+no receipt, implicit retry or cached response. A failure once preparation
+begins or transport loss after sending is outcome unknown, not evidence the
+mutation rolled back; verify current authorized status before any deliberate
+new enrollment. The mock GET and native AF_UNIX/mTLS fixtures use synthetic
+credentials only. No provider calls, database migrations or runtime wiring
+are introduced by this stage.
+
+### Staged broker disconnect capability
+
+The dedicated fixed `disconnect.sock` uses the independent
+`testnet-control-disconnect.1` protocol, disabled by default and not wired
+in production. Only the existing empty request is accepted; no caller scope,
+force, stale snapshot, or alternative operation is admitted. The token-derived
+member/tenant, exact session revision, required account/bot/audit grants,
+origin and CSRF are checked before preparation, at the existing service's final
+authority fence, and before disclosing a successful result.
+
+The sole implementation is the existing safe `service.disconnect` from #148.
+It performs the fresh owner-bound GET-only flat-account verification, complete
+journal reconciliation, canonical generation/cut and transactional deletion
+checks. The private ABI does not duplicate that logic, expose credentials or
+return a cached snapshot: success is only the existing canonical empty
+disconnected status. Any failure after preparation starts or a lost response
+is outcome unknown, never a claim that no deletion occurred. There is no
+automatic retry or command receipt. An explicit subsequent authorized request
+may observe already disconnected without any additional mutation or GET.
+No provider access, runtime wire-up or migration is introduced here.
+
+Enrollment additionally retains at most 256 opaque digests of admitted request
+IDs for the 30-second hard bound in the kernel process. It rejects repeated
+IDs as outcome unknown and fails closed when full or the admission clock
+regresses. This is not a result cache, credential store or durable exactly-once
+guarantee across process restart. A deliberate new request still requires current
+authorization and new ID; do not retry an unknown enrollment automatically.
+
+### Staged API request adapter
+
+`testnetControlApi.ts` is a disabled-by-default, unwired API-side client
+factory. It checks current server-authenticated session/token, exact HTTPS
+origin and CSRF for POST-shaped operations, existing permissions, and
+session revision/expiry, both before one fixed IPC call and before any reply
+disclosure. Read GETs retain nullable Origin/CSRF, except resume preview
+requires CSRF; watch additionally requires stream.read and its existing
+kernel canonical PAPER-anchor fence. No API identity transaction is held
+over the IPC call. Client transport pins the eight separate socket names
+and uses the existing codecs/DTOs. No generic caller-provided scope, local
+service/key/store fallback, provider connection, receipt reconstruction or
+automatic retry is admitted.
+
+Future HTTP integration must supply only the trusted token/session from
+existing auth middleware and exact request headers (normalize absent header
+to null), keep existing HTTP method, body/query and schema validation,
+Cache-Control and reveal no-ETag behavior, and map `PrivateTestnetApiError`
+fields without treating unknown outcomes as retryable. It must not wrap
+adapter calls in the old local `withSession` transaction. It must retain
+protected same-session structural query validation and all existing
+HTTP response shape/authorization behavior. This stage deliberately does
+not register new routes or replace existing production router/service
+dependencies. Mock round-trip codec tests cover all current TESTNET HTTP
+operations, internal read ports, distinct command/admission dispatch,
+explicit idempotency keys and pre/post current authority. Existing isolated
+real PostgreSQL and native hosted UDS gates remain mandatory.
+
+The staged protocol's coarse `command_rejected` and `retirement_rejected`
+cannot distinguish every legacy 409/422 detail; the adapter maps them to
+an explicit generic conflict, not a fabricated exact legacy reason.
+Maintaining exact original HTTP status/details for those cases requires a
+reviewed additive protocol/error-code design before production route
+substitution. Unknown mutation outcomes are separate, nonretryable 503s.
+
+The API read adapter captures only each operation's exact own-key primitive DTO
+synchronously, before passive authority awaits. Reserved envelope fields,
+accessors, symbols, inherited fields and invalid IDs/flags are rejected.
+The frozen operation copy is used both to choose CSRF/stream proof requirements
+and construct the request; the trusted token/revision/headers are applied
+last. Caller mutation while an identity lookup is pending cannot switch the
+authorized operation or scope.
