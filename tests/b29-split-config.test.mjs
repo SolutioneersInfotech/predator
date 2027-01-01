@@ -61,6 +61,19 @@ test("keys are independently required; reject cross-profile secret reuse and no 
  const publicClient=fixture();publicClient.api.env.TA_OIDC_CLIENT_AUTH_METHOD="none";delete publicClient.api.env.TA_OIDC_CLIENT_SECRET;
  assert.equal(attestSplitConfiguration(publicClient).status,"configuration_only");
 });
+test("all dedicated API data passwords match staged adapter token bounds",()=>{
+ const keys=["PAPER_LINEAR","BACKTEST_LINEAR","BACKTEST_REPLAY","PAPER_OPERATOR"].map(k=>"TA_API_"+k+"_PASSWORD");
+ for(const key of keys){
+  for(const valid of ["Aa0_-".repeat(6)+"Aa","Aa0_-".repeat(51)+"A"]){
+   const f=fixture();f.api.env[key]=valid;
+   assert.equal(attestSplitConfiguration(f).status,"configuration_only");
+  }
+  for(const invalid of ["a".repeat(31),"a".repeat(257),"a".repeat(32)+"!","a".repeat(16)+" "+ "a".repeat(16)])
+   reject(f=>{f.api.env[key]=invalid},"invalid_configuration");
+  reject(f=>{delete f.api.env[key]},"missing_field");
+  reject(f=>{f.api.env[key]=f.api.env.TA_API_PAPER_IDENTITY_PASSWORD},"shared_secret");
+ }
+});
 test("only enabled PAPER poll and spot capabilities get dedicated distinct credentials",()=>{
  const f=fixture();f.paper.env.TA_INTELLIGENCE_PICKS=f.api.env.TA_INTELLIGENCE_PICKS="1";f.paper.env.TA_ONCHAIN_SPOT_PICKS=f.api.env.TA_ONCHAIN_SPOT_PICKS="1";
  assert.throws(()=>attestSplitConfiguration(f),{code:"missing_field"});

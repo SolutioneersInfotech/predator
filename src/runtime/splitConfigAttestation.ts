@@ -124,7 +124,7 @@ function inspectProfile(service:SplitService,input:unknown,secrets:Set<string>,e
     else if(Object.hasOwn(env,key))return fail("invalid_configuration");
    }
   }
-  for(const key of Object.keys(roleMap))secret(key,Object.hasOwn(conditionalPaperRoles,key)||key==="TA_TESTNET_SESSION_PASSWORD"||/^TA_API_(?:PAPER|BACKTEST)_(?:IDENTITY|ONBOARDING)_PASSWORD$/.test(key));
+  for(const key of Object.keys(roleMap))secret(key,Object.hasOwn(conditionalPaperRoles,key)||key==="TA_TESTNET_SESSION_PASSWORD"||service==="api");
   const summary=Object.freeze({service,configuredUid:uid,databaseRoles:Object.freeze(Object.values(roleMap))});
   const paired=service==="kernel"?undefined:Object.freeze(Object.fromEntries(splitPaperFlags.map(k=>[k,env[k]]))) as SplitPaperFlags;
   return {summary,dbPort:p,paired,armed:env.TA_TESTNET_ARMED==="1",env:Object.freeze(env as NodeJS.ProcessEnv)};
