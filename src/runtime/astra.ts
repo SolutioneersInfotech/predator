@@ -199,8 +199,17 @@ export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof cr
             let privateProjection:Awaited<ReturnType<typeof testnetAnswer>>|undefined;
             if(staged&&q.mode==="testnet"&&!chart&&selected.length<=1&&
                 !["blocked","connect","help","technical"].includes(topic)){
-                const fetchSite=req.get("Sec-Fetch-Site")??null;
-                if(fetchSite!==null&&fetchSite!=="same-origin"&&fetchSite!=="same-site"&&fetchSite!=="none")throw Error("forbidden");
+                const site=req.get("Sec-Fetch-Site");
+                let fetchSite:"same-origin"|"same-site"|"none"|null;
+                // Explicit parser keeps the narrow literal type even with
+                // the repository non-strict null-checking configuration.
+                switch(site){
+                    case undefined:fetchSite=null;break;
+                    case "same-origin":fetchSite="same-origin";break;
+                    case "same-site":fetchSite="same-site";break;
+                    case "none":fetchSite="none";break;
+                    default:throw Error("forbidden");
+                }
                 privateProjection=await staged.testnet({token,session:s,origin:req.get("Origin")??null,
                     csrf:req.get("X-CSRF-Token")??null,fetchSite},q,topic);
             }
