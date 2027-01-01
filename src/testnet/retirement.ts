@@ -1,3 +1,4 @@
+import type {RetirementWitness} from "./store.js";
 import {createHash,createHmac} from "node:crypto";
 import {canonical} from "../backtest/manifest.js";
 import {decimal} from "../quantitative/decimal.js";
@@ -155,7 +156,7 @@ export function retirement(store:TestnetStore,now:()=>number,key:Buffer,
       }
       return {mode:"TESTNET",items};
     },
-    async apply(scope:TestnetScope,action:Action,input:RetirementInput,request:string,fence:Fence){
+    async apply(scope:TestnetScope,action:Action,input:RetirementInput,request:string,fence:Fence,witness?:RetirementWitness){
       const fingerprint=hash({action,input,scope,version:"retire.1"});
       let account:StoredBrokerRecord,bot:StoredBotRecord,evidence:Evidence,prior:string;
       let discovery:ReturnType<typeof closureCandidates>|undefined;
@@ -191,7 +192,7 @@ export function retirement(store:TestnetStore,now:()=>number,key:Buffer,
         check(info.actions.includes(action==="discover"||action==="confirm"?"preview":action),info.reason);
         if(action==="discover"&&!orderId)return {id:bot.id,...discovery};
         let kind:string=action;
-        let proof:Row={scope,id:bot.id,revision:input.revision,generation:input.generation,confirmation:input.confirmation,previewToken:input.token,verifiedAt:a.lastVerifiedAt,localDigest:prior,request};
+        let proof:Row={scope,id:bot.id,revision:input.revision,generation:input.generation,confirmation:input.confirmation,previewToken:input.token,verifiedAt:a.lastVerifiedAt,localDigest:prior,request:witness?request.toLowerCase():request};
         if(action==="discover"||action==="preview"||action==="confirm"){
           kind=orderId?"manual_close":"quarantine";
           if(kind==="quarantine")check(facts.admin,"administrative_grant_required");
@@ -208,7 +209,8 @@ export function retirement(store:TestnetStore,now:()=>number,key:Buffer,
           proof={...proof,...decision,...attribution};
         }
         check(input.confirmation===kind,"explicit_confirmation_required");
-        await store.retire(scope,bot.id,input.revision,input.generation,kind,proof);
+        if(witness)await store.retire(scope,bot.id,input.revision,input.generation,kind,proof,witness);
+        else await store.retire(scope,bot.id,input.revision,input.generation,kind,proof);
         return {id:bot.id,disposition:kind};
       },account.venueUserId!),prepare,fence);
     }

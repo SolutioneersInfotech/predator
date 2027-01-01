@@ -1,3 +1,5 @@
+import type {createTestnetRetirementAttester} from "../testnet/narrowIdentityPorts.js";
+import type {RetirementWitness} from "../testnet/store.js";
 import {legacyErrorField,validLegacyErrorFields} from "./testnetControlError.js";
 // Staged retirement protocol only; existing authorized GET-only prepare and
 // durable retirement fence retained. No provider write or runtime wiring.
@@ -116,7 +118,8 @@ export function decodeRetirementReply(wire:Uint8Array,r:RetirementRequest,now=Da
   if(v.ok!==true||!exact(v,["protocol","operation","action","requestId","ok","value"])||!validResult(r,v.value))throw Error("testnet_command_outcome_unknown");
   return {ok:true,value:v.value as Result};
 }
-export function createRetirementDispatcher(service:Service,auth:Authority,origin:string,now=Date.now){
+type Attester=Pick<Awaited<ReturnType<typeof createTestnetRetirementAttester>>,"withWitness">;
+export function createRetirementDispatcher(service:Service,auth:Authority,origin:string,now=Date.now,attester?:Attester){
   let inFlight=0;
   return async(wire:Uint8Array,signal?:AbortSignal):Promise<Buffer>=>{
     let r:RetirementRequest;
@@ -139,14 +142,35 @@ export function createRetirementDispatcher(service:Service,auth:Authority,origin
       });
       if(!within(readMaxAge)||Date.parse(s.expiresAt)<=now())return reply("expired");
       const scope={tenantId:s.tenantId,memberId:s.userId};
-      const fence:Fence=work=>auth.withSession(r.token,s,async()=>{
+      let activeWitness:RetirementWitness|undefined,entered=false;
+      const run=async<T>(work:()=>Promise<T>)=>{
         // Recheck after GET preparation or optimistic replay lookup.
         // Once commit work begins, do not abort/undo SQL on disconnect.
         if(!within(retirementMaxAge)||Date.parse(s.expiresAt)<=now())throw new Expired();
         started=true;
         const result=await work();completed=true;return result;
-      });
-      const result=await service.retirement.apply(scope,r.action,r.input,r.idempotencyKey,fence);
+      };
+      const fence:Fence=work=>{
+        if(!attester)return auth.withSession(r.token,s,()=>run(work));
+        if(entered)throw Error("Dedicated retirement witness already entered");
+        entered=true;
+        // Attester owns the final current-session transaction; do NOT nest a
+        // second withSession or hold it across the existing GET preparation.
+        return attester.withWitness(auth,r.token,s,async witness=>{
+          activeWitness=witness;
+          try{return await run(work);}finally{activeWitness=undefined;}
+        });
+      };
+      const boundWitness:RetirementWitness|undefined=attester?async(tx,proof)=>{
+        const pscope=proof.scope as typeof scope|undefined;
+        if(!activeWitness||!pscope||pscope.tenantId!==scope.tenantId||pscope.memberId!==scope.memberId||
+          proof.id!==r.input.id.toLowerCase()||proof.request!==r.idempotencyKey.toLowerCase()||proof.revision!==r.input.revision||
+          proof.generation!==r.input.generation||proof.confirmation!==r.input.confirmation||
+          !["archive","delete","confirm"].includes(r.action))throw Error("Dedicated retirement witness denied");
+        await activeWitness(tx,proof);
+      }:undefined;
+      const result=boundWitness?await service.retirement.apply(scope,r.action,r.input,r.idempotencyKey,fence,boundWitness):
+        await service.retirement.apply(scope,r.action,r.input,r.idempotencyKey,fence);
       if(!started)return reply("outcome_unknown");
       if(!within(retirementMaxAge)||Date.parse(s.expiresAt)<=now()||!validResult(r,result))return reply("outcome_unknown");
       return encode({protocol:retirementProtocol,operation:r.operation,action:r.action,requestId:key,ok:true,value:result},readMaxReply);
