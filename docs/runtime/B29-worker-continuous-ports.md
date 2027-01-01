@@ -3,8 +3,7 @@
 This is an opt-in, offline review and disposable PG rehearsal of the synthetic
 continuous worker lane only. No role, key, host service, real broker or
 production deployment is provisioned here. The current legacy runtime is
-unchanged. Combined worker role installation, research-port composition,
-market scanner store injection, actual owner receipt orchestration, root
+unchanged. Combined worker role installation, actual owner receipt orchestration, root
 service adoption and runtime acceptance remain separate gates.
 
 The fixed worker LOGIN gets six wrappers, no direct underlying mixed control,
@@ -27,6 +26,14 @@ reconstructs the entire trusted synthetic observation tape.
 The explicitly staged continuous factory returns only list/status/pass/close,
 verifies the combined conditional worker role inventory, and bounds its
 connections. The previously staged research-only factory still expects its
-own smaller inventory and deliberately refuses a broadened role. A future
-combined runtime must deliberately compose both, not alias credentials or
-silently weaken verification. No production entrypoint accepts these ports.
+own smaller inventory and deliberately refuses a broadened role. The fixed staged combined constructor now explicitly composes both lanes,
+reuses the exact two bounded ACL probes, checks continuous definer metadata
+before linear operations, and injects the six flag-conditional scheduler stores.
+The standalone research-only factory still refuses the combined inventory;
+no arbitrary caller-selected SQL or broad legacy credentials are accepted.
+The production-shaped constructor uses the fixed root receipt reader and
+dedicated admission gates; no host service entrypoint or installation calls
+it. The disposable PG16 fixture proves combined role gating, real synthetic
+advance, scope denial, scheduler construction and bounded shutdown without
+external data or broker calls. It is not actual independent physical
+protection or deployment continuity evidence.

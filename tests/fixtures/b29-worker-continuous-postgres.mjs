@@ -13,6 +13,7 @@ import {createStagedPaperContinuousPorts,stagedContinuousWorkerRole} from "../..
 import {continuousWorkerOwner,continuousWorkerTargets,continuousWorkerWrappers,continuousWorkerSignatures,continuousWorkerDefinerReadySql} from "../../src/runtime/stagedPaperContinuousSql.ts";
 import {continuousRuntime,syntheticEvent} from "../../src/derivatives/continuous/runtime.ts";
 import {createStagedPaperResearchPorts,createStagedCombinedPaperPorts,stagedPaperResearchRoles} from "../../src/runtime/stagedPaperResearchPorts.ts";
+import {createSplitPaperWorkerFixture} from "../../src/runtime/splitPaperWorker.ts";
 import {openStagedCombinedPaperWorker} from "../../src/runtime/stagedCombinedPaperWorker.ts";
 import {workerResearchProfile} from "./b29-worker-research-profile.mjs";
 const bin=realpathSync(process.argv[2]??"");assert.equal(process.argv.length,3);
@@ -119,6 +120,24 @@ try{
  const stop=AbortSignal.abort();const never=async()=>{throw Error("aborted fixture cannot admit requests")};
  const schedulers=[composed.factories.market(stop,never,never),composed.factories.intelligence(stop,never),composed.factories.spot(stop,never),composed.factories.spotEvaluation(stop),composed.factories.lab(stop,never),composed.factories.strategy(stop)];
  await Promise.all(schedulers.map(s=>s.close()));await composed.runtime.close();await composed.directory.close();await composed.notices.close();
- console.log("PASS combined exact role, shared verification, scoped producers + worker scheduler composition, abort/close");
+ // Exercise the combined production-shaped ports through the existing worker
+ // loop with an explicitly unverified fixture receipt, not a physical host.
+ // No provider admission is possible, no live broker credentials exist.
+ const quit=new AbortController();
+ let gateAttempts=0;
+ const workerFixture=createSplitPaperWorkerFixture({profile,expected,shutdown:quit.signal,
+  kernelScan:async()=>({firstScan:"pending",owner:"unavailable"}),
+  openPorts:()=>openStagedCombinedPaperWorker(profile,expected),
+  makePoll:async()=>({admit:async()=>{gateAttempts++;return false},close:async()=>{}}),
+  makeSpot:async()=>({open:async()=>{gateAttempts++;return false},close:async()=>{}})});
+ const running=workerFixture.start();
+ try{
+  for(let i=0;i<100&&workerFixture.status.stage!=="waiting_kernel";i++)await new Promise(r=>setTimeout(r,50));
+  assert.equal(workerFixture.status.portsReady,true);assert.equal(workerFixture.status.paperScanned,true);
+  assert.equal(workerFixture.status.stage,"waiting_kernel");assert.equal(workerFixture.status.kernelFirstScanVerified,false);
+  assert.equal(gateAttempts,0);
+ }finally{quit.abort();await running;}
+ assert.equal(workerFixture.status.stage,"closed");
+ console.log("PASS combined exact role, shared verification, scoped producers + worker scheduler composition, abort/close and real worker loop waiting on fixture kernel");
  console.log("PASS disposable PG16 exact worker continuous scope, real fenced synthetic advance, expired/wrong/foreign/direct privilege denial");
 }finally{await composed?.runtime.close().catch(()=>{});await combined?.close().catch(()=>{});await ports?.close().catch(()=>{});await legacy?.close().catch(()=>{});await raw?.end().catch(()=>{});await db?.end().catch(()=>{});if(started)execute(join(bin,"pg_ctl"),["-D",data,"-m","immediate","-w","stop"]);rmSync(tmp,{recursive:true,force:true});}
