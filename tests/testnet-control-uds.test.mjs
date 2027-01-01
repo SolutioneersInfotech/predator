@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {createReadFrameDecoder} from "../src/runtime/testnetControlUds.ts";
 import {encodeControlRead,decodeControlRead,readMaxRequest,readMaxReply} from "../src/runtime/testnetControlReadV2.ts";
-import {fixture,request,tokenB,csrf,id,scopeA,scopeB,board,broker,performance,lifecycle,preview} from "./fixtures/b29-read-uds-process.mjs";
+import {fixture,request,tokenB,csrf,id,scopeA,scopeB,paperA,paperB,board,broker,performance,lifecycle,preview} from "./fixtures/b29-read-uds-process.mjs";
 
 test("read v2 scope, all typed read capabilities, exact opt-ins, no command/credential/scope injection",async()=>{
  const f=fixture(),call=async r=>decodeControlRead(await f.dispatch(encodeControlRead(r)),r);
@@ -13,6 +13,7 @@ test("read v2 scope, all typed read capabilities, exact opt-ins, no command/cred
    ["sync-health",{},{fresh:false,state:"disconnected",lastVerifiedAt:null,failures:0,retryAt:null}],
    ["execution",{},{armed:true}],["lifecycle",{filter:"all"},lifecycle],["resume-preview",{id,csrf},preview],
    ["watermark",{},createHash("sha256").update(JSON.stringify(scopeA)).digest("hex")],
+   ["watch-watermark",{paperAccountId:paperA},createHash("sha256").update(JSON.stringify(scopeA)).digest("hex")],
    ["bot-count",{},2],["account-proof",{},{generation:"1",stamp:"2026-01-01T00:00:00.000Z"}]
  ];
  for(const [operation,extra,value] of cases)assert.deepEqual(await call(request(operation,extra)),{ok:true,value},operation);
@@ -20,6 +21,8 @@ test("read v2 scope, all typed read capabilities, exact opt-ins, no command/cred
  assert.deepEqual(await call(request("bot-count",{token:tokenB})),{ok:true,value:3});
  assert.deepEqual(f.calls().at(-1).scope,scopeB);
  assert.deepEqual(await call(request("account-proof",{token:tokenB})),{ok:true,value:null});
+ assert.deepEqual(await call(request("watch-watermark",{token:tokenB,paperAccountId:paperB})),{ok:true,value:createHash("sha256").update(JSON.stringify(scopeB)).digest("hex")});
+ assert.deepEqual(await call(request("watch-watermark",{token:tokenB,paperAccountId:paperA})),{ok:false,code:"forbidden"});
  const before=f.calls().length;
  for(const op of ["command","enroll","reveal-key","refresh","disconnect","archive","delete","preview","confirm","watch-watermark","order","gate","owner","tickAll","maintenance"])
    assert.throws(()=>encodeControlRead(request(op)));
