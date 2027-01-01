@@ -750,7 +750,7 @@ function buildTestnetService(
     // lookup a fresh position observation.
     const priorHistory=fillQuery.start_time?verifiedAccountPnl(priorStatus,riskVenueUserId)?.history:undefined;
     let historyRows=fillRes.json!.result as unknown[];
-    if(recoverResumeHistory&&rawComplete&&(!historyComplete||(priorHistory===undefined&&previous.some(f=>!seen.has(f.id))&&displayHistoryComplete))&&fillQuery.start_time&&!deadline.aborted){
+    if(recoverResumeHistory&&rawComplete&&(!historyComplete||((priorHistory===undefined||priorHistory===null)&&previous.some(f=>!seen.has(f.id))&&displayHistoryComplete))&&fillQuery.start_time&&!deadline.aborted){
       try{
         const recovered=await accountPages("/v2/fills",{},cred,priority,deadline,true);
         const raw=recovered.json?.result;
