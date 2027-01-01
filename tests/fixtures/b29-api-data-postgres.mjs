@@ -19,6 +19,7 @@ import {createBacktest} from "../../src/backtest/engine.ts";
 import {configHash,strategy as paperStrategy,policy as paperPolicy} from "../../src/paper/config.ts";
 import {hash} from "../../src/backtest/manifest.ts";
 import express from "express";
+import {request as httpRequest} from "node:http";
 const bin=realpathSync(process.argv[2]??"");assert.equal(process.argv.length,3);
 const root=realpathSync(new URL("../../",import.meta.url)),tmp=realpathSync(mkdtempSync(join(tmpdir(),"b29-api-identity-"))),data=join(tmp,"data");
 const pw=()=>randomBytes(32).toString("hex"),adminPassword=pw();
@@ -173,13 +174,32 @@ try{
  try{
   const base="http://127.0.0.1:"+composedServer.address().port;
   const ingress={Host:"tradeastra.solutioneers.in","X-Forwarded-Proto":"https"};
-  const anonymous=async path=>fetch(base+path,{headers:ingress,redirect:"manual"});
+  // Node Fetch intentionally rewrites Host; use raw loopback HTTP to exercise
+  // the exact HTTPS reverse-proxy ingress contract without changing it.
+  const local=(path,options={})=>new Promise((resolve,reject)=>{
+   const req=httpRequest(base+path,{method:options.method??"GET",headers:{...options.headers,...(options.body?{"Content-Length":Buffer.byteLength(options.body)}:{})}},res=>{
+    const chunks=[];res.on("data",buf=>chunks.push(buf));res.once("end",()=>resolve(new Response(chunks.length?Buffer.concat(chunks):null,{status:res.statusCode,headers:res.headers})));
+   });req.once("error",reject);req.end(options.body);
+  });
+  const anonymous=async path=>local(path,{headers:ingress});
   const cookie={...ingress,Cookie:"__Host-ta_session="+issued.token};
-  const get=async(path,headers={})=>fetch(base+path,{headers:{...cookie,...headers}});
-  const post=async(path,body,headers={})=>fetch(base+path,{method:"POST",headers:{...cookie,Origin:stagedEnv.TA_ORIGIN,"Content-Type":"application/json",...headers},body:JSON.stringify(body)});
-  assert.equal((await fetch(base+"/health")).status,403);
+  const get=async(path,headers={})=>local(path,{headers:{...cookie,...headers}});
+  const post=async(path,body,headers={})=>local(path,{method:"POST",headers:{...cookie,Origin:stagedEnv.TA_ORIGIN,"Content-Type":"application/json",...headers},body:JSON.stringify(body)});
+  assert.equal((await local("/health")).status,403);
   assert.equal((await anonymous("/api/v1/session")).status,401);
-  assert.equal((await anonymous("/health")).status,200);
+  const readyResponse=await anonymous("/health");assert.equal(readyResponse.status,200);
+  assert.deepEqual(await readyResponse.json(),{status:"ready",scope:"staged_api_fixture",databaseRoles:"verified",privateTransport:"fixture_unverified",live:false,productionActivated:false,executionHealth:"unverified"});
+  // Existing one-use login/callback is exercised without external issuer.
+  const login=await anonymous("/api/v1/auth/login");assert.equal(login.status,303);
+  const loginCookie=login.headers.get("set-cookie").split(";")[0];
+  const state=new URL(login.headers.get("location")).searchParams.get("state");assert.ok(state);
+  const callbackPath="/api/v1/auth/callback?code=synthetic&state="+encodeURIComponent(state);
+  const callback=await local(callbackPath,{headers:{...ingress,Cookie:loginCookie}});
+  assert.equal(callback.status,303);
+  const sessionCookie=callback.headers.get("set-cookie").match(/__Host-ta_session=[A-Za-z0-9_-]+/)?.[0];assert.ok(sessionCookie);
+  const newSession=await local("/api/v1/session",{headers:{...ingress,Cookie:sessionCookie}});assert.equal(newSession.status,200);
+  assert.equal((await newSession.json()).userId,a.memberId);
+  assert.equal((await local(callbackPath,{headers:{...ingress,Cookie:loginCookie}})).status,400);
   const sessionResponse=await get("/api/v1/session");assert.equal(sessionResponse.status,200);
   const session=await sessionResponse.json(),csrf={"X-CSRF-Token":session.csrfToken};
   assert.equal(session.userId,a.memberId);assert.equal(session.tenantId,a.tenantId);assert.ok(session.permissions.includes("picks.read"));
@@ -194,7 +214,8 @@ try{
    const response=await get(path,csrf);assert.equal(response.status,200,path);
    assert.equal(response.headers.get("cache-control")?.includes("no-store"),true);
   }
-  assert.equal((await get("/api/v1/workspace-access")).status,200);
+  const access=await get("/api/v1/workspace-access");assert.equal(access.status,200);assert.equal((await access.json()).protectedStorage,false);
+  assert.equal((await post("/api/v1/demo/paper/"+a.accounts.PAPER+"/advance",{},csrf)).status,503);
   assert.equal((await post("/api/v1/workspace-access",{action:"save"},csrf)).status,503);
   assert.equal((await get("/api/v1/market")).status,503);
   assert.equal((await post("/api/v1/ws-tickets",{},csrf)).status,503);

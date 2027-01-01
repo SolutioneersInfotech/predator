@@ -65,7 +65,10 @@ function validate(options:StagedOptions){
 // Trusted already-constructed internal component assembly. Local synthetic PG
 // fixture supplies mocked kernel replies here, never alternate role credentials.
 // Only the explicit public factory below builds actual private mTLS clients.
-export async function assembleStagedApi(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>){
+export function assembleStagedApi(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>){
+ return assemble(env,identity,data,clients,issuer,peerReady,"fixture_unverified");
+}
+async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned"){
  const origin=env.TA_ORIGIN;
  let closed=false,ready=false,checking:Promise<boolean>|undefined,closing:Promise<void>|undefined;
  // Existing router types historically expose Promise<void[]> close.
@@ -139,8 +142,8 @@ export async function assembleStagedApi(env:Readonly<NodeJS.ProcessEnv>,identity
   // No application-level broker/worker/scanner/production health claim.
   app.get("/health",async(_req,res)=>{
    const available=await verify();
-   res.status(available?200:503).json({status:available?"ready":"unavailable",scope:"staged_api",databaseRoles:available?"verified":"unavailable",
-    privateTransport:available?"peer_tls_pinned":"unavailable",live:false,productionActivated:false,executionHealth:"unverified"});
+   res.status(available?200:503).json({status:available?"ready":"unavailable",scope:transportStatus==="fixture_unverified"?"staged_api_fixture":"staged_api",databaseRoles:available?"verified":"unavailable",
+    privateTransport:available?transportStatus:"unavailable",live:false,productionActivated:false,executionHealth:"unverified"});
   });
   app.post("/api/v1/workspace-invitation",...pendingInvitation(origin));
   app.use("/api/v1",sessionRouter(origin,auth,streams,issuer,extension));
@@ -156,7 +159,10 @@ export async function createStagedApiComposition(options:StagedOptions){
  let identity:Identity|undefined,data:Data|undefined;
  try{
   const {env,peers,keys}=validate(options);
-  const ready=()=>Promise.all(keys.map(k=>probeSplitPrivatePeer(peers[k],endpointNames[k]))).then(()=>{});
+  const ready=async()=>{
+   const results=await Promise.allSettled(keys.map(k=>probeSplitPrivatePeer(peers[k],endpointNames[k])));
+   if(results.some(r=>r.status==="rejected"))throw unavailable();
+  };
   await ready();
   const clients=createPrivateTestnetClients(peers);
   identity=await createStagedApiIdentityPorts(env);data=await createStagedApiDataPorts(env);
@@ -165,7 +171,7 @@ export async function createStagedApiComposition(options:StagedOptions){
    const row=(await directory.list(iss,sub))[0];if(row?.state==="revoked")throw unavailable();
    return row??await directory.enroll(iss,sub);
   });
-  return await assembleStagedApi(env,identity,data,clients,issuer,ready);
+  return await assemble(env,identity,data,clients,issuer,ready,"peer_tls_pinned");
  }catch{
   await Promise.allSettled([identity?.close(),data?.close()]);throw unavailable();
  }

@@ -36,7 +36,8 @@ Explicit remaining gaps:
   flags must remain disabled for this staged slice. Workspace credentials
   save/delete are not accepted, but workspace identity operations remain.
 - The separate actual PG16 fixture uses real disposable cookie/session and
-  role storage plus mocked private kernel replies. Existing hosted cross-UID
+  role storage plus mocked private kernel replies; fixture assembly reports
+  `fixture_unverified`, never a pinned transport claim. Existing hosted cross-UID
   fixture separately probes all eight real TLS endpoint pins without frames;
   it is not a complete split production acceptance.
 - External OIDC verified discovery/issuance is only constructed by the
