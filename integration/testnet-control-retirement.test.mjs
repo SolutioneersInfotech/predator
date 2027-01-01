@@ -54,9 +54,10 @@ test("actual PG retirement transport all five ops, fresh GET-only preparation ou
  const call=async(r,dispatcher=normal)=>decodeRetirementReply(await dispatcher(encodeRetirement(r)),r);
  const replay=r=>({...r,requestId:randomUUID(),sentAt:Date.now()});
  const base={id:historical.id,revision:"1",generation:"1"};
+ const reject=(r,code,status=409)=>{assert.equal(r.ok,false);assert.equal(r.code,code);const detail=legacyErrorDetail("retirement",code,r.legacyError);assert.equal(detail?.status,status);assert.equal(detail?.code,code);assert.equal(detail?.retryable,false);};
  const missingCount=requests;
- assert.deepEqual(await call(req("discover",base,other)),{ok:false,code:"not_found"});
- assert.deepEqual(await call(req("discover",{...base,generation:"2"})),{ok:false,code:"account_changed"});
+ reject(await call(req("discover",base,other)),"not_found",404);
+ reject(await call(req("discover",{...base,generation:"2"})),"account_changed");
  assert.equal(requests,missingCount);
  // Existing prepare makes only mocked GETs outside both session fences.
  await resetBudget();const discover=req("discover",base),priorFences=fences;
@@ -65,10 +66,10 @@ test("actual PG retirement transport all five ops, fresh GET-only preparation ou
  assert.equal(found.value.disposition,"manual_close");assert.equal(fences,priorFences+2);
  let count=requests;assert.deepEqual(await call(replay(discover)),found);assert.equal(requests,count);
  const preview=req("preview",{...base,orderId:exitOrder});
- await resetBudget();mixed=true;assert.deepEqual(await call(preview),{ok:false,code:"intervening_fills"});mixed=false;
+ await resetBudget();mixed=true;reject(await call(preview),"intervening_fills");mixed=false;
  await resetBudget();const proof=await call(preview);assert.equal(proof.ok,true,JSON.stringify(proof));
  const confirm=req("confirm",{...base,orderId:exitOrder,disposition:"manual_close",confirmation:"manual_close",token:proof.value.token,expiresAt:proof.value.expiresAt});
- await resetBudget();assert.deepEqual(await call(req("confirm",{...confirm.input,token:"a".repeat(64)})),{ok:false,code:"preview_expired_or_changed"});
+ await resetBudget();reject(await call(req("confirm",{...confirm.input,token:"a".repeat(64)})),"preview_expired_or_changed");
  await resetBudget();const receipt=await call(confirm);assert.deepEqual(receipt,{ok:true,value:{id:historical.id,disposition:"manual_close"}});
  count=requests;assert.deepEqual(await call(replay(confirm)),receipt);assert.equal(requests,count);
  // An expired historical preview receipt is still exactly replayable and
@@ -89,7 +90,7 @@ test("actual PG retirement transport all five ops, fresh GET-only preparation ou
  assert.equal((await db.query("select 1 from ta_testnet.retirement where bot_id=$1 and kind='archive'",[historical.id])).rowCount,1);
  count=requests;assert.deepEqual(await call(replay(archive)),{ok:true,value:{id:historical.id,disposition:"archive"}});assert.equal(requests,count);
  await resetBudget();open=true;const deletion=req("delete",{...base,id:unused.id,confirmation:"delete"});
- assert.deepEqual(await call(deletion),{ok:false,code:"account_not_flat"});open=false;
+ reject(await call(deletion),"account_not_flat");open=false;
  await resetBudget();assert.deepEqual(await call(deletion),{ok:true,value:{id:unused.id,disposition:"delete"}});
  count=requests;assert.deepEqual(await call(replay(deletion)),{ok:true,value:{id:unused.id,disposition:"delete"}});assert.equal(requests,count);
  // Revoke between authorized preparation and the second session fence.
@@ -113,11 +114,10 @@ test("actual PG retirement transport all five ops, fresh GET-only preparation ou
    [c,disputed.id,scope.tenantId,scope.memberId,{product:"91",size:1,side:"buy",action:"open"}]);
  await store.recordFill(disputedFill,c,disputed.id,{...entry,id:disputedFill,order_id:7788,size:1});
  const quarantine=req("preview",{...base,id:disputed.id});
- await resetBudget();assert.deepEqual(await call(quarantine),{ok:false,code:"inventory_mismatch"});
+ await resetBudget();reject(await call(quarantine),"inventory_mismatch");
  await db.query("insert into ta_testnet.retirement_admin values($1,$2)",[scope.tenantId,scope.memberId]);
  await resetBudget();const q=await call(quarantine);assert.equal(q.ok,true,JSON.stringify(q));assert.equal(q.value.disposition,"quarantine");
  // Admin grant loss before confirmation retains disposition fence.
  await db.query("delete from ta_testnet.retirement_admin where tenant_id=$1 and member_id=$2",[scope.tenantId,scope.memberId]);
- await resetBudget();assert.deepEqual(await call(req("confirm",{...base,id:disputed.id,disposition:"quarantine",confirmation:"quarantine",token:q.value.token,expiresAt:q.value.expiresAt})),
-   {ok:false,code:"inventory_mismatch"});
+ await resetBudget();reject(await call(req("confirm",{...base,id:disputed.id,disposition:"quarantine",confirmation:"quarantine",token:q.value.token,expiresAt:q.value.expiresAt})),"inventory_mismatch");
 });

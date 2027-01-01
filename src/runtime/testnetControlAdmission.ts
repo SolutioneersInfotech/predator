@@ -1,3 +1,4 @@
+import {legacyErrorField,validLegacyErrorFields} from "./testnetControlError.js";
 // Staged create/start admission only. Existing GET-only preparation and
 // durable command fence retained. No provider write or runtime wiring.
 import {createHash,timingSafeEqual} from "node:crypto";
@@ -18,7 +19,7 @@ type Result=Awaited<ReturnType<Service["command"]>>;
 const reasons=["testnet_resume_preview_required","testnet_reconciliation_required"] as const;
 const failures=["invalid_request","forbidden","expired","busy","unavailable","idempotency_conflict","not_found","command_rejected","outcome_unknown",...reasons] as const;
 type Failure=typeof failures[number];
-export type AdmissionReply={ok:true;value:Result}|{ok:false;code:Failure};
+export type AdmissionReply={ok:true;value:Result}|{ok:false;code:Failure;legacyError?:string};
 const keys=["protocol","operation","requestId","sentAt","token","sessionRevision","origin","csrf","fetchSite","idempotencyKey","command"];
 const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
 const text=(v:unknown):v is string=>typeof v==="string";
@@ -63,7 +64,7 @@ function validResult(r:AdmissionRequest,v:unknown){
  if(c.action==="start")return id(c.id)&&id(bot.id)&&bot.id.toLowerCase()===c.id.toLowerCase()&&bot.state==="running"&&/^\d+$/.test(c.revision)&&bot.revision===String(BigInt(c.revision)+1n);
  return bot.state==="stopped"&&bot.revision==="1"&&(bot.instrumentId===c.instrumentId||bot.symbol===c.instrumentId)&&bot.strategyId===c.strategyId&&bot.frame===c.frame&&bot.positionSize===String(Number(c.positionSize))&&bot.maxPositionSize===String(Number(c.maxPositionSize))&&bot.maxDailyLoss===c.maxDailyLoss&&bot.stopLossPct===c.stopLossPct&&bot.takeProfitPct===c.takeProfitPct&&bot.leverage===(c.leverage??"1");
 }
-function errorReply(key:string|null,code:Failure){return encode({protocol:admissionProtocol,operation:"bot-admission",requestId:key,ok:false,code},readMaxReply);}
+function errorReply(key:string|null,code:Failure,error?:unknown){return encode({protocol:admissionProtocol,operation:"bot-admission",requestId:key,ok:false,code,...legacyErrorField("admission",code,error)},readMaxReply);}
 class Expired extends Error{}
 function failure(error:unknown,started:boolean):Failure{
   if(error instanceof Expired)return started?"outcome_unknown":"expired";
@@ -83,7 +84,7 @@ export function decodeAdmissionReply(wire:Uint8Array,r:AdmissionRequest,now=Date
   let v:unknown;
   try{v=parse(wire,readMaxReply);}catch{throw Error("testnet_command_outcome_unknown");}
   if(!record(v)||v.protocol!==admissionProtocol||v.operation!==r.operation||v.requestId!==r.requestId)throw Error("testnet_command_outcome_unknown");
-  if(v.ok===false&&exact(v,["protocol","operation","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure};
+  if(v.ok===false&&validLegacyErrorFields("admission",v,["protocol","operation","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure,...(typeof v.legacyError==="string"?{legacyError:v.legacyError}:{})};
   if(v.ok!==true||!exact(v,["protocol","operation","requestId","ok","value"])||!validResult(r,v.value))throw Error("testnet_command_outcome_unknown");
   return {ok:true,value:v.value as Result};
 }
@@ -93,7 +94,7 @@ export function createAdmissionDispatcher(service:Service,auth:Authority,origin:
     let r:AdmissionRequest;
     try{const v=parse(wire,readMaxRequest);if(!valid(v))return errorReply(null,"invalid_request");r=v;}
     catch{return errorReply(null,"invalid_request");}
-    const key=r.requestId,reply=(code:Failure)=>errorReply(key,code);
+    const key=r.requestId,reply=(code:Failure,error?:unknown)=>errorReply(key,code,error);
     const within=(bound:number)=>!signal?.aborted&&fresh(r.sentAt,now(),bound);
     if(!within(readMaxAge))return reply("expired");
     if(r.origin!==origin||!origin.startsWith("https://")||r.fetchSite==="cross-site")return reply("forbidden");
@@ -124,7 +125,7 @@ export function createAdmissionDispatcher(service:Service,auth:Authority,origin:
       return encode({protocol:admissionProtocol,operation:r.operation,requestId:key,ok:true,value:result},readMaxReply);
     }catch(error){
       if(!within(admissionMaxAge))return reply(started?"outcome_unknown":"expired");
-      return reply(failure(error,started));
+      return reply(failure(error,started),error);
     }finally{inFlight--;}
   };
 }
