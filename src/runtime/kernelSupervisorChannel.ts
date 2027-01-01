@@ -52,7 +52,7 @@ export async function answerSupervisorOnce(custody:CrossUidCustody,signal:AbortS
  try{
   if(signal.aborted)return false;
   const pre=observe(custody),deadline=monotonicMs()+challengeMaxAge;
-  const current=()=>{const post=observe(custody);if(!post.every((x,i)=>same(x,pre[i]!))||expired||signal.aborted||monotonicMs()>=deadline)throw unavailable();};
+  const current=()=>{const post=observe(custody);if(!post.every((x,i)=>same(x,pre[i]!))||!socket||socket.destroyed||expired||signal.aborted||monotonicMs()>=deadline)throw unavailable();};
   socket=createConnection({path:supervisorSocket});socket.on("error",()=>{});
   timer=setTimeout(abort,challengeMaxAge);signal.addEventListener("abort",abort,{once:true});if(signal.aborted)abort();
   const payload=await receive(socket);current();const challenge=decodeSupervisorChallenge(payload);
@@ -64,7 +64,7 @@ export async function answerSupervisorOnce(custody:CrossUidCustody,signal:AbortS
   // Explicit projection, never emit arbitrary responder keys/data.
   const body=Buffer.from(JSON.stringify({revision:reply.revision,nonce:reply.nonce,issuedMonoMs:reply.issuedMonoMs,scanMonoMs:reply.scanMonoMs,observedMonoMs:reply.observedMonoMs}),"utf8");
   if(body.length>maxBody)return false;
-  const h=Buffer.alloc(4);h.writeUInt32BE(body.length);
+  const h=Buffer.alloc(4);h.writeUInt32BE(body.length);current();
   await new Promise<void>((resolve,reject)=>{
     const fail=()=>reject(unavailable());socket!.once("error",fail);socket!.once("close",fail);
     socket!.end(Buffer.concat([h,body]),()=>{socket!.off("error",fail);socket!.off("close",fail);resolve();});
