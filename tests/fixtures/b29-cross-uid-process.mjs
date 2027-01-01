@@ -14,7 +14,7 @@ process.umask(0o077);
 const cert=name=>readFileSync(root+"/"+name+".crt"),key=name=>readFileSync(root+"/keys-"+(name==="kernel"?"kernel":"api")+"/"+name+".key");
 const config=(own,peer)=>({path:crossUidPath("control.sock"),ownerUid:cfg.kernelUid,crossUidCustody:cfg,ca:Buffer.concat([cert("kernel"),cert("api"),cert("rogue")]),cert:cert(own),key:key(own),peerFingerprint256:new X509Certificate(cert(peer)).fingerprint256});
 const send=v=>process.stdout.write(JSON.stringify(v)+"\n");
-const identity=()=>({uid:process.getuid(),euid:process.geteuid(),gid:process.getgid(),egid:process.getegid(),groups:process.getgroups(),pid:process.pid});
+const identity=()=>{const status=Object.fromEntries(readFileSync("/proc/self/status","utf8").split("\n").map(line=>{const [key,value]=line.split(":");return [key,value?.trim()];}));return {uid:process.getuid(),euid:process.geteuid(),gid:process.getgid(),egid:process.getegid(),groups:process.getgroups(),pid:process.pid,capabilitiesClear:["CapInh","CapPrm","CapEff","CapAmb"].every(key=>/^0+$/.test(status[key])),noNewPrivs:status.NoNewPrivs==="1"};};
 let f,server,client;
 try{if(role==="cross-kernel"){f=fixture();server=await startPrivateReadServer(config("kernel","api"),f.dispatch);}else if(role==="cross-api")client=createPrivateReadClient(config("api","kernel"));else throw Error("unknown fixture role");send({ready:true,identity:identity()});}
 catch{send({ready:false,error:"testnet_control_unavailable",identity:identity()});process.exitCode=1;}
@@ -22,7 +22,7 @@ if(server||client){
  for await(const line of readline.createInterface({input:process.stdin,crlfDelay:Infinity})){
   let m;try{m=JSON.parse(line);}catch{send({error:"fixture_invalid"});continue;}
   try{
-   if(m.action==="close"){if(server)await server.close();send({closed:true});break;}
+   if(m.action==="close"){if(server)await server.close();await new Promise(resolve=>process.stdout.write(JSON.stringify({closed:true})+"\n",resolve));process.exit(0);}
    if(m.action==="calls"&&f){send({count:f.calls().length});continue;}
    if(m.action==="mode"&&f){f.setMode(m.mode);send({mode:m.mode});continue;}
    if(m.action==="permissions"&&client){
@@ -30,7 +30,7 @@ if(server||client){
     const denied=attempts.map(fn=>{try{fn();return false;}catch(e){return ["EACCES","EPERM"].includes(e.code);}});send({denied});continue;
    }
    if(m.action==="raw"&&client){
-    const own=config("api","kernel"),s=tls.connect({path:own.path,ca:own.ca,cert:own.cert,key:own.key,minVersion:"TLSv1.3",rejectUnauthorized:true,checkServerIdentity:()=>undefined});s.on("error",()=>{});await once(s,"secureConnect");
+    const own=config("api","kernel"),s=tls.connect({path:own.path,ca:own.ca,cert:own.cert,key:own.key,minVersion:"TLSv1.3",rejectUnauthorized:true,checkServerIdentity:()=>undefined});s.on("error",()=>{});s.setTimeout(4000,()=>s.destroy(Error("fixture raw timeout")));await once(s,"secureConnect");
     const close=once(s,"close"),responses=[],decode=createReadFrameDecoder(1024*1024);s.on("data",chunk=>{const bytes=decode(chunk);if(bytes)responses.push(JSON.parse(bytes));});
     if(m.kind==="oversize"){const h=Buffer.alloc(4);h.writeUInt32BE(16385);s.write(h);}else{const b=Buffer.from(JSON.stringify(request("board",{protocol:"testnet-control-read.1"}))),h=Buffer.alloc(4);h.writeUInt32BE(b.length);s.write(Buffer.concat([h,b]));}
     await close;send({responses});continue;
