@@ -47,3 +47,31 @@ test("all seven comparisons, realized round trips, net benchmark and chronologic
  const after=replay({...d,sha256},{...w,sha256},revised,Date.now());
  for(const [i,r] of a.results.entries())assert.deepEqual(r.metrics.curve.slice(0,-1),after.results[i].metrics.curve.slice(0,-1));
 });
+
+
+test("history catalogue remains readable but replay POST requires research.run before accessing storage",async t=>{
+ const {default:express}=await import("express");
+ const {default:pg}=await import("pg");
+ const {strategyDailyRouter}=await import("../src/strategyDaily/router.ts");
+ const {dataset,window}=fixture();
+ let permissions=["catalog.read","research.read"],tenantId=dataset.tenantId,checks=0,queries=0;
+ t.mock.method(pg.Pool.prototype,"query",async(sql,params)=>{
+  queries++;assert.match(sql,/strategy_history_job/);assert.equal(params[0],"request");
+  const body=JSON.parse(params[2]);assert.equal(body.id,window.id);assert.equal(body.sha256,window.sha256);
+  return {rows:[{value:{status:"pending"}}]};
+ });
+ const auth={withSession:async(token,session,work)=>{checks++;assert.equal(token,"fixture");assert.equal(session.tenantId,tenantId);return work();}};
+ const {router,close}=strategyDailyRouter({TA_STRATEGY_HISTORY:JSON.stringify([dataset]),B03_HOST:"127.0.0.1",B03_PORT:"1",B12_LINEAR_PAPER_PASSWORD:"fixture"},auth);
+ const app=express();app.use(express.json());app.use((req,res,next)=>{res.locals.session={tenantId,permissions};res.locals.token="fixture";res.set("X-Correlation-Id","00000000-0000-4000-8000-000000000001");next();});app.use(router);
+ const server=await new Promise(resolve=>{const s=app.listen(0,"127.0.0.1",()=>resolve(s));});
+ t.after(async()=>{await new Promise(resolve=>server.close(resolve));await close();});
+ const request=(method,body=window)=>fetch(`http://127.0.0.1:${server.address().port}/history`,{method,...(method==="POST"?{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{})});
+ const catalogue=await request("GET");assert.equal(catalogue.status,200);assert.equal((await catalogue.json()).datasets[0].id,dataset.id);
+ assert.equal((await request("POST")).status,403);assert.deepEqual([checks,queries],[1,0]);
+ // Even malformed unauthorised work cannot reach the queue or distinguish datasets.
+ assert.equal((await request("POST",{})).status,403);assert.deepEqual([checks,queries],[1,0]);
+ permissions=["catalog.read","research.run"];assert.equal((await request("GET")).status,403);assert.equal((await request("POST")).status,403);assert.deepEqual([checks,queries],[1,0]);
+ permissions=["catalog.read","research.read","research.run"];
+ tenantId="00000000-0000-4000-8000-000000000002";assert.equal((await request("POST")).status,403);assert.deepEqual([checks,queries],[1,0]);
+ tenantId=dataset.tenantId;const run=await request("POST");assert.equal(run.status,200);assert.deepEqual(await run.json(),{status:"pending"});assert.deepEqual([checks,queries],[2,1]);
+});

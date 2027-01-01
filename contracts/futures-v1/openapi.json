@@ -4243,7 +4243,7 @@
       },
       "post": {
         "operationId": "requestHistoryReplay",
-        "description": "Idempotent cached UTC replay request. End exclusive. Requires catalog.read and research.read.",
+        "description": "Idempotent cached UTC replay request. End exclusive. Requires catalog.read, research.read and research.run.",
         "parameters": [
           {
             "name": "X-CSRF-Token",

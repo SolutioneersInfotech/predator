@@ -20,6 +20,7 @@ export function strategyDailyRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof
   if(Object.keys(req.query).length)return fail(422);
   if(req.method!=="GET"&&req.method!=="POST")return fail(405);
   const post=req.method==="POST";
+  if(post&&!session.permissions.includes("research.run"))return fail(403);
   if(post&&(!req.is("application/json")||!futuresValid("HistoryWindow",req.body)))return fail(422);
   try{
    const scoped=policies.filter(d=>d.tenantId===session.tenantId&&available(d,Date.now()));
