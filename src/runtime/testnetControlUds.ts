@@ -323,3 +323,29 @@ export function createPrivateDisconnectClient(config:LocalPeer){
     const call=privateClient(config,"disconnect.sock",disconnectMaxAge);
     return (request:DisconnectRequest):Promise<DisconnectReply>=>call(request,encodeDisconnect,decodeDisconnectReply,true);
 }
+
+// Startup/readiness-only pinned TLS transport probe. A TLS 1.3 client-side
+// handshake cannot establish application acceptance of the client identity.
+// No frame is ever sent, no
+// session token, application request or provider operation is introduced.
+// Socket custody is checked both before and after the authenticated handshake.
+export async function probeSplitPrivatePeer(config:LocalPeer,name:CrossUidSocketName):Promise<void>{
+    let endpoint:LocalPeer,before:CustodySnapshot;
+    try{endpoint=endpointCopy(config);if(!split(endpoint))throw unavailable();before=crossPath(endpoint,"api",name,"ready");}
+    catch{throw unavailable();}
+    let socket:TLSSocket|undefined;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try{
+        socket=tls.connect({...options(endpoint),path:endpoint.path,checkServerIdentity:()=>undefined});
+        const connection=socket;
+        await new Promise<void>((accept,reject)=>{
+            timer=setTimeout(()=>reject(unavailable()),handshakeMs);
+            timer.unref();
+            connection.on("error",()=>reject(unavailable()));
+            connection.once("close",()=>reject(unavailable()));
+            connection.once("secureConnect",()=>verified(connection,endpoint)?accept():reject(unavailable()));
+        });
+        if(!sameCrossUidSocket(before,crossPath(endpoint,"api",name,"ready")))throw unavailable();
+    }catch{throw unavailable();}
+    finally{if(timer)clearTimeout(timer);socket?.destroy();}
+}

@@ -22,7 +22,7 @@ export async function runResearch(input:unknown,signal:AbortSignal):Promise<unkn
 }
 export const disabledBoard=():Board=>({source,status:"disabled",cut:null,modelHash:null,lastSuccess:null,nextRefresh:null,
  marketHistory:{available:false,reason:"historical_source_rights_required"},periods:[]});
-export async function readStrategyBoard(store:ReturnType<typeof strategyDailyStore>):Promise<Board>{
+export async function readStrategyBoard(store:Pick<ReturnType<typeof strategyDailyStore>,"read">):Promise<Board>{
  const raw=await store.read();
  const result:Board={...raw,source,marketHistory:{available:false,reason:"historical_source_rights_required"},
    lastSuccess:raw.lastSuccess?new Date(raw.lastSuccess).toISOString():null,nextRefresh:raw.nextRefresh?new Date(raw.nextRefresh).toISOString():null};

@@ -1,0 +1,27 @@
+"""Pure offline root evidence comparator tests. No provider/socket/process calls."""
+import unittest,sys,copy,importlib.util,os
+from pathlib import Path
+F=Path(__file__).resolve().parent.parent/'deploy/gcp/kernel-host-custody.py';spec=importlib.util.spec_from_file_location('host_custody',F);m=importlib.util.module_from_spec(spec);sys.modules[spec.name]=m;spec.loader.exec_module(m)
+release='a'*40;digest='b'*64
+def process(pid,uid,cgroup):
+ return dict(pid=pid,starttime=42,uids=(uid,)*4,gids=(2103,)*4,groups=(),capEff=0,capPrm=0,capInh=0,noNewPrivs=1,state='S',cgroup=cgroup,cwd=(1,2),exe=(1,3))
+def fixture():
+ k=process(101,2101,'/system.slice/kernel.service');a=process(102,2102,'/system.slice/api.service');expected=dict(release=release,closureDigest=digest,kernelUid=2101,apiUid=2102,socketGid=2103,kernel={x:k[x] for x in ('pid','starttime','cgroup','cwd','exe')},api={x:a[x] for x in ('pid','starttime','cgroup','cwd','exe')},lockFd=7,lockIdentity=(3,4));measured=dict(format='tradeastra-kernel-full-artifact-v1',release=release,digest=digest,entries=1,bytes=1);lock=dict(pid=101,starttime=42,fd=7,identity=(3,4),exclusive=True);return [expected,measured,lock,k,a]
+class Custody(unittest.TestCase):
+ def test_exact_independent_evidence(self): self.assertTrue(m.verify_custody(*fixture()))
+ def test_reject_mutations(self):
+  for idx,key,val in [(0,'closureDigest','c'*64),(0,'apiUid',2101),(1,'release','c'*40),(1,'digest','d'*64),(2,'pid',102),(2,'starttime',43),(2,'fd',8),(2,'identity',(3,5)),(2,'exclusive',False),(3,'starttime',43),(3,'cgroup','/other'),(3,'cwd',(1,9)),(3,'exe',(1,9)),(3,'uids',(2101,2101,0,2101)),(3,'gids',(2103,2103,0,2103)),(3,'groups',(2103,0)),(3,'capEff',1),(3,'capInh',1),(3,'capPrm',1),(3,'noNewPrivs',0),(3,'state','Z'),(4,'pid',101)]:
+   args=fixture();args[idx][key]=val
+   with self.subTest(idx=idx,key=key),self.assertRaisesRegex(m.Unverified,'kernel_host_custody_unverified'):m.verify_custody(*args)
+ def test_exact_flock_record_shape(self):
+  identity=(os.makedev(8,10),123)
+  exact='1: FLOCK ADVISORY WRITE 101 08:0a:123 0 EOF'
+  self.assertEqual(m.exclusive_lock_records([exact],identity),[(101,'0','EOF')])
+  for record in [exact.replace('FLOCK','POSIX'),exact.replace('WRITE','READ'),exact.replace(':123',':124'),exact.replace('08:0a:','08:0b:'),'-> '+exact,'pos: 0']:
+   self.assertEqual(m.exclusive_lock_records([record],identity),[])
+  self.assertNotEqual(m.exclusive_lock_records([exact,exact],identity),[(101,'0','EOF')])
+ def test_cgroup_overlap(self):
+  for path in ['/system.slice/kernel.service','/system.slice/kernel.service/child','/system.slice','/','/system.slice/../api']:
+   args=fixture();args[0]['api']['cgroup']=path;args[4]['cgroup']=path
+   with self.subTest(path=path),self.assertRaises(m.Unverified):m.verify_custody(*args)
+if __name__=='__main__':unittest.main()

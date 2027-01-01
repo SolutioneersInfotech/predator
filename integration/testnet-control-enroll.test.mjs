@@ -5,6 +5,7 @@ import {admin} from "../db/scripts/admin.mjs";
 import {createSessionAuthority} from "../src/session/authority.ts";
 import {createPostgresTestnetStore,createTestnetPool} from "../src/testnet/store.ts";
 import {createTestnetControlService} from "../src/testnet/service.ts";
+import {legacyErrorDetail} from "../src/runtime/testnetControlError.ts";
 import {createEnrollDispatcher,encodeEnroll,decodeEnrollReply,enrollProtocol} from "../src/runtime/testnetControlEnroll.ts";
 
 test("Staged enroll ABI real PG final authority, venue/generation/watermark/15s and no plaintext persistence or receipt",async t=>{
@@ -59,6 +60,7 @@ test("Staged enroll ABI real PG final authority, venue/generation/watermark/15s 
  };
  const record=()=>store.getBroker(scope),receiptCount=async()=>(await db.query("select count(*)::int n from ta_testnet.command_receipt where tenant_id=$1 and member_id=$2",[scope.tenantId,scope.memberId])).rows[0].n;
  const unknown={ok:false,code:"outcome_unknown"};
+ const rejected=r=>{assert.equal(r.ok,false);assert.equal(r.code,"legacy_rejected");assert.equal(legacyErrorDetail("enroll",r.code,r.legacyError)?.status,409);};
  await tick();mode="revoke-before";phase=0;let before=calls;
  assert.deepEqual(await enroll(await issue()),{ok:false,code:"forbidden"});assert.equal(calls,before);assert.equal(await record(),null);
  await tick();mode="revoke-after";phase=0;
@@ -70,16 +72,16 @@ test("Staged enroll ABI real PG final authority, venue/generation/watermark/15s 
  flags=true;
  const first=await enroll();assert.equal(first.ok,true);assert.equal(first.value.state,"connected");
  const initial=await record();assert.equal(initial.venueUserId,String(venue));assert.ok(!JSON.stringify(initial.encryptedCredentials).includes(apiKey)&&!JSON.stringify(initial.encryptedCredentials).includes(apiSecret));
- await tick();phase=0;mode="stale";assert.deepEqual(await enroll(issued,newKey,newSecret),unknown);assert.equal((await record()).generation,initial.generation);
- await tick();phase=0;mode="refresh";assert.deepEqual(await enroll(issued,newKey,newSecret),unknown);
+ await tick();phase=0;mode="stale";rejected(await enroll(issued,newKey,newSecret));assert.equal((await record()).generation,initial.generation);
+ await tick();phase=0;mode="refresh";rejected(await enroll(issued,newKey,newSecret));
  const sameGeneration=await record();assert.equal(sameGeneration.generation,initial.generation);assert.deepEqual(sameGeneration.encryptedCredentials,initial.encryptedCredentials);
- await tick();phase=0;mode="generation";assert.deepEqual(await enroll(issued,newKey,newSecret),unknown);
+ await tick();phase=0;mode="generation";rejected(await enroll(issued,newKey,newSecret));
  const rotatedExternally=await record();assert.notEqual(rotatedExternally.generation,initial.generation);assert.deepEqual(rotatedExternally.encryptedCredentials,initial.encryptedCredentials);
- await tick();phase=0;mode="gate";try{assert.deepEqual(await enroll(issued,newKey,newSecret),unknown);}finally{await openGate();}
+ await tick();phase=0;mode="gate";try{rejected(await enroll(issued,newKey,newSecret));}finally{await openGate();}
  assert.equal((await record()).generation,rotatedExternally.generation);
  await tick();phase=0;mode="flag";assert.deepEqual(await enroll(issued,newKey,newSecret),unknown);flags=true;
  assert.equal((await record()).generation,rotatedExternally.generation);
- await tick();phase=0;mode="normal";venueId=venue+1;assert.deepEqual(await enroll(issued,newKey,newSecret),unknown);assert.equal((await record()).venueUserId,String(venue));venueId=venue;
+ await tick();phase=0;mode="normal";venueId=venue+1;rejected(await enroll(issued,newKey,newSecret));assert.equal((await record()).venueUserId,String(venue));venueId=venue;
  await tick();phase=0;const rotated=await enroll(issued,newKey,newSecret,{accountId:String(venue)});assert.equal(rotated.ok,true);assert.equal(rotated.value.state,"connected");
  assert.equal((await record()).venueUserId,String(venue));assert.notEqual((await record()).generation,rotatedExternally.generation);
  await tick();phase=0;const beforeDisclosure=await record();mode="revoke-disclose";
@@ -87,6 +89,6 @@ test("Staged enroll ABI real PG final authority, venue/generation/watermark/15s 
  // Final commit is not rolled back by loss of permission before disclosure.
  const undisclosed=await record();assert.notEqual(undisclosed.generation,beforeDisclosure.generation);
  assert.equal(undisclosed.venueUserId,String(venue));
- await tick();phase=0;mode="normal";assert.deepEqual(await enroll(other),unknown);assert.equal(await store.getBroker(foreign),null);
+ await tick();phase=0;mode="normal";rejected(await enroll(other));assert.equal(await store.getBroker(foreign),null);
  assert.equal(await receiptCount(),0);
 });

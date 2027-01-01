@@ -1,3 +1,6 @@
+import type {createTestnetRetirementAttester} from "../testnet/narrowIdentityPorts.js";
+import type {RetirementWitness} from "../testnet/store.js";
+import {legacyErrorField,validLegacyErrorFields} from "./testnetControlError.js";
 // Staged retirement protocol only; existing authorized GET-only prepare and
 // durable retirement fence retained. No provider write or runtime wiring.
 import {timingSafeEqual} from "node:crypto";
@@ -31,7 +34,7 @@ const reasons=["account_changed","revision_or_state","evidence_changed","refresh
   "account_busy","invalid_disposition","pending_execution","quarantined","manual_close","incomplete_inventory","inventory_mismatch","flat"] as const;
 const failures=["invalid_request","forbidden","expired","busy","unavailable","idempotency_conflict","not_found","retirement_rejected","outcome_unknown",...reasons] as const;
 type Failure=typeof failures[number];
-export type RetirementReply={ok:true;value:Result}|{ok:false;code:Failure};
+export type RetirementReply={ok:true;value:Result}|{ok:false;code:Failure;legacyError?:string};
 const keys=["protocol","operation","action","requestId","sentAt","token","sessionRevision","origin","csrf","fetchSite","idempotencyKey","input"];
 const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
 const text=(v:unknown):v is string=>typeof v==="string";
@@ -86,8 +89,8 @@ function validResult(r:RetirementRequest,v:unknown){
     }
   }
 }
-function errorReply(key:string|null,action:Action|null,code:Failure){
-  return encode({protocol:retirementProtocol,operation:"retirement",action,requestId:key,ok:false,code},readMaxReply);
+function errorReply(key:string|null,action:Action|null,code:Failure,error?:unknown){
+  return encode({protocol:retirementProtocol,operation:"retirement",action,requestId:key,ok:false,code,...legacyErrorField("retirement",code,error)},readMaxReply);
 }
 class Expired extends Error{}
 function failure(error:unknown,started:boolean):Failure{
@@ -111,23 +114,24 @@ export function decodeRetirementReply(wire:Uint8Array,r:RetirementRequest,now=Da
   let v:unknown;
   try{v=parse(wire,readMaxReply);}catch{throw Error("testnet_command_outcome_unknown");}
   if(!record(v)||v.protocol!==retirementProtocol||v.operation!==r.operation||v.action!==r.action||v.requestId!==r.requestId)throw Error("testnet_command_outcome_unknown");
-  if(v.ok===false&&exact(v,["protocol","operation","action","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure};
+  if(v.ok===false&&validLegacyErrorFields("retirement",v,["protocol","operation","action","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure,...(typeof v.legacyError==="string"?{legacyError:v.legacyError}:{})};
   if(v.ok!==true||!exact(v,["protocol","operation","action","requestId","ok","value"])||!validResult(r,v.value))throw Error("testnet_command_outcome_unknown");
   return {ok:true,value:v.value as Result};
 }
-export function createRetirementDispatcher(service:Service,auth:Authority,origin:string,now=Date.now){
+type Attester=Pick<Awaited<ReturnType<typeof createTestnetRetirementAttester>>,"withWitness">;
+export function createRetirementDispatcher(service:Service,auth:Authority,origin:string,now=Date.now,attester?:Attester){
   let inFlight=0;
   return async(wire:Uint8Array,signal?:AbortSignal):Promise<Buffer>=>{
     let r:RetirementRequest;
     try{const v=parse(wire,readMaxRequest);if(!valid(v))return errorReply(null,null,"invalid_request");r=v;}
     catch{return errorReply(null,null,"invalid_request");}
-    const key=r.requestId,reply=(code:Failure)=>errorReply(key,r.action,code);
+    const key=r.requestId,reply=(code:Failure,error?:unknown)=>errorReply(key,r.action,code,error);
     const within=(bound:number)=>!signal?.aborted&&fresh(r.sentAt,now(),bound);
     if(!within(readMaxAge))return reply("expired");
     if(r.origin!==origin||!origin.startsWith("https://")||r.fetchSite==="cross-site")return reply("forbidden");
     if(inFlight>=1)return reply("busy");
     inFlight++;
-    let started=false;
+    let started=false,completed=false;
     try{
       const s=await auth.readPassive(r.token);
       if(!s||!authorized(r,s,origin,now()))return reply("forbidden");
@@ -138,20 +142,42 @@ export function createRetirementDispatcher(service:Service,auth:Authority,origin
       });
       if(!within(readMaxAge)||Date.parse(s.expiresAt)<=now())return reply("expired");
       const scope={tenantId:s.tenantId,memberId:s.userId};
-      const fence:Fence=work=>auth.withSession(r.token,s,async()=>{
+      let activeWitness:RetirementWitness|undefined,entered=false;
+      const run=async<T>(work:()=>Promise<T>)=>{
         // Recheck after GET preparation or optimistic replay lookup.
         // Once commit work begins, do not abort/undo SQL on disconnect.
         if(!within(retirementMaxAge)||Date.parse(s.expiresAt)<=now())throw new Expired();
         started=true;
-        return work();
-      });
-      const result=await service.retirement.apply(scope,r.action,r.input,r.idempotencyKey,fence);
+        const result=await work();completed=true;return result;
+      };
+      const fence:Fence=work=>{
+        if(!attester)return auth.withSession(r.token,s,()=>run(work));
+        if(entered)throw Error("Dedicated retirement witness already entered");
+        entered=true;
+        // Attester owns the final current-session transaction; do NOT nest a
+        // second withSession or hold it across the existing GET preparation.
+        return attester.withWitness(auth,r.token,s,async witness=>{
+          activeWitness=witness;
+          try{return await run(work);}finally{activeWitness=undefined;}
+        });
+      };
+      const boundWitness:RetirementWitness|undefined=attester?async(tx,proof)=>{
+        const pscope=proof.scope as typeof scope|undefined;
+        if(!activeWitness||!pscope||pscope.tenantId!==scope.tenantId||pscope.memberId!==scope.memberId||
+          proof.id!==r.input.id.toLowerCase()||proof.request!==r.idempotencyKey.toLowerCase()||proof.revision!==r.input.revision||
+          proof.generation!==r.input.generation||proof.confirmation!==r.input.confirmation||
+          !["archive","delete","confirm"].includes(r.action))throw Error("Dedicated retirement witness denied");
+        await activeWitness(tx,proof);
+      }:undefined;
+      const result=boundWitness?await service.retirement.apply(scope,r.action,r.input,r.idempotencyKey,fence,boundWitness):
+        await service.retirement.apply(scope,r.action,r.input,r.idempotencyKey,fence);
       if(!started)return reply("outcome_unknown");
       if(!within(retirementMaxAge)||Date.parse(s.expiresAt)<=now()||!validResult(r,result))return reply("outcome_unknown");
       return encode({protocol:retirementProtocol,operation:r.operation,action:r.action,requestId:key,ok:true,value:result},readMaxReply);
     }catch(error){
+      if(completed)return reply("outcome_unknown");
       if(!within(retirementMaxAge))return reply(started?"outcome_unknown":"expired");
-      return reply(failure(error,started));
+      return reply(failure(error,started),error);
     }finally{inFlight--;}
   };
 }

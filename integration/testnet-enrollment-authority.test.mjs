@@ -8,6 +8,7 @@ import {createPostgresTestnetStore,createTestnetPool} from "../src/testnet/store
 import {createTestnetControlService} from "../src/testnet/service.ts";
 import {testnetRouter} from "../src/testnet/router.ts";
 import {createRevealDispatcher,encodeReveal,decodeRevealReply,revealProtocol} from "../src/runtime/testnetControlReveal.ts";
+import {legacyErrorDetail} from "../src/runtime/testnetControlError.ts";
 
 test("HTTP enrollment authenticates before GET-only preparation and finally under venue lock; reveal exposes only current identifier",async t=>{
  const db=await admin("ta_paper"),auth=createSessionAuthority(process.env,false,["bot.manage","audit.read"]),store=createPostgresTestnetStore(createTestnetPool(process.env),process.env);
@@ -97,6 +98,8 @@ test("HTTP enrollment authenticates before GET-only preparation and finally unde
  phase=0;mode="normal";assert.deepEqual(await read(),{ok:true,value:{apiKey:newKey}});
  phase=0;mode="flag";assert.deepEqual(await read(),{ok:false,code:"unavailable"});
  phase=0;mode="normal";assert.deepEqual(await read(),{ok:false,code:"unavailable"});
- flags=true;phase=0;assert.deepEqual(await read(other),{ok:false,code:"forbidden"});
+ flags=true;phase=0;const deniedReveal=await read(other);
+ assert.deepEqual(deniedReveal,{ok:false,code:"forbidden",legacyError:"e5690ec11381baec1983c539"});
+ assert.deepEqual(legacyErrorDetail("reveal",deniedReveal.code,deniedReveal.legacyError),{status:403,code:"testnet_request_rejected",message:"No verified TESTNET enrollment.",retryable:false});
  assert.equal(await receiptCount(),0);assert.equal(calls,before);
 });

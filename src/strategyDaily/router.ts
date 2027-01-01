@@ -5,9 +5,13 @@ import type {createSessionAuthority,Session} from "../session/authority.js";
 import {futuresValid} from "../derivatives/api/validation.js";
 import {strategyDailyStore} from "./store.js";
 import {disabledBoard,readStrategyBoard} from "./schedule.js";
-export function strategyDailyRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>){
- const router=express.Router(),enabled=env.TA_STRATEGY_SIMULATION==="1",store=enabled?strategyDailyStore(env):undefined;
- const policies=datasets(env),history=policies.length?historyStore(env):undefined;
+export function strategyDailyRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,staged?:Pick<ReturnType<typeof strategyDailyStore>,"read"|"close">){
+ const router=express.Router(),enabled=env.TA_STRATEGY_SIMULATION==="1",store=enabled?(staged??strategyDailyStore(env)):undefined;
+ const policies=datasets(env);
+ // Staged split API has no historical data role. Reject unexpected configured
+ // history instead of silently falling back to the legacy role.
+ if(staged&&policies.length)throw Error("Staged historical strategy role unavailable");
+ const history=policies.length?historyStore(env):undefined;
  router.all("/history",async(req,res)=>{
   const fail=(status:number)=>res.status(status).json({code:"strategy_history_unavailable",status,message:"History request unavailable",retryable:status===503,correlationId:res.get("X-Correlation-Id"),issues:[]});
   const session=res.locals.session as Session;

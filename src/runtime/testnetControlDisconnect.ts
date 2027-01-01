@@ -1,3 +1,4 @@
+import {legacyErrorField,validLegacyErrorFields,knownLegacyError} from "./testnetControlError.js";
 // Staged opt-in broker disconnect only. No runtime wiring, caching or command receipt.
 import {timingSafeEqual} from "node:crypto";
 import type {Session,createSessionAuthority} from "../session/authority.js";
@@ -15,9 +16,9 @@ export type DisconnectRequest={protocol:typeof disconnectProtocol;operation:"bro
   token:string;sessionRevision:string;origin:string;csrf:string;fetchSite:"same-origin"|"same-site"|"cross-site"|"none"|null;
   input:Record<string,never>};
 type Result=Awaited<ReturnType<Service["disconnect"]>>;
-const failures=["invalid_request","forbidden","expired","busy","unavailable","outcome_unknown"] as const;
+const failures=["invalid_request","forbidden","expired","busy","unavailable","outcome_unknown","legacy_rejected"] as const;
 type Failure=typeof failures[number];
-export type DisconnectReply={ok:true;value:Result}|{ok:false;code:Failure};
+export type DisconnectReply={ok:true;value:Result}|{ok:false;code:Failure;legacyError?:string};
 const keys=["protocol","operation","requestId","sentAt","token","sessionRevision","origin","csrf","fetchSite","input"];
 const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
 const text=(v:unknown):v is string=>typeof v==="string";
@@ -64,8 +65,8 @@ function validResult(v:unknown){
     [v.balances,v.positions,v.orders,v.fills,v.instruments].every(x=>Array.isArray(x)&&x.length===0)&&
     record(v.pnl)&&v.pnl.unrealized===null&&v.pnl.realized===null&&v.pnl.currency===null;
 }
-function errorReply(key:string|null,code:Failure){
-  return encode({protocol:disconnectProtocol,operation:"broker-disconnect",requestId:key,ok:false,code},readMaxReply);
+function errorReply(key:string|null,code:Failure,error?:unknown){
+  return encode({protocol:disconnectProtocol,operation:"broker-disconnect",requestId:key,ok:false,code,...legacyErrorField("disconnect",code,error)},readMaxReply);
 }
 class Expired extends Error{}
 export function decodeDisconnectReply(wire:Uint8Array,r:DisconnectRequest,now=Date.now):DisconnectReply{
@@ -73,7 +74,7 @@ export function decodeDisconnectReply(wire:Uint8Array,r:DisconnectRequest,now=Da
   let v:unknown;
   try{v=parse(wire,readMaxReply);}catch{throw Error("testnet_command_outcome_unknown");}
   if(!record(v)||v.protocol!==disconnectProtocol||v.operation!==r.operation||v.requestId!==r.requestId)throw Error("testnet_command_outcome_unknown");
-  if(v.ok===false&&exact(v,["protocol","operation","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure};
+  if(v.ok===false&&validLegacyErrorFields("disconnect",v,["protocol","operation","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure,...(typeof v.legacyError==="string"?{legacyError:v.legacyError}:{})};
   if(v.ok!==true||!exact(v,["protocol","operation","requestId","ok","value"])||!validResult(v.value))throw Error("testnet_command_outcome_unknown");
   return {ok:true,value:v.value as Result};
 }
@@ -84,7 +85,7 @@ export function createDisconnectDispatcher(service:Service,auth:Authority,origin
     let r:DisconnectRequest;
     try{const v=parse(wire,readMaxRequest);if(!valid(v))return errorReply(null,"invalid_request");r=v;}
     catch{return errorReply(null,"invalid_request");}
-    const reply=(code:Failure)=>errorReply(r.requestId,code),within=(bound:number)=>!signal?.aborted&&fresh(r.sentAt,now(),bound);
+    const reply=(code:Failure,error?:unknown)=>errorReply(r.requestId,code,error),within=(bound:number)=>!signal?.aborted&&fresh(r.sentAt,now(),bound);
     if(!within(readMaxAge))return reply("expired");
     if(!available())return reply("unavailable");
     if(r.origin!==origin||!origin.startsWith("https://")||r.fetchSite==="cross-site")return reply("forbidden");
@@ -130,7 +131,14 @@ export function createDisconnectDispatcher(service:Service,auth:Authority,origin
       assertCurrent();
       return response;
     }catch(error){
-      if(started)return reply("outcome_unknown");
+      if(started){
+        // Only a known typed service rejection before any successful fenced
+        // result can refine the error; transport/commit/revocation loss stays
+        // outcome unknown, never a false rejection.
+        if(fencedValue===undefined&&within(disconnectMaxAge)&&knownLegacyError("disconnect",error)&&error instanceof TestnetError&&error.status===409)
+          return reply("legacy_rejected",error);
+        return reply("outcome_unknown");
+      }
       if(error instanceof Expired||!within(readMaxAge))return reply("expired");
       if(error instanceof Error&&error.message==="unauthorized")return reply("forbidden");
       if(error instanceof TestnetBusyError)return reply("busy");

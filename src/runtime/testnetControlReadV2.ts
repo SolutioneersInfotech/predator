@@ -1,9 +1,11 @@
+import {legacyErrorField,validLegacyErrorFields} from "./testnetControlError.js";
 // Staged full read protocol. Unwired from production; no command, credential,
 // engine, maintenance, owner or admission operations.
 import {createHash,timingSafeEqual} from "node:crypto";
 import type {Session,SessionScope,createSessionAuthority} from "../session/authority.js";
 import {validateContract} from "../contracts/validation.js";
 import {futuresValid} from "../derivatives/api/validation.js";
+import {TestnetBusyError} from "../testnet/store.js";
 import type {TestnetControlService,TestnetScope} from "../testnet/service.js";
 
 export const readProtocol="testnet-control-read.2" as const;
@@ -16,7 +18,7 @@ type Authority=Pick<ReturnType<typeof createSessionAuthority>,"readPassive"|"wit
 // PAPER anchor from verified identity bindings.
 export type WatchWatermarkAuthority={
   authorize:(token:string,scope:SessionScope)=>Promise<boolean>;
-  canonicalPaperAnchor:(session:Pick<Session,"tenantId"|"userId">)=>Promise<string|null>;
+  canonicalPaperAnchor:(session:Pick<Session,"tenantId"|"userId">,token:string)=>Promise<string|null>;
 };
 type Service=Pick<TestnetControlService,"board"|"performance"|"resumePreview"|"monitoring"|"executionArmed"|"getStatus">&{
   retirement:Pick<TestnetControlService["retirement"],"list">;
@@ -59,7 +61,7 @@ const schemas:Partial<Record<Operation,string>>={
   lifecycle:"TestnetLifecycle","resume-preview":"TestnetResumePreview"
 };
 type Failure="invalid_request"|"forbidden"|"expired"|"busy"|"unavailable";
-type Reply<O extends Operation>={ok:true;value:Results[O]}|{ok:false;code:Failure};
+type Reply<O extends Operation>={ok:true;value:Results[O]}|{ok:false;code:Failure;legacyError?:string};
 const base=["protocol","requestId","sentAt","token","sessionRevision","origin","csrf","fetchSite","operation"];
 const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
 const text=(value:unknown):value is string=>typeof value==="string";
@@ -141,23 +143,23 @@ function validReply(input:Request,value:unknown){
     default:return false;
   }
 }
-function failure(requestId:string|null,code:Failure){
-  return encode({protocol,requestId,ok:false,code},maxReply);
+function failure(requestId:string|null,code:Failure,error?:unknown){
+  return encode({protocol,requestId,ok:false,code,...legacyErrorField("read",code,error)},maxReply);
 }
 export function decodeControlRead<O extends Operation>(frame:Uint8Array,expected:Request&{operation:O},now:()=>number=Date.now):Reply<O>{
   if(!request(expected)||!fresh(expected.sentAt,now()))throw Error("expired request");
   const value=parse(frame,maxReply);
   if(!record(value)||value.protocol!==protocol||value.requestId!==expected.requestId)throw Error("unmatched response");
-  if(value.ok===false&&exact(value,["protocol","requestId","ok","code"])&&
+  if(value.ok===false&&validLegacyErrorFields("read",value,["protocol","requestId","ok","code"])&&
       ["invalid_request","forbidden","expired","busy","unavailable"].includes(value.code as string))
-    return {ok:false,code:value.code as Failure};
+    return {ok:false,code:value.code as Failure,...(typeof value.legacyError==="string"?{legacyError:value.legacyError}:{})};
   if(value.ok!==true||!exact(value,["protocol","requestId","ok","operation","value"])||
       value.operation!==expected.operation||!validReply(expected,value.value))
     throw Error("invalid response");
   return {ok:true,value:value.value as Results[O]};
 }
 async function watchAllowed(input:Extract<Request,{operation:"watch-watermark"}>,session:Session,watch:WatchWatermarkAuthority){
-  const anchor=await watch.canonicalPaperAnchor({tenantId:session.tenantId,userId:session.userId});
+  const anchor=await watch.canonicalPaperAnchor({tenantId:session.tenantId,userId:session.userId},input.token);
   return anchor===input.paperAccountId&&await watch.authorize(input.token,{
     tenantId:session.tenantId,accountId:input.paperAccountId,mode:"PAPER"
   });
@@ -223,7 +225,7 @@ export function createControlReadDispatcher(service:Service,store:ReadStore,auth
       return encode({protocol,requestId:key,ok:true,operation:input.operation,value:data.value},maxReply);
     }catch(error){
       // Never forward provider, database, validation or identity error text.
-      return failure(key,error instanceof Error&&error.message==="unauthorized"?"forbidden":"unavailable");
+      return failure(key,error instanceof Error&&error.message==="unauthorized"?"forbidden":error instanceof TestnetBusyError?"busy":"unavailable",error);
     }finally{inFlight--;}
   };
 }
