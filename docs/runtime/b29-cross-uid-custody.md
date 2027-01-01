@@ -9,7 +9,7 @@ missing split identity must not select the sameUID mode implicitly; a malformed
 **present** split property rejects. This config is not constructed by any runtime
 production factory or environment parser in this prerequisite.
 
-Fixed sockets: `/run/tradeastra-control/sockets/{control,command,retirement,refresh,admission,reveal}.sock`.
+Fixed sockets: `/run/tradeastra-control/sockets/{control,command,retirement,refresh,admission,reveal,enroll,disconnect}.sock`.
 `/` and `/run` root-owned, physical directories, no group/other write or special
 bits. `/run/tradeastra-control` root-owned exact0750 with dedicated group; leaf
 `sockets` kernel-owned exact0750, same group. Every ancestor must be physical,
