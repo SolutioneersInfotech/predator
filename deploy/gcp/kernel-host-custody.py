@@ -143,6 +143,13 @@ def prove_physical_exit(handle,expected,proc=Path('/proc'),cgroups=Path('/sys/fs
         return True
     except Exception:raise Unverified() from None
 
+def _verify_current_readiness_owner(expected,measured):
+    require(os.geteuid()==0)
+    kernel=process_snapshot(expected['kernel']['pid'])
+    api=process_snapshot(expected['api']['pid'])
+    lock=read_lock_owner(expected['lockIdentity'],expected['kernel']['pid'],expected['lockFd'])
+    require(kernel['state'] in ('R','S') and verify_custody(expected,measured,lock,kernel,api))
+
 # Staged root supervisor challenge/receipt issuer. No listener, key, writer,
 # daemon or service is provisioned. The caller supplies a dedicated accepted
 # Unix connection from the pinned kernel, not a caller-authored scan dict.
@@ -158,11 +165,7 @@ def issue_paper_readiness(expected,measured,connection):
         require(isinstance(connection,socket.socket) and connection.family==socket.AF_UNIX and connection.type==socket.SOCK_STREAM)
         pid,uid,gid=struct.unpack('3i',connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
         require((pid,uid,gid)==(expected['kernel']['pid'],expected['kernelUid'],expected['socketGid']))
-    def custody():
-        kernel=process_snapshot(expected['kernel']['pid'])
-        api=process_snapshot(expected['api']['pid'])
-        lock=read_lock_owner(expected['lockIdentity'],expected['kernel']['pid'],expected['lockFd'])
-        require(kernel['state'] in ('R','S') and verify_custody(expected,measured,lock,kernel,api))
+    def custody():_verify_current_readiness_owner(expected,measured)
     def unique(pairs):
         require(len({k for k,v in pairs})==len(pairs))
         return dict(pairs)
@@ -203,3 +206,179 @@ def issue_paper_readiness(expected,measured,connection):
         require(len(wire)<=2048)
         return wire
     except Exception: raise Unverified() from None
+
+# Explicit staged root supervisor, never instantiated by production runtime.
+# These are the sole root-owned paths this adapter may use. Provisioning and
+# cleanup of foreign/predecessor files remain separate operator actions.
+READINESS_DIRECTORY='/run/tradeastra-kernel-readiness'
+READINESS_FILE='paper.json'
+SUPERVISOR_DIRECTORY='/run/tradeastra-control'
+SUPERVISOR_SOCKET='readiness.sock'
+
+class _PinnedRootDirectory:
+    def __init__(self,path,gid):
+        require(os.geteuid()==0 and path in (READINESS_DIRECTORY,SUPERVISOR_DIRECTORY) and integer(gid) and 1000<=gid<=2147483647)
+        self.path=path;self.gid=gid;self.fds=[];self.pins=[]
+        flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
+        try:
+            self.fds.append(os.open('/',flags))
+            self.fds.append(os.open('run',flags,dir_fd=self.fds[-1]))
+            self.fds.append(os.open(Path(path).name,flags,dir_fd=self.fds[-1]))
+            self.pins=[pair(os.fstat(fd)) for fd in self.fds]
+            self.check()
+        except Exception:
+            self.close();raise Unverified() from None
+    @property
+    def fd(self):return self.fds[-1]
+    def check(self):
+        require(os.geteuid()==0 and len(self.fds)==3 and len(self.pins)==3)
+        for i,(fd,path) in enumerate(zip(self.fds,('/', '/run',self.path))):
+            st=os.fstat(fd);named=os.lstat(path)
+            require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and pair(st)==pair(named)==self.pins[i] and
+                (stat.S_IMODE(st.st_mode)&0o7022)==0 and
+                (i<2 or (st.st_gid==self.gid and stat.S_IMODE(st.st_mode)==0o750)))
+    def entry(self,name):
+        try:return os.stat(name,dir_fd=self.fd,follow_symlinks=False)
+        except FileNotFoundError:return None
+    def close(self):
+        for fd in self.fds[::-1]:os.close(fd)
+        self.fds=[]
+
+def _receipt_file(st,gid):
+    return st is not None and stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_gid==gid and stat.S_IMODE(st.st_mode)==0o640 and st.st_nlink==1 and 2<=st.st_size<=2048
+
+def _socket_file(st,gid):
+    return st is not None and stat.S_ISSOCK(st.st_mode) and st.st_uid==0 and st.st_gid==gid and stat.S_IMODE(st.st_mode)==0o660 and st.st_nlink==1
+
+def _verify_receipt_bytes(wire,expected):
+    import json,time
+    require(type(wire) is bytes and 2<=len(wire)<=2048)
+    value=json.loads(wire.decode('utf8'))
+    fields={'revision','release','closureDigest','kernelPid','kernelStartTime','lockDev','lockInode','bootId','scanMonoMs','issuedMonoMs','expiresMonoMs','nonce'}
+    require(type(value) is dict and set(value)==fields and json.dumps(value,separators=(',',':'),sort_keys=True).encode('utf8')==wire)
+    require(value['revision']=='b29-kernel-owner-receipt.1' and value['release']==expected['release'] and value['closureDigest']==expected['closureDigest'] and
+        type(value['kernelPid']) is int and value['kernelPid']==expected['kernel']['pid'] and value['kernelStartTime']==str(expected['kernel']['starttime']) and
+        value['lockDev']==str(expected['lockIdentity'][0]) and value['lockInode']==str(expected['lockIdentity'][1]) and
+        value['bootId']==Path('/proc/sys/kernel/random/boot_id').read_text().strip() and isinstance(value['nonce'],str) and re.fullmatch('[a-f0-9]{64}',value['nonce']))
+    now=time.monotonic_ns()//1_000_000
+    scan,issued,expires=(value[x] for x in ('scanMonoMs','issuedMonoMs','expiresMonoMs'))
+    require(all(integer(x) for x in (scan,issued,expires)) and 0<scan<=issued<=now<expires<=min(issued+1500,scan+15000))
+
+class _RootReceiptPublication:
+    # Internal primitive. The public supervisor ONLY supplies the immediately
+    # verified issuer result. Root is trusted, other writers are forbidden.
+    def __init__(self,expected,paper_gid):
+        import copy
+        self.expected=copy.deepcopy(expected);self.directory=_PinnedRootDirectory(READINESS_DIRECTORY,paper_gid);self.current=None
+        try:require(self.directory.entry(READINESS_FILE) is None)
+        except Exception:self.directory.close();raise Unverified() from None
+    def _same_target(self):
+        d=self.directory;d.check();st=d.entry(READINESS_FILE)
+        require(st is None if self.current is None else _receipt_file(st,d.gid) and pair(st)==self.current)
+    def _publish(self,wire):
+        import secrets
+        d=self.directory;tmp='.'+READINESS_FILE+'-'+secrets.token_hex(16);fd=None;temp_id=None
+        try:
+            _verify_receipt_bytes(wire,self.expected);self._same_target()
+            fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_WRONLY|os.O_CLOEXEC,0o600,dir_fd=d.fd)
+            st=os.fstat(fd);temp_id=pair(st);require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1)
+            with os.fdopen(os.dup(fd),'wb',closefd=True) as out:out.write(wire);out.flush()
+            os.fchown(fd,0,d.gid);os.fchmod(fd,0o640);os.fsync(fd)
+            st=os.fstat(fd);named=d.entry(tmp);require(_receipt_file(st,d.gid) and st.st_size==len(wire) and named is not None and pair(named)==temp_id)
+            self._same_target();_verify_receipt_bytes(wire,self.expected)
+            # The root-only pinned directory and unique fixed listener forbid
+            # concurrent nonroot writers. Uncoordinated root mutation is out
+            # of the trust boundary; never intentionally replace foreign data.
+            os.replace(tmp,READINESS_FILE,src_dir_fd=d.fd,dst_dir_fd=d.fd)
+            self.current=temp_id;temp_id=None
+            os.fsync(d.fd);self._same_target();_verify_receipt_bytes(wire,self.expected)
+        except Exception:
+            try:self.withdraw()
+            except Exception:pass
+            raise Unverified() from None
+        finally:
+            if fd is not None:os.close(fd)
+            if temp_id is not None:
+                st=d.entry(tmp)
+                if st is not None and pair(st)==temp_id and stat.S_ISREG(st.st_mode):os.unlink(tmp,dir_fd=d.fd)
+    def withdraw(self):
+        d=self.directory;d.check()
+        if self.current is None:return
+        st=d.entry(READINESS_FILE)
+        if st is None:self.current=None;return
+        require(_receipt_file(st,d.gid) and pair(st)==self.current)
+        os.unlink(READINESS_FILE,dir_fd=d.fd);self.current=None;os.fsync(d.fd);d.check()
+    def close(self):
+        try:self.withdraw()
+        finally:self.directory.close()
+
+class RootReadinessSupervisor:
+    """One bounded refresh at a time. No scheduler, provisioning or owner transfer.
+    Must be invoked only by the independently trusted root supervisor holding
+    immutable launch evidence, using the fixed already-provisioned directories."""
+    def __init__(self,expected,measured,paper_gid):
+        import copy,socket,threading
+        require(os.geteuid()==0 and integer(paper_gid) and paper_gid!=expected['socketGid'])
+        self.expected=copy.deepcopy(expected);self.measured=copy.deepcopy(measured)
+        _verify_current_readiness_owner(self.expected,self.measured)
+        self._busy=threading.Lock()
+        self.directory=_PinnedRootDirectory(SUPERVISOR_DIRECTORY,self.expected['socketGid'])
+        self.listener=None;self.bound=None;self.publication=None;self.closed=False
+        try:
+            d=self.directory;require(d.entry(SUPERVISOR_SOCKET) is None)
+            self.publication=_RootReceiptPublication(self.expected,paper_gid)
+            self.listener=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+            # Root-only protected parent: bind only the exact canonical path.
+            d.check();self.listener.bind(SUPERVISOR_DIRECTORY+'/'+SUPERVISOR_SOCKET)
+            before=d.entry(SUPERVISOR_SOCKET);require(before is not None and stat.S_ISSOCK(before.st_mode) and before.st_uid==0 and before.st_nlink==1)
+            self.bound=pair(before)
+            os.chown(SUPERVISOR_SOCKET,0,d.gid,dir_fd=d.fd,follow_symlinks=False)
+            named=d.entry(SUPERVISOR_SOCKET);require(named is not None and pair(named)==self.bound and stat.S_ISSOCK(named.st_mode) and named.st_uid==0)
+            os.chmod(SUPERVISOR_SOCKET,0o660,dir_fd=d.fd)
+            self._check_listener();self.listener.listen(1)
+        except Exception:
+            try:self.close()
+            except Exception:pass
+            raise Unverified() from None
+    def _check_listener(self):
+        d=self.directory;d.check();st=d.entry(SUPERVISOR_SOCKET)
+        require(_socket_file(st,d.gid) and pair(st)==self.bound)
+    def refresh_once(self):
+        # Timeout means unavailable; immediately withdraw any owned receipt.
+        # The 1500ms reader TTL bounds a supervisor crash or publication delay.
+        require(not self.closed and os.geteuid()==0 and self._busy.acquire(blocking=False))
+        peer=None
+        try:
+            _verify_current_readiness_owner(self.expected,self.measured)
+            self._check_listener();self.listener.settimeout(0.5)
+            peer,_=self.listener.accept()
+            wire=issue_paper_readiness(self.expected,self.measured,peer)
+            self._check_listener();self.publication._publish(wire)
+            _verify_current_readiness_owner(self.expected,self.measured);return True
+        except Exception:
+            self.publication.withdraw();return False
+        finally:
+            try:
+                if peer is not None:peer.close()
+            finally:self._busy.release()
+    def close(self):
+        if self.closed:return
+        require(os.geteuid()==0 and self._busy.acquire(blocking=False))
+        self.closed=True;failed=False
+        try:
+            if self.publication:self.publication.close()
+        except Exception:failed=True
+        try:
+            if self.listener:self.listener.close()
+        except Exception:failed=True
+        try:
+            self.directory.check();st=self.directory.entry(SUPERVISOR_SOCKET)
+            if self.bound is not None and st is not None:
+                # A partial bind can precede chmod. It is still the exact
+                # root-owned socket inode this object created, never a foreign
+                # pathname or symlink.
+                require(stat.S_ISSOCK(st.st_mode) and st.st_uid==0 and pair(st)==self.bound and st.st_nlink==1)
+                os.unlink(SUPERVISOR_SOCKET,dir_fd=self.directory.fd)
+        except Exception:failed=True
+        finally:self.directory.close();self._busy.release()
+        if failed:raise Unverified()
