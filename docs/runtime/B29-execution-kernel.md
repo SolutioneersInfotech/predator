@@ -375,3 +375,8 @@ disposable PostgreSQL tests distinguish typed rejected actions from
 post-commit/transport-unknown behavior. Existing native UDS/mTLS hosted
 checks remain mandatory. No production route substitution, migration,
 real provider/account operation or deployment is authorized by this stage.
+
+A successful fenced command/admission/retirement result followed by an outer
+authority or response error is always outcome unknown, even if that later
+error has the same typed text as a known business rejection. Only the known
+rejection before successful fenced completion may carry legacy detail.

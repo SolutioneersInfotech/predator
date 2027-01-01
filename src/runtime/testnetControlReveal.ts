@@ -111,7 +111,7 @@ export function createRevealDispatcher(service:Service,auth:Authority,origin:str
     }catch(error){
       if(error instanceof Expired||!within())return reply("expired");
       if(error instanceof Error&&error.message==="unauthorized"||error instanceof TestnetError&&error.status===403)return reply("forbidden",error);
-      if(error instanceof TestnetBusyError)return reply("busy");
+      if(error instanceof TestnetBusyError)return reply("busy",error);
       return reply("unavailable",error);
     }finally{inFlight=false;}
   };

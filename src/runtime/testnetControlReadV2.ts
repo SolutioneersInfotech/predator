@@ -5,6 +5,7 @@ import {createHash,timingSafeEqual} from "node:crypto";
 import type {Session,SessionScope,createSessionAuthority} from "../session/authority.js";
 import {validateContract} from "../contracts/validation.js";
 import {futuresValid} from "../derivatives/api/validation.js";
+import {TestnetBusyError} from "../testnet/store.js";
 import type {TestnetControlService,TestnetScope} from "../testnet/service.js";
 
 export const readProtocol="testnet-control-read.2" as const;
@@ -224,7 +225,7 @@ export function createControlReadDispatcher(service:Service,store:ReadStore,auth
       return encode({protocol,requestId:key,ok:true,operation:input.operation,value:data.value},maxReply);
     }catch(error){
       // Never forward provider, database, validation or identity error text.
-      return failure(key,error instanceof Error&&error.message==="unauthorized"?"forbidden":"unavailable",error);
+      return failure(key,error instanceof Error&&error.message==="unauthorized"?"forbidden":error instanceof TestnetBusyError?"busy":"unavailable",error);
     }finally{inFlight--;}
   };
 }
