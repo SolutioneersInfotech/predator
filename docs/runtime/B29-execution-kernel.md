@@ -261,3 +261,11 @@ an explicit generic conflict, not a fabricated exact legacy reason.
 Maintaining exact original HTTP status/details for those cases requires a
 reviewed additive protocol/error-code design before production route
 substitution. Unknown mutation outcomes are separate, nonretryable 503s.
+
+The API read adapter captures only each operation's exact own-key primitive DTO
+synchronously, before passive authority awaits. Reserved envelope fields,
+accessors, symbols, inherited fields and invalid IDs/flags are rejected.
+The frozen operation copy is used both to choose CSRF/stream proof requirements
+and construct the request; the trusted token/revision/headers are applied
+last. Caller mutation while an identity lookup is pending cannot switch the
+authorized operation or scope.

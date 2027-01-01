@@ -85,3 +85,37 @@ test("disabled, wrong session/Origin/CSRF/grants/schema fail before IPC; no retr
  const peers=Object.fromEntries(["read","command","admission","retirement","refresh","reveal","enroll","disconnect"].map(k=>[k,{path:"/unused/"+k+".sock"}]));
  assert.throws(()=>createPrivateTestnetClients(peers),error(503,"testnet_unavailable"));
 });
+
+test("read DTO capture rejects reserved authorization fields and mutable/non-primitive values before passive auth",async()=>{
+ const {capturePrivateReadInput}=await import("../src/runtime/testnetControlApi.ts");
+ for(const key of ["token","sessionRevision","csrf","origin","fetchSite","requestId","sentAt","protocol","tenantId","memberId"]){
+   assert.throws(()=>capturePrivateReadInput({operation:"board",[key]:tokenB}),error(422,"invalid_schema"));
+ }
+ const malicious={operation:"resume-preview",id,token:tokenB,sessionRevision:"2",csrf:"X".repeat(43)};
+ assert.throws(()=>capturePrivateReadInput(malicious),error(422,"invalid_schema"));
+ assert.throws(()=>capturePrivateReadInput({operation:"watch-watermark",paperAccountId:{id:paperB}}),error(422,"invalid_schema"));
+ assert.throws(()=>capturePrivateReadInput({operation:"board",[Symbol()]:true}),error(422,"invalid_schema"));
+ let getterCalled=false;
+ assert.throws(()=>capturePrivateReadInput({operation:"watch-watermark",get paperAccountId(){getterCalled=true;return paperB;}}),error(422,"invalid_schema"));
+ assert.equal(getterCalled,false);
+ const input={operation:"watch-watermark",paperAccountId:paperA},snapshot=capturePrivateReadInput(input);
+ input.operation="board";input.paperAccountId=paperB;input.token=tokenB;input.sessionRevision="2";
+ assert.deepEqual(snapshot,{operation:"watch-watermark",paperAccountId:paperA});assert.ok(Object.isFrozen(snapshot));
+ const f=mockClients(),real=f.clients.read;
+ let entered,release;
+ const ready=new Promise(r=>{entered=r;}),wait=new Promise(r=>{release=r;});
+ let held=false;
+ const auth={readPassive:async t=>{if(!held){held=true;entered();await wait;}return authority.readPassive(t);}};
+ let actual;
+ const clients={...f.clients,read:async r=>{actual=r;return real(r);}};
+ const ctx=context(),bound=createStagedPrivateTestnetApi(clients,auth,origin,()=>true)(ctx);
+ assert.throws(()=>bound.watchWatermark(malicious),error(422,"invalid_schema"));
+ assert.equal(held,false);assert.equal(f.calls.length,0);
+ const pending=bound.watchWatermark(paperA);await ready;
+ ctx.token=tokenB;ctx.session.sessionRevision="2";ctx.csrf="X".repeat(43);ctx.origin="https://other.invalid";ctx.session.permissions=[];
+ release();assert.equal(await pending,(await createStagedPrivateTestnetApi(f.clients,authority,origin,()=>true)(context()).watchWatermark(paperA)));
+ assert.equal(actual.token,tokenA);assert.equal(actual.sessionRevision,"1");assert.equal(actual.csrf,csrf);assert.equal(actual.origin,origin);
+ assert.equal(actual.operation,"watch-watermark");assert.equal(actual.paperAccountId,paperA);
+ const noStream=context({session:{...session(scopeA),permissions:["account.read","bot.manage","audit.read"]}});
+ await assert.rejects(createStagedPrivateTestnetApi(f.clients,authority,origin,()=>true)(noStream).watchWatermark(paperA),error(403,"forbidden"));
+});
