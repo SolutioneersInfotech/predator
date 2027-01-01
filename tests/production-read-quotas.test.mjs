@@ -14,7 +14,13 @@ for(const provider of ["delta-india","groww","breeze"])test(provider+" member ve
     const environment=delta?"india-production":provider+"-read";
     const env=delta?{TA_DELTA_INDIA_PRODUCTION_READ:"1"}:groww?{TA_GROWW_PRODUCTION_READ:"1"}:{TA_BREEZE_PRODUCTION_READ:"1"};
     const origin="https://terminal.invalid",sessions=new Map(),records=new Map();
-    let now=Date.now(),calls=0,victimCalls=0,limitedToken;
+    // One deterministic clock for credential-vault daily expiry, sessions,
+    // broker reads and quota windows. Keep the quota scenario away from the
+    // separately tested IST daily reset; synthetic advances cannot cross it.
+    const start=Date.parse("2026-06-15T06:00:00.000Z");
+    t.mock.timers.enable({apis:["Date"],now:start});
+    let now=start,calls=0,victimCalls=0,limitedToken;
+    const advance=ms=>{now+=ms;t.mock.timers.setTime(now);};
     const members=(tenantId,userId)=>({tenantId,userId,sessionRevision:"1",permissions:["catalog.read","account.read"],
         csrfToken:"csrf",expiresAt:new Date(Date.now()+3600000).toISOString()});
     function session(user){const token=generate();sessions.set(token,user);return token;}
@@ -88,7 +94,7 @@ for(const provider of ["delta-india","groww","breeze"])test(provider+" member ve
     // 45+ consecutive requests including credential, claimed account, and
     // session revision rotation must consume only 10 outbound calls per minute.
     for(let i=0;i<45;i++){
-        now+=1100;
+        advance(1100);
         if(i===5)attacker=session({...sessions.get(attacker),sessionRevision:"2"});
         await save(attacker,String(700000+i));
         const res=await connect(attacker);
@@ -101,7 +107,7 @@ for(const provider of ["delta-india","groww","breeze"])test(provider+" member ve
     // New minute, still same users and no real credentials. Multiple
     // tenants together cannot exceed the aggregate ceilings, even when
     // each individually remains below its own allowance.
-    now+=61000;
+    advance(61000);
     const cap=delta?45:60,baseline=calls;
     const ids=[];
     for(let j=0;j<10;j++){
@@ -109,7 +115,7 @@ for(const provider of ["delta-india","groww","breeze"])test(provider+" member ve
         await save(id,String(800000+j));ids.push(id);
     }
     for(let i=0;i<10;i++){
-        now+=1100;
+        advance(1100);
         const prior=calls-baseline;
         for(const id of ids){
             const res=await connect(id);
@@ -123,7 +129,7 @@ for(const provider of ["delta-india","groww","breeze"])test(provider+" member ve
     assert.equal(calls,previous);
     // A provider-side Retry-After also survives account/credential rotation
     // for that member only, without blocking an unrelated verified owner.
-    now+=61000;
+    advance(61000);
     const bad=generate();limitedToken=bad;
     await save(attacker,"333333",bad);
     assert.equal((await connect(attacker)).status,429);
