@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {decodeSupervisorChallenge,answerSupervisorOnce} from "../src/runtime/kernelSupervisorChannel.ts";
+import {decodeSupervisorChallenge,answerSupervisorOnce,runSupervisorReadinessHeartbeat} from "../src/runtime/kernelSupervisorChannel.ts";
 import {monotonicMs} from "../src/runtime/kernelOwnerReceipt.ts";
 test("fixed root challenge parser rejects malformed, duplicate, stale and extra fields",()=>{
  const q={revision:"b29-kernel-scan-challenge.1",nonce:"a".repeat(64),issuedMonoMs:monotonicMs()};
@@ -12,4 +12,24 @@ test("mismatched process identity or preexisting abort cannot call responder",as
  const controller=new AbortController();
  assert.equal(await answerSupervisorOnce(c,controller.signal,async()=>assert.fail("unsafe responder")),false);
  controller.abort();assert.equal(await answerSupervisorOnce(c,controller.signal,async()=>assert.fail("unsafe responder")),false);
+});
+
+test("staged readiness heartbeat serializes attempts and does not treat unavailable supervisor as owner exit",async()=>{
+ let count=0,release;
+ const controller=new AbortController();
+ const running=runSupervisorReadinessHeartbeat(controller.signal,async()=>{
+  count++;
+  if(count===1){await new Promise(r=>release=r);return false;}
+  controller.abort();throw Error("supervisor unavailable");
+ });
+ for(let i=0;i<100&&count===0;i++)await new Promise(r=>setTimeout(r,5));
+ assert.equal(count,1);
+ await new Promise(r=>setTimeout(r,300));
+ assert.equal(count,1);
+ release();
+ await running;
+ assert.equal(count,2);
+ let called=false;
+ await runSupervisorReadinessHeartbeat(controller.signal,async()=>{called=true;return true});
+ assert.equal(called,false);
 });

@@ -47,6 +47,23 @@ class Custody(unittest.TestCase):
    snapshot.return_value=kernel
   with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'process_snapshot',return_value=kernel),patch.object(m,'read_lock_owner',return_value=dict(lock,exclusive=False)):
    with self.assertRaises(m.Unverified):m.issue_physical_kernel_owner(expected,measured)
+ def test_independent_heartbeats_close_on_stop_or_error(self):
+  from unittest.mock import patch,Mock
+  import threading
+  expected,measured,*_=fixture()
+  for name,run,args in [('RootPhysicalOwnerPublication',m.run_physical_owner_heartbeat,(expected,measured)),('RootReadinessSupervisor',m.run_scan_readiness_heartbeat,(expected,measured,2104))]:
+   stop=threading.Event();worker=Mock()
+   worker.refresh_once.side_effect=lambda:stop.set()
+   with patch.object(m.os,'geteuid',return_value=0),patch.object(m,name,return_value=worker):
+    run(*args,stop)
+   worker.refresh_once.assert_called_once_with();worker.close.assert_called_once_with()
+   stop=threading.Event();worker=Mock();worker.refresh_once.side_effect=m.Unverified()
+   with patch.object(m.os,'geteuid',return_value=0),patch.object(m,name,return_value=worker),self.assertRaises(m.Unverified):
+    run(*args,stop)
+   worker.close.assert_called_once_with()
+   stop.set()
+   with patch.object(m.os,'geteuid',return_value=0),patch.object(m,name) as ctor:
+    run(*args,stop);ctor.assert_not_called()
  def test_cgroup_overlap(self):
   for path in ['/system.slice/kernel.service','/system.slice/kernel.service/child','/system.slice','/','/system.slice/../api']:
    args=fixture();args[0]['api']['cgroup']=path;args[4]['cgroup']=path

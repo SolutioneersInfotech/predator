@@ -461,3 +461,33 @@ class RootReadinessSupervisor:
         except Exception:failed=True
         finally:self.directory.close();self._busy.release()
         if failed:raise Unverified()
+
+def run_physical_owner_heartbeat(expected,measured,stop):
+    """Staged root worker. Call independently of scan challenge processing.
+    A scan peer may stall for several seconds; this physical-proof loop must
+    never share that wait. Nothing here provisions a service or starts a bot.
+    """
+    import threading
+    require(os.geteuid()==0 and isinstance(stop,threading.Event))
+    if stop.is_set():return
+    publisher=RootPhysicalOwnerPublication(expected,measured)
+    try:
+        while not stop.is_set():
+            publisher.refresh_once()
+            stop.wait(0.25)
+    finally:publisher.close()
+
+def run_scan_readiness_heartbeat(expected,measured,paper_gid,stop):
+    """Independent root scan challenge loop using exact current API pin.
+    API replacement requires an independently revalidated new pin; this
+    routine cannot discover or silently replace owner identity itself.
+    """
+    import threading
+    require(os.geteuid()==0 and isinstance(stop,threading.Event))
+    if stop.is_set():return
+    supervisor=RootReadinessSupervisor(expected,measured,paper_gid)
+    try:
+        while not stop.is_set():
+            supervisor.refresh_once()
+            stop.wait(0.25)
+    finally:supervisor.close()

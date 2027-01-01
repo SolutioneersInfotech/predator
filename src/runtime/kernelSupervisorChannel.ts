@@ -72,3 +72,14 @@ export async function answerSupervisorOnce(custody:CrossUidCustody,signal:AbortS
  }catch{return false;}
  finally{if(timer)clearTimeout(timer);signal.removeEventListener("abort",abort);socket?.destroy();}
 }
+
+// Staged serial heartbeat for the actual dedicated process. Readiness channel
+// failure is not physical owner loss; it must not stop protective execution.
+// No provider is contacted and no independent authority is granted by this loop.
+export async function runSupervisorReadinessHeartbeat(signal:AbortSignal,answer:()=>Promise<boolean>){
+ const {setTimeout:wait}=await import("node:timers/promises");
+ while(!signal.aborted){
+  try{await answer();}catch{/* A root proof is absent; never claim readiness. */}
+  if(!signal.aborted)await wait(250,undefined,{signal}).catch(()=>{});
+ }
+}

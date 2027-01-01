@@ -17,7 +17,7 @@ import {createDisconnectDispatcher} from "./testnetControlDisconnect.js";
 import {startPrivateReadServer,startPrivateCommandServer,startPrivateRetirementServer,startPrivateRefreshServer,startPrivateAdmissionServer,startPrivateRevealServer,startPrivateEnrollServer,startPrivateDisconnectServer,bindPrivateReadProtocol,bindPrivateCommandProtocol,bindPrivateRetirementProtocol,bindPrivateRefreshProtocol,bindPrivateAdmissionProtocol,bindPrivateRevealProtocol,bindPrivateEnrollProtocol,bindPrivateDisconnectProtocol} from "./testnetControlUds.js";
 import {crossUidPath,crossUidSocketNames,type CrossUidCustody,type CrossUidSocketName,observeCrossUidCustody,sameCrossUidSocket,type CustodySnapshot} from "./testnetCrossUidPath.js";
 import type {Pool} from "pg";
-import {answerSupervisorOnce} from "./kernelSupervisorChannel.js";
+import {answerSupervisorOnce,runSupervisorReadinessHeartbeat} from "./kernelSupervisorChannel.js";
 import {validKernelScanChallenge,monotonicMs,challengeMaxAge,scanMaxAge,type KernelScanAnswer} from "./kernelOwnerReceipt.js";
 
 const unavailable=()=>Error("Dedicated TESTNET process unavailable");
@@ -224,3 +224,26 @@ export function createDedicatedTestnetProcess(options:Options){return compose(op
 // Explicitly unverified offline harness. No actual socket readiness can be
 // claimed via a synthetic binder; production factory has no binder override.
 export function createDedicatedTestnetProcessFixture(options:Options,fixtureBind:Bind){return compose(options,fixtureBind);}
+
+
+// Explicit staged wrapper, not an active entrypoint. A supervisor read outage
+// merely withholds PAPER readiness; actual owner loss remains independently
+// enforced by the underlying kernel process, not inferred from the response.
+export function createStagedDedicatedTestnetWithHeartbeat(options:Options){
+ const stop=new AbortController(),signal=AbortSignal.any([options.shutdown,options.ownerLost,stop.signal]);
+ const kernel=createDedicatedTestnetProcess({...options,shutdown:signal});
+ let heartbeat:Promise<void>|undefined;
+ let started=false;
+ return Object.freeze({
+  async start(){
+   if(started||signal.aborted)throw unavailable();started=true;
+   await kernel.start();
+   if(!signal.aborted)heartbeat=runSupervisorReadinessHeartbeat(signal,()=>kernel.answerRootSupervisorOnce());
+  },
+  async close(){
+   stop.abort();
+   try{await heartbeat;}finally{await kernel.close();}
+  },
+  observeLocalReadiness:kernel.observeLocalReadiness
+ });
+}

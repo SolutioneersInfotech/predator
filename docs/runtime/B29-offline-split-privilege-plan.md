@@ -98,3 +98,13 @@ from actual lost physical ownership so verified protective exits are not
 interrupted unnecessarily; no new-entry/adoption authorization based on this
 primitive alone. Hosted disposable custody tests exercise API restart and
 suspended owner negatives; local pure tests do not qualify actual GCP custody.
+
+Two separate staged heartbeat loops now refresh the physical publication and
+the API-pinned scan publication on independent waits. A stalled scan
+challenge cannot block the physical publication loop. The dedicated kernel
+has an explicit staged wrapper that answers the fixed root readiness
+channel serially; absence of that channel does not itself signal lost
+physical ownership or stop the protective loop. Existing independent kernel
+owner checks are unchanged. Startup, heartbeat lifecycle, actual service
+ownership and API pin replacement still require protected orchestration and
+real physical acceptance before activation.
