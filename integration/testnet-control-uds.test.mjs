@@ -7,8 +7,9 @@ import {fork,execFileSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {once} from "node:events";
 import tls from "node:tls";
+import {createHash} from "node:crypto";
 import {createPrivateReadClient,createReadFrameDecoder} from "../src/runtime/testnetControlUds.ts";
-import {request,config,tokenB,scopeB,board} from "../tests/fixtures/b29-read-uds-process.mjs";
+import {request,config,tokenB,scopeB,scopeA,paperA,paperB,board} from "../tests/fixtures/b29-read-uds-process.mjs";
 
 test("fixed UDS mTLS, isolated replaceable API process and retained kernel PID; peer/version/oversize/timeout fail closed",{timeout:30000},async t=>{
  const dir=mkdtempSync(join(tmpdir(),"b29-read-"));chmodSync(dir,0o700);
@@ -31,12 +32,18 @@ test("fixed UDS mTLS, isolated replaceable API process and retained kernel PID; 
  let api=await spawn("api");
  assert.deepEqual(await ask(api,request("bot-count")),{result:{ok:true,value:2}});
  assert.deepEqual(await ask(api,request("bot-count",{token:tokenB})),{result:{ok:true,value:3}});
+ const digest=scope=>createHash("sha256").update(JSON.stringify(scope)).digest("hex");
+ assert.deepEqual(await ask(api,request("watch-watermark",{paperAccountId:paperA})),{result:{ok:true,value:digest(scopeA)}});
+ assert.deepEqual(await ask(api,request("watch-watermark",{token:tokenB,paperAccountId:paperB})),{result:{ok:true,value:digest(scopeB)}});
+ assert.deepEqual(await ask(api,request("watch-watermark",{token:tokenB,paperAccountId:paperA})),{result:{ok:false,code:"forbidden"}});
  await ask(kernel,"revoked");
  assert.deepEqual(await ask(api,request("board")),{result:{ok:false,code:"forbidden"}});
+ assert.deepEqual(await ask(api,request("watch-watermark",{paperAccountId:paperA})),{result:{ok:false,code:"forbidden"}});
  await ask(kernel,"normal");
  const exit=once(api,"exit");api.send("close");await exit;
  api=await spawn("api");assert.equal(kernel.pid,pid);assert.equal(kernel.exitCode,null);
  assert.deepEqual(await ask(api,request("board")),{result:{ok:true,value:board}});
+ assert.deepEqual(await ask(api,request("watch-watermark",{paperAccountId:paperA})),{result:{ok:true,value:digest(scopeA)}});
  // The rogue cert is trusted by our test CA bundle but NOT the exact peer pin.
  const wrongClient=createPrivateReadClient(config(dir,"rogue","kernel"));
  await assert.rejects(wrongClient(request("board")),/testnet_control_unavailable/);
@@ -62,7 +69,7 @@ test("fixed UDS mTLS, isolated replaceable API process and retained kernel PID; 
  const oldClosed=once(oldWire,"close");oldWire.write(Buffer.concat([h,wrong]));await oldClosed;
  assert.deepEqual(chunks,[{protocol:"testnet-control-read.2",requestId:null,ok:false,code:"invalid_request"}]);
  const before=(await ask(kernel,"calls")).calls.length;
- assert.equal(before,3);
+ assert.equal(before,6);
  await ask(kernel,"delay");
  const late=request("board",{sentAt:Date.now()-13000});
  assert.deepEqual(await ask(api,late),{error:"testnet_control_unavailable"});

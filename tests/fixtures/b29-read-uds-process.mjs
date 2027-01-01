@@ -9,6 +9,7 @@ export const tokenA="A".repeat(43),tokenB="B".repeat(43),csrf="C".repeat(43);
 export const scopeA={tenantId:"11111111-1111-4111-8111-111111111111",memberId:"22222222-2222-4222-8222-222222222222"};
 export const scopeB={tenantId:"33333333-3333-4333-8333-333333333333",memberId:"44444444-4444-4444-8444-444444444444"};
 export const id="55555555-5555-4555-8555-555555555555";
+export const paperA="66666666-6666-4666-8666-666666666666",paperB="77777777-7777-4777-8777-777777777777";
 const stamp="2026-01-01T00:00:00.000Z";
 export const board={mode:"TESTNET",brokerState:"disconnected",strategies:[],frames:[],instruments:[],items:[]};
 export const broker={provider:"delta-india",environment:"india-testnet",mode:"TESTNET",state:"disconnected",enrolled:false,accountHint:null,
@@ -26,10 +27,10 @@ export function fixture(){
  const session=t=>{
    const scope=t===tokenA?scopeA:t===tokenB?scopeB:null;
    return scope?{tenantId:scope.tenantId,userId:scope.memberId,sessionRevision:"1",
-      expiresAt:new Date(Date.now()+60_000).toISOString(),csrfToken:csrf,permissions:["bot.manage","audit.read","account.read"]}:null;
+      expiresAt:new Date(Date.now()+60_000).toISOString(),csrfToken:csrf,permissions:["bot.manage","audit.read","account.read","stream.read"]}:null;
  };
- const auth={readPassive:async t=>session(t),withSession:async(t,expected,work)=>{
-   if(mode==="revoked"||expected.tenantId!==session(t)?.tenantId)throw Error("unauthorized");
+ const auth={readPassive:async t=>session(t),withSession:async(t,expected,work,paperAccount)=>{
+   if(mode==="revoked"||expected.tenantId!==session(t)?.tenantId||paperAccount!==undefined&&paperAccount!==(t===tokenA?paperA:paperB))throw Error("unauthorized");
    return work();
  }};
  const observe=async(op,scope,value,...args)=>{
@@ -47,7 +48,10 @@ export function fixture(){
  const store={watermark:s=>observe("watermark",s,createHash("sha256").update(JSON.stringify(s)).digest("hex")),
     botCount:s=>observe("bot-count",s,s.tenantId===scopeA.tenantId?2:3),
     proof:s=>observe("account-proof",s,s.tenantId===scopeA.tenantId?{generation:"1",stamp}:null)};
- return {dispatch:createControlReadDispatcher(service,store,auth,origin),calls:()=>calls,setMode(m){mode=m;}};
+ const watch={canonicalPaperAnchor:async identity=>identity.tenantId===scopeA.tenantId&&identity.userId===scopeA.memberId?paperA:
+    identity.tenantId===scopeB.tenantId&&identity.userId===scopeB.memberId?paperB:null,
+   authorize:async(t,scope)=>scope.mode==="PAPER"&&scope.tenantId===session(t)?.tenantId&&scope.accountId===(t===tokenA?paperA:paperB)};
+ return {dispatch:createControlReadDispatcher(service,store,auth,origin,Date.now,watch),calls:()=>calls,setMode(m){mode=m;}};
 }
 export function config(dir,own,peer){
  const cert=name=>readFileSync(join(dir,name+".crt"));
