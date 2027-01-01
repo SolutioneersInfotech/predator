@@ -52,11 +52,19 @@ export function sessionRouter(origin:string,auth:ReturnType<typeof createSession
     router.get("/auth/login",(req,res)=>login.begin(res,req.query.prompt==="login"));
     router.get("/auth/callback",(req,res)=>traceCallback(res.get("X-Correlation-Id"),async()=>{
         try {
-            const identity=await login.finish(req,res);
-            loginStage("session_creation");
-            const result=await auth.issue(identity.issuer,identity.subject,identity.tenantId);
-            res.cookie(sessionCookie,result.token,cookieOptions).redirect(303,"/");
-            loginStage("session_created");
+            await login.finish(req,res,async(identity,current)=>{
+                loginStage("session_creation");
+                const result=await auth.issue(identity.issuer,identity.subject,identity.tenantId);
+                if(!current()){
+                    // The exact browser attempt was canceled by sign-out during issuance.
+                    // Never publish this token; retire only the newly issued session.
+                    await auth.revoke(result.token,result.session.csrfToken);
+                    streams.revoke(result.token);
+                    throw Error("invalid_login");
+                }
+                res.cookie(sessionCookie,result.token,cookieOptions).redirect(303,"/");
+                loginStage("session_created");
+            });
         } catch (error) {
             // Capture only a boolean while inside the callback's private
             // async diagnostic context; never copy raw issuer/DB errors.
@@ -91,7 +99,10 @@ export function sessionRouter(origin:string,auth:ReturnType<typeof createSession
         res.cookie(sessionCookie,result.token,cookieOptions);
         checked(res,"Session",result.session);
     });
-    router.post("/session/revoke",async(_req,res)=>{
+    router.post("/session/revoke",async(req,res)=>{
+        // Current session, same-origin and CSRF checks already succeeded.
+        // Cancel this browser attempt before the asynchronous revocation.
+        login.cancel(req,res);
         await auth.revoke(res.locals.token,res.locals.session.csrfToken);
         streams.revoke(res.locals.token);
         res.clearCookie("__Host-ta_invite",cookieOptions).clearCookie(sessionCookie,cookieOptions).sendStatus(204);
