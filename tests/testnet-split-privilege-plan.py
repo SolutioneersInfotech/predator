@@ -53,6 +53,66 @@ class Plan(unittest.TestCase):
                  lambda a:a.__setitem__(4,3101),lambda a:a.__setitem__(2,"invalid")]:
    args=arguments();mutate(args)
    with self.assertRaisesRegex(m.PlanRejected,"^split_privilege_plan_rejected$"):m.build_plan(*args)
+ def test_launch_manifest_exact_fixed_first_adoption_only(self):
+  args=arguments();digests={name:letter*64 for name,letter in zip(("kernel","api","paper","supervisor"),"cdef")}
+  p=m.build_launch_manifest(*args,digests)
+  self.assertEqual(p["activation"],"FORBIDDEN");self.assertEqual(p["actualOwner"],"unverified")
+  self.assertTrue(p["heartbeatLossDoesNotProveExit"])
+  self.assertEqual(p["independentApiRelease"],"UNVERIFIED_SEPARATE_ARTIFACT_AND_ABI_REQUIRED")
+  expected_units={n:"tradeastra-split-"+n+".service" for n in digests}
+  self.assertEqual({n:v["unit"] for n,v in p["services"].items()},expected_units)
+  for n,v in p["services"].items():
+   self.assertEqual(v["fragment"],"/etc/systemd/system/"+expected_units[n])
+   self.assertEqual(v["physicalRelease"],"/opt/tradeastra/"+SHA)
+   self.assertEqual(v["approvedFragmentDigest"],digests[n])
+   self.assertEqual(v["retainedLockFd"],7 if n=="kernel" else None)
+   self.assertEqual(v["uid"],0 if n=="supervisor" else descriptor()["services"][m.SERVICES.index(n)]["configuredUid"])
+  self.assertEqual(p["services"]["supervisor"]["roleCredentialNames"],[])
+  self.assertIsNone(p["services"]["supervisor"]["protectedEnvironmentPath"])
+  e=p["requiredEvidenceInOrder"]
+  self.assertLess(e.index("independent_root_physical_publication"),e.index("kernel_first_scan_and_fixed_listener_readiness"))
+  self.assertLess(e.index("api_current_role_peer_tls_and_ingress_health"),e.index("root_scan_challenge_and_fresh_authenticated_publication"))
+  self.assertLess(e.index("root_scan_challenge_and_fresh_authenticated_publication"),e.index("paper_current_role_and_first_scan"))
+  for invalid in [{**digests,"unit":"bad"},{**digests,"paper":digests["api"]},{**digests,"api":"not-a-digest"},{k:v for k,v in digests.items() if k!="kernel"}]:
+   with self.assertRaises(m.PlanRejected):m.build_launch_manifest(*args,invalid)
+  stale=arguments();stale[0]["revision"]="b29-split-config.2"
+  with self.assertRaises(m.PlanRejected):m.build_launch_manifest(*stale,digests)
+ def test_independent_api_repin_exact_approval_and_observation(self):
+  args=arguments();lay=layout(args);launch,measured,lock,process=process_fixture(args,lay)
+  k={k:launch[k] for k in ("kernel","lockFd","lockIdentity")}
+  k.update(release=SHA,closureDigest=DIGEST,kernelUid=2101,socketGid=3101)
+  next_sha="c"*40;next_digest="d"*64;fragment="e"*64
+  compat={"protocols":dict(m.API_REPIN_PROTOCOLS),"abiContractDigest":"f"*64,"schemaDigest":"1"*64}
+  # Exact source protocol revisions, independent reviewed content/schema digests.
+  actual={}
+  for name,suffix in [("control.sock","ReadV2"),("command.sock","Command"),("retirement.sock","Retirement"),
+      ("refresh.sock","Refresh"),("admission.sock","Admission"),("reveal.sock","Reveal"),("enroll.sock","Enroll"),("disconnect.sock","Disconnect")]:
+   src=(root/"src/runtime"/("testnetControl"+suffix+".ts")).read_text()
+   actual[name]=re.search(r'export const \w+Protocol="([^"]+)"',src).group(1)
+  self.assertEqual(actual,m.API_REPIN_PROTOCOLS)
+  approval={"revision":"b29-independent-api-repin.1","kernelRelease":SHA,"kernelClosureDigest":DIGEST,
+   "apiRelease":next_sha,"apiClosureDigest":next_digest,"apiFragmentDigest":fragment,"apiUid":2102,**compat}
+  api_pin={**launch["api"],"cwd":[10,999],"cgroup":"/system.slice/tradeastra-split-api.service"}
+  observed_api={**process["api"],**api_pin}
+  before={"artifact":{**measured,"release":next_sha,"digest":next_digest},"unitId":"tradeastra-split-api.service",
+   "fragmentPath":"/etc/systemd/system/tradeastra-split-api.service","fragmentDigest":fragment,
+   "compatibility":copy.deepcopy(compat),"releaseIdentity":[10,999],"pin":api_pin,"observedMonoMs":1000}
+  after={**copy.deepcopy(before),"observedMonoMs":1100}
+  evidence=[approval,k,measured,copy.deepcopy(compat),before,after,lock,process["kernel"],observed_api,1200]
+  original=copy.deepcopy(evidence)
+  result=m.compare_independent_api_repin(*evidence)
+  self.assertEqual(result["activation"],"FORBIDDEN");self.assertEqual(result["physicalOwner"],"unverified")
+  self.assertEqual(result["apiRelease"],next_sha);self.assertEqual(evidence,original)
+  for mutate in [lambda v:v[0].update(kernelClosureDigest="9"*64),lambda v:v[0].update(apiRelease=SHA),
+       lambda v:v[0].update(apiClosureDigest="9"*64),lambda v:v[3].update(abiContractDigest="9"*64),
+       lambda v:v[4]["compatibility"].update(abiContractDigest="9"*64),lambda v:v[5]["compatibility"].update(schemaDigest="9"*64),
+       lambda v:v[4]["compatibility"]["protocols"].update({"control.sock":"testnet-control-read.1"}),
+       lambda v:v[5].update(fragmentDigest="9"*64),lambda v:v[4].update(unitId="tradeastra@api.service"),
+       lambda v:v[5]["pin"].update(pid=333),lambda v:v[4].update(releaseIdentity=[10,998]),
+       lambda v:v[6].update(fd=8),lambda v:v[7].update(starttime=123),lambda v:v[8].update(uids=[2101]*4),
+       lambda v:v[8].update(state="T"),lambda v:v.__setitem__(9,1099),lambda v:v.__setitem__(9,11000)]:
+   bad=copy.deepcopy(evidence);mutate(bad)
+   with self.assertRaises(m.PlanRejected):m.compare_independent_api_repin(*bad)
  def test_layout_rejects_unsafe_observations(self):
   args=arguments();lay=layout(args);self.assertEqual(m.compare_layout(*args,lay)["activation"],"FORBIDDEN")
   for mutate in [lambda x:x["socketGroup"]["memberUids"].append(2103),lambda x:x["identities"]["paper"].update(groups=[3101]),

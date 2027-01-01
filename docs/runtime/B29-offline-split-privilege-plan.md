@@ -152,3 +152,56 @@ definer ownership, column/lock/RLS policy and default ACLs, then validate
 effective privileges as each actual current role. Separately qualify
 remaining demo-forward, licensed history, provider, private stream, assistant
 and operational adoption gates. Do not infer missing grants from a legacy broad role.
+
+
+### Offline launch descriptor and synthetic boot ordering
+
+`build_launch_manifest` adds the exact four proposed unit identities, distinct
+independently supplied approved unit fragment digests, first-adoption pinned
+physical release and closure, service-specific protected environment paths and
+role credential **names**, fixed kernel lock FD7, and ordered evidence gates.
+It is a pure offline descriptor, not unit contents, a launch command, or
+permission to install anything. No credential values or TLS material are
+accepted. The kernel's physical owner must be verifiable before first scan;
+root physical publication is independent of API, while scan-qualified PAPER
+requires kernel listeners/scan and current API readiness. An expired heartbeat
+is not physical exit. Separate approved API release/ABI remains unresolved.
+
+The existing mandatory hosted Linux custody fixture adds a third synthetic
+distinct-UID/cgroup PAPER child. Root independently verifies the synthetic
+kernel PID/starttime/lock FD and issues physical evidence before the synthetic
+listener starts. API observes the socket; the existing root authenticated scan
+challenge provides fresh evidence before PAPER's synthetic scan. Root-owned
+fixture marker files are isolated within uniquely named disposable Docker
+volumes, **not** production receipt paths or readers (PID namespaces differ).
+PAPER withdraws on expiry while the original kernel retains its lock/PID. Prior
+wrong-FD, separate API physical replacement, suspended-owner and pidfd exit
+negatives remain. No actual systemd install, grant, key or provider operation.
+
+
+### Independent API artifact re-pin comparison (offline only)
+
+The pure `compare_independent_api_repin` checks a separately approved exact
+API release, full artifact digest and fixed unit fragment digest against two
+independent observations, while the original kernel release/closure pin and
+retained FD7 identity remain unchanged. All eight exact private protocol
+revisions must match, but version labels alone never qualify compatibility:
+independently reviewed ABI-content and schema digests must equal the approved
+identical pair on both sides. The expected unit identity is fixed; actual
+systemd observation and content qualification must be separately trusted.
+Mismatched or changed artifact, release inode, unit, ABI, schema, process
+pin, or stale/backward observations (bounded offline comparison window of
+10 seconds) fail closed. It reuses the existing pure physical custody
+comparison for exact current kernel and API PID, cgroup, UID/GID, executable,
+and physical lock evidence. No kernel pin is changed and no physical owner
+or admission is granted by matching offline evidence.
+
+The hosted disposable test measures the second immutable API artifact before
+startup and twice after the existing actual isolated API replacement, while
+retaining the same kernel PID/cgroup/lock. Fragment, ABI and schema digest
+inputs are explicitly synthetic, not real systemd or actual ABI compatibility
+qualification. Rejected stale or mismatched evidence leaves the physical owner
+unchanged. The root supervisor remains unwired to this helper; production
+independent API artifact approval, ABI/schema tests, trusted measurement,
+actual service installation and protected first adoption still require separate
+review. There are no runtime or deployment changes.
