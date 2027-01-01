@@ -125,7 +125,7 @@ function validReply(input:Request,value:unknown){
     if(input.operation==="broker"&&!input.positionPnlEvidence&&Array.isArray(value.positions)&&
       value.positions.some(p=>record(p)&&Object.hasOwn(p,"unrealizedPnlEvidence")))return false;
     if(input.operation==="performance"&&!input.accountPnlEvidence&&
-      (Object.hasOwn(value,"accountPnlEvidence")||Array.isArray(value.bots)&&value.bots.some(b=>record(b)&&Object.hasOwn(b,"pnlEvidence"))))return false;
+      (Object.hasOwn(value,"closedPositions")||Object.hasOwn(value,"accountPnlEvidence")||Array.isArray(value.bots)&&value.bots.some(b=>record(b)&&Object.hasOwn(b,"pnlEvidence"))))return false;
     return true;
   }
   const iso=(v:unknown)=>text(v)&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v)&&

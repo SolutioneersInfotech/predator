@@ -141,14 +141,14 @@ type Instrument=Pick<TestnetInstrument,"id"|"symbol"|"lot"|"settlementCurrency">
 type AccountDisplay={state:"flat"|"open_positions"|"unverified_currency";byCurrency:AccountPerformance[]};
 export const accountPnlRevision="verified-account-pnl.1" as const;
 export type AccountPnlProof={revision:typeof accountPnlRevision;observedAt:string;venueUserId:string;digest:string;
-    account:AccountDisplay;qualifiedPositions:string[];fillHistoryComplete:boolean};
+    account:AccountDisplay;qualifiedPositions:string[];fillHistoryComplete:boolean;history?:ClosureHistory|null};
 type PerformanceProjection={
     positions:TestnetPosition[];balances:TestnetBalance[];fills:TestnetBrokerStatus["fills"];
     instruments:Instrument[];riskProducts?:Record<string,ProductTerms>;positionPnlProducts?:Record<string,ProductTerms>;metadataAt:number;
 };
 const zeroSize=(v:unknown)=>/^-?0+(?:\.0+)?$/.test(text(v)??"");
 const canonicalId=(v:unknown)=>/^[1-9]\d{0,19}$/.test(text(v)??"");
-const positionCurrency=(p:Row,catalog:Instrument|undefined)=>{
+const positionCurrency=(p:Row,catalog:Pick<Instrument,"settlementCurrency">|undefined)=>{
     const nested=row(p.product),units:unknown[]=[];
     if(catalog?.settlementCurrency!=null)units.push(catalog.settlementCurrency);
     for(const r of [p,nested]){
@@ -238,8 +238,8 @@ function projection(p:PerformanceProjection){
         terms:[...ids].sort().map(id=>[id,p.riskProducts?.[id]??null,p.positionPnlProducts?.[id]??null])};
 }
 export function sealAccountPnl(p:PerformanceProjection,observedAt:string,owner:string,
-    evidence:{account:AccountDisplay;qualifiedPositions:string[]},fillHistoryComplete:boolean):AccountPnlProof{
-    const body={revision:accountPnlRevision,observedAt,venueUserId:owner,...evidence,fillHistoryComplete};
+    evidence:{account:AccountDisplay;qualifiedPositions:string[]},fillHistoryComplete:boolean,history?:ClosureHistory|null):AccountPnlProof{
+    const body={revision:accountPnlRevision,observedAt,venueUserId:owner,...evidence,fillHistoryComplete,...(fillHistoryComplete&&history!==undefined?{history}:{})};
     return {...body,digest:digest([body,projection(p)])};
 }
 export function verifiedAccountPnl(s:TestnetBrokerStatus|null|undefined,owner:string|undefined):AccountPnlProof|null{
@@ -416,4 +416,60 @@ export function verifyBotHistory(journal:Journal,product:string,history:{id:stri
         expected.delete(f.id);
     }
     return expected.size===0;
+}
+
+// Exchange position P&L is cumulative since opening. Only a flat transition
+// supplies a final amount. Never add interim snapshots or reconstruct from fees.
+type ClosingFact={id:string;after:string;unit:string;amount:string|null};
+type ClosureHistory={facts:ClosingFact[];summary?:{
+    from:string;observedAt:string;byCurrency:{currency:string;value:string;closes:number}[]
+}};
+export function closureHistory(raw:unknown[],prior:ClosureHistory|undefined,
+    fills:TestnetBrokerStatus["fills"],positions:TestnetPosition[],instruments:Instrument[],
+    observedAt:string,owner:string,micros:(v:unknown)=>number|null):ClosureHistory|undefined{
+    try{
+        const retained=new Map(fills.map(f=>[f.id,f]));
+        const facts=new Map(prior?.facts.map(f=>[f.id,f]));
+        for(const item of raw){
+            const r=row(item),id=text(r.id),post=row(row(r.meta_data).new_position);
+            const fill=id&&retained.get(id);
+            if(!id||!fill||text(r.product_id)!==fill.productId)return;
+            const unit=currency(r.settling_asset_symbol??row(row(r.product).settling_asset).symbol??
+                instruments.find(i=>i.id===fill.productId)?.settlementCurrency);
+            if(!unit||!scopedOwner(post,owner)||(Object.hasOwn(post,"product_id")&&text(post.product_id)!==fill.productId)||!positionCurrency(post,{settlementCurrency:unit}))return;
+            const after=format(decimal(text(post.size)??""));
+            const amount=after==="0"?format(decimal(text(post.realized_pnl)??"")):null;
+            const fact={id,after,amount,unit};
+            if(facts.has(id)&&canonical(facts.get(id))!==canonical(fact))return;
+            facts.set(id,fact);
+        }
+        const ordered=fills.map(f=>({f,time:micros(f.createdAt)??0})).sort((a,b)=>a.time-b.time);
+        const inventory=new Map<string,{size:bigint;time:number;unit:string}>();
+        const totals=new Map<string,{sum:bigint;closes:number}>();
+        for(const {f,time} of ordered){
+            const fact=facts.get(f.id),prev=inventory.get(f.productId);
+            if(!fact||time<=0||time>Date.parse(observedAt)*1000||!f.side||
+                (prev&&(prev.time===time||prev.unit!==fact.unit)))return;
+            const before=prev?.size??0n,size=decimal(f.size),after=decimal(fact.after);
+            if(size<=0n||before+(f.side==="buy"?size:-size)!==after||before*after<0n)return;
+            inventory.set(f.productId,{size:after,time,unit:fact.unit});
+            if(after===0n){
+                const total=totals.get(fact.unit)??{sum:0n,closes:0};
+                total.sum+=decimal(fact.amount??"");
+                total.closes++;
+                totals.set(fact.unit,total);
+            }
+        }
+        const open=new Map(positions.map(p=>[p.productId,decimal(p.size)]));
+        if(open.size!==positions.length)return;
+        for(const [id,{size}] of inventory){
+            if(size!==(open.get(id)??0n))return;
+            open.delete(id);
+        }
+        if([...open.values()].some(size=>size!==0n))return;
+        const history:ClosureHistory={facts:[...facts.values()]};
+        if(totals.size)history.summary={observedAt,from:new Date(ordered[0].time/1000).toISOString(),
+            byCurrency:[...totals].map(([currency,{sum,closes}])=>({currency,value:format(sum),closes}))};
+        return history;
+    }catch{return undefined;}
 }

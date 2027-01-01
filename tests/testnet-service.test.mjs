@@ -796,8 +796,12 @@ test("paged account snapshot overlaps fills, retains history and preserves enrol
  const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
   positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
  now+=20000;phase="delta";
+ const priorRequests=requests.length;
  const delta=await svc.refresh(scope);
- assert.equal(requests.filter(u=>u.pathname==="/v2/fills").at(-1).searchParams.get("start_time"),"1699999940000000");
+ const deltaReads=requests.slice(priorRequests).filter(u=>u.pathname==="/v2/fills");
+ assert.equal(deltaReads[0].searchParams.get("start_time"),"1699999940000000");
+ // Explicit refresh may corroborate unavailable closure metadata with one bounded full read.
+ assert.equal(deltaReads.length,2);assert.equal(deltaReads[1].searchParams.get("start_time"),null);
  assert.deepEqual(delta.fills.map(f=>f.id),["new","abc","def"]);
  now+=20000;phase="changed";
  const conflict=await svc.refresh(scope);
@@ -2524,4 +2528,72 @@ test("disconnect proves each zero bot and one account-wide receipt set for seque
       assert.ok(mock.calls.every(c=>c.method==="GET"));
     }finally{await svc.close();}
   }
+});
+
+test("account closure history includes manual trades and counts cumulative realized only once",async t=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ const clock=1700000000000;
+ const fill=(id,side,size,after,pnl)=>({id:String(id),product_id:27,product_symbol:"BTCUSD",user_id:42,
+   side,size,price:"101",settling_asset_symbol:"USD",created_at:(clock-5000+id)*1000,
+   meta_data:{new_position:{size:after,realized_pnl:pnl}}});
+ const fills=[fill(3,"sell",1,0,"-0.300000000000000001"),fill(2,"sell",1,1,"-0.2"),fill(1,"buy",2,2,"0")];
+ const mock=mockDeltaTransport({position:()=>[],fills:()=>fills});
+ const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>clock);t.after(()=>svc.close());
+ await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+ const result=await svc.performance(scope,true);
+ assert.deepEqual(result.closedPositions?.byCurrency,[{currency:"USD",value:"-0.300000000000000001",closes:1}]);
+ assert.ok(futuresValid("TestnetPerformance",result));
+ assert.equal((await svc.performance(scope)).closedPositions,undefined);
+});
+
+test("incremental account closures preserve exact zeros and reject incomplete or conflicting receipts",async()=>{
+ const {closureHistory}=await import("../src/testnet/performance.ts");
+ const {performanceResponse}=await import("../src/testnet/performanceResponse.ts");
+ const fills=[1,2,3,4].map(id=>({id:String(id),createdAt:id,productId:"27",side:id%2?"buy":"sell",size:"1"}));
+ const raw=fills.map(f=>({id:f.id,product_id:27,settling_asset_symbol:"USD",
+   meta_data:{new_position:{size:Number(f.id)%2,realized_pnl:f.id==="2"?"0.1":"-0.1"}}}));
+ const read=(page,prior,n=4)=>closureHistory(page,prior,fills.slice(0,n),[],[],new Date(10).toISOString(),"42",x=>x*1000);
+ const prior=read(raw.slice(0,2),undefined,2);
+ const result=read(raw.slice(2),prior);
+ assert.deepEqual(result.summary.byCurrency,[{currency:"USD",value:"0",closes:2}]);
+ const response={closedPositions:result.summary};
+ assert.deepEqual(performanceResponse(response),{});
+ assert.equal(performanceResponse(response,"application/json; history=closed-positions-v1"),response);
+ assert.equal(read(raw.slice(1)),undefined);
+ raw[1].meta_data.new_position.realized_pnl="10";
+ assert.equal(read(raw,prior),undefined);
+ delete raw[3].meta_data.new_position.realized_pnl;
+ assert.equal(read(raw),undefined);
+});
+
+test("explicit refresh recovers old closed-position evidence when prior history is null",async t=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ let clock=1700000000000;
+ const initial=clock;
+ const fill=(id,side,after,at,pnl)=>({id:String(id),product_id:27,product_symbol:"BTCUSD",user_id:42,
+   side,size:1,price:"101",settling_asset_symbol:"USD",created_at:at*1000,
+   meta_data:{new_position:{size:after,...(pnl===undefined?{}:{realized_pnl:pnl})}}});
+ const oldBuy=fill(1,"buy",1,initial-180000,"0"),oldClose=fill(2,"sell",0,initial-179000,undefined);
+ const recentBuy=fill(3,"buy",1,initial-5000,"0"),recentClose=fill(4,"sell",0,initial-4000,"-0.1");
+ const all=[recentClose,recentBuy,oldClose,oldBuy];let page=all;
+ const mock=mockDeltaTransport({position:()=>[],fills:()=>page});
+ const transport=async(url,init)=>{
+  const request=new URL(String(url));
+  if(request.pathname==="/v2/fills")page=request.searchParams.has("start_time")?all.slice(0,2):all;
+  return mock.fn(url,init);
+ };
+ const svc=createTestnetService(SECRET_ENV,store,transport,()=>clock);t.after(()=>svc.close());
+ await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+ const prior=(await store.getBroker(scope)).snapshot.sync.accountPnlProof;
+ assert.equal(prior.history,null);assert.equal(prior.fillHistoryComplete,true);
+ assert.equal((await svc.performance(scope,true)).closedPositions,undefined);
+ oldClose.meta_data.new_position.realized_pnl="0.1";clock+=10000;
+ const baseline=mock.calls.length;
+ await svc.refresh(scope);
+ const reads=mock.calls.slice(baseline).filter(c=>c.path==="/v2/fills");
+ assert.equal(reads.length,2);assert.ok(new URLSearchParams(reads[0].search).has("start_time"));
+ assert.ok(!new URLSearchParams(reads[1].search).has("start_time"));
+ assert.deepEqual((await svc.performance(scope,true)).closedPositions?.byCurrency,[{currency:"USD",value:"0",closes:2}]);
+ assert.ok((await store.getBroker(scope)).snapshot.sync.accountPnlProof.history);
+ assert.ok(mock.calls.every(c=>c.method==="GET"));
 });

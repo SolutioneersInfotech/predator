@@ -1,6 +1,6 @@
 import { candleSignal, candleStrategies, type Candle } from "../strategy/candleSignals.js";
 import { numeric } from "../marketData/delta/wire.js";
-import {accountPnlRevision,botPnlRevision,snapshotPerformance,accountDisplayProjection,displayFillPageQualified,uniqueDisplayFillIds,sealAccountPnl,verifiedAccountPnl,legacyAccountPnl,qualifiedBotDisplayTerms,botPerformance,noBot,verifyBotHistory,positionPnlRevision,samePositionMultiplier,settlementAliasesAgree,type PositionPnlFact,type PositionPnlEvidence,type AccountPerformance,type AccountPnlProof,type BotPerformance} from "./performance.js";
+import {closureHistory,accountPnlRevision,botPnlRevision,snapshotPerformance,accountDisplayProjection,displayFillPageQualified,uniqueDisplayFillIds,sealAccountPnl,verifiedAccountPnl,legacyAccountPnl,qualifiedBotDisplayTerms,botPerformance,noBot,verifyBotHistory,positionPnlRevision,samePositionMultiplier,settlementAliasesAgree,type PositionPnlFact,type PositionPnlEvidence,type AccountPerformance,type AccountPnlProof,type BotPerformance} from "./performance.js";
 import { dailyLossLimit, evaluateDailyLoss, replayProtectiveLosses, qualifiedProduct, type AdmissionEvidence, type ProductTerms, type Journal } from "./dailyLoss.js";
 import {privateHints,type Listen} from "./privateHints.js";
 import {retirement,RetirementError} from "./retirement.js";
@@ -748,7 +748,9 @@ function buildTestnetService(
     // poison the already successful ordinary observation or active bots.
     // Keep its original timestamp instead of calling a slow historical
     // lookup a fresh position observation.
-    if(recoverResumeHistory&&rawComplete&&!historyComplete&&fillQuery.start_time&&!deadline.aborted){
+    const priorHistory=fillQuery.start_time?verifiedAccountPnl(priorStatus,riskVenueUserId)?.history:undefined;
+    let historyRows=fillRes.json!.result as unknown[];
+    if(recoverResumeHistory&&rawComplete&&(!historyComplete||((priorHistory===undefined||priorHistory===null)&&previous.some(f=>!seen.has(f.id))&&displayHistoryComplete))&&fillQuery.start_time&&!deadline.aborted){
       try{
         const recovered=await accountPages("/v2/fills",{},cred,priority,deadline,true);
         const raw=recovered.json?.result;
@@ -760,12 +762,18 @@ function buildTestnetService(
               sameAmount(f.size,old.size)&&sameAmount(f.price,old.price)&&sameAmount(f.fee,old.fee)&&
               fillMicros(f.createdAt)===fillMicros(old.createdAt);
           })&&complete.every(f=>(fillMicros(f.createdAt)??0)<=snapshotAt*1000)){
-            const ordinary=new Map(fills.map(f=>[f.id,f]));
-            // Only use the complete reply when it corroborates every
-            // retained receipt. Preserve exact-equivalent display amounts.
-            fills=complete.map(f=>ordinary.get(f.id)??f);
-            historyComplete=true;
-            try{displayHistoryComplete=displayFillPageQualified(raw,instruments,positionPnlProducts,riskVenueUserId);}catch{displayHistoryComplete=false;}
+            if(historyComplete){
+              if(complete.length===fills.length&&displayFillPageQualified(raw,instruments,positionPnlProducts,riskVenueUserId))
+                historyRows=raw;
+            }else{
+              historyRows=raw;
+              const ordinary=new Map(fills.map(f=>[f.id,f]));
+              // Only use the complete reply when it corroborates every
+              // retained receipt. Preserve exact-equivalent display amounts.
+              fills=complete.map(f=>ordinary.get(f.id)??f);
+              historyComplete=true;
+              try{displayHistoryComplete=displayFillPageQualified(raw,instruments,positionPnlProducts,riskVenueUserId);}catch{displayHistoryComplete=false;}
+            }
           }
         }
       }catch{/* Optional history unavailable; normal snapshot remains valid. */}
@@ -773,7 +781,9 @@ function buildTestnetService(
     const resumeProof=rawComplete?sealResumeSnapshot({positions,orders,fills},observedAt,riskVenueUserId!,historyComplete):undefined;
     let accountPnlProof:AccountPnlProof|undefined;
     try{if(riskVenueUserId&&display)accountPnlProof=sealAccountPnl({positions,balances,fills,instruments,riskProducts,positionPnlProducts,metadataAt:renew?snapshotAt:metadataAt},
-      observedAt,riskVenueUserId,display,!!resumeProof?.fillHistoryComplete&&displayHistoryComplete&&uniqueDisplayFillIds(fills.map(f=>f.id)));}catch{/* Optional display proof unavailable. */}
+      observedAt,riskVenueUserId,display,!!resumeProof?.fillHistoryComplete&&displayHistoryComplete&&uniqueDisplayFillIds(fills.map(f=>f.id)),
+      closureHistory(historyRows,priorHistory??undefined,fills,positions,instruments,observedAt,riskVenueUserId,fillMicros)??
+        (historyRows.length===fills.length||priorHistory!==undefined?null:undefined));}catch{/* Optional display proof unavailable. */}
     // Optional internal evidence only, existing complete lossless order GET.
     // Enrollment has no persisted generation yet; don't capture on that path.
     const orderEvidence=rawComplete&&evidenceBinding?.venueUserId&&riskVenueUserId===evidenceBinding.venueUserId?
@@ -1812,6 +1822,7 @@ function buildTestnetService(
         [item.realized,item.unrealized,item.fees].some(v=>v.reason==="available"&&v.value!==null)
           ?{...item,pnlEvidence:{revision:botPnlRevision,observedAt:accountProof.observedAt}}:item):results;
       return {mode:"TESTNET" as const,observedAt:snapshot.lastVerifiedAt,account,
+        ...(includeEvidence&&account.state!=="unverified_currency"&&completeDisplayHistory&&accountProof.history?.summary?{closedPositions:accountProof.history.summary}:{}),
         ...(includeEvidence?{accountPnlEvidence:{revision:accountPnlRevision,observedAt:accountProof.observedAt}}:{}),
         historicalRealized:{value:null,reason:"historical_account_evidence_unavailable" as const},bots:markedBots};
     },

@@ -14104,6 +14104,55 @@
               }
             }
           },
+          "closedPositions": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "from",
+              "observedAt",
+              "byCurrency"
+            ],
+            "properties": {
+              "from": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "observedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "byCurrency": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 999,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "currency",
+                    "value",
+                    "closes"
+                  ],
+                  "properties": {
+                    "currency": {
+                      "type": "string",
+                      "pattern": "^[A-Z0-9]{1,12}$"
+                    },
+                    "value": {
+                      "type": "string",
+                      "pattern": "^-?(0|[1-9][0-9]{0,19})([.][0-9]{1,18})?$"
+                    },
+                    "closes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 999
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Accept application/json; history=closed-positions-v1 with accountPnlEvidence=v1. Exchange-reported final position P&L across all account fills in the verified window, grouped by settlement currency."
+          },
           "historicalRealized": {
             "type": "object",
             "additionalProperties": false,

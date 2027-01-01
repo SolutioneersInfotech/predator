@@ -1,3 +1,4 @@
+import {performanceResponse} from "./performanceResponse.js";
 import {RetirementError} from "./retirement.js";
 import { timingSafeEqual,createHash } from "node:crypto";
 import express from "express";
@@ -100,7 +101,7 @@ export function testnetRouter(service: TestnetControlService,auth?:Pick<ReturnTy
     const session=res.locals.session as Session;
     const keys=Object.keys(req.query);
     if(keys.length&&(keys.length!==1||req.query.accountPnlEvidence!=="v1"))return handleError(res,new TestnetError(422,"Invalid performance request."));
-    try{return sendChecked(res,"TestnetPerformance",await service.performance({tenantId:session.tenantId,memberId:session.userId},keys.length===1));}
+    try{return sendChecked(res,"TestnetPerformance",performanceResponse(await service.performance({tenantId:session.tenantId,memberId:session.userId},keys.length===1),req.get("Accept")));}
     catch(error){return handleError(res,error);}
   });
 
