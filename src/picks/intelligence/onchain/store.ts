@@ -18,8 +18,12 @@ export function onchainSpotStore(env:NodeJS.ProcessEnv):SpotStore {
  const pool=new pg.Pool({host:"127.0.0.1",port,database:"ta_paper",user:"ta_paper_linear",password,ssl:false,...remote,max:1,
   connectionTimeoutMillis:3000,idleTimeoutMillis:15000,query_timeout:5000,options:"-c search_path=pg_catalog -c statement_timeout=4s -c lock_timeout=200ms"});
  pool.on("error",()=>console.error("Idle spot research DB connection lost"));
- const call=async<T>(op:string,p:object={})=>(await pool.query<{value:T}>("select ta.onchain_spot_job($1,$2) as value",[op,JSON.stringify(p)])).rows[0]!.value;
+ return onchainSpotStoreFromPool(pool);
+}
+// Fixed dedicated pool injection; existing legacy defaults remain unchanged.
+export function onchainSpotStoreFromPool(pool:pg.Pool,verify?:()=>Promise<unknown>,close=()=>pool.end()):SpotStore{
+ const call=async<T>(op:string,p:object={})=>{await verify?.();return (await pool.query<{value:T}>("select ta.onchain_spot_job($1,$2) as value",[op,JSON.stringify(p)])).rows[0]!.value;};
  return {claim:()=>call("claim"),valid:r=>call("valid",r),consume:r=>call("consume",r),status:()=>call("status"),
    window:r=>call("window",r),commit:(r,b)=>call("commit",{...r,...b}),fail:(r,delayMs,shrink,terminal)=>call("fail",{...r,delayMs,shrink,terminal}),
-   defer:r=>call("defer",r),blockCapacity:r=>call("block_capacity",r),close:()=>pool.end()};
+   defer:r=>call("defer",r),blockCapacity:r=>call("block_capacity",r),close};
 }

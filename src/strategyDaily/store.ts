@@ -12,7 +12,10 @@ export function researchPool(env:NodeJS.ProcessEnv){
  return pool;
 }
 export function strategyDailyStore(env:NodeJS.ProcessEnv){
- const pool=researchPool(env);
- const call=async<T>(op:string,p:object={})=>(await pool.query<{value:T}>("select ta.strategy_lab_daily_job($1,$2) as value",[op,JSON.stringify(p)])).rows[0]!.value;
- return {read:()=>call<Stored>("read"),claim:()=>call<Claim>("claim"),commit:(lease:string,s:Snapshot)=>call<boolean>("commit",{lease,...s}),fail:(lease:string)=>call<boolean>("fail",{lease}),close:()=>pool.end()};
+ return strategyDailyStoreFromPool(researchPool(env));
+}
+// Fixed dedicated pool injection; existing legacy defaults remain unchanged.
+export function strategyDailyStoreFromPool(pool:pg.Pool,verify?:()=>Promise<unknown>,close=()=>pool.end()){
+ const call=async<T>(op:string,p:object={})=>{await verify?.();return (await pool.query<{value:T}>("select ta.strategy_lab_daily_job($1,$2) as value",[op,JSON.stringify(p)])).rows[0]!.value;};
+ return {read:()=>call<Stored>("read"),claim:()=>call<Claim>("claim"),commit:(lease:string,s:Snapshot)=>call<boolean>("commit",{lease,...s}),fail:(lease:string)=>call<boolean>("fail",{lease}),close};
 }

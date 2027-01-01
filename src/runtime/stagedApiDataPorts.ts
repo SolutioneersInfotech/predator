@@ -52,7 +52,7 @@ export const stagedApiDataRoles=Object.freeze({
  paperOperator:spec("ta_paper","ta_paper_api_operator","TA_API_PAPER_OPERATOR_PASSWORD",["ta.b11_paper(text,uuid,text,jsonb)","ta.b11_read(text,uuid,timestamptz,uuid,integer)",...scopeHelpers],["environment"],[posting])
 });
 const names=Object.keys(stagedApiDataRoles) as Lane[];
-const readySql=`
+export const dedicatedSyntheticRoleReadySql=`
 with role as (select oid,rolname from pg_roles where rolname=$1),
  expected as (select to_regprocedure(x) oid from unnest($3::text[]) x),
  expected_tables as (select to_regclass('ta.'||x) oid from unnest($4::text[]) x),
@@ -189,7 +189,7 @@ export async function createStagedApiDataPorts(env:NodeJS.ProcessEnv,make:MakePo
  const verify=async(...lanes:Lane[])=>{
   if(closed)throw unavailable();
   try{for(const name of lanes){
-    const s=stagedApiDataRoles[name],r=await probes[name].query<{ready:boolean}>(readySql,[s.role,s.database,s.functions,s.tables,JSON.stringify(s.columns.flatMap(t=>t.columns.map(c=>({table_name:t.table,column_name:c}))))]);
+    const s=stagedApiDataRoles[name],r=await probes[name].query<{ready:boolean}>(dedicatedSyntheticRoleReadySql,[s.role,s.database,s.functions,s.tables,JSON.stringify(s.columns.flatMap(t=>t.columns.map(c=>({table_name:t.table,column_name:c}))))]);
     if(r.rows.length!==1||r.rows[0]?.ready!==true)throw unavailable();
     if(name==="paperLinear"){
       const w=await probes[name].query<{ready:boolean}>(wrapperReadySql,[apiDataWrapperOwner,apiDataReadWrappers.map(x=>x.signature),apiDataReadWrappers.map(x=>x.target),JSON.stringify(apiDataReadWrappers.map(x=>({signature:x.signature,body:x.body})))]);
