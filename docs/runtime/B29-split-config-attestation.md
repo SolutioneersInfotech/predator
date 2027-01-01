@@ -18,7 +18,8 @@ credentials, administrative/connection URL overrides and loader environment;
 credentials must be distinct across and within profiles (no displayed hashes,
 raw environment output or untrusted error text). Common mode is canonical GCP
 loopback, PAPER only, one exact bounded DB port. Distinct proposed non-root UIDs
-must be externally provisioned and independently verified. No credential
+must be explicitly allocated (for example 2001–2003, not default system
+useradd allocations below 1000), externally provisioned and independently verified. No credential
 generation, command, filesystem change, networking, role creation or
 activation is provided.
 
@@ -31,7 +32,12 @@ activation is provided.
 | PAPER/research | ta_paper_worker_identity, ta_paper_worker_linear, ta_backtest_worker_linear, ta_backtest_worker_replay, ta_paper_worker_operator, ta_paper_worker_forward | no workspace or TESTNET key; dedicated ta_paper_poll when market/intelligence scanner requested, dedicated ta_paper_spot_admission when onchain spot requested; no legacy operator fallback |
 
 The helper's source enumerates the exact corresponding credential variable
-names and boolean flag values. These API and PAPER role names are **proposed**
+names and boolean flag values. Five existing nonsecret read/producer flags
+(TA_MARKET_PICKS, TA_INTELLIGENCE_PICKS, TA_ONCHAIN_SPOT_PICKS,
+TA_SYNTHETIC_PICKS and TA_STRATEGY_SIMULATION) are required and must match
+exactly on API and PAPER, preserving read/worker feature visibility. Only
+PAPER receives the conditional poll and spot credentials; no additional API
+execution capability derives from these flags. These API and PAPER role names are **proposed**
 separate credentials/roles for future complete service operation and ACL
 parity; the old operator name or role must not be reintroduced via an alias.
 Dedicated poll/spot names match existing staged ports. Other AI/provider

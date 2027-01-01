@@ -5,10 +5,12 @@ import {attestSplitConfiguration,SplitConfigError} from "../src/runtime/splitCon
 
 const token=()=>randomBytes(32).toString("hex");
 const common=()=>({TA_PROFILE:"gcp-loopback",TA_RUNTIME:"postgres",B03_HOST:"127.0.0.1",B03_PORT:"5432",TA_IDENTITY_STORE:"database",TA_EXECUTION_MODE:"PAPER"});
+const pairedFlags=["TA_MARKET_PICKS","TA_INTELLIGENCE_PICKS","TA_ONCHAIN_SPOT_PICKS","TA_SYNTHETIC_PICKS","TA_STRATEGY_SIMULATION"];
 const fixture=()=>({
  kernel:{uid:2001,env:{...common(),TA_TESTNET_ARMED:"0",TA_TESTNET_SECRET_KEY:token(),TA_TESTNET_KERNEL_PASSWORD:token(),TA_TESTNET_AUTHORITY_PASSWORD:token(),TA_TESTNET_ATTESTATION_PASSWORD:token()}},
  api:{uid:2002,env:{...common(),PORT:"3000",TA_ORIGIN:"https://tradeastra.solutioneers.in",TA_OIDC_ISSUER:"https://auth.solutioneers.in",TA_OIDC_CLIENT_ID:"fixture-web",TA_OIDC_CLIENT_AUTH_METHOD:"client_secret_basic",
   TA_WORKSPACE_SECRET_KEY:token(),TA_OIDC_CLIENT_SECRET:token(),TA_DELTA_INDIA_PRODUCTION_READ:"0",TA_GROWW_PRODUCTION_READ:"0",TA_BREEZE_PRODUCTION_READ:"0",
+  ...Object.fromEntries(pairedFlags.map(k=>[k,"0"])),
   ...Object.fromEntries(["PAPER_IDENTITY","BACKTEST_IDENTITY","PAPER_ONBOARDING","BACKTEST_ONBOARDING","PAPER_LINEAR","BACKTEST_LINEAR","BACKTEST_REPLAY","PAPER_OPERATOR"].map(k=>["TA_API_"+k+"_PASSWORD",token()]))}},
  paper:{uid:2003,env:{...common(),TA_MARKET_PICKS:"0",TA_INTELLIGENCE_PICKS:"0",TA_ONCHAIN_SPOT_PICKS:"0",TA_SYNTHETIC_PICKS:"0",TA_STRATEGY_SIMULATION:"0",
   ...Object.fromEntries(["AUTHORITY","LINEAR","BACKTEST_LINEAR","BACKTEST_REPLAY","OPERATOR","FORWARD"].map(k=>["TA_PAPER_"+k+"_PASSWORD",token()]))}}
@@ -57,7 +59,7 @@ test("keys are independently required; reject cross-profile secret reuse and no 
  assert.equal(attestSplitConfiguration(publicClient).status,"configuration_only");
 });
 test("only enabled PAPER poll and spot capabilities get dedicated distinct credentials",()=>{
- const f=fixture();f.paper.env.TA_INTELLIGENCE_PICKS="1";f.paper.env.TA_ONCHAIN_SPOT_PICKS="1";
+ const f=fixture();f.paper.env.TA_INTELLIGENCE_PICKS=f.api.env.TA_INTELLIGENCE_PICKS="1";f.paper.env.TA_ONCHAIN_SPOT_PICKS=f.api.env.TA_ONCHAIN_SPOT_PICKS="1";
  assert.throws(()=>attestSplitConfiguration(f),{code:"missing_field"});
  f.paper.env.TA_DELTA_POLL_PASSWORD=token();f.paper.env.TA_SPOT_ADMISSION_PASSWORD=token();
  assert.deepEqual(attestSplitConfiguration(f).services[2].databaseRoles.slice(-2),["ta_paper_poll","ta_paper_spot_admission"]);
@@ -71,4 +73,20 @@ test("unknown fields, accessor and ambient object are not reflected or traversed
  reject(f=>{Object.defineProperty(f.api.env,"TA_WORKSPACE_SECRET_KEY",{enumerable:true,get(){throw Error(sentinel)}})},"invalid_shape");
  reject(f=>{f.api.env=Object.create(f.api.env)},"invalid_shape");
  reject(f=>{f.api.extra=sentinel},"invalid_shape");
+});
+
+test("API and PAPER paired read/producer capability flags are explicit and equal",()=>{
+ for(const key of pairedFlags){
+  reject(f=>{delete f.api.env[key]},"missing_field");
+  reject(f=>{delete f.paper.env[key]},"missing_field");
+  reject(f=>{f.api.env[key]="1"},"invalid_configuration");
+  reject(f=>{f.paper.env[key]="1"},"invalid_configuration");
+  reject(f=>{f.api.env[key]=f.paper.env[key]="true"},"invalid_configuration");
+  reject(f=>{f.kernel.env[key]="0"},"unknown_field");
+  const f=fixture();f.api.env[key]=f.paper.env[key]="1";
+  if(key==="TA_MARKET_PICKS"||key==="TA_INTELLIGENCE_PICKS")f.paper.env.TA_DELTA_POLL_PASSWORD=token();
+  if(key==="TA_ONCHAIN_SPOT_PICKS")f.paper.env.TA_SPOT_ADMISSION_PASSWORD=token();
+  const result=attestSplitConfiguration(f);
+  assert.ok(!result.services[1].databaseRoles.some(x=>x==="ta_paper_poll"||x==="ta_paper_spot_admission"));
+ }
 });
