@@ -29,6 +29,12 @@ valid latch. Every accepted observation retains prior exact immutable raw
 fill IDs and canonical digests; a terminal entry additionally freezes its
 disposition and complete receipt-set digest. A later contradictory lookup or
 erased/changed partial fill cannot cause progression or fake flatness. The
+monotonic proof concerns **durably accepted episode transitions** (including
+no-effect transitions for newly observed partial fills). It is not a durable
+history of rejected gate/quota/authorization cuts or unchanged working
+observations. Real integration therefore still needs the existing immutable
+venue journal to retain every qualified received fill across those intervals;
+the episode alone cannot replace it. The
 pure decision's simulated effects are **not execution
 authorization**. The fixture's durable CAS claims one exact cancellation or
 one exact reduce-only suggestion before the fake venue can observe it.
