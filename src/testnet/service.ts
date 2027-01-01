@@ -250,6 +250,9 @@ export type AuthorizeScopeFn = (scope: TestnetScope) => Promise<boolean>;
 // Historical maintenance/rehearsal callers retain the explicit combined
 // compatibility export below; deployed API and worker choose narrower roles.
 type ServiceRole="control"|"execution"|"compatibility";
+// Additional staged custody evidence only; never a grant or replacement for
+// the durable release, identity, scope, risk and journal checks.
+export type StagedAdmissionEvidence=Readonly<{fresh:()=>boolean;dispatch:<T>(work:()=>Promise<T>)=>Promise<T>}>;
 function buildTestnetService(
   role:ServiceRole,
   env: NodeJS.ProcessEnv,
@@ -257,6 +260,7 @@ function buildTestnetService(
   transport: typeof fetch = fetch,
   now: () => number = Date.now,
   listen?: Listen,
+  stagedAdmission?:StagedAdmissionEvidence,
 ) {
   const keyMaterial = env.TA_TESTNET_SECRET_KEY;
   if (!keyMaterial || keyMaterial.length < 32) {
@@ -274,6 +278,8 @@ function buildTestnetService(
   if(!store.admitRequest && (transport===fetch || env.TA_PROFILE==="gcp-loopback" || env.TA_TESTNET_QUOTA_MODE))
     throw Error("Shared TESTNET quota required");
   const admit=store.admitRequest?.bind(store)??localQuota(now);
+  const freshAdmission=()=>{try{return !stagedAdmission||stagedAdmission.fresh()===true;}catch{return false;}};
+  const entryAdmission=async()=>freshAdmission()&&await store.entryAdmissionOpen().catch(()=>false)&&freshAdmission();
   const hints=syncHints(env);
   const streams=privateHints(listen,now);
   const metrics={requests:0,syncs:0,lastLatencyMs:0,failures:0,redis:hints.metrics};
@@ -1044,7 +1050,8 @@ function buildTestnetService(
       ? (candleClose+RESOLUTION_SECONDS[bot.frame]!)*1000 : Infinity;
     // Leave time for the durable admission and final authorization. Never
     // allocate a new candle intent right at the next interval boundary.
-    if(now()+5000>=expiresAt || !await admit(protective?"emergency":"entry",0) || now()+5000>=expiresAt)return false;
+    if((!protective&&!freshAdmission())||now()+5000>=expiresAt || !await admit(protective?"emergency":"entry",0) ||
+       now()+5000>=expiresAt||(!protective&&!freshAdmission()))return false;
     onCandidate?.(clientId,terms);
     try{
       await store.beginExecutionIntent({
@@ -1066,7 +1073,7 @@ function buildTestnetService(
     const observe=(kind:"unknown"|"observed",state:ScopedEventState,facts?:unknown,venueOrderId?:string|null)=>
       store.recordScopedEvent(scope,bot.id,bot.instrumentId,clientId,"submitting",null,kind,state,facts,venueOrderId);
     try {
-      if (!(await authorizeScope(scope))) {
+      if (!(await authorizeScope(scope))||(!protective&&!freshAdmission())) {
         if(Number.isFinite(expiresAt))await store.recordNotDispatched(bot,clientId,"authorization_revoked");
         else await observe("unknown", "unknown", { reason: "authorization_revoked" });
         return false;
@@ -1077,7 +1084,7 @@ function buildTestnetService(
         await store.updateBot(bot);
         return false;
       }
-      const res = await deltaRequest("POST", "/v2/orders", {}, cred, {
+      const sendOrder=()=>deltaRequest("POST", "/v2/orders", {}, cred, {
         product_id: Number(bot.instrumentId),
         size,
         side,
@@ -1085,6 +1092,7 @@ function buildTestnetService(
         reduce_only: action === "close",
         client_order_id: clientId,
       });
+      const res=(!protective&&stagedAdmission)?await stagedAdmission.dispatch(sendOrder):await sendOrder();
 
       if (action==="open" && res.status===400 && res.json?.success===false &&
           res.json.result==null && res.json.id==null && res.json.order_id==null && (res.json.error as {code?:unknown}|undefined)?.code==="insufficient_margin"){
@@ -1282,7 +1290,7 @@ function buildTestnetService(
     // Do not change a running bot's state during a release drain. Mark-based
     // protection and order reconciliation already ran above; only new entry
     // evaluation is held. beginExecutionIntent performs the atomic final gate check.
-    const admission=await store.entryAdmissionOpen().catch(()=>false);
+    const admission=await entryAdmission();
     if(!admission){
       bot.lastError=drainNotice;
       await store.updateBot(bot);
@@ -1578,7 +1586,7 @@ function buildTestnetService(
       input: { apiKey: string; apiSecret: string; accountId?: string },
       fence?:BrokerEnrollmentFence,
     ): Promise<TestnetBrokerStatus> {
-      if(!await store.entryAdmissionOpen().catch(()=>false))
+      if(!await entryAdmission())
         throw new TestnetError(409,"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
       // Enrollment prepares new credentials without monopolizing the venue
       // lock or the identity transaction. Fence both time and any committed
@@ -1633,12 +1641,13 @@ function buildTestnetService(
             const elapsed=now()-preparedStarted;
             if(!Number.isFinite(elapsed)||elapsed<0||elapsed>=15000||!snapshotFresh(status))
               throw new TestnetError(409,"TESTNET enrollment evidence expired. Refresh before retrying.");
+            if(!freshAdmission())throw new TestnetError(409,"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
             const saved = await store.upsertBroker({
               ...scope, encryptedCredentials:seal(scope,input), accountHint:hint,
               venueUserId:venueId, generation:previous?.generation??"0",state:"connected",
               lastVerifiedAt:status.lastVerifiedAt,lastError:null,snapshot:status,
             },previous?.generation??"0");
-            if (!saved) throw new TestnetError(409,await store.entryAdmissionOpen().catch(()=>false)
+            if (!saved) throw new TestnetError(409,await entryAdmission()
               ?"TESTNET enrollment changed. Refresh before retrying."
               :"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
             void hints.invalidate(scope);
@@ -1683,7 +1692,7 @@ function buildTestnetService(
       if(expected.tenantId!==scope.tenantId||expected.memberId!==scope.memberId||
          !expected.venueUserId||!/^[1-9]\d{0,19}$/.test(expected.venueUserId)||
          !/^[1-9]\d{0,18}$/.test(expected.generation))throw reject();
-      if(!await store.entryAdmissionOpen().catch(()=>false))throw gate();
+      if(!await entryAdmission())throw gate();
       const binding={...scope,venueUserId:expected.venueUserId,generation:expected.generation};
       const started=now();
       // One ordinary GET-only snapshot, not optional full-history recovery.
@@ -1711,6 +1720,7 @@ function buildTestnetService(
           if(!current||current.state!=="connected"||current.lastError||current.generation!==binding.generation||
               current.venueUserId!==binding.venueUserId||current.tenantId!==scope.tenantId||current.memberId!==scope.memberId||
               current.lastVerifiedAt!==observedAt||canonical(current.snapshot)!==canonical(snapshot)||!qualified())throw reject();
+          if(!freshAdmission())throw gate();
           const saved=await store.deleteBrokerVerified(scope,{...binding,lastVerifiedAt:observedAt,readStartedAt,snapshot},async ids=>{
             try{
               if(ids.length>64)return false;
@@ -1753,7 +1763,7 @@ function buildTestnetService(
                 const combined={intents:group.flatMap(g=>g.journal.intents),fills:group.flatMap(g=>g.journal.fills)};
                 if(!verifyBotHistory(combined,product,snapshot.fills,fillMicros,Date.parse(observedAt)))return false;
               }
-              return qualified();
+              return freshAdmission()&&qualified();
             }catch{return false;}
           });
           if(!saved)throw reject();
@@ -1912,6 +1922,7 @@ function buildTestnetService(
           lastSignal: null,
           lastError: null,
         };
+        if(!freshAdmission())throw new TestnetError(409,"Deployment maintenance is holding new TESTNET strategies. Retry after the release.");
         try{await store.insertBot(bot);}
         catch(error){if(error instanceof TestnetDeploymentDrainError)throw new TestnetError(409,"Deployment maintenance is holding new TESTNET strategies. Retry after the release.");throw error;}
         await store.appendActivity(bot.id, scope, "created", `Configured ${instrument.symbol} (${cmd.strategyId})`);
@@ -1942,7 +1953,7 @@ function buildTestnetService(
           throw new TestnetError(409,"Emergency-stopped bots cannot be restarted.");
         let admission:{generation:string;venueUserId:string;observedAt:string}|undefined;
         if (cmd.action === "start" || cmd.action === "resume") {
-          if(!await store.entryAdmissionOpen().catch(()=>false))
+          if(!await entryAdmission())
             throw new TestnetError(409,"Deployment maintenance is holding new TESTNET entries. Retry after the release.");
           const current = await store.getBroker(scope);
           if(await store.isQuarantined(bot.id)||await store.instrumentBlocked(scope,bot.instrumentId,bot.symbol)||await store.hasDisposition(bot.id))throw new TestnetError(409,"Historical attribution quarantined. Restart prohibited.");
@@ -1969,6 +1980,7 @@ function buildTestnetService(
           bot.state = "stopped";
         }
         bot.revision += 1;
+        if(admission&&!freshAdmission())throw new TestnetError(409,"Deployment maintenance is holding new TESTNET entries. Retry after the release.");
         const ok = await store.updateBot(bot, Number(cmd.revision),admission);
         if (!ok) throw new TestnetError(409, admission?"Bot, account or entry admission changed. Refresh before retrying.":"Bot revision conflict.");
         await store.appendActivity(bot.id, scope, cmd.action, `Bot ${cmd.action} in TESTNET mode.`);
@@ -2143,16 +2155,16 @@ function buildTestnetService(
 export function createTestnetService(env:NodeJS.ProcessEnv,store:TestnetStore,transport:typeof fetch=fetch,now:()=>number=Date.now,listen?:Listen){
     return buildTestnetService("compatibility",env,store,transport,now,listen);
 }
-export function createTestnetControlService(env:NodeJS.ProcessEnv,store:TestnetStore,transport:typeof fetch=fetch,now:()=>number=Date.now){
-    const s=buildTestnetService("control",env,store,transport,now);
+export function createTestnetControlService(env:NodeJS.ProcessEnv,store:TestnetStore,transport:typeof fetch=fetch,now:()=>number=Date.now,stagedAdmission?:StagedAdmissionEvidence){
+    const s=buildTestnetService("control",env,store,transport,now,undefined,stagedAdmission);
     // Explicit allowlist: no engine/maintenance capability, even while the
     // shared configured armed state remains true for legitimate API controls.
     return Object.freeze({retirement:s.retirement,monitoring:s.monitoring,close:s.close,executionArmed:s.executionArmed,
         getStatus:s.getStatus,revealApiKey:s.revealApiKey,enroll:s.enroll,refresh:s.refresh,disconnect:s.disconnect,
         performance:s.performance,board:s.board,resumePreview:s.resumePreview,command:s.command});
 }
-export function createTestnetExecutionService(env:NodeJS.ProcessEnv,store:TestnetStore,transport:typeof fetch=fetch,now:()=>number=Date.now,listen?:Listen){
-    const s=buildTestnetService("execution",env,store,transport,now,listen);
+export function createTestnetExecutionService(env:NodeJS.ProcessEnv,store:TestnetStore,transport:typeof fetch=fetch,now:()=>number=Date.now,listen?:Listen,stagedAdmission?:StagedAdmissionEvidence){
+    const s=buildTestnetService("execution",env,store,transport,now,listen,stagedAdmission);
     return Object.freeze({reconcileOnStartup:s.reconcileOnStartup,tickAll:s.tickAll,metrics:s.metrics,close:s.close});
 }
 export type TestnetControlService=ReturnType<typeof createTestnetControlService>;

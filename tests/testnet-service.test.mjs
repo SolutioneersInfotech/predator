@@ -2597,3 +2597,64 @@ test("explicit refresh recovers old closed-position evidence when prior history 
  assert.ok((await store.getBroker(scope)).snapshot.sync.accountPnlProof.history);
  assert.ok(mock.calls.every(c=>c.method==="GET"));
 });
+
+test("staged missing root admission evidence holds new mock entries yet preserves existing attributed protection",async t=>{
+ const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+ let now=1700000100000,position=[],fresh=true,entryDispatches=0;
+ const mock=mockDeltaTransport({position:()=>position});
+ const transport=async(url,init)=>{
+  if(url.pathname==="/v2/history/candles"){
+   const end=Math.floor(now/1000);
+   return Response.json({success:true,result:Array.from({length:5},(_,i)=>({time:end-(5-i)*300,close:94000+i*300,high:96000,low:93000}))});
+  }
+  return mock.fn(url,init);
+ };
+ const evidence={fresh:()=>fresh,dispatch:async work=>{assert.equal(fresh,true);entryDispatches++;return work();}};
+ const control=createTestnetControlService(SECRET_ENV,store,transport,()=>now,evidence);
+ const execution=createTestnetExecutionService(SECRET_ENV,store,transport,()=>now,undefined,evidence);
+ t.after(()=>{control.close();execution.close();});
+ await control.enroll(scope,{apiKey:"fixture1234",apiSecret:"fixturesecret1234"});
+ const {bot}=await control.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+ await control.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+ fresh=false;
+ await assert.rejects(control.enroll(scope,{apiKey:"replacementkey",apiSecret:"replacementsecret"}),e=>e.status===409);
+ await execution.tickAll(async()=>true);
+ assert.equal(store._debug.intents.size,0);assert.equal(entryDispatches,0);
+ assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+ assert.equal((await store.getBot(scope,bot.id)).state,"running");
+ await store.beginIntent({clientId:"historical",botId:bot.id,...scope,instrumentId:"27",terms:{action:"open",product:"27",side:"buy",size:1,limit:null},reservation:"0"});
+ await store.recordFill("historical-fill","historical",bot.id,{side:"buy",size:1,product_id:27,price:"95000"});
+ await store.recordEvent("historical","observed","observed_filled",{},"777");
+ position=[{product_id:27,size:1,entry_price:95000,mark_price:92000,unrealized_pnl:"-10"}];
+ now+=75000;await execution.tickAll(async()=>true);
+ const writes=mock.calls.filter(c=>c.method==="POST");
+ assert.equal(writes.length,1);assert.equal(writes[0].body.reduce_only,true);assert.equal(entryDispatches,0);
+});
+
+test("staged root evidence disappearing after durable mock submission reservation prevents provider dispatch",async t=>{
+ const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+ let now=1700000100000,fresh=true,entryDispatches=0;
+ const mock=mockDeltaTransport();
+ const transport=async(url,init)=>{
+  if(url.pathname==="/v2/history/candles"){
+   const end=Math.floor(now/1000);
+   return Response.json({success:true,result:Array.from({length:5},(_,i)=>({time:end-(5-i)*300,close:94000+i*300,high:96000,low:93000}))});
+  }
+  return mock.fn(url,init);
+ };
+ const evidence={fresh:()=>fresh,dispatch:async work=>{entryDispatches++;return work();}};
+ const control=createTestnetControlService(SECRET_ENV,store,transport,()=>now,evidence);
+ const execution=createTestnetExecutionService(SECRET_ENV,store,transport,()=>now,undefined,evidence);
+ t.after(()=>{control.close();execution.close();});
+ await control.enroll(scope,{apiKey:"fixture1234",apiSecret:"fixturesecret1234"});
+ const {bot}=await control.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+    positionSize:"1",maxPositionSize:"2",maxDailyLoss:"100",stopLossPct:"2",takeProfitPct:"4"});
+ await control.command(scope,{action:"start",id:bot.id,revision:bot.revision});
+ const begin=store.beginExecutionIntent.bind(store);
+ store.beginExecutionIntent=async(...args)=>{await begin(...args);fresh=false;};
+ await execution.tickAll(async()=>true);
+ assert.equal(store._debug.intents.size,1);
+ assert.equal(entryDispatches,0);assert.equal(mock.calls.filter(c=>c.method==="POST").length,0);
+ assert.ok(["unknown","not_dispatched"].includes([...store._debug.intents.values()][0].state));
+});
