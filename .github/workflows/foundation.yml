@@ -37,3 +37,10 @@ jobs:
             --mount "type=bind,source=$PWD/tsconfig.json,target=/repo/tsconfig.json,readonly" \
             --workdir /repo --env B29_CROSS_UID_DISPOSABLE=1 \
             b29-cross-uid-fixture:local node --import tsx --test tests/fixtures/b29-cross-uid-hosted.test.mjs
+      - name: Disposable pinned kernel host custody / physical owner fixture
+        shell: bash
+        run: |
+          set -eu
+          python3 -B tests/testnet-kernel-host-custody.py
+          docker build -t b29-kernel-custody-fixture:local - < tests/fixtures/Dockerfile.kernel-host-custody
+          sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" B29_HOSTED_FIXTURE=1 python3 -B tests/fixtures/b29-kernel-custody-hosted.py
