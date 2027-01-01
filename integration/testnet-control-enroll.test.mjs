@@ -36,7 +36,7 @@ test("Staged enroll ABI real PG final authority, venue/generation/watermark/15s 
    if(witness.acquired)await db.query("select pg_advisory_unlock($1,$2)",[1542001,key]);
    assert.equal(witness.acquired,false);
   }
-  if(mode==="revoke-before"&&at===1||mode==="revoke-after"&&at===2)await auth.revoke(token,session.csrfToken);
+  if(mode==="revoke-before"&&at===1||mode==="revoke-after"&&at===2||mode==="revoke-disclose"&&at===3)await auth.revoke(token,session.csrfToken);
   if(mode==="stale"&&at===2)offset+=16000;
   if(mode==="refresh"&&at===2){
    const current=await store.getBroker(scope);
@@ -82,6 +82,11 @@ test("Staged enroll ABI real PG final authority, venue/generation/watermark/15s 
  await tick();phase=0;mode="normal";venueId=venue+1;assert.deepEqual(await enroll(issued,newKey,newSecret),unknown);assert.equal((await record()).venueUserId,String(venue));venueId=venue;
  await tick();phase=0;const rotated=await enroll(issued,newKey,newSecret,{accountId:String(venue)});assert.equal(rotated.ok,true);assert.equal(rotated.value.state,"connected");
  assert.equal((await record()).venueUserId,String(venue));assert.notEqual((await record()).generation,rotatedExternally.generation);
- await tick();phase=0;assert.deepEqual(await enroll(other),unknown);assert.equal(await store.getBroker(foreign),null);
+ await tick();phase=0;const beforeDisclosure=await record();mode="revoke-disclose";
+ assert.deepEqual(await enroll(await issue(),apiKey,apiSecret),unknown);
+ // Final commit is not rolled back by loss of permission before disclosure.
+ const undisclosed=await record();assert.notEqual(undisclosed.generation,beforeDisclosure.generation);
+ assert.equal(undisclosed.venueUserId,String(venue));
+ await tick();phase=0;mode="normal";assert.deepEqual(await enroll(other),unknown);assert.equal(await store.getBroker(foreign),null);
  assert.equal(await receiptCount(),0);
 });
