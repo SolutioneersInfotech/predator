@@ -49,6 +49,20 @@ const fixedStarters={"control.sock":startPrivateReadServer,"command.sock":startP
  "disconnect.sock":startPrivateDisconnectServer};
 const fixedBinders={"control.sock":bindPrivateReadProtocol,"command.sock":bindPrivateCommandProtocol,"retirement.sock":bindPrivateRetirementProtocol,
  "refresh.sock":bindPrivateRefreshProtocol,"admission.sock":bindPrivateAdmissionProtocol,"reveal.sock":bindPrivateRevealProtocol,"enroll.sock":bindPrivateEnrollProtocol,"disconnect.sock":bindPrivateDisconnectProtocol};
+// Fixed real listener adapter. No path, protocol negotiation or same-UID
+// fallback. The hosted disposable cross-UID test exercises this exact seam.
+export async function bindDedicatedKernelListener(custody:CrossUidCustody,peer:Peer,name:CrossUidSocketName,dispatch:Dispatch):Promise<Bound>{
+    const boundCustody=structuredClone(custody),pin=peer.peerFingerprint256;
+    const config={ca:Buffer.from(peer.ca),cert:Buffer.from(peer.cert),key:Buffer.from(peer.key),peerFingerprint256:pin,crossUidCustody:boundCustody,ownerUid:boundCustody.kernelUid,path:crossUidPath(name)};
+    const server=await fixedStarters[name](config,dispatch);
+    let observed:CustodySnapshot;
+    try{observed=observeCrossUidCustody(boundCustody,"kernel",config.path,name,pin,"ready");}
+    catch{await server.close().catch(()=>{});throw unavailable();}
+    return {close:server.close,check:()=>{
+      const current=observeCrossUidCustody(boundCustody,"kernel",config.path,name,pin,"ready");
+      if(!sameCrossUidSocket(observed,current))throw unavailable();
+    }};
+}
 function compose(options:Options,fixtureBind?:Bind){
   const env=projectDedicatedProcessEnvironment(options.env),origin=options.origin;
   let parsed:URL;try{parsed=new URL(origin);}catch{throw unavailable();}
@@ -75,7 +89,7 @@ function compose(options:Options,fixtureBind?:Bind){
   async function checkStorage(){
     await checkOwner();if(!pool)throw unavailable();await validateDedicatedTestnetKernelPool(pool);active();
   }
-  const guardedTransport:typeof fetch=async(input,init)=>{await checkStorage();return transport(input,init);};
+  const guardedTransport:typeof fetch=async(input,init)=>{await checkStorage();active();return transport(input,init);};
   function guard(name:CrossUidSocketName,dispatch:Dispatch):Dispatch{
     // Reserve command admission separately from long ordinary work. Never
     // build an unbounded queue across the eight individually bounded ABIs.
@@ -86,10 +100,11 @@ function compose(options:Options,fixtureBind?:Bind){
       if(emergency)command++;else ordinary++;
       const admitted=Promise.resolve().then(async()=>{
         await checkStorage();if(stage!=="running")throw unavailable();
+        for(const listener of listeners)listener.check();
         const result=await dispatch(wire,clientSignal?AbortSignal.any([clientSignal,signal]):signal);
         // A durable operation may already have committed; withholding is
         // ambiguous delivery, not evidence of rollback or permission.
-        active();return result;
+        active();for(const listener of listeners)listener.check();return result;
       });
       pending.add(admitted);
       void admitted.finally(()=>{pending.delete(admitted);if(emergency)command--;else ordinary--;}).catch(()=>{});
@@ -97,16 +112,7 @@ function compose(options:Options,fixtureBind?:Bind){
     };
   }
   async function bind(name:CrossUidSocketName,dispatch:Dispatch):Promise<Bound>{
-    if(fixtureBind)return fixtureBind(name,fixedBinders[name](dispatch));
-    const config={...peer,crossUidCustody:custody,ownerUid:custody.kernelUid,path:crossUidPath(name)};
-    const server=await fixedStarters[name](config,dispatch);
-    let observed:CustodySnapshot;
-    try{observed=observeCrossUidCustody(custody,"kernel",config.path,name,peer.peerFingerprint256,"ready");}
-    catch{await server.close().catch(()=>{});throw unavailable();}
-    return {close:server.close,check:()=>{
-      const current=observeCrossUidCustody(custody,"kernel",config.path,name,peer.peerFingerprint256,"ready");
-      if(!sameCrossUidSocket(observed,current))throw unavailable();
-    }};
+    return fixtureBind?fixtureBind(name,fixedBinders[name](dispatch)):bindDedicatedKernelListener(custody,peer,name,dispatch);
   }
   async function initialize(){
     await checkOwner();
@@ -155,9 +161,9 @@ function compose(options:Options,fixtureBind?:Bind){
     loop=createExecutionKernelLoop({
       reconcileOnStartup:async a=>{await checkStorage();return execution!.reconcileOnStartup(a);},
       tickAll:async a=>{try{
-        lastScan=0;await checkStorage();const failures=execution!.metrics.failures;
+        await checkStorage();const failures=execution!.metrics.failures;
         await execution!.tickAll(a);active();
-        if(execution!.metrics.failures===failures)lastScan=Date.now();
+        lastScan=execution!.metrics.failures===failures?Date.now():0;
       }catch(error){lastScan=0;throw error;}},
       metrics:execution.metrics
     },authorize,signal,wait);
