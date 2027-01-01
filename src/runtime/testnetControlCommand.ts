@@ -104,7 +104,7 @@ export function createCommandDispatcher(service:Service,auth:Authority,origin:st
     if(r.origin!==origin||!origin.startsWith("https://")||r.fetchSite==="cross-site")return errorReply(key,"forbidden");
     if(inFlight>=2)return errorReply(key,"busy");
     inFlight++;
-    let started=false;
+    let started=false,completed=false;
     try{
       const s=await auth.readPassive(r.token);
       if(!s||!authorized(r,s,origin,now()))return errorReply(key,"forbidden");
@@ -113,12 +113,12 @@ export function createCommandDispatcher(service:Service,auth:Authority,origin:st
         const scope={tenantId:s.tenantId,memberId:s.userId};
         const identity=r.command.action==="resume"?{sessionRevision:s.sessionRevision,sessionKey:createHash("sha256").update(r.token).digest("hex")}:undefined;
         started=true;
-        return {value:await service.command(scope,r.command,r.idempotencyKey,identity)};
+        const value=await service.command(scope,r.command,r.idempotencyKey,identity);completed=true;return {value};
       });
       if("expired" in result)return errorReply(key,"expired");
       if(!fresh(r.sentAt,now())||Date.parse(s.expiresAt)<=now()||!validResult(r,result.value))return errorReply(key,"outcome_unknown");
       return encode({protocol:commandProtocol,operation:r.operation,requestId:key,ok:true,value:result.value},readMaxReply);
-    }catch(error){return errorReply(key,failure(error,started),error);}
+    }catch(error){return completed?errorReply(key,"outcome_unknown"):errorReply(key,failure(error,started),error);}
     finally{inFlight--;}
   };
 }

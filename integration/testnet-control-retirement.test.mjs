@@ -1,3 +1,4 @@
+import {legacyErrorDetail} from "../src/runtime/testnetControlError.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";

@@ -128,7 +128,7 @@ export function createRetirementDispatcher(service:Service,auth:Authority,origin
     if(r.origin!==origin||!origin.startsWith("https://")||r.fetchSite==="cross-site")return reply("forbidden");
     if(inFlight>=1)return reply("busy");
     inFlight++;
-    let started=false;
+    let started=false,completed=false;
     try{
       const s=await auth.readPassive(r.token);
       if(!s||!authorized(r,s,origin,now()))return reply("forbidden");
@@ -144,13 +144,14 @@ export function createRetirementDispatcher(service:Service,auth:Authority,origin
         // Once commit work begins, do not abort/undo SQL on disconnect.
         if(!within(retirementMaxAge)||Date.parse(s.expiresAt)<=now())throw new Expired();
         started=true;
-        return work();
+        const result=await work();completed=true;return result;
       });
       const result=await service.retirement.apply(scope,r.action,r.input,r.idempotencyKey,fence);
       if(!started)return reply("outcome_unknown");
       if(!within(retirementMaxAge)||Date.parse(s.expiresAt)<=now()||!validResult(r,result))return reply("outcome_unknown");
       return encode({protocol:retirementProtocol,operation:r.operation,action:r.action,requestId:key,ok:true,value:result},readMaxReply);
     }catch(error){
+      if(completed)return reply("outcome_unknown");
       if(!within(retirementMaxAge))return reply(started?"outcome_unknown":"expired");
       return reply(failure(error,started),error);
     }finally{inFlight--;}

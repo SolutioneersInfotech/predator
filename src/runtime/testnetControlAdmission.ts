@@ -100,7 +100,7 @@ export function createAdmissionDispatcher(service:Service,auth:Authority,origin:
     if(r.origin!==origin||!origin.startsWith("https://")||r.fetchSite==="cross-site")return reply("forbidden");
     if(inFlight>=1)return reply("busy");
     inFlight++;
-    let started=false;
+    let started=false,completed=false;
     try{
       const s=await auth.readPassive(r.token);
       if(!s||!authorized(r,s,origin,now()))return reply("forbidden");
@@ -116,7 +116,7 @@ export function createAdmissionDispatcher(service:Service,auth:Authority,origin:
         // Once commit work begins, do not abort/undo SQL on disconnect.
         if(!within(admissionMaxAge)||Date.parse(s.expiresAt)<=now())throw new Expired();
         started=true;
-        return work();
+        const result=await work();completed=true;return result;
       });
       const identity={sessionRevision:s.sessionRevision,sessionKey:createHash("sha256").update(r.token).digest("hex")};
       const result=await service.command(scope,r.command,r.idempotencyKey,identity,fence);
@@ -124,6 +124,7 @@ export function createAdmissionDispatcher(service:Service,auth:Authority,origin:
       if(!within(admissionMaxAge)||Date.parse(s.expiresAt)<=now()||!validResult(r,result))return reply("outcome_unknown");
       return encode({protocol:admissionProtocol,operation:r.operation,requestId:key,ok:true,value:result},readMaxReply);
     }catch(error){
+      if(completed)return reply("outcome_unknown");
       if(!within(admissionMaxAge))return reply(started?"outcome_unknown":"expired");
       return reply(failure(error,started),error);
     }finally{inFlight--;}
