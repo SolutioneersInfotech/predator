@@ -3,7 +3,7 @@ import {timingSafeEqual} from "node:crypto";
 import type {Session,createSessionAuthority} from "../../../session/authority.js";
 import {readSpotEnvelope,finalizeSpotBoard} from "./board.js";
 import {spotEvaluationStore,SpotBoardBusy} from "./evaluationStore.js";
-export function spotBoardRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,store=spotEvaluationStore(env)){
+export function spotBoardRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,store:Pick<ReturnType<typeof spotEvaluationStore>,"read"|"close">=spotEvaluationStore(env)){
  const router=express.Router();
  router.all("/",async(req,res)=>{
   res.set("Cache-Control","private, no-store");

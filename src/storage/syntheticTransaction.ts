@@ -9,16 +9,23 @@ export function syntheticTransaction(host:"127.0.0.1",port:number,password:strin
         password:password,max:2,connectionTimeoutMillis:4000,idleTimeoutMillis:15000,ssl:false,
         options:"-c search_path=pg_catalog -c statement_timeout=10s -c idle_in_transaction_session_timeout=15s"});
     pool.on("error",()=>console.error("Replay storage connection unavailable"));
+    return syntheticTransactionFromPool(mode,pool,user);
+}
+export function syntheticTransactionFromPool(mode:"BACKTEST"|"PAPER",pool:Pool,user:string,statements?:Readonly<Record<string,string>>,verify?:()=>Promise<unknown>){
+    const database="ta_"+mode.toLowerCase();
     async function transaction<T>(principal:AccountScope,work:(query:<R>(sql:string,args:unknown[])=>Promise<R>)=>Promise<T>) {
         const actor={...principal};
         if ([actor.tenantId,actor.accountId,actor.memberId].some(v=>!/^([a-f0-9]{8}-)([a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v)))
             throw Error("Invalid replay principal");
+        await verify?.();
         const client=await pool.connect();
         let active=true,failed=false,discard=false;
         const pending=new Set<Promise<unknown>>();
         const query=<R>(sql:string,args:unknown[]):Promise<R>=>{
             if (!active) throw Error("Replay transaction closed");
-            const promise=client.query<{value:R}>(sql,args).then(r=>r.rows[0]!.value);
+            const approved=statements?Object.hasOwn(statements,sql)?statements[sql]:undefined:sql;
+            if(!approved)throw Object.assign(Error("API operation unavailable"),{code:"42501"});
+            const promise=client.query<{value:R}>(approved,args).then(r=>r.rows[0]!.value);
             pending.add(promise);
             void promise.then(()=>pending.delete(promise),()=>{failed=true;pending.delete(promise);});
             return promise;

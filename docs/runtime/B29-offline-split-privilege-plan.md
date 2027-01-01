@@ -1,0 +1,76 @@
+# B29 offline physical privilege candidate (not a provisioner)
+
+`deploy/gcp/split-privilege-plan.py` consumes only the existing sanitized
+`b29-split-config.2` descriptor (JSON serialization of
+`attestSplitConfiguration`, never the protected environment maps), the
+independently approved release SHA and full-artifact digest, and proposed
+distinct socket/PAPER GIDs. It never inspects actual host state, credentials,
+network, database or a running process. It emits no secret values or
+credential digests. The exact role-password **variable names**, role names and
+database scopes mirror the fixed source inventory, with poll and spot
+conditional only on the existing flags. A test checks their correspondence
+to the source. All 18 baseline and optional two role mappings are candidate
+requirements, not claims that those roles are created or their effective
+privileges supported.
+
+The plan proposes separate explicit non-root named service identities and
+per-service root-owned 0600 protected environment files under
+`/etc/tradeastra/split` (0700 root-owned parent). These are **candidate paths**;
+the existing deployed `tradeastra@.service` still loads the shared runtime and
+roles files. Do not create or switch to them from this file. Kernel and API
+share only the dedicated socket group; PAPER is explicitly excluded and has
+its own distinct group. The root-owned release folder and its contents remain
+immutable to service users, with root-owned ancestors and no named/default
+ACL. The proposed root-owned 0600 owner lock path is also not installed by
+this plan. No private TLS material layout or secret-loading unit is claimed;
+the protected supervisor/service manager design must establish it without
+making private key files broadly readable.
+
+`compare_layout` and `compare_processes` perform pure comparisons of
+independently collected offline root evidence. They reconstruct the plan from
+the descriptor rather than trust a caller-modified plan. Layout comparisons
+reject mismatched UID/GID/mode/type/physical path, named/default ACL, hardlink
+or duplicate inode, missing object and socket-group membership contamination.
+The process comparison reuses the actual kernel custody verifier's
+PID/starttime/lock-FD/closure/PID+UID+GID/cgroup invariants and adds the
+PAPER process with a different GID and independent, nonoverlapping cgroup.
+At first adoption, all three launch facts must point at the same exact
+candidate release inode and pinned Node executable; the lock must match
+the independently observed root lock inode. The outputs explicitly remain
+offline matching facts, not current owner proof. Trusted collection,
+cross-UID socket custody, process liveness/readiness, actual privilege/ACL
+verification, and old owner pidfd physical exit remain distinct. A snapshot
+alone cannot eliminate time-of-check/use races.
+
+## Adoption and rollback are blocked until separate review
+
+The plan always reports `activation: FORBIDDEN`, including matching synthetic
+observations. It enumerates required adoption and rollback checks but provides
+no shell, DDL, key generation, role grant, systemd, lock, service restart or
+other privileged execution path. The current source is still staged:
+
+- Dedicated PAPER worker real-role adapters behind `openPorts`, exact
+  effective ACL attestations and supervisor-authenticated kernel first-scan
+  receipt are incomplete. Fixed declared roles are insufficient.
+- Protected split unit environment and actual TLS private key custody/
+  loading, scoped API/PAPER functionality and stream parity, and operational
+  protection remain unproven. The existing process custody helper alone
+  is not an activation mechanism.
+- Existing workspace ciphertext may use the TESTNET fallback key; never
+  generate or replace the workspace or TESTNET vault key until independent
+  compatibility/approved migration or proven emptiness. Do not copy
+  legacy broad credentials into split roles.
+- Initial installation must retain the existing protected flat/held release
+  safeguards. Preserve legacy roles, keys, state and artifacts during
+  additive staging. Do not start a second owner until the old exact process
+  physically exits and its cgroup is empty, the single physical lock and
+  canonical venue lock are qualified, and durable reconciliation is verified.
+- If a candidate starts, rollback is not a blind symlink or role reversal:
+  require its drain/physical exit, reconcile current durable intents and
+  venue state, and review schema/config compatibility before separately
+  authorized restoration. If uncertain, maintain the hold. Remove only
+  exact proven candidate-owned additive resources after approval.
+
+Synthetic tests prove fail-closed comparison behavior only. They run in
+the existing hosted physical-custody gate; no production host/DB operation
+or provider query is involved.

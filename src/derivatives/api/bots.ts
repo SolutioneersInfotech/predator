@@ -68,8 +68,8 @@ type DashboardRow={
     fills:{cut:number;orderId:string;lots:number;price:string|null;fee:string|null}[];
 };
 
-export function botRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>){
-    const router=express.Router(),store=createFuturesStore("PAPER",env,4);
+export function botRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,storeFactory=()=>createFuturesStore("PAPER",env,4)){
+    const router=express.Router(),store=storeFactory();
     async function snapshot(actor:{mode:"PAPER";tenantId:string;memberId:string;accountId:string},multi:boolean,brokerProfile:boolean){
         const rows=await store.dashboard<DashboardRow[]>(actor,"snapshot",null);
         const items=rows.filter(row=>multi||options.instruments.some(i=>i.id===row.instrument)).map(({projection:v,brokerSelection:binding,...row})=>{

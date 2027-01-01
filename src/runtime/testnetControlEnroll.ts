@@ -1,3 +1,4 @@
+import {legacyErrorField,validLegacyErrorFields,knownLegacyError} from "./testnetControlError.js";
 // Staged opt-in credential enrollment only. No runtime wiring, caching or command receipt.
 import {createHash,timingSafeEqual} from "node:crypto";
 import type {Session,createSessionAuthority} from "../session/authority.js";
@@ -15,9 +16,9 @@ export type EnrollRequest={protocol:typeof enrollProtocol;operation:"broker-enro
   token:string;sessionRevision:string;origin:string;csrf:string;fetchSite:"same-origin"|"same-site"|"cross-site"|"none"|null;
   input:{provider:"delta-india";environment:"india-testnet";apiKey:string;apiSecret:string;accountId?:string}};
 type Result=Awaited<ReturnType<Service["enroll"]>>;
-const failures=["invalid_request","forbidden","expired","busy","unavailable","outcome_unknown"] as const;
+const failures=["invalid_request","forbidden","expired","busy","unavailable","outcome_unknown","legacy_rejected"] as const;
 type Failure=typeof failures[number];
-export type EnrollReply={ok:true;value:Result}|{ok:false;code:Failure};
+export type EnrollReply={ok:true;value:Result}|{ok:false;code:Failure;legacyError?:string};
 const keys=["protocol","operation","requestId","sentAt","token","sessionRevision","origin","csrf","fetchSite","input"];
 const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
 const text=(v:unknown):v is string=>typeof v==="string";
@@ -66,8 +67,8 @@ function validResult(r:EnrollRequest,v:unknown){
   return futuresValid("TestnetBrokerStatus",v)&&record(v)&&noEcho(v)&&
     (!Array.isArray(v.positions)||!v.positions.some(p=>record(p)&&Object.hasOwn(p,"unrealizedPnlEvidence")));
 }
-function errorReply(key:string|null,code:Failure){
-  return encode({protocol:enrollProtocol,operation:"broker-enroll",requestId:key,ok:false,code},readMaxReply);
+function errorReply(key:string|null,code:Failure,error?:unknown){
+  return encode({protocol:enrollProtocol,operation:"broker-enroll",requestId:key,ok:false,code,...legacyErrorField("enroll",code,error)},readMaxReply);
 }
 class Expired extends Error{}
 export function decodeEnrollReply(wire:Uint8Array,r:EnrollRequest,now=Date.now):EnrollReply{
@@ -75,7 +76,7 @@ export function decodeEnrollReply(wire:Uint8Array,r:EnrollRequest,now=Date.now):
   let v:unknown;
   try{v=parse(wire,readMaxReply);}catch{throw Error("testnet_command_outcome_unknown");}
   if(!record(v)||v.protocol!==enrollProtocol||v.operation!==r.operation||v.requestId!==r.requestId)throw Error("testnet_command_outcome_unknown");
-  if(v.ok===false&&exact(v,["protocol","operation","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure};
+  if(v.ok===false&&validLegacyErrorFields("enroll",v,["protocol","operation","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure,...(typeof v.legacyError==="string"?{legacyError:v.legacyError}:{})};
   if(v.ok!==true||!exact(v,["protocol","operation","requestId","ok","value"])||!validResult(r,v.value))throw Error("testnet_command_outcome_unknown");
   return {ok:true,value:v.value as Result};
 }
@@ -101,7 +102,7 @@ export function createEnrollDispatcher(service:Service,auth:Authority,origin:str
     let r:EnrollRequest;
     try{const v=parse(wire,readMaxRequest);if(!valid(v))return errorReply(null,"invalid_request");r=v;}
     catch{return errorReply(null,"invalid_request");}
-    const reply=(code:Failure)=>errorReply(r.requestId,code),within=(bound:number)=>!signal?.aborted&&fresh(r.sentAt,now(),bound);
+    const reply=(code:Failure,error?:unknown)=>errorReply(r.requestId,code,error),within=(bound:number)=>!signal?.aborted&&fresh(r.sentAt,now(),bound);
     if(!within(readMaxAge))return reply("expired");
     if(!available())return reply("unavailable");
     if(r.origin!==origin||!origin.startsWith("https://")||r.fetchSite==="cross-site")return reply("forbidden");
@@ -150,7 +151,14 @@ export function createEnrollDispatcher(service:Service,auth:Authority,origin:str
       assertCurrent();
       return response;
     }catch(error){
-      if(started)return reply("outcome_unknown");
+      if(started){
+        // Only a known typed service rejection before any successful fenced
+        // result can refine the error; transport/commit/revocation loss stays
+        // outcome unknown, never a false rejection.
+        if(fencedValue===undefined&&within(enrollMaxAge)&&knownLegacyError("enroll",error)&&error instanceof TestnetError&&error.status===409)
+          return reply("legacy_rejected",error);
+        return reply("outcome_unknown");
+      }
       if(error instanceof Expired||!within(readMaxAge))return reply("expired");
       if(error instanceof Error&&error.message==="unauthorized")return reply("forbidden");
       if(error instanceof TestnetBusyError)return reply("busy");

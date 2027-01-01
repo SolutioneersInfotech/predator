@@ -7,6 +7,7 @@ import type {identityDirectory} from "./directory.js";
 import {configuredNoticeProjector,type NoticeStore} from "../picks/notifications.js";
 import {createDedicatedPollBudget} from "../testnet/pollBudget.js";
 import {createDedicatedSpotAdmission} from "../testnet/spotAdmission.js";
+import {createKernelOwnerReceiptReader,type KernelOwnerPin} from "./kernelOwnerReceipt.js";
 import type {LabScope} from "../picks/labScanner.js";
 type Scope=LabScope;
 type Authorized=(scope:Scope)=>Promise<boolean>;
@@ -19,11 +20,22 @@ type Directory=Pick<ReturnType<typeof identityDirectory>,"list"|"profileGrants"|
 type ScanReceipt=Readonly<{firstScan:"verified"|"pending";owner:"verified"|"unavailable"}>;
 type Factories={market?:(signal:AbortSignal,authorized:Authorized,budget:Budget)=>Poll<[Scope[]]>;intelligence?:(signal:AbortSignal,budget:Budget)=>Poll;spot?:(signal:AbortSignal,admission:()=>Promise<boolean>)=>Poll;spotEvaluation?:(signal:AbortSignal)=>Poll;lab?:(signal:AbortSignal,authorized:Authorized)=>Poll<[Scope[]]>;strategy?:(signal:AbortSignal)=>Daily;};
 export type SplitPaperPorts=Readonly<{verify():Promise<true>;directory:Directory;runtime:Runtime;notices:NoticeStore;factories:Factories;}>;
-type Options={profile:unknown;expected:SplitConfigAttestation;shutdown:AbortSignal;kernelScan:()=>Promise<ScanReceipt>;openPorts:(flags:SplitPaperFlags,signal:AbortSignal)=>Promise<SplitPaperPorts>;makePoll?:typeof createDedicatedPollBudget;makeSpot?:typeof createDedicatedSpotAdmission;wait?:(ms:number,signal:AbortSignal)=>Promise<unknown>;};
+type BaseOptions={profile:unknown;expected:SplitConfigAttestation;shutdown:AbortSignal;openPorts:(flags:SplitPaperFlags,signal:AbortSignal)=>Promise<SplitPaperPorts>;makePoll?:typeof createDedicatedPollBudget;makeSpot?:typeof createDedicatedSpotAdmission;wait?:(ms:number,signal:AbortSignal)=>Promise<unknown>;};
 type Stage="idle"|"starting"|"waiting_kernel"|"scanned"|"unavailable"|"closed";
+type Options=BaseOptions&{kernelOwner:KernelOwnerPin};
+type FixtureOptions=BaseOptions&{kernelScan:()=>Promise<ScanReceipt>};
 export function createSplitPaperWorker(options:Options){
+ if(Object.hasOwn(options,"kernelScan")||options.kernelOwner?.paperUid!==options.expected.services.find(s=>s.service==="paper")?.configuredUid)throw Error("Kernel ownership readiness unavailable");
+ const reader=createKernelOwnerReceiptReader(options.kernelOwner);
+ return composePaperWorker(options,async()=>reader.verified());
+}
+// Explicit fixture only; no claim that the supplied diagnostic is a real host receipt.
+export function createSplitPaperWorkerFixture(options:FixtureOptions){
+ return composePaperWorker(options,async()=>{const r=await options.kernelScan();return r.firstScan==="verified"&&r.owner==="verified";});
+}
+function composePaperWorker(options:BaseOptions,kernelVerifiedNow:()=>Promise<boolean>){
  const {env,flags}=validateSplitPaperProfile(options.profile,options.expected);
- const {kernelScan,openPorts,makePoll=createDedicatedPollBudget,makeSpot=createDedicatedSpotAdmission}=options;
+ const {openPorts,makePoll=createDedicatedPollBudget,makeSpot=createDedicatedSpotAdmission}=options;
  const stop=new AbortController(),signal=AbortSignal.any([options.shutdown,stop.signal]);
  const wait=options.wait??((ms,s)=>delay(ms,undefined,{signal:s}).catch(()=>{}));
  const capabilities=Object.freeze({marketPicks:flags.TA_MARKET_PICKS==="1",testnetConfigured:options.expected.testnet.configured});
@@ -33,7 +45,7 @@ export function createSplitPaperWorker(options:Options){
  const use=<T extends {close:Close}>(p:T)=>{closeAll.push(()=>p.close());return p;};
  const active=()=>!signal.aborted;
  const enabled=(key:keyof SplitPaperFlags)=>flags[key]==="1";
- const ready=async()=>{if(!active())return false;try{const receipt=await kernelScan();return active()&&receipt.firstScan==="verified"&&receipt.owner==="verified";}catch{return false;}};
+ const ready=async()=>{if(!active())return false;try{const verified=await kernelVerifiedNow();return active()&&verified===true;}catch{return false;}};
  function checkFactories(f:Factories){
   const wanted={market:enabled("TA_MARKET_PICKS"),intelligence:enabled("TA_INTELLIGENCE_PICKS"),spot:enabled("TA_ONCHAIN_SPOT_PICKS"),spotEvaluation:enabled("TA_ONCHAIN_SPOT_PICKS"),lab:enabled("TA_SYNTHETIC_PICKS"),strategy:enabled("TA_STRATEGY_SIMULATION")};
   if(Object.keys(f).some(key=>!Object.hasOwn(wanted,key)))throw Error("PAPER scheduler capability mismatch");
