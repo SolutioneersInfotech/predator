@@ -171,3 +171,30 @@ The factory is single-start/single-close and accepts cancellation of an **alread
 The opt-in **test-only dependency seam** permits a real restricted store with enumeration narrowed to the fixture's generated scope because hosted integration suites share a disposable database. Readiness, grants, actual PG transactions/locks, journal operations and shared quota remain real. The subprocess fixture uses a synthetic GET-only venue and separate representative v1/v2 read-only component processes with only the existing PAPER identity role (not the TESTNET key/operator password); they exercise different fixture read-policy paths, not two deployed API release binaries. Tests verify current directory grant removal, stable owner PID and serial cadence, one durable pending cancellation observation with no duplicate intent/venue write, failed startup with wrong identity/operator credentials or an already lost owner, no auto-restart, owner loss during an already admitted mocked GET, no following adapter admission and bounded cleanup. This is meaningful local current-engine/database process lifecycle evidence, not actual broker protection or OS custody.
 
 **Not production acceptance.** No root-pinned physical supervisor, separate service UID/cgroup, private control ingress, durable ownership epoch, complete credential or key-separation/rotation proof, real release-compatible component binary swap, working-order/partial-exposure protection or online safe adoption is established by this staged factory. It must not run beside the production worker, infer custody from same-process flags/signals, or be activated to relax existing release safeguards. Real split composition/rollback and unchanged protective ownership require the separate reviewed plan above. #105 remains open.
+
+### Staged broker enrollment and rotation capability
+
+`testnet-control-enroll.1` is an independent, opt-in private protocol on fixed
+`enroll.sock`; it is not a general command/read forwarder. It defaults disabled
+and is not wired to either production process. It carries only the existing
+`TestnetEnrollRequest` through locally pinned mutual TLS, with scope derived
+from the current session, origin/CSRF, revision, and required account/bot/audit
+grants. The existing authorized HTTPS API necessarily receives plaintext
+credentials in request memory before forwarding; this boundary does **not**
+isolate in-flight enrollment from a hostile API process. JS strings and runtime
+copies cannot be guaranteed zeroized. Never log, cache or persist the frame,
+request or credential outside the existing encrypted kernel broker record.
+
+The dispatcher releases the preflight identity transaction before GET-only
+preparation. Existing enrollment code owns the final canonical venue lock,
+current identity fence, generation CAS, watermark, deployment admission, and
+15-second preparation evidence bound; the capability rechecks expiry, signal
+and flag at the final fence and requires current authorization again before
+disclosure. Neither the raw key nor signing secret is returned; the existing
+masked status is schema-checked and full credential echoes rejected. There is
+no receipt, implicit retry or cached response. A failure once preparation
+begins or transport loss after sending is outcome unknown, not evidence the
+mutation rolled back; verify current authorized status before any deliberate
+new enrollment. The mock GET and native AF_UNIX/mTLS fixtures use synthetic
+credentials only. No provider calls, database migrations or runtime wiring
+are introduced by this stage.
