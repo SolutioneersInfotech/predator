@@ -166,12 +166,12 @@ try{
  const stagedEnv={...env,TA_ORIGIN:"https://tradeastra.solutioneers.in",TA_OIDC_ISSUER:"https://auth.solutioneers.in",TA_OIDC_CLIENT_ID:"fixture-web",
   TA_MARKET_PICKS:"1",TA_INTELLIGENCE_PICKS:"1",TA_ONCHAIN_SPOT_PICKS:"1",TA_SYNTHETIC_PICKS:"1",TA_STRATEGY_SIMULATION:"1"};
  const health={fresh:false,state:"disconnected",lastVerifiedAt:null,failures:0,retryAt:null};
- const calls=[],watchCalls=[];let available=true,marker="a".repeat(64);
+ const calls=[],watchCalls=[];let available=true,marker="a".repeat(64),peerBarrier,peerEntered,releaseHealthy;
  const noMutation=async()=>{throw Error("Unexpected fixture mutation");};
  const clientsMock={read:async r=>{if(r.operation==="watch-watermark"){watchCalls.push(r);return {ok:true,value:marker};}calls.push(r);assert.equal(r.operation,"sync-health");return {ok:true,value:health};},
   command:noMutation,admission:noMutation,retirement:noMutation,refresh:noMutation,reveal:noMutation,enroll:noMutation,disconnect:noMutation};
  const issuerMock={clientId:"fixture-web",authorizationEndpoint:"https://auth.solutioneers.in/authorize",exchange:async()=>({issuer:a.issuer,subject:a.subject,tenantId:a.tenantId})};
- composition=await assembleStagedApi(stagedEnv,ports,dataPorts,clientsMock,issuerMock,async()=>{if(!available)throw Error("fixture unavailable");});
+ composition=await assembleStagedApi(stagedEnv,ports,dataPorts,clientsMock,issuerMock,async()=>{if(peerBarrier){peerEntered?.();await peerBarrier;}if(!available)throw Error("fixture unavailable");});
  let composedServer=await new Promise(resolve=>{const s=composition.app.listen(0,"127.0.0.1",()=>resolve(s));});
  try{
   let base="http://127.0.0.1:"+composedServer.address().port;
@@ -237,28 +237,35 @@ try{
   composedServer.listen(0,"127.0.0.1");await once(composedServer,"listening");
   base="http://127.0.0.1:"+composedServer.address().port;
   const nextTicket=async()=>{const response=await post("/api/v1/ws-tickets",{},csrf);assert.equal(response.status,200);return (await response.json()).ticket;};
+  const boundedOnce=(target,event)=>once(target,event,{signal:AbortSignal.timeout(8000)});
   const wsOpen=async ticket=>{
    const ws=new WebSocket(base.replace("http:","ws:")+"/ws/v1","tradeastra.v1",{origin:stagedEnv.TA_ORIGIN,headers:{...cookie,"Sec-Fetch-Site":"same-origin"}});
-   await once(ws,"open");const msg=once(ws,"message");ws.send(JSON.stringify({type:"authenticate",ticket}));return {ws,msg};
+   await boundedOnce(ws,"open");const msg=boundedOnce(ws,"message");ws.send(JSON.stringify({type:"authenticate",ticket}));return {ws,msg};
   };
   const ticket=await nextTicket(),{ws,msg}=await wsOpen(ticket);
   assert.equal(JSON.parse(String((await msg)[0])).type,"authenticated");
   const watch={type:"watch.v1",requestId:randomUUID(),scope:{tenantId:a.tenantId,accountId:a.accounts.PAPER,mode:"PAPER"},topic:"testnet.changed"};
-  const first=once(ws,"message");ws.send(JSON.stringify(watch));
+  const first=boundedOnce(ws,"message");ws.send(JSON.stringify(watch));
   const firstFrame=JSON.parse(String((await first)[0]));assert.equal(firstFrame.type,"snapshot.v1");assert.equal(firstFrame.sequence,1);assert.equal(firstFrame.data,marker);
   assert.equal(watchCalls[0].operation,"watch-watermark");assert.equal(watchCalls[0].paperAccountId,a.accounts.PAPER);
   assert.equal(watchCalls[0].token,issued.token);assert.equal(watchCalls[0].sessionRevision,session.sessionRevision);assert.equal(watchCalls[0].csrf,null);
   assert.equal(Object.hasOwn(watchCalls[0],"tenantId"),false);assert.equal(Object.hasOwn(watchCalls[0],"memberId"),false);
   assert.ok(!JSON.stringify(firstFrame).includes(issued.token));
-  marker="b".repeat(64);const update=once(ws,"message");const secondFrame=JSON.parse(String((await update)[0]));assert.equal(secondFrame.type,"update.v1");assert.equal(secondFrame.sequence,2);assert.equal(secondFrame.data,marker);
+  // Deterministically hold a successful health check across a poll. An
+  // ordinary verification pause must not falsely revoke the current socket.
+  peerBarrier=new Promise(resolve=>{releaseHealthy=resolve;});
+  const entered=new Promise(resolve=>{peerEntered=resolve;});const recheck=anonymous("/health");await entered;
+  await new Promise(resolve=>setTimeout(resolve,1200));assert.equal(ws.readyState,WebSocket.OPEN);
+  releaseHealthy();assert.equal((await recheck).status,200);releaseHealthy=undefined;peerBarrier=undefined;peerEntered=undefined;
+  marker="b".repeat(64);const update=boundedOnce(ws,"message");const secondFrame=JSON.parse(String((await update)[0]));assert.equal(secondFrame.type,"update.v1");assert.equal(secondFrame.sequence,2);assert.equal(secondFrame.data,marker);
   // Reused ticket never identifies a second socket. A valid fresh ticket with
   // a foreign PAPER anchor must be rejected before any watermark operation.
   const replaySocket=new WebSocket(base.replace("http:","ws:")+"/ws/v1","tradeastra.v1",{origin:stagedEnv.TA_ORIGIN,headers:{...cookie,"Sec-Fetch-Site":"same-origin"}});
-  await once(replaySocket,"open");const replayClosed=once(replaySocket,"close");replaySocket.send(JSON.stringify({type:"authenticate",ticket}));await replayClosed;
+  await boundedOnce(replaySocket,"open");const replayClosed=boundedOnce(replaySocket,"close");replaySocket.send(JSON.stringify({type:"authenticate",ticket}));await replayClosed;
   const foreignStream=await wsOpen(await nextTicket());await foreignStream.msg;
-  const foreignClosed=once(foreignStream.ws,"close");foreignStream.ws.send(JSON.stringify({...watch,scope:{...watch.scope,accountId:b.accounts.PAPER}}));await foreignClosed;
+  const foreignClosed=boundedOnce(foreignStream.ws,"close");foreignStream.ws.send(JSON.stringify({...watch,scope:{...watch.scope,accountId:b.accounts.PAPER}}));await foreignClosed;
   assert.ok(watchCalls.every(r=>r.paperAccountId===a.accounts.PAPER));
-  const stopped=once(ws,"close");
+  const stopped=boundedOnce(ws,"close");
   available=false;assert.equal((await anonymous("/health")).status,503);await stopped;
   assert.equal((await get("/api/v1/session")).status,503);assert.equal(calls.length,1);
   available=true;assert.equal((await anonymous("/health")).status,200);
@@ -270,7 +277,7 @@ try{
   assert.equal((await get("/api/v1/testnet/sync-health")).status,401);assert.equal(calls.length,1);
   await composition.close();assert.equal(await composition.verify(),false);
   assert.equal((await anonymous("/health")).status,503);
- }finally{await composition.close();await new Promise(resolve=>composedServer.close(resolve));}
+ }finally{releaseHealthy?.();await composition.close();await new Promise(resolve=>composedServer.close(resolve));}
  console.log("PASS composed staged API with actual isolated cookie session, scoped data routers, mock kernel IPC, readiness/closed/role drift and denied provider routes");
 
  console.log("PASS disposable PG16 dedicated API data roles, read-only mixed-job wrappers, actual synthetic linear/PAPER stores and complete 735-event replay, routed resource list, no worker or TESTNET privilege");

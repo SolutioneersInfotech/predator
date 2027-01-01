@@ -80,11 +80,10 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
  const disposers:Array<()=>unknown>=[identity.close,data.close];
  const verify=()=>checking??=(async()=>{
   if(closed)return false;
-  ready=false;
   try{
    const [a,b,c]=await Promise.allSettled([Promise.resolve().then(identity.verify),Promise.resolve().then(data.verify),Promise.resolve().then(peerReady)]);
    ready=!closed&&a.status==="fulfilled"&&a.value===true&&b.status==="fulfilled"&&b.value===true&&c.status==="fulfilled";return ready;
-  }catch{return false;}
+  }catch{ready=false;return false;}
  })().finally(()=>{checking=undefined;});
  const close=()=>{closed=true;ready=false;attached=false;closeStreams();return closing??=(async()=>{
   const pending=checking;if(pending)await pending.catch(()=>{});
@@ -125,23 +124,28 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   extension.use("/futures",futures.router);
   extension.use("/continuous",bots.router);
   extension.use("/expert-picks",picks.router);
-  extension.use("/testnet",createStagedTestnetHttpRouter(clients,auth,origin,()=>ready&&!closed));
+  extension.use("/testnet",createStagedTestnetHttpRouter(clients,auth,origin,()=>ready&&!closed&&!checking));
   // Other provider surfaces remain uncomposed. Tickets require explicit attachment.
   extension.use(["/market","/broker-connections","/copilot","/snapshots"],noStoreUnavailable);
   extension.use("/ws-tickets",(req,res,next)=>attached&&ready&&!closed?next():noStoreUnavailable(req,res));
   extension.use(scoped.router);
   const ingress=(req:IncomingMessage)=>req.socket.remoteAddress==="127.0.0.1"&&req.headers["x-forwarded-proto"]==="https"&&
    req.headers.host===new URL(origin).host&&!req.headers.forwarded&&!req.headers["x-forwarded-for"]&&!req.headers["x-forwarded-host"];
+  // A successful periodic health recheck is not a revocation. Do not use
+  // stale readiness to publish a frame: join the coalesced bounded check
+  // before and after current session/account reads. The kernel also rechecks
+  // each request, and the stream reauthorizes after reading every payload.
+  const streamReady=async()=>{const pending=checking;if(pending&&!await pending)return false;return ready&&!closed&&attached;};
   const readCurrent=async(token:string)=>{
-   if(!ready||closed||!attached)return null;
-   const session=await auth.readPassive(token);return ready&&!closed&&attached?session:null;
+   if(!await streamReady())return null;
+   const session=await auth.readPassive(token);return await streamReady()?session:null;
   };
   const privateRead=createStagedPrivateTestnetApi(clients,auth,origin,()=>ready&&!closed&&attached);
   const streams=createStreamFoundation({origin,ingress,maxClients:4,readSession:readCurrent,
    authorize:async(token,requested)=>{
-    if(requested.mode!=="PAPER"||!ready||closed||!attached)return false;
+    if(requested.mode!=="PAPER"||!await streamReady())return false;
     const s=await readCurrent(token);if(!s||s.tenantId!==requested.tenantId)return false;
-    const b=await scope(s);return !!b&&b.accounts.PAPER===requested.accountId&&await auth.authorize(token,requested)&&ready&&!closed&&attached;
+    const b=await scope(s);return !!b&&b.accounts.PAPER===requested.accountId&&await auth.authorize(token,requested)&&await streamReady();
    },delivery:{committed:bots.committed,notifications:picks.notifications.changes,
     scopedWatermark:async(w,proof)=>{
      const result=await privateRead({token:proof.token,session:proof.session,origin:proof.origin,csrf:null,fetchSite:proof.fetchSite}).watchWatermark(w.accountId);
@@ -152,7 +156,7 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   app.use((req,res,next)=>{
    res.set("Cache-Control","no-store");
    if(!ingress(req))return res.sendStatus(403);
-   if(req.path!=="/health"&&(!ready||closed))return noStoreUnavailable(req,res);
+   if(req.path!=="/health"&&(!ready||closed||checking))return noStoreUnavailable(req,res);
    next();
   });
   // No application-level broker/worker/scanner/production health claim.
@@ -166,7 +170,7 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   app.use(noStoreUnavailable);
   app.use((_err:unknown,req:express.Request,res:express.Response,_next:express.NextFunction)=>noStoreUnavailable(req,res));
   const attach=(server:Server)=>{
-   if(closed||!ready||attached||server.listening||server.listenerCount("upgrade")!==0||server.listeners("request").length!==1||server.listeners("request")[0]!==app)throw unavailable();
+   if(closed||!ready||checking||attached||server.listening||server.listenerCount("upgrade")!==0||server.listeners("request").length!==1||server.listeners("request")[0]!==app)throw unavailable();
    streams.attach(server);attached=true;
   };
   return Object.freeze({app,verify,close,attach});
