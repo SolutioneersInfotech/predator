@@ -119,13 +119,15 @@ try{
  // Actual B11 scoped synthetic replay enrollment through the existing engine
  // fixture and existing replay gate; no provider network or real order.
  const fixture=await syntheticExperiment(),runId=randomUUID(),principal={...actor("BACKTEST"),accountId:runId};
+ assert.equal(fixture.events.length,735);
  const engine=await createBacktest(replay,principal,runId,runId,fixture.manifest,fixture.events,demoBack.enrollment(a.accounts.BACKTEST,experiment,hash(experiment)));
  const header=await demoBack.read(principal,"run",runId);assert.equal(header.state,"queued");
  const holder=randomUUID(),epoch=await replay.claim(principal,runId,holder);assert.ok(epoch);
  const advanced=await engine.advance(holder,epoch);assert.equal(advanced.done,false);assert.equal(advanced.cursor,1);
  assert.equal((await demoBack.read(principal,"run",runId)).cursor,1);
  let completed;for(let cursor=1;cursor<=fixture.events.length;cursor++){completed=await engine.advance(holder,epoch);if(completed.done)break;}
- assert.equal(completed?.done,true);assert.ok(completed.result.history.length>0);
+ assert.equal(completed?.done,true);assert.equal(completed.result.status,"complete");assert.ok(completed.result.history.length>0);
+ assert.equal((await demoBack.read(principal,"run",runId)).cursor,fixture.events.length);
  const replayRaw=clients.find(c=>c.user===stagedApiDataRoles.backtestReplay.role);
  const bind=async scope=>replayRaw.query("select set_config('ta.tenant_id',$1,false),set_config('ta.account_id',$2,false),set_config('ta.member_id',$3,false)",[scope.tenantId,scope.accountId,scope.memberId]);
  await bind(principal);assert.ok((await replayRaw.query("select * from ta.fill")).rows.length>0);
@@ -151,7 +153,7 @@ try{
  ]){await paper.query(add);try{await assert.rejects(p.api(actor("PAPER"),"list",null),/unavailable/);await assert.rejects(createStagedApiDataPorts(env),/unavailable/);}finally{await paper.query(remove);}}
  assert.equal(await dataPorts.verify(),true);
  await p.close();await p.close();await strategy.close();await intelligence.close();await spot.close();
- console.log("PASS disposable PG16 dedicated API data roles, read-only mixed-job wrappers, actual synthetic linear/PAPER/replay stores and routed resource list, no worker or TESTNET privilege");
+ console.log("PASS disposable PG16 dedicated API data roles, read-only mixed-job wrappers, actual synthetic linear/PAPER stores and complete 735-event replay, routed resource list, no worker or TESTNET privilege");
 }finally{
  await dataPorts?.close().catch(()=>{});await ports?.close().catch(()=>{});await Promise.allSettled(clients.map(c=>c.end()));await paper?.end().catch(()=>{});await back?.end().catch(()=>{});
  if(started)execute(join(bin,"pg_ctl"),["-D",data,"-m","immediate","-w","stop"]);rmSync(tmp,{recursive:true,force:true});

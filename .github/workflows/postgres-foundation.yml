@@ -80,11 +80,11 @@ jobs:
   b29-role-rehearsals:
     name: B29 PG16 role rehearsal (${{ matrix.fixture }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: ${{ matrix.fixture == 'api-data' && 16 || 12 }}
     strategy:
       fail-fast: false
       matrix:
-        fixture: [kernel-privileges, kernel-session-retirement, api-identity]
+        fixture: [kernel-privileges, kernel-session-retirement, api-identity, api-data]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -94,18 +94,22 @@ jobs:
           node-version: 24.22.3
       - run: npm ci --ignore-scripts --no-audit
       - name: Rehearse exact B29 roles against a self-owned isolated PG16 cluster
-        timeout-minutes: 10
+        timeout-minutes: ${{ matrix.fixture == 'api-data' && 14 || 10 }}
         shell: bash
         env:
           FIXTURE: ${{ matrix.fixture }}
         run: |
           set -eu
-          case "$FIXTURE" in kernel-privileges|kernel-session-retirement|api-identity) ;; *) exit 1 ;; esac
+          case "$FIXTURE" in
+            kernel-privileges|kernel-session-retirement|api-identity) runtime=360 ;;
+            api-data) runtime=600 ;;
+            *) exit 1 ;;
+          esac
           image="b29-pg16-role-fixture:local"
           fixture="b29-pg16-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$FIXTURE"
           trap 'timeout 20s docker rm -f "$fixture" >/dev/null 2>&1 || true' EXIT
           timeout --kill-after=10s 180s docker build -t "$image" - < tests/fixtures/Dockerfile.b29-role-postgres
-          timeout --kill-after=10s 360s docker run --rm --name "$fixture" --network none --read-only \
+          timeout --kill-after=10s "${runtime}s" docker run --rm --name "$fixture" --network none --read-only \
             --user postgres:postgres --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 1g --cpus 2 \
             --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 \
             --tmpfs /var/lib/postgresql/data:ro,noexec,nosuid,nodev,mode=0555 \

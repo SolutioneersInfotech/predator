@@ -1,7 +1,7 @@
 # B29 hosted isolated role rehearsals
 
 The existing PostgreSQL foundation retains both idle-probe matrices and the
-protected GCP drain rehearsal. A separate mandatory three-entry hosted matrix
+protected GCP drain rehearsal. A separate mandatory four-entry hosted matrix
 runs the exact pre-existing role acceptance fixtures, without selective skips:
 
 - `kernel-privileges`: schema050 kernel composition, kernel and narrow
@@ -13,6 +13,13 @@ runs the exact pre-existing role acceptance fixtures, without selective skips:
 - `api-identity`: actual PAPER and BACKTEST identity/onboarding roles and
   exact ACLs, session lifecycle, guest/profile permissions and request-bound
   TESTNET token.
+- `api-data`: dedicated exact API data roles, mixed-job read-only wrappers,
+  synthetic PAPER preview/confirm, all 735 BACKTEST replay events with
+  complete result and durable final cursor, scoped fill visibility and
+  actual loopback HTTP route through the injected store; reject role and
+  wrapper drift. No external transport. The three original entries retain
+  their 360-second container bound, while the full replay gets 600 seconds
+  (14-minute step, 16-minute job) without increasing memory, CPU or privileges.
 
 Each entry runs only in its own disposable hosted Linux container using the
 same PostgreSQL 16.11 pinned digest as `compose.postgres.yml` and Node v24.22.3
