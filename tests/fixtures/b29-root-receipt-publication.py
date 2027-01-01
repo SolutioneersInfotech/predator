@@ -71,4 +71,53 @@ try:
  reject(lambda:physical_writer._publish(wire()));assert not physical_target.exists()
 finally:physical_writer.close()
 assert not list(control.iterdir())
+# Actual retained FD under a distinct unprivileged child in this disposable
+# PID namespace. The parent publishes synthetic fixed-file bytes matching
+# that child only; no claim of actual GCP or scan-qualified owner issuance.
+import fcntl,select,signal,uuid
+lock=Path('/tmp')/('fixture-retained-'+uuid.uuid4().hex)
+fd=os.open(lock,os.O_CREAT|os.O_EXCL|os.O_RDONLY,0o600);os.close(fd)
+root_r,child_w=os.pipe();child_r,root_w=os.pipe()
+pid=os.fork()
+if pid==0:
+ try:
+  os.close(root_r);os.close(root_w)
+  held=os.open(lock,os.O_RDONLY|os.O_NOFOLLOW);fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  for descriptor in (held,child_w,child_r):os.set_inheritable(descriptor,True)
+  os.write(child_w,str(held).encode()+b"\n")
+  assert os.read(child_r,1)==b"G"
+  pin=dict(release='a'*40,closureDigest='b'*64,kernelPid=os.getpid(),kernelStartTime=str(m.read_starttime(os.getpid())),
+    lockDev=str(os.fstat(held).st_dev),lockInode=str(os.fstat(held).st_ino),kernelUid=2101,socketGid=2103,lockFd=held)
+  os.setgroups([2103]);os.setgid(2103);os.setuid(2101)
+  os.execve('/usr/local/bin/node',['node','/fixture/retained-lock.mjs',json.dumps(pin),str(child_w),str(child_r)],
+    {'PATH':'/usr/local/bin:/usr/bin:/bin','B29_HOSTED_FIXTURE':'1'})
+ except BaseException:os._exit(1)
+os.close(child_w);os.close(child_r)
+held_writer=None;waited=False
+try:
+ assert select.select([root_r],[],[],5)[0];held=int(os.read(root_r,32).strip())
+ identity=(lock.stat().st_dev,lock.stat().st_ino)
+ assert m.read_lock_owner(identity,pid,held)['exclusive']
+ expected_child=dict(release='a'*40,closureDigest='b'*64,kernel=dict(pid=pid,starttime=m.read_starttime(pid)),lockIdentity=identity,socketGid=2103)
+ held_writer=m._RootReceiptPublication(expected_child,2103,physical=True)
+ now=time.monotonic_ns()//1_000_000
+ value=dict(revision='b29-kernel-physical-owner.1',release='a'*40,closureDigest='b'*64,kernelPid=pid,kernelStartTime=str(m.read_starttime(pid)),
+  lockDev=str(identity[0]),lockInode=str(identity[1]),bootId=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),issuedMonoMs=now,expiresMonoMs=now+1500,nonce='c'*64)
+ held_writer._publish(json.dumps(value,separators=(',',':'),sort_keys=True).encode())
+ os.write(root_w,b"G");assert select.select([root_r],[],[],5)[0];assert os.read(root_r,1)==b"R"
+ held_writer.withdraw();assert not physical_target.exists()
+ os.write(root_w,b"W")
+ for _ in range(100):
+  child,status=os.waitpid(pid,os.WNOHANG)
+  if child:waited=True;assert os.WIFEXITED(status) and os.WEXITSTATUS(status)==0;break
+  time.sleep(.05)
+ else:raise AssertionError("retained-lock child timed out")
+finally:
+ if not waited:
+  try:os.kill(pid,signal.SIGKILL)
+  except ProcessLookupError:pass
+  os.waitpid(pid,0)
+ if held_writer:held_writer.close()
+ os.close(root_r);os.close(root_w);lock.unlink()
+assert not list(control.iterdir())
 print('HOSTED_ROOT_RECEIPT_PUBLICATION_PASS exact_root_inode_atomic_replace_withdraw_unprivileged_read_only')

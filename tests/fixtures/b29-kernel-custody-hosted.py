@@ -46,7 +46,10 @@ try:
   '--tmpfs','/run/tradeastra-kernel-readiness:rw,noexec,nosuid,nodev,mode=0750',
   '--tmpfs','/run/tradeastra-control:rw,noexec,nosuid,nodev,mode=0750',
   '--env','B29_HOSTED_FIXTURE=1','--mount',f'type=bind,source={repo}/tests/fixtures/b29-root-receipt-publication.py,target=/fixture/publication.py,readonly',
-  '--mount',f'type=bind,source={repo}/deploy/gcp/kernel-host-custody.py,target=/fixture/kernel-host-custody.py,readonly',
+   '--mount',f'type=bind,source={repo}/deploy/gcp/kernel-host-custody.py,target=/fixture/kernel-host-custody.py,readonly',
+  '--mount',f'type=bind,source={repo}/tests/fixtures/b29-retained-lock-container.mjs,target=/fixture/retained-lock.mjs,readonly',
+  '--mount',f'type=bind,source={repo}/dist/runtime/retainedKernelOwner.js,target=/fixture/retainedKernelOwner.js,readonly',
+  '--mount',f'type=bind,source={repo}/dist/runtime/kernelOwnerReceipt.js,target=/fixture/kernelOwnerReceipt.js,readonly',
   image,'python3','-B','/fixture/publication.py')
  assert publication=='HOSTED_ROOT_RECEIPT_PUBLICATION_PASS exact_root_inode_atomic_replace_withdraw_unprivileged_read_only'
  for v in [rv,sv]:docker('volume','create',v);volumes.append(v)
