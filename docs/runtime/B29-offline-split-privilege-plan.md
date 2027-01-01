@@ -233,3 +233,36 @@ and fixed peer-material loader, exact same-PID lock bootstrap, supervisor
 qualification, role/identity ACL proof and protected adoption/rollback. Actual
 unit installation, ABI compatibility, load behavior and provider/stream/history
 parity remain separate. No real unit operation is performed by this plan.
+
+
+### One-shot protected-loader boundary (disposable fixture only)
+
+The fixture-only synthetic selector accepts three explicit disposable protected
+maps at its trusted root test boundary, validates their exact sanitized split
+configuration and cross-role secret distinctness, compares the separately
+supplied attestation exactly, and returns only one scoped service profile.
+The complementary pure kernel map check also verifies the requested arm state.
+No ambient environment, credential fallback, unknown role, stale descriptor or
+cross-role secret reuse is admitted. Never pass the root selector/bundle to a
+service. An individual sanitized attestation intentionally contains no secret
+values/digests and cannot independently prove cross-service secret reuse.
+
+For this synthetic self-signed certificate fixture only, two independently
+pinned bounded single PEM certificates and matching distinct private keys are
+validated in memory. Kernel/API receive only their own fixture key, the two
+public trust certificates and the approved opposite peer fingerprint. API peers
+use the eight fixed operation/socket mappings; PAPER receives no key or peer
+configuration. There is no filesystem, key generation, DB, provider, runtime
+entrypoint or activation in the selector. Existing hosted isolated cross-UID
+fixture generates disposable certificates and tests positive projections, swapped
+or rogue keys/certs, invalid pins, accessors, mixed roles and stale attestation.
+The earlier independent physical/mTLS child tests remain unchanged.
+
+All selector results explicitly report physical custody, effective privileges
+and production activation unverified/false. A real loader still needs trusted
+root-protected exact map provenance/ACL and cross-service distinctness,
+workspace vault compatibility, independently approved actual CA chain/peer key
+custody (the fixture's self-signed trust is not real CA policy), same-PID FD7
+bootstrap, explicit kernel HTTPS origin pin, actual role/UID/GID/fragment and
+resource/egress qualification, and protected first adoption. No production
+loader, secret path, service installation or invocation is provided.

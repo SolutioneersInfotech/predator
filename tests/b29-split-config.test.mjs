@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
-import {attestSplitConfiguration,validateSplitApiProfile,SplitConfigError} from "../src/runtime/splitConfigAttestation.ts";
+import {attestSplitConfiguration,validateSplitApiProfile,validateSplitKernelProfile,SplitConfigError} from "../src/runtime/splitConfigAttestation.ts";
 
 const token=()=>randomBytes(32).toString("hex");
 const common=()=>({TA_PROFILE:"gcp-loopback",TA_RUNTIME:"postgres",B03_HOST:"127.0.0.1",B03_PORT:"5432",TA_IDENTITY_STORE:"database",TA_EXECUTION_MODE:"PAPER"});
@@ -206,4 +206,15 @@ test("removed unused worker keys and old descriptors fail closed; dormant histor
   assert.throws(()=>validate(profile,old),{code:"invalid_configuration"});
  const extra=structuredClone(a);extra.services[2].databaseRoles.push("ta_paper_worker_forward");
  assert.throws(()=>validateSplitPaperProfile(f.paper,extra),{code:"invalid_configuration"});
+});
+
+
+test("kernel-only profile matches exact staged attestation and requested arm status",()=>{
+ const f=fixture(),a=attestSplitConfiguration(f),k=validateSplitKernelProfile(f.kernel,a);
+ assert.equal(k.uid,f.kernel.uid);assert.deepEqual(k.env,f.kernel.env);assert.ok(Object.isFrozen(k.env));
+ assert.equal(Object.hasOwn(k.env,"TA_WORKSPACE_SECRET_KEY"),false);
+ for(const mutate of [p=>p.uid++,p=>p.env.B03_PORT="5433",p=>p.env.TA_TESTNET_ARMED="1",p=>p.env.TA_WORKSPACE_SECRET_KEY=token(),p=>delete p.env.TA_TESTNET_SESSION_PASSWORD]){
+  const p=structuredClone(f.kernel);mutate(p);assert.throws(()=>validateSplitKernelProfile(p,a),SplitConfigError);
+ }
+ assert.throws(()=>validateSplitKernelProfile(f.kernel,{...a,revision:"b29-split-config.2"}),SplitConfigError);
 });

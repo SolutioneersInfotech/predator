@@ -157,3 +157,14 @@ export function validateSplitApiProfile(input:unknown,expected:SplitConfigAttest
  if(!prior||prior.configuredUid!==p.summary.configuredUid||JSON.stringify(prior.databaseRoles)!==JSON.stringify(p.summary.databaseRoles)||p.dbPort!==expected.paper.dbPort||!p.paired)return fail("invalid_configuration");
  return Object.freeze({env:p.env,flags:p.paired,uid:p.summary.configuredUid});
 }
+
+// Staged protected loader seam. No process or I/O; verifies only this explicit
+// kernel map against independently supplied sanitized configuration evidence.
+export function validateSplitKernelProfile(input:unknown,expected:SplitConfigAttestation){
+ if(expected.revision!==splitConfigRevision||expected.status!=="configuration_only"||expected.actualPrivileges!=="unverified"||
+ expected.testnet.configured!==true||expected.testnet.runtimeHealth!=="unverified"||expected.testnet.physicalOwner!=="unverified")return fail("invalid_configuration");
+ const p=inspectProfile("kernel",input,new Set<string>()),prior=expected.services.find(x=>x.service==="kernel");
+ if(!prior||prior.configuredUid!==p.summary.configuredUid||JSON.stringify(prior.databaseRoles)!==JSON.stringify(p.summary.databaseRoles)||
+  p.dbPort!==expected.paper.dbPort||p.armed!==expected.testnet.requestedArmed)return fail("invalid_configuration");
+ return Object.freeze({env:p.env,uid:p.summary.configuredUid});
+}
