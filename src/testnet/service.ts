@@ -1643,7 +1643,8 @@ function buildTestnetService(
               snapshot.sync?.riskVenueUserId!==binding.venueUserId||snapshot.sync?.failures!==0||snapshot.sync.retryAt!==0||
               !verifiedResumeSnapshot(snapshot,binding.venueUserId)||
               snapshot.orders.length||snapshot.positions.some(p=>! /^[1-9]\d{0,19}$/.test(p.productId)||! /^0(?:\.0+)?$/.test(p.size))||
-              new Set(snapshot.positions.map(p=>p.productId)).size!==snapshot.positions.length)return false;
+              new Set(snapshot.positions.map(p=>p.productId)).size!==snapshot.positions.length||
+              !uniqueDisplayFillIds(snapshot.fills.map(f=>f.id)))return false;
           const capture=recoverOpenOrders(snapshot.sync.orderEvidence,binding,observedAt,
             {positions:snapshot.positions,orders:snapshot.orders,fills:snapshot.fills},now());
           return !!capture&&capture.interval.started>=started&&capture.orders.length===0;
@@ -1663,6 +1664,9 @@ function buildTestnetService(
               const selected=ids.map(id=>bots.find(bot=>bot.id===id));
               if(selected.some(bot=>!bot||bot.stopPending||bot.tenantId!==scope.tenantId||bot.memberId!==scope.memberId))return false;
               let count=0;
+              const byProduct=new Map<string,{start:number;journal:Journal}[]>();
+              const receiptIds:string[]=[];
+              const symbols=new Map(snapshot.instruments.map(i=>[i.id,i.symbol]));
               for(const bot of selected){
                 if(!bot)return false;
                 const journal=await store.dailyLossJournal(bot);
@@ -1670,11 +1674,30 @@ function buildTestnetService(
                 if(count>10000)return false;
                 if(!journal.intents.length&&!journal.fills.length)continue;
                 const terms=snapshot.sync?.riskProducts?.[bot.instrumentId];
-                if(!terms||await store.netConfirmedLots(bot.id)!==0)return false;
+                if(!terms||symbols.get(bot.instrumentId)!==bot.symbol||await store.netConfirmedLots(bot.id)!==0||
+                    !rawResumeIdentityComplete(journal.fills.map(f=>f.facts),"fill",binding.venueUserId,symbols))return false;
+                receiptIds.push(...journal.fills.map(f=>f.venueId));
                 const result=evaluateDailyLoss({journal,product:bot.instrumentId,venueUserId:binding.venueUserId,terms,
                   currentSize:0,mark:null,entryPrice:null,maxLoss:bot.maxDailyLoss,now:Date.parse(observedAt),micros:fillMicros});
-                if(!result.flatGenesis&&(!verifiedResumeSnapshot(snapshot,binding.venueUserId)?.fillHistoryComplete||
-                   !verifyBotHistory(journal,bot.instrumentId,snapshot.fills,fillMicros,Date.parse(observedAt))))return false;
+                if(!result.flatGenesis){
+                  if(result.historyStart===null||!verifiedResumeSnapshot(snapshot,binding.venueUserId)?.fillHistoryComplete)return false;
+                  const group=byProduct.get(bot.instrumentId)??[];
+                  // Every local abort/no-fill rejection was already proved by
+                  // the individual replay, not inferred from venue absence.
+                  group.push({start:result.historyStart,journal:{...journal,intents:journal.intents.filter(i=>
+                    i.state==="observed_filled"||i.state==="observed_canceled")}});
+                  byProduct.set(bot.instrumentId,group);
+                }
+              }
+              if(!uniqueDisplayFillIds(receiptIds))return false;
+              for(const [product,group] of byProduct){
+                // Treat sequential bots' known receipts as one account-level
+                // set, while retaining the separately proved zero per bot.
+                // Unmatched or duplicate venue fills since the earliest
+                // proved genesis still block credential deletion.
+                group.sort((a,b)=>a.start-b.start);
+                const combined={intents:group.flatMap(g=>g.journal.intents),fills:group.flatMap(g=>g.journal.fills)};
+                if(!verifyBotHistory(combined,product,snapshot.fills,fillMicros,Date.parse(observedAt)))return false;
               }
               return qualified();
             }catch{return false;}

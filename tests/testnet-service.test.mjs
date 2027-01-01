@@ -2478,3 +2478,50 @@ test("disconnect success only stops verified-flat bots, repeat/absent is authori
     assert.ok(mock.calls.every(c=>c.method==="GET"));
   }finally{await svc.close();}
 });
+
+test("disconnect proves each zero bot and one account-wide receipt set for sequential same-product histories",async()=>{
+  for(const mode of ["qualified","alias","owner","extra","unknown"]){
+    const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore(),now=Date.now(),venueFills=[];
+    const mock=mockDeltaTransport({fills:()=>venueFills});
+    const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>now);
+    const sharedId=randomUUID().replaceAll("-","");
+    try{
+      await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+      const create=()=>svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+        positionSize:"1",maxPositionSize:"2",maxDailyLoss:"10",stopLossPct:"1",takeProfitPct:"2"});
+      const first=(await create()).bot,second=(await create()).bot,third=(await create()).bot;
+      for(const [index,bot] of [first,second].entries()){
+        const admitted=now-50000+index*20000;
+        for(const [leg,action] of ["open","close"].entries()){
+          const clientId=randomUUID().replaceAll("-",""),orderId=String(800+index*2+leg);
+          const fillId=index===1&&leg===0&&mode==="alias"?
+            [sharedId.slice(0,8),sharedId.slice(8,12),sharedId.slice(12,16),sharedId.slice(16,20),sharedId.slice(20)].join("-"):
+            index===0&&leg===0?sharedId:randomUUID();
+          const side=action==="open"?"buy":"sell",at=admitted+leg*5000;
+          const terms={action,product:"27",side,size:1,limit:null,
+            riskBasis:{currency:"USD",multiplier:"0.001",venueUserId:"42",generation:"1",admittedAt:at,flatGenesis:leg===0}};
+          await store.beginIntent({...scope,clientId,botId:bot.id,instrumentId:"27",terms,reservation:"0"});
+          const receipt=qualifiedFill({id:fillId,order_id:orderId,side,size:"1",product_id:"27",price:"95000",
+            user_id:"42",created_at:String((at+1000)*1000)});
+          await store.recordFill(fillId,clientId,bot.id,{...receipt,...(mode==="owner"&&index===1&&leg===0?{user_id:"43"}:{})});
+          await store.recordEvent(clientId,"observed","observed_filled",{venueId:orderId,rawState:"closed",remaining:0,riskVenueUserId:"42"},orderId);
+          if(!(mode==="alias"&&index===1&&leg===0))venueFills.push(receipt);
+        }
+      }
+      // Proven local abort is terminal without needing a venue receipt.
+      const aborted=randomUUID().replaceAll("-","");
+      await store.beginIntent({...scope,clientId:aborted,botId:third.id,instrumentId:"27",terms:{
+        action:"open",product:"27",side:"buy",size:1,limit:null,candleClose:Math.floor(now/1000)-300},reservation:"0"});
+      await store.recordEvent(aborted,mode==="unknown"?"unknown":"not_dispatched",mode==="unknown"?"unknown":"not_dispatched",
+        {localOutcome:"not_dispatched",reason:"expired_before_dispatch"});
+      if(mode==="extra")venueFills.push(qualifiedFill({id:randomUUID(),order_id:"888",side:"sell",size:"1",product_id:"27",price:"95000",
+        user_id:"42",created_at:String((now-5000)*1000)}));
+      if(mode==="qualified")assert.equal((await svc.disconnect(scope,work=>work())).state,"disconnected");
+      else{
+        await assert.rejects(svc.disconnect(scope,work=>work()),error=>error.status===409,mode);
+        assert.equal((await store.getBroker(scope)).state,"connected",mode);
+      }
+      assert.ok(mock.calls.every(c=>c.method==="GET"));
+    }finally{await svc.close();}
+  }
+});

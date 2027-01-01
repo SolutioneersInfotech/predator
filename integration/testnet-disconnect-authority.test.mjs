@@ -118,16 +118,44 @@ test("disconnect HTTP authority, fresh flat CAS, durable pending/intent fences a
  finally{allowStop();}
  assert.equal((await stopFirst).count,1);assert.equal((await rejected).status,409);
  assert.equal((await current()).state,"connected");assert.ok((await bot()).stopPending);
+ // Stop may commit while the long read-only history qualification is
+ // paused. The old repeatable-read snapshot must then fail its final locks.
+ f=await fixture();await reset();phase=0;hook=async()=>{};
+ let historyStarted,allowHistory;
+ const history=new Promise(resolve=>historyStarted=resolve),waitHistory=new Promise(resolve=>allowHistory=resolve);
+ const originalDelete=store.deleteBrokerVerified.bind(store);
+ store.deleteBrokerVerified=(scope,proof,verify)=>originalDelete(scope,proof,async ids=>{
+   const verified=await verify(ids);assert.equal(verified,true);
+   historyStarted();await waitHistory;return verified;
+ });
+ const stale=request(f);
+ try{
+   await Promise.race([history,stale.then(result=>assert.fail(JSON.stringify(result)))]);
+   const urgent=await rival.withCommand(f.scope,randomUUID(),"stop-during-history",()=>rival.requestStop(f.scope,f.bot.id));
+   assert.equal(urgent,1);
+ }finally{allowHistory();}
+ assert.equal((await stale).status,409);assert.equal((await current()).state,"connected");
+ assert.ok((await bot()).stopPending);
+ store.deleteBrokerVerified=originalDelete;
  // Disconnect first: an emergency stop waiting on the broker lock must
  // observe disconnected rather than strand a credentialless pending stop.
  f=await fixture();await reset();phase=0;hook=async()=>{};
  let disconnectLocked,allowDisconnect;
  const locked=new Promise(resolve=>disconnectLocked=resolve),waitDisconnect=new Promise(resolve=>allowDisconnect=resolve);
- const originalDelete=store.deleteBrokerVerified.bind(store);
- store.deleteBrokerVerified=(scope,proof,verify)=>originalDelete(scope,proof,async ids=>{
-   const verified=await verify(ids);assert.equal(verified,true);
-   disconnectLocked();await waitDisconnect;return verified;
- });
+ const originalLock=store.withLock.bind(store);
+ store.withLock=(scope,key,work,venue)=>originalLock(scope,key,async client=>{
+   if(key==="disconnect"){
+     const query=client.query.bind(client);
+     client.query=async(text,...args)=>{
+       const result=await query(text,...args);
+       if(text.includes("select 1 from ta_testnet.broker_account")&&text.includes("for update")){
+         disconnectLocked();await waitDisconnect;
+       }
+       return result;
+     };
+   }
+   return work(client);
+ },venue);
  const initialGeneration=(await current()).generation;
  const disconnectFirst=request(f);
  let stopAfter;
@@ -138,7 +166,7 @@ test("disconnect HTTP authority, fresh flat CAS, durable pending/intent fences a
    await delay();
  }finally{allowDisconnect();}
  const success=await disconnectFirst;assert.equal(success.status,200,JSON.stringify(success));await stopAfter;
- store.deleteBrokerVerified=originalDelete;
+ store.withLock=originalLock;
  const disconnected=await current(),stoppedBot=await bot();
  assert.equal(disconnected.generation,String(BigInt(initialGeneration)+1n));
  assert.equal(disconnected.encryptedCredentials.length,0);assert.equal(disconnected.snapshot,null);

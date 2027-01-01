@@ -373,25 +373,19 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       const apply=async()=>{
         let committed=false;
         try{
-          await held.query("begin");
+          // Stable MVCC evidence without locking account/bot rows during
+          // expensive journal qualification. The canonical venue lock
+          // excludes legitimate journal writers, while urgent stop may
+          // commit freely. A changed locked row then causes serialization
+          // failure rather than admitting disconnect from an old snapshot.
+          await held.query("begin isolation level repeatable read");
           if(!lock.active)throw new TestnetBusyError();
-          if(!(await held.query("select ta_testnet.release_entry_allowed() as allowed")).rows[0]?.allowed)
+          if(!(await held.query("select attempt_sha is null as open from ta_testnet.release_admission where singleton")).rows[0]?.open)
             throw new TestnetDeploymentDrainError();
-          const account=await held.query(`select 1 from ta_testnet.broker_account
-            where tenant_id=$1 and member_id=$2 and generation=$3 and verified_venue_id=$4
-              and last_verified_at=$5 and state='connected' and last_error is null and snapshot=$6::jsonb
-              and last_verified_at between clock_timestamp()-interval '15 seconds' and clock_timestamp()
-              and snapshot->>'state'='connected' and snapshot->'orders'='[]'
-              and jsonb_typeof(snapshot->'positions')='array'
-              and not exists(select from jsonb_array_elements(snapshot->'positions') p where coalesce(p->>'size','') !~ '^0([.]0+)?$')
-            for update`,args);
-          if(account.rowCount!==1)return false;
-          // Broker-before-bot matches retirement and emergency requestStop.
-          // All scoped bots, including tombstones, participate.
           const {rows:bots}=await held.query<{id:string;stop_pending:boolean;disposed:boolean}>(`select b.id::text,b.stop_pending,
             exists(select from ta_testnet.retirement r where r.bot_id=b.id) as disposed
             from ta_testnet.bot b where (b.tenant_id,b.member_id)=($1,$2) order by b.id
-            limit 65 for update of b`,args.slice(0,2));
+            limit 65`,args.slice(0,2));
           if(bots.length>64||bots.some(b=>b.stop_pending))return false;
           const {rows:[proof]}=await held.query(`select not exists(
             select from ta_testnet.intent i join ta_testnet.bot b on b.id=i.bot_id
@@ -408,6 +402,27 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
                   or r.venue<>$3)
             ) as clean`,[scope.tenantId,scope.memberId,expected.venueUserId]);
           if(proof?.clean!==true||!await transaction.run(held,()=>verifyJournal(bots.filter(b=>!b.disposed).map(b=>b.id))))return false;
+          // Only the bounded final commit holds exclusive broker/bot rows.
+          // Keep a nonurgent disconnect from waiting behind an emergency.
+          if(!lock.active)throw new TestnetBusyError();
+          await held.query("set local lock_timeout='500ms'");
+          await held.query("set local statement_timeout='1000ms'");
+          const commitDeadline=performance.now()+1500;
+          if(!(await held.query("select ta_testnet.release_entry_allowed() as allowed")).rows[0]?.allowed)
+            throw new TestnetDeploymentDrainError();
+          const account=await held.query(`select 1 from ta_testnet.broker_account
+            where tenant_id=$1 and member_id=$2 and generation=$3 and verified_venue_id=$4
+              and last_verified_at=$5 and state='connected' and last_error is null and snapshot=$6::jsonb
+              and last_verified_at between clock_timestamp()-interval '15 seconds' and clock_timestamp()
+              and snapshot->>'state'='connected' and snapshot->'orders'='[]'
+              and jsonb_typeof(snapshot->'positions')='array'
+              and not exists(select from jsonb_array_elements(snapshot->'positions') p where coalesce(p->>'size','') !~ '^0([.]0+)?$')
+            for update`,args);
+          if(account.rowCount!==1)return false;
+          const lockedBots=await held.query<{id:string;stop_pending:boolean}>(`select id::text,stop_pending from ta_testnet.bot
+            where tenant_id=$1 and member_id=$2 order by id limit 65 for update`,args.slice(0,2));
+          if(lockedBots.rows.length!==bots.length||lockedBots.rows.some((b,i)=>b.id!==bots[i]?.id||b.stop_pending)||
+              performance.now()>commitDeadline)return false;
           // Repeat exact broker binding/freshness and pending state at the
           // credential write. The shared release fence lasts until commit.
           if(!lock.active)throw new TestnetBusyError();
@@ -424,8 +439,12 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
           await held.query(`update ta_testnet.bot set state='stopped',updated_at=clock_timestamp(),revision=revision+1
             where tenant_id=$1 and member_id=$2 and state in ('running','paused')`,args.slice(0,2));
           if(!lock.active)throw new TestnetBusyError();
+          if(performance.now()>commitDeadline)return false;
           await held.query("commit");committed=true;
           return true;
+        }catch(error){
+          if(["40001","55P03","57014"].includes((error as {code?:string}).code??""))return false;
+          throw error;
         }finally{
           if(!committed)await held.query("rollback").catch(()=>{});
         }
