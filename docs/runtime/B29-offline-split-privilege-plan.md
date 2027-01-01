@@ -205,3 +205,31 @@ unchanged. The root supervisor remains unwired to this helper; production
 independent API artifact approval, ABI/schema tests, trusted measurement,
 actual service installation and protected first adoption still require separate
 review. There are no runtime or deployment changes.
+
+
+### Exact offline unit/launcher expectations (not installable units)
+
+`build_unit_launcher_requirements` is a pure first-adoption descriptor from the
+approved launch manifest and independently supplied Node/interpreter digests.
+It pins each proposed unit, physical release/working directory, UID/GID/group,
+root-owned protected map path and role **names**; only the kernel retains lock
+FD7, with a same-PID trusted bootstrap still unimplemented. No runnable
+entrypoint, executable command, raw environment, TLS bytes or password is
+accepted. Proposed hardening includes no new privileges, strict protected
+filesystem/home/kernel/cgroup, private tmp, restricted SUID, umask 0077, no
+ambient capabilities, no auto-restart or forced-kill successor semantics.
+Writable runtime paths are limited to the kernel socket directory and root
+publication directories; API and PAPER receive none. Root supervisor capability
+bounding, resource and stop deadlines, actual network policy and executable
+custody remain explicitly **unqualified**. These settings are expectations,
+not installed systemd fragments or a guarantee of actual effective limits.
+
+`compare_unit_launcher_descriptor` requires exact structure, types and values,
+rejects mutable release, wrong FD/digest/identity, broader capabilities, shared
+or ambient credentials, unexpected writable paths, commands and automatic
+successor behavior. Matching facts remain `activation: FORBIDDEN`. Real
+entrypoints cannot be built safely without a separately trusted protected-map
+and fixed peer-material loader, exact same-PID lock bootstrap, supervisor
+qualification, role/identity ACL proof and protected adoption/rollback. Actual
+unit installation, ABI compatibility, load behavior and provider/stream/history
+parity remain separate. No real unit operation is performed by this plan.

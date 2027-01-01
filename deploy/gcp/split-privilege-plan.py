@@ -151,6 +151,78 @@ def build_launch_manifest(attestation,release,closure_digest,socket_gid,paper_gi
         "heartbeatLossDoesNotProveExit":True,"independentApiRelease":"UNVERIFIED_SEPARATE_ARTIFACT_AND_ABI_REQUIRED",
         "actualOwner":"unverified","blockers":list(plan["blockers"])}
 
+def build_unit_launcher_requirements(attestation,release,closure_digest,socket_gid,paper_gid,unit_digests,executable_digests):
+    """Pure proposed hardening descriptor. Neither systemd configuration,
+    an executable launch entrypoint, nor a trusted loader exists here.
+    Digests are independently supplied approval inputs, never measured here.
+    """
+    try:
+        launch=build_launch_manifest(attestation,release,closure_digest,socket_gid,paper_gid,unit_digests)
+        require(exact(executable_digests,("node","supervisorInterpreter")) and
+            all(token(v,r"[a-f0-9]{64}") for v in executable_digests.values()) and len(set(executable_digests.values()))==2)
+        services={}
+        for name,fixed in launch["services"].items():
+            root=name=="supervisor";kernel=name=="kernel"
+            # These are offline expected settings, not actual unit contents.
+            hardening={"NoNewPrivileges":True,"ProtectSystem":"strict","ProtectHome":True,"PrivateTmp":True,
+                "ProtectKernelTunables":True,"ProtectControlGroups":True,"RestrictSUIDSGID":True,"UMask":"0077",
+                "Restart":"no","KillMode":"control-group","SendSIGKILL":False,"AmbientCapabilities":[]}
+            # The root supervisor's necessary privileges, stop deadlines,
+            # network policy and resource budgets are NOT yet qualified.
+            capability={"status":"unqualified_root_supervisor_review_required","boundingSet":None} if root else {
+                "status":"proposed_unprivileged","boundingSet":[]}
+            writes=([SOCKET_ROOT,READINESS_ROOT] if root else [SOCKET_ROOT+"/sockets"] if kernel else [])
+            runtime={"proposedExecutable":"/usr/bin/python3" if root else "/usr/bin/node",
+                "approvedDigest":executable_digests["supervisorInterpreter" if root else "node"],
+                "actualRuntimeCustody":"unverified"}
+            services[name]={ "unit":fixed["unit"],"fragment":fixed["fragment"],
+                "approvedFragmentDigest":fixed["approvedFragmentDigest"],"expectedCgroup":fixed["expectedCgroup"],
+                "physicalRelease":fixed["physicalRelease"],"closureDigest":fixed["closureDigest"],
+                "uid":fixed["uid"],"gid":fixed["gid"],"supplementaryGroups":fixed["supplementaryGroups"],
+                "workingDirectory":fixed["physicalRelease"],"runtime":runtime,"hardeningExpectation":hardening,
+                "capabilityExpectation":capability,"writableRuntimePaths":writes,
+                "launch":{"runnableEntrypoint":None,"shellOrMutableRelease":False,"automaticSuccessor":False,
+                    "mainPidProof":"independent_current_physical_observation_required",
+                    "stopPolicy":"protected_drain_and_physical_exit_review_required"},
+                "protectedInput":{"path":fixed["protectedEnvironmentPath"],"roleCredentialNames":fixed["roleCredentialNames"],
+                    "loader":"no_database_credentials" if root else "trusted_exact_map_projection_unimplemented",
+                    "ambientEnvironmentAccepted":False,"secretMaterialAccepted":False},
+                "peerMaterial":"trusted_separate_fixed_peer_pin_and_tls_loader_unimplemented" if name in ("kernel","api") else "none",
+                "lockCustody":{"fd":fixed["retainedLockFd"],"path":_custody.STAGED_KERNEL_LOCK if kernel else None,
+                    "precondition":"same_physical_pid_retains_exact_root_owned_lock_before_exec_unimplemented" if kernel else
+                    "independent_read_only_observation" if root else "no_owner_descriptor"},
+                "networkPolicy":"unqualified_fixed_endpoint_and_egress_review_required",
+                "resourcePolicy":"unqualified_co_located_capacity_and_stop_deadline_review_required"}
+        return {"revision":"b29-unit-launcher-requirements.1","status":"offline_expectations_only","activation":"FORBIDDEN",
+            "actualUnitInstallation":"unverified","actualOwner":"unverified","firstAdoptionArtifact":launch["firstAdoptionArtifact"],
+            "independentApiRelease":launch["independentApiRelease"],"services":services,
+            "requiredEvidenceInOrder":launch["requiredEvidenceInOrder"],"heartbeatLossDoesNotProveExit":True,
+            "requiredInterfaces":["trusted_root_approved_unit_executable_and_artifact_custody",
+                "exact_protected_service_map_and_independent_tls_material_loader",
+                "same_pid_retained_kernel_lock_fd7_bootstrap_and_privilege_drop",
+                "reviewed_separate_service_entrypoints_and_supervisor_publication",
+                "effective_db_role_and_identity_acl_qualification",
+                "bounded_network_resource_and_stop_policy_acceptance",
+                "protected_first_adoption_and_rollback_with_physical_exit"],
+            "blockers":launch["blockers"]}
+    except Exception:raise PlanRejected() from None
+
+def compare_unit_launcher_descriptor(attestation,release,closure_digest,socket_gid,paper_gid,unit_digests,executable_digests,observed):
+    """Exact offline comparison, not proof of a loaded or runnable unit.
+    No unknown keys, type coercions, command, or raw environment accepted.
+    """
+    try:
+        expected=build_unit_launcher_requirements(attestation,release,closure_digest,socket_gid,paper_gid,unit_digests,executable_digests)
+        def same(a,b):
+            if type(a) is not type(b):return False
+            if type(a) is dict:return set(a)==set(b) and all(same(a[k],b[k]) for k in a)
+            if type(a) is list:return len(a)==len(b) and all(same(x,y) for x,y in zip(a,b))
+            return a==b
+        require(same(expected,observed))
+        return {"revision":expected["revision"],"status":"matching_offline_unit_launcher_expectations_only",
+            "activation":"FORBIDDEN","actualUnitInstallation":"unverified","actualOwner":"unverified"}
+    except Exception:raise PlanRejected() from None
+
 # Exact reviewed protocol labels are necessary, but not sufficient for a
 # re-pin. Independent content and schema digest qualification is also required.
 API_REPIN_PROTOCOLS={

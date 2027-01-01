@@ -77,6 +77,48 @@ class Plan(unittest.TestCase):
    with self.assertRaises(m.PlanRejected):m.build_launch_manifest(*args,invalid)
   stale=arguments();stale[0]["revision"]="b29-split-config.2"
   with self.assertRaises(m.PlanRejected):m.build_launch_manifest(*stale,digests)
+ def test_unit_launcher_descriptor_exact_offline_hardening_only(self):
+  args=arguments();digests={name:letter*64 for name,letter in zip(("kernel","api","paper","supervisor"),"cdef")}
+  binaries={"node":"1"*64,"supervisorInterpreter":"2"*64}
+  p=m.build_unit_launcher_requirements(*args,digests,binaries)
+  self.assertEqual(p["activation"],"FORBIDDEN");self.assertEqual(p["actualOwner"],"unverified")
+  self.assertEqual(p["services"]["supervisor"]["capabilityExpectation"]["boundingSet"],None)
+  self.assertEqual(p["services"]["supervisor"]["protectedInput"]["roleCredentialNames"],[])
+  self.assertEqual(p["services"]["kernel"]["lockCustody"]["fd"],7)
+  for n,v in p["services"].items():
+   self.assertEqual(v["physicalRelease"],"/opt/tradeastra/"+SHA)
+   self.assertEqual(v["workingDirectory"],v["physicalRelease"])
+   self.assertIsNone(v["launch"]["runnableEntrypoint"])
+   self.assertFalse(v["launch"]["automaticSuccessor"])
+   self.assertEqual(v["lockCustody"]["fd"],7 if n=="kernel" else None)
+   self.assertTrue(v["hardeningExpectation"]["NoNewPrivileges"])
+   self.assertEqual(v["hardeningExpectation"]["Restart"],"no")
+   self.assertFalse(v["hardeningExpectation"]["SendSIGKILL"])
+   self.assertFalse(v["protectedInput"]["ambientEnvironmentAccepted"])
+   self.assertFalse(v["protectedInput"]["secretMaterialAccepted"])
+   self.assertTrue(all(not q.startswith("/opt") for q in v["writableRuntimePaths"]))
+  self.assertEqual(m.compare_unit_launcher_descriptor(*args,digests,binaries,json.loads(json.dumps(p)))["activation"],"FORBIDDEN")
+  for invalid in [{"node":"1"*64,"supervisorInterpreter":"1"*64},{"node":"invalid","supervisorInterpreter":"2"*64},{"node":"1"*64,"supervisorInterpreter":"2"*64,"extra":"3"*64}]:
+   with self.assertRaises(m.PlanRejected):m.build_unit_launcher_requirements(*args,digests,invalid)
+  for mutate in [
+       lambda v:v["services"]["kernel"].update(workingDirectory="/opt/tradeastra/current"),
+       lambda v:v["services"]["kernel"]["lockCustody"].update(fd=8),
+       lambda v:v["services"]["api"]["lockCustody"].update(fd=7),
+       lambda v:v["services"]["kernel"]["launch"].update(runnableEntrypoint="unapproved"),
+       lambda v:v["services"]["api"]["launch"].update(automaticSuccessor=True),
+       lambda v:v["services"]["kernel"]["hardeningExpectation"].update(NoNewPrivileges=1),
+       lambda v:v["services"]["kernel"]["hardeningExpectation"].update(Restart="always"),
+       lambda v:v["services"]["kernel"]["hardeningExpectation"].update(SendSIGKILL=True),
+       lambda v:v["services"]["api"]["capabilityExpectation"].update(boundingSet=["CAP_DAC_OVERRIDE"]),
+       lambda v:v["services"]["paper"]["writableRuntimePaths"].append("/opt/tradeastra"),
+       lambda v:v["services"]["supervisor"]["capabilityExpectation"].update(boundingSet=[]),
+       lambda v:v["services"]["api"]["protectedInput"].update(path="/etc/tradeastra/roles.env"),
+       lambda v:v["services"]["api"]["protectedInput"].update(rawSecret="fixture-never-echo"),
+       lambda v:v["services"]["api"].update(ExecStart="unapproved"),
+       lambda v:v["services"]["api"]["runtime"].update(approvedDigest="9"*64)]:
+   bad=copy.deepcopy(p);mutate(bad)
+   with self.assertRaisesRegex(m.PlanRejected,"^split_privilege_plan_rejected$"):
+    m.compare_unit_launcher_descriptor(*args,digests,binaries,bad)
  def test_independent_api_repin_exact_approval_and_observation(self):
   args=arguments();lay=layout(args);launch,measured,lock,process=process_fixture(args,lay)
   k={k:launch[k] for k in ("kernel","lockFd","lockIdentity")}
