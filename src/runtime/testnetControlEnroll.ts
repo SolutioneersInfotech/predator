@@ -1,5 +1,5 @@
 // Staged opt-in credential enrollment only. No runtime wiring, caching or command receipt.
-import {timingSafeEqual} from "node:crypto";
+import {createHash,timingSafeEqual} from "node:crypto";
 import type {Session,createSessionAuthority} from "../session/authority.js";
 import {validateContract} from "../contracts/validation.js";
 import {futuresValid} from "../derivatives/api/validation.js";
@@ -81,6 +81,21 @@ export function decodeEnrollReply(wire:Uint8Array,r:EnrollRequest,now=Date.now):
 }
 export function createEnrollDispatcher(service:Service,auth:Authority,origin:string,enabled:()=>boolean=()=>false,now=Date.now){
   let inFlight=false;
+  // Bounded process-local admission fence, not a receipt or exactly-once
+  // guarantee across a kernel restart. No raw frame, credential or token.
+  const admitted=new Map<string,number>();
+  let clockFloor=0;
+  const remember=(id:string):"accepted"|"replayed"|"full"=>{
+    const stamp=now();
+    if(!safeTime(stamp)||stamp<clockFloor)return "full";
+    clockFloor=stamp;
+    for(const [key,expiry] of admitted)if(expiry<=stamp)admitted.delete(key);
+    const key=createHash("sha256").update(id.toLowerCase()).digest("hex");
+    if(admitted.has(key))return "replayed";
+    if(admitted.size>=256)return "full";
+    admitted.set(key,stamp+enrollMaxAge);
+    return "accepted";
+  };
   const available=()=>{try{return enabled()===true;}catch{return false;}};
   return async(wire:Uint8Array,signal?:AbortSignal):Promise<Buffer>=>{
     let r:EnrollRequest;
@@ -116,6 +131,8 @@ export function createEnrollDispatcher(service:Service,auth:Authority,origin:str
         fencedValue=JSON.stringify(result);
         return result;
       });
+      const admission=remember(r.requestId);
+      if(admission!=="accepted")return reply(admission==="replayed"?"outcome_unknown":"busy");
       started=true;
       // No auth transaction across the GET preparation. No receipt/retry or
       // additional credential storage: enrollment service seals only on CAS.

@@ -40,3 +40,19 @@ test("aborted or expired preparation never enters final commit; one inflight, no
  const first=dispatch(encodeEnroll(r),ctl.signal);await ready;assert.equal(JSON.parse(await dispatch(encodeEnroll(enrollRequest({sentAt:now})))).code,"busy");
  ctl.abort();now+=31000;release();assert.equal(JSON.parse(await first).code,"outcome_unknown");assert.equal(commits,0);
 });
+
+test("enrollment admitted IDs bounded; rejected and unknown frames cannot rerun rotation during process lifetime window",async()=>{
+ let now=Date.now(),calls=0;
+ const s={tenantId:scopeA.tenantId,userId:scopeA.memberId,sessionRevision:"1",expiresAt:new Date(now+120000).toISOString(),csrfToken:csrf,permissions:["bot.manage","audit.read","account.read"]};
+ const auth={readPassive:async()=>s,withSession:async(_t,_s,work)=>work()};
+ const service={enroll:async(_scope,_input,fence)=>{calls++;return fence(async()=>broker);}};
+ const dispatch=createEnrollDispatcher(service,auth,origin,()=>true,()=>now);
+ const request=()=>enrollRequest({sentAt:now});
+ const r=request(),call=async v=>JSON.parse(await dispatch(encodeEnroll(v)));
+ assert.equal((await call(r)).ok,true);
+ assert.equal((await call(r)).code,"outcome_unknown");assert.equal(calls,1);
+ for(let i=1;i<256;i++)assert.equal((await call(request())).ok,true);
+ assert.equal(calls,256);assert.equal((await call(request())).code,"busy");assert.equal(calls,256);
+ now-=1;assert.equal((await call(request())).code,"busy");assert.equal(calls,256);
+ now+=30001;assert.equal((await call(request())).ok,true);assert.equal(calls,257);
+});
