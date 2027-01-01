@@ -152,3 +152,28 @@ definer ownership, column/lock/RLS policy and default ACLs, then validate
 effective privileges as each actual current role. Separately qualify
 remaining demo-forward, licensed history, provider, private stream, assistant
 and operational adoption gates. Do not infer missing grants from a legacy broad role.
+
+
+### Offline launch descriptor and synthetic boot ordering
+
+`build_launch_manifest` adds the exact four proposed unit identities, distinct
+independently supplied approved unit fragment digests, first-adoption pinned
+physical release and closure, service-specific protected environment paths and
+role credential **names**, fixed kernel lock FD7, and ordered evidence gates.
+It is a pure offline descriptor, not unit contents, a launch command, or
+permission to install anything. No credential values or TLS material are
+accepted. The kernel's physical owner must be verifiable before first scan;
+root physical publication is independent of API, while scan-qualified PAPER
+requires kernel listeners/scan and current API readiness. An expired heartbeat
+is not physical exit. Separate approved API release/ABI remains unresolved.
+
+The existing mandatory hosted Linux custody fixture adds a third synthetic
+distinct-UID/cgroup PAPER child. Root independently verifies the synthetic
+kernel PID/starttime/lock FD and issues physical evidence before the synthetic
+listener starts. API observes the socket; the existing root authenticated scan
+challenge provides fresh evidence before PAPER's synthetic scan. Root-owned
+fixture marker files are isolated within uniquely named disposable Docker
+volumes, **not** production receipt paths or readers (PID namespaces differ).
+PAPER withdraws on expiry while the original kernel retains its lock/PID. Prior
+wrong-FD, separate API physical replacement, suspended-owner and pidfd exit
+negatives remain. No actual systemd install, grant, key or provider operation.

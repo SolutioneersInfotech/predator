@@ -53,6 +53,30 @@ class Plan(unittest.TestCase):
                  lambda a:a.__setitem__(4,3101),lambda a:a.__setitem__(2,"invalid")]:
    args=arguments();mutate(args)
    with self.assertRaisesRegex(m.PlanRejected,"^split_privilege_plan_rejected$"):m.build_plan(*args)
+ def test_launch_manifest_exact_fixed_first_adoption_only(self):
+  args=arguments();digests={name:letter*64 for name,letter in zip(("kernel","api","paper","supervisor"),"cdef")}
+  p=m.build_launch_manifest(*args,digests)
+  self.assertEqual(p["activation"],"FORBIDDEN");self.assertEqual(p["actualOwner"],"unverified")
+  self.assertTrue(p["heartbeatLossDoesNotProveExit"])
+  self.assertEqual(p["independentApiRelease"],"UNVERIFIED_SEPARATE_ARTIFACT_AND_ABI_REQUIRED")
+  expected_units={n:"tradeastra-split-"+n+".service" for n in digests}
+  self.assertEqual({n:v["unit"] for n,v in p["services"].items()},expected_units)
+  for n,v in p["services"].items():
+   self.assertEqual(v["fragment"],"/etc/systemd/system/"+expected_units[n])
+   self.assertEqual(v["physicalRelease"],"/opt/tradeastra/"+SHA)
+   self.assertEqual(v["approvedFragmentDigest"],digests[n])
+   self.assertEqual(v["retainedLockFd"],7 if n=="kernel" else None)
+   self.assertEqual(v["uid"],0 if n=="supervisor" else descriptor()["services"][m.SERVICES.index(n)]["configuredUid"])
+  self.assertEqual(p["services"]["supervisor"]["roleCredentialNames"],[])
+  self.assertIsNone(p["services"]["supervisor"]["protectedEnvironmentPath"])
+  e=p["requiredEvidenceInOrder"]
+  self.assertLess(e.index("independent_root_physical_publication"),e.index("kernel_first_scan_and_fixed_listener_readiness"))
+  self.assertLess(e.index("api_current_role_peer_tls_and_ingress_health"),e.index("root_scan_challenge_and_fresh_authenticated_publication"))
+  self.assertLess(e.index("root_scan_challenge_and_fresh_authenticated_publication"),e.index("paper_current_role_and_first_scan"))
+  for invalid in [{**digests,"unit":"bad"},{**digests,"paper":digests["api"]},{**digests,"api":"not-a-digest"},{k:v for k,v in digests.items() if k!="kernel"}]:
+   with self.assertRaises(m.PlanRejected):m.build_launch_manifest(*args,invalid)
+  stale=arguments();stale[0]["revision"]="b29-split-config.2"
+  with self.assertRaises(m.PlanRejected):m.build_launch_manifest(*stale,digests)
  def test_layout_rejects_unsafe_observations(self):
   args=arguments();lay=layout(args);self.assertEqual(m.compare_layout(*args,lay)["activation"],"FORBIDDEN")
   for mutate in [lambda x:x["socketGroup"]["memberUids"].append(2103),lambda x:x["identities"]["paper"].update(groups=[3101]),

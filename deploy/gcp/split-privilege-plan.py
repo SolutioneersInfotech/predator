@@ -115,6 +115,42 @@ def build_plan(attestation,release,closure_digest,socket_gid,paper_gid):
                 "on_any_ambiguous_state_keep_held_never_start_duplicate_owner"]}
     except Exception:raise PlanRejected() from None
 
+def build_launch_manifest(attestation,release,closure_digest,socket_gid,paper_gid,unit_digests):
+    """Pure first-adoption descriptor; no commands, TLS bytes, OS operations or activation."""
+    plan=build_plan(attestation,release,closure_digest,socket_gid,paper_gid)
+    units={"kernel":_custody.STAGED_KERNEL_UNIT,"api":_custody.STAGED_API_UNIT,
+           "paper":"tradeastra-split-paper.service","supervisor":"tradeastra-split-supervisor.service"}
+    require(exact(unit_digests,units) and all(token(v,r"[a-f0-9]{64}") for v in unit_digests.values()) and
+        len(set(unit_digests.values()))==4)
+    services={}
+    for name,unit in units.items():
+        identity=plan["identities"].get(name)
+        services[name]={"unit":unit,"fragment":"/etc/systemd/system/"+unit,
+          "approvedFragmentDigest":unit_digests[name],"expectedCgroup":"/system.slice/"+unit,
+          "physicalRelease":plan["release"]["path"],"closureDigest":closure_digest,
+          "uid":identity["uid"] if identity else 0,"gid":identity["gid"] if identity else 0,
+          "supplementaryGroups":identity["groups"] if identity else [],
+          "protectedEnvironmentPath":identity["protectedEnvironmentPath"] if identity else None,
+          "roleCredentialNames":identity["roleCredentialNames"] if identity else [],
+          "retainedLockFd":_custody.STAGED_KERNEL_LOCK_FD if name=="kernel" else None,
+          "mainPidProof":"independent_physical_observation_required"}
+    return {"revision":"b29-split-launch-manifest.1","activation":"FORBIDDEN","status":"offline_descriptor_only",
+        "firstAdoptionArtifact":dict(plan["release"]),"services":services,
+        "physicalOwnerLock":_custody.STAGED_KERNEL_LOCK,
+        "physicalPublicationPath":SOCKET_ROOT+"/kernel-owner.json",
+        "scanPublicationPath":READINESS_ROOT+"/paper.json",
+        "privateSocketCustody":"eight_fixed_mtls_listeners_and_independent_key_projection_unverified",
+        "requiredEvidenceInOrder":["protected_flat_hold_and_legacy_physical_exit",
+          "independent_artifact_unit_role_key_and_identity_qualification",
+          "kernel_main_pid_and_retained_fd_verified_before_first_scan",
+          "independent_root_physical_publication",
+          "kernel_first_scan_and_fixed_listener_readiness",
+          "api_current_role_peer_tls_and_ingress_health",
+          "root_scan_challenge_and_fresh_authenticated_publication",
+          "paper_current_role_and_first_scan"],
+        "heartbeatLossDoesNotProveExit":True,"independentApiRelease":"UNVERIFIED_SEPARATE_ARTIFACT_AND_ABI_REQUIRED",
+        "actualOwner":"unverified","blockers":list(plan["blockers"])}
+
 def compare_layout(attestation,release,closure_digest,socket_gid,paper_gid,observed):
     """Offline matching records supplied by trusted review; not host attestation."""
     try:
