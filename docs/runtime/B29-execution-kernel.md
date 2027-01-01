@@ -484,7 +484,9 @@ must first be imported via the approved existing path, not silently
 reconstructed. The API request-bound TESTNET port uses only
 `auth.readPassive` and never holds API identity locks across IPC.
 
-The config-only attestation is now revision `b29-split-config.2`; the
+Revision `b29-split-config.2` first introduced the dedicated session role;
+revision `.3` removes four unused PAPER-worker placeholder credentials without
+changing the session role. The
 kernel must have its own distinct `TA_TESTNET_SESSION_PASSWORD`, unavailable
 to API/PAPER profiles. The standalone self-owned PG16 fixture is the only
 role provisioning DDL in this stage. It exercises actual two-database

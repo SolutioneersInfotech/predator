@@ -1,4 +1,4 @@
-# B29 split environment candidate, revision 1 (not activated)
+# B29 split environment candidate, revision 3 (not activated)
 
 The existing GCP `tradeastra@.service` loads shared runtime and roles env
 files under one service user. `runtime/config.ts` validates all seven legacy
@@ -29,7 +29,7 @@ activation is provided.
 |---|---|---|
 | kernel | ta_paper_testnet_kernel (existing control/execution operation union subject to future ACL proof); ta_paper_testnet_authority (scoped current worker binding); ta_paper_testnet_attestation (narrow retirement identity attestation) | TESTNET vault key and requested armed state only here; no OIDC, workspace, synthetic PAPER or legacy role |
 | API | distinct ta_paper_api_identity, ta_backtest_api_identity, ta_paper_api_onboarding, ta_backtest_api_onboarding, ta_paper_api_linear, ta_backtest_api_linear, ta_backtest_api_replay, ta_paper_api_operator | explicit independent workspace vault key, canonical public origin/issuer, exact client ID and chosen client auth method; secret only for client_secret_basic; no TESTNET key/operator, no implicit fallback |
-| PAPER/research | ta_paper_worker_identity, ta_paper_worker_linear, ta_backtest_worker_linear, ta_backtest_worker_replay, ta_paper_worker_operator, ta_paper_worker_forward | no workspace or TESTNET key; dedicated ta_paper_poll when market/intelligence scanner requested, dedicated ta_paper_spot_admission when onchain spot requested; no legacy operator fallback |
+| PAPER/research | ta_paper_worker_identity, ta_paper_worker_linear | no workspace or TESTNET key; dedicated ta_paper_poll when market/intelligence scanner requested, dedicated ta_paper_spot_admission when onchain spot requested; no legacy operator fallback |
 
 The helper's source enumerates the exact corresponding credential variable
 names and boolean flag values. Five existing nonsecret read/producer flags
@@ -40,7 +40,7 @@ PAPER receives the conditional poll and spot credentials; no additional API
 execution capability derives from these flags. These API and PAPER role names are **proposed**
 separate credentials/roles for future complete service operation and ACL
 parity; the old operator name or role must not be reintroduced via an alias.
-Dedicated poll/spot names match existing staged ports. Other AI/provider
+Dedicated poll/spot names match existing staged ports. Revision `b29-split-config.3` rejects the four former unused placeholder PAPER worker credentials (BACKTEST linear/replay, operator and forward), rather than generating or granting roles with no composed consumer. The staged worker uses the dedicated PAPER identity/linear lanes and flag-conditional poll/spot; the stage still denies legacy demo-forward execution and unqualified licensed history configuration. No BACKTEST API role is removed. Older revision descriptors are rejected. Other AI/provider
 credential and private remote database features are outside this narrow
 profile and deliberately rejected until separately reviewed. Merely
 validating a configured requested capability does not enable it.

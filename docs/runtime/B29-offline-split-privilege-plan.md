@@ -1,7 +1,7 @@
 # B29 offline physical privilege candidate (not a provisioner)
 
 `deploy/gcp/split-privilege-plan.py` consumes only the existing sanitized
-`b29-split-config.2` descriptor (JSON serialization of
+`b29-split-config.3` descriptor (JSON serialization of
 `attestSplitConfiguration`, never the protected environment maps), the
 independently approved release SHA and full-artifact digest, and proposed
 distinct socket/PAPER GIDs. It never inspects actual host state, credentials,
@@ -9,7 +9,7 @@ network, database or a running process. It emits no secret values or
 credential digests. The exact role-password **variable names**, role names and
 database scopes mirror the fixed source inventory, with poll and spot
 conditional only on the existing flags. A test checks their correspondence
-to the source. All 18 baseline and optional two role mappings are candidate
+to the source. All 14 baseline and optional two role mappings are candidate
 requirements, not claims that those roles are created or their effective
 privileges supported.
 
@@ -130,9 +130,18 @@ manifest, and narrow identity/definer source digests. It accepts only the
 five reviewed explicit boolean feature flags (no credentials, environment,
 arbitrary roles or targets). It distinguishes effective PUBLIC kernel
 function facts from direct grants, identifies fixed NOLOGIN definer roles,
-and deliberately leaves four declared worker lanes with no invented ACLs:
-BACKTEST linear, BACKTEST replay, PAPER operator, and PAPER forward. The
-current proved role inventory is not complete worker feature parity. This
+and inventories only actual staged source consumers. Revision
+`b29-split-role-plan.2` and `b29-split-privilege-plan.2` no longer list the
+four former unused worker placeholders: BACKTEST linear/replay, PAPER
+operator/forward. The legacy active worker has no such runtime consumer;
+its continuous, research and notice paths are represented by dedicated
+PAPER identity/linear roles, plus conditional poll/spot. Existing API
+BACKTEST replay/linear and PAPER operator roles are unchanged. The dormant
+licensed history port has no admitted configuration or scheduler wiring;
+legacy demo-forward advancement remains unsupported in the staged API.
+Provider rights, private stream, assistant and protection parity are separate
+adoption gates. The current fixture-proved role inventory intentionally is
+not complete worker feature parity. This
 plan cannot create login credentials, execute SQL, install grants, make
 network calls, or activate a service. All roles are initially unqualified
 and actual effective privileges remain unverified.
@@ -140,6 +149,6 @@ and actual effective privileges remain unverified.
 The existing disposable role fixtures cover the listed narrow contracts.
 A future protected installation must use the reviewed exact SQL for
 definer ownership, column/lock/RLS policy and default ACLs, then validate
-effective privileges as each actual current role. Separately qualify the
-four missing worker ports before treating the full split profile as
-operational. Do not infer missing grants from a legacy broad role.
+effective privileges as each actual current role. Separately qualify
+remaining demo-forward, licensed history, provider, private stream, assistant
+and operational adoption gates. Do not infer missing grants from a legacy broad role.

@@ -1,6 +1,7 @@
 // Staged bounded worker directory + research/notification stores. Not a
-// SplitPaperPorts implementation: continuous lifecycle and other declared
-// worker roles still require independent narrow runtime/ACL qualification.
+// standalone SplitPaperPorts implementation: combined composition qualifies
+// the continuous lifecycle with the same two scoped role lanes. No dormant
+// history or demo-forward operation is admitted by this module.
 import pg,{type PoolConfig} from "pg";
 import {identityDirectoryFromPools} from "./directory.js";
 import {validateSplitPaperProfile,type SplitConfigAttestation,type SplitPaperFlags} from "./splitConfigAttestation.js";
