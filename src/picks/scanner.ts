@@ -28,8 +28,7 @@ export async function closedWindow(source:MarketDataProvider,product:Candle["pro
 }
 
 type Scope={tenantId:string;memberId:string;accountId:string};
-export function marketScanner(env:NodeJS.ProcessEnv,signal:AbortSignal,authorized:(s:Scope)=>Promise<boolean>,budget:(cooldown:number)=>Promise<boolean>,transport=deltaPublicTransport()){
- const db=createFuturesStore("PAPER",env,1);
+export function marketScanner(env:NodeJS.ProcessEnv,signal:AbortSignal,authorized:(s:Scope)=>Promise<boolean>,budget:(cooldown:number)=>Promise<boolean>,transport=deltaPublicTransport(),db:Pick<ReturnType<typeof createFuturesStore>,"marketPicks"|"close">=createFuturesStore("PAPER",env,1)){
  let check:(()=>Promise<void>)|undefined;
  const now=transport.clock.now;
  const source=deltaPublic("india-testnet",{...transport,fetch:async(url,options)=>{

@@ -65,7 +65,7 @@ export async function readIntelligence(env:NodeJS.ProcessEnv,store:Pick<ReturnTy
  return result;
 }
 export function intelligenceScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal,budget:(cooldown:number)=>Promise<boolean>,
- registry:Registry=sourceRegistry,compute=computeIntelligence,store=intelligenceStore(env),now=Date.now){
+ registry:Registry=sourceRegistry,compute=computeIntelligence,store:Pick<ReturnType<typeof intelligenceStore>,"claim"|"valid"|"commit"|"fail"|"close">=intelligenceStore(env),now=Date.now){
  let pending:Promise<void>|undefined,guard:Guard|undefined,next=0;
  const sources=new Map<string,QualifiedSource>();
  async function run(){

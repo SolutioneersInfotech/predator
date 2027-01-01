@@ -25,7 +25,7 @@ export async function computeLab(cut:LabCut,signal:AbortSignal):Promise<PickPlan
  });}finally{clearTimeout(timer);signal.removeEventListener("abort",stop!);await worker.terminate();}
 }
 export function labScanner(env:NodeJS.ProcessEnv,signal:AbortSignal,authorized:(s:LabScope)=>Promise<boolean>,
- evaluate=computeLab,store=createFuturesStore("PAPER",env,1)){
+ evaluate=computeLab,store:Pick<ReturnType<typeof createFuturesStore>,"labReplay"|"close">=createFuturesStore("PAPER",env,1)){
  let pending:Promise<void>|undefined,index=0;
  // Shared deterministic source inputs are identical across scopes. Keep at
  // most one checkpoint cache; each durable commit remains independently fenced.

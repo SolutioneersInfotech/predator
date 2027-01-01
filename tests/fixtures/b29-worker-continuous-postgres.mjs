@@ -12,6 +12,8 @@ import {verifier} from "../../db/scripts/admin.mjs";
 import {createStagedPaperContinuousPorts,stagedContinuousWorkerRole} from "../../src/runtime/stagedPaperContinuousPorts.ts";
 import {continuousWorkerOwner,continuousWorkerTargets,continuousWorkerWrappers,continuousWorkerSignatures,continuousWorkerDefinerReadySql} from "../../src/runtime/stagedPaperContinuousSql.ts";
 import {continuousRuntime,syntheticEvent} from "../../src/derivatives/continuous/runtime.ts";
+import {createStagedPaperResearchPorts,createStagedCombinedPaperPorts,stagedPaperResearchRoles} from "../../src/runtime/stagedPaperResearchPorts.ts";
+import {openStagedCombinedPaperWorker} from "../../src/runtime/stagedCombinedPaperWorker.ts";
 import {workerResearchProfile} from "./b29-worker-research-profile.mjs";
 const bin=realpathSync(process.argv[2]??"");assert.equal(process.argv.length,3);
 const root=realpathSync(new URL("../../",import.meta.url)),tmp=realpathSync(mkdtempSync(join(tmpdir(),"b29-worker-continuous-"))),data=join(tmp,"data");
@@ -21,7 +23,7 @@ function execute(program,args,env=shellEnv){const r=spawnSync(program,args,{cwd:
 const port=await new Promise((done,reject)=>{const s=createServer();s.once("error",reject);s.listen(0,"127.0.0.1",()=>{const p=s.address().port;s.close(()=>done(p));});});
 const config={host:"127.0.0.1",port,user:"postgres",password,ssl:false};
 const {profile,expected,flags}=workerResearchProfile(port),role=stagedContinuousWorkerRole(flags);
-let db,ports,legacy,raw,started=false;
+let db,ports,legacy,raw,combined,composed,started=false;
 const denied=(fn)=>assert.rejects(fn,{code:"42501"});
 try{
  writeFileSync(join(tmp,"pw"),password+"\n",{mode:0o600});
@@ -101,5 +103,22 @@ try{
  await db.query(`grant execute on function ta.futures_api(text,uuid,jsonb) to ${continuousWorkerOwner}`);
  try{await assert.rejects(ports.verify(),/unavailable/);}finally{await db.query(`revoke execute on function ta.futures_api(text,uuid,jsonb) from ${continuousWorkerOwner}`);}
  assert.equal(await ports.verify(),true);
+ const identity=stagedPaperResearchRoles(flags).identity;
+ await db.query(`create role ${identity.role} login noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication password '${verifier(profile.env[identity.key])}';
+ grant connect on database ta_paper to ${identity.role};grant usage on schema ta to ${identity.role};grant execute on function ${identity.functions.join(",")} to ${identity.role}`);
+ await assert.rejects(createStagedPaperResearchPorts(profile,expected),/unavailable/);
+ combined=await createStagedCombinedPaperPorts(profile,expected);assert.equal(combined.status,"combined_ports_only");
+ assert.equal(await combined.verifyResearchPorts(),true);
+ assert.equal((await combined.directory.list(undefined,undefined,a.tenantId,a.memberId))[0].accounts.PAPER,a.accountId);
+ assert.equal((await combined.runtime.status(a,id)).cursor,1);
+ assert.deepEqual(await combined.market.marketPicks(a,"claim"),{});
+ await db.query("alter function ta.worker_continuous_scope(uuid) set search_path=ta,pg_catalog");
+ try{await assert.rejects(combined.market.marketPicks(a,"claim"),/unavailable/);await assert.rejects(combined.runtime.list(a),/unavailable/);}finally{await db.query("alter function ta.worker_continuous_scope(uuid) set search_path=pg_catalog,pg_temp");}
+ await combined.close();await combined.close();
+ composed=await openStagedCombinedPaperWorker(profile,expected);assert.equal(await composed.verify(),true);
+ const stop=AbortSignal.abort();const never=async()=>{throw Error("aborted fixture cannot admit requests")};
+ const schedulers=[composed.factories.market(stop,never,never),composed.factories.intelligence(stop,never),composed.factories.spot(stop,never),composed.factories.spotEvaluation(stop),composed.factories.lab(stop,never),composed.factories.strategy(stop)];
+ await Promise.all(schedulers.map(s=>s.close()));await composed.runtime.close();await composed.directory.close();await composed.notices.close();
+ console.log("PASS combined exact role, shared verification, scoped producers + worker scheduler composition, abort/close");
  console.log("PASS disposable PG16 exact worker continuous scope, real fenced synthetic advance, expired/wrong/foreign/direct privilege denial");
-}finally{await ports?.close().catch(()=>{});await legacy?.close().catch(()=>{});await raw?.end().catch(()=>{});await db?.end().catch(()=>{});if(started)execute(join(bin,"pg_ctl"),["-D",data,"-m","immediate","-w","stop"]);rmSync(tmp,{recursive:true,force:true});}
+}finally{await composed?.runtime.close().catch(()=>{});await combined?.close().catch(()=>{});await ports?.close().catch(()=>{});await legacy?.close().catch(()=>{});await raw?.end().catch(()=>{});await db?.end().catch(()=>{});if(started)execute(join(bin,"pg_ctl"),["-D",data,"-m","immediate","-w","stop"]);rmSync(tmp,{recursive:true,force:true});}

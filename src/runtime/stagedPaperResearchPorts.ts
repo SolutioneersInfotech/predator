@@ -10,6 +10,8 @@ import {intelligenceStoreFromPool} from "../picks/intelligence/store.js";
 import {onchainSpotStoreFromPool} from "../picks/intelligence/onchain/store.js";
 import {spotEvaluationStoreFromPool} from "../picks/intelligence/onchain/evaluationStore.js";
 import {strategyDailyStoreFromPool} from "../strategyDaily/store.js";
+import {continuousWorkerDefinerReadySql,continuousWorkerOwner,continuousWorkerSignatures,continuousWorkerTargets,continuousWorkerWrappers,continuousWorkerStatementMap} from "./stagedPaperContinuousSql.js";
+import {continuousRuntimeFromStore} from "../derivatives/continuous/runtime.js";
 import type {NoticeStore} from "../picks/notifications.js";
 
 const unavailable=()=>Error("Dedicated PAPER research ports unavailable");
@@ -29,10 +31,17 @@ export function stagedPaperResearchRoles(flags:SplitPaperFlags){
 type Lane="identity"|"linear";
 type MakePool=(options:PoolConfig)=>pg.Pool;
 const statement=(sql:string)=>Object.freeze({[sql]:sql});
-export async function createStagedPaperResearchPorts(profile:unknown,expected:SplitConfigAttestation,make:MakePool=o=>new pg.Pool(o)){
+export function createStagedPaperResearchPorts(profile:unknown,expected:SplitConfigAttestation,make:MakePool=o=>new pg.Pool(o)){
+ return createWorkerPorts(profile,expected,make,false).then(p=>{if(p.status!=="research_ports_only")throw unavailable();return p;});
+}
+export function createStagedCombinedPaperPorts(profile:unknown,expected:SplitConfigAttestation,make:MakePool=o=>new pg.Pool(o)){
+ return createWorkerPorts(profile,expected,make,true).then(p=>{if(p.status!=="combined_ports_only")throw unavailable();return p;});
+}
+async function createWorkerPorts(profile:unknown,expected:SplitConfigAttestation,make:MakePool,combined:boolean){
  // Validates the exact protected worker profile before any connection. No
  // TESTNET key, API/legacy broad credentials, remote DB or ambient env alias.
- const {env,flags}=validateSplitPaperProfile(profile,expected),roles=stagedPaperResearchRoles(flags);
+ const {env,flags}=validateSplitPaperProfile(profile,expected),baseRoles=stagedPaperResearchRoles(flags);
+ const roles=combined?{identity:baseRoles.identity,linear:{...baseRoles.linear,functions:[...baseRoles.linear.functions,...continuousWorkerSignatures]}}:baseRoles;
  const lanes=["identity","linear"] as const;
  const pools=new Set<pg.Pool>(),ending=new Map<pg.Pool,Promise<void>>();
  let closed=false,closing:Promise<void>|undefined;
@@ -49,6 +58,10 @@ export async function createStagedPaperResearchPorts(profile:unknown,expected:Sp
   try{
    const s=roles[lane],r=await probes[lane].query<{ready:boolean}>(dedicatedSyntheticRoleReadySql,[s.role,s.database,s.functions,s.tables,"[]"]);
    if(r.rows.length!==1||r.rows[0]?.ready!==true||closed)throw unavailable();
+   if(combined&&lane==="linear"){
+    const d=await probes[lane].query<{ready:boolean}>(continuousWorkerDefinerReadySql,[continuousWorkerOwner,continuousWorkerWrappers.map(w=>w.signature),continuousWorkerTargets,JSON.stringify(continuousWorkerWrappers)]);
+    if(d.rows.length!==1||d.rows[0]?.ready!==true||closed)throw unavailable();
+   }
   }catch{throw unavailable();}
   return true as const;
  };
@@ -97,7 +110,12 @@ export async function createStagedPaperResearchPorts(profile:unknown,expected:Sp
   const strategy=enabled("TA_STRATEGY_SIMULATION")?(()=>{
    const p=open("linear",1);return Object.freeze(strategyDailyStoreFromPool(p,linear,()=>end(p)));
   })():undefined;
-  return Object.freeze({status:"research_ports_only" as const,runtimeHealth:"unverified" as const,verifyResearchPorts:verifyBoth,
+  const research=Object.freeze({status:"research_ports_only" as const,runtimeHealth:"unverified" as const,verifyResearchPorts:verifyBoth,
     directory,notices,market,lab,intelligence,spot,spotEvaluation,strategy,close});
+  if(!combined)return research;
+  const store=createFuturesStoreFromPool("PAPER",open("linear",2),roles.linear.role,continuousWorkerStatementMap,linear);
+  const runtime=continuousRuntimeFromStore(env,store,(scope,lease)=>store.workerBroker(scope,lease));
+  return Object.freeze({...research,status:"combined_ports_only" as const,
+   runtime:Object.freeze({list:runtime.list,status:runtime.status,pass:runtime.pass,close})});
  }catch{await close().catch(()=>{});throw unavailable();}
 }

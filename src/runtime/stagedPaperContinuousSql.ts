@@ -121,3 +121,12 @@ select current_database()='ta_paper'
  and exists(select from pg_default_acl d join owner o on o.oid=d.defaclrole where d.defaclnamespace=0 and d.defaclobjtype='f')
  and not exists(select from owner o cross join pg_default_acl d cross join lateral aclexplode(d.defaclacl) a where (a.grantee=o.oid and d.defaclrole<>o.oid) or (d.defaclrole=o.oid and a.grantee<>o.oid))
  as ready`;
+
+export const continuousWorkerStatementMap=Object.freeze({
+ "select ta.continuous_control($1,$2,$3,$4) as value":"select ta.worker_continuous_control($1,$2,$3,$4) as value",
+ "select ta.continuous_fence($1,$2)":"select ta.worker_continuous_fence($1,$2)",
+ "select ta.worker_continuous_broker($1,$2) as value":"select ta.worker_continuous_broker($1,$2) as value",
+ "select ta.linear_run_start($1,$2,$3) as value":"select ta.worker_continuous_run_start($1,$2,$3) as value",
+ "select ta.linear_run_action($1,$2,$3,$4) as value":"select ta.worker_continuous_run_action($1,$2,$3,$4) as value",
+ "select ta.linear_run_finish($1,$2,$3,$4) as value":"select ta.worker_continuous_run_finish($1,$2,$3,$4) as value"
+});
