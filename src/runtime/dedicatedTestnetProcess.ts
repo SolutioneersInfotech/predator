@@ -17,6 +17,7 @@ import {createDisconnectDispatcher} from "./testnetControlDisconnect.js";
 import {startPrivateReadServer,startPrivateCommandServer,startPrivateRetirementServer,startPrivateRefreshServer,startPrivateAdmissionServer,startPrivateRevealServer,startPrivateEnrollServer,startPrivateDisconnectServer,bindPrivateReadProtocol,bindPrivateCommandProtocol,bindPrivateRetirementProtocol,bindPrivateRefreshProtocol,bindPrivateAdmissionProtocol,bindPrivateRevealProtocol,bindPrivateEnrollProtocol,bindPrivateDisconnectProtocol} from "./testnetControlUds.js";
 import {crossUidPath,crossUidSocketNames,type CrossUidCustody,type CrossUidSocketName,observeCrossUidCustody,sameCrossUidSocket,type CustodySnapshot} from "./testnetCrossUidPath.js";
 import type {Pool} from "pg";
+import {answerSupervisorOnce} from "./kernelSupervisorChannel.js";
 import {validKernelScanChallenge,monotonicMs,challengeMaxAge,scanMaxAge,type KernelScanAnswer} from "./kernelOwnerReceipt.js";
 
 const unavailable=()=>Error("Dedicated TESTNET process unavailable");
@@ -78,7 +79,7 @@ function compose(options:Options,fixtureBind?:Bind){
   let pool:Pool|undefined,store:ReturnType<typeof createPostgresTestnetStore>|undefined;
   let session:Awaited<ReturnType<typeof createKernelSessionAuthority>>|undefined,attester:Awaited<ReturnType<typeof createTestnetRetirementAttester>>|undefined,authority:Awaited<ReturnType<typeof createTestnetScopeAuthority>>|undefined;
   let control:ReturnType<typeof createTestnetControlService>|undefined,execution:ReturnType<typeof createTestnetExecutionService>|undefined,loop:ReturnType<typeof createExecutionKernelLoop>|undefined;
-  let startup:Promise<void>|undefined,closing:Promise<void>|undefined,ordinary=0,command=0;
+  let startup:Promise<void>|undefined,closing:Promise<void>|undefined,readinessExchange:Promise<boolean>|undefined,ordinary=0,command=0;
   const active=()=>{if(signal.aborted)throw unavailable();};
   async function checkOwner(){
     active();let timer:ReturnType<typeof setTimeout>|undefined;
@@ -176,20 +177,14 @@ function compose(options:Options,fixtureBind?:Bind){
   async function cleanup(){
     await startup?.catch(()=>{});loop?.stop();let failed=false;
     for(const handle of [...listeners].reverse())try{await handle.close();}catch{failed=true;}
-    await Promise.allSettled([...pending]);
+    await Promise.allSettled([...pending,...(readinessExchange?[readinessExchange]:[])]);
     for(const dispose of [()=>loop?.join(),()=>control?.close(),()=>execution?.close(),()=>store?store.close():pool?.end(),()=>attester?.close(),()=>session?.close(),()=>authority?.close()])try{await dispose();}catch{failed=true;}
     stage="closed";lastScan=0;lastScanMono=0;signal.removeEventListener("abort",onAbort);if(failed)throw unavailable();
   }
   function close(){if(closing)return closing;closing=Promise.resolve().then(cleanup);stop.abort();loop?.stop();return closing;}
   function onAbort(){void close().catch(()=>{});}
   signal.addEventListener("abort",onAbort,{once:true});
-  return Object.freeze({
-    async start(){if(stage!=="idle")throw unavailable();stage="starting";startup=initialize();try{await startup;}catch{await close().catch(()=>{});throw unavailable();}},
-    close,
-    // Local scan response only. An external root supervisor must bind the
-    // response to the pinned physical process through its authenticated local
-    // channel; this function cannot attest ownership or mint a PAPER receipt.
-    async respondToSupervisorChallenge(challenge:unknown):Promise<KernelScanAnswer|null>{
+  async function respondToSupervisorChallenge(challenge:unknown):Promise<KernelScanAnswer|null>{
       try{
         if(fixtureBind||stage!=="running"||!validKernelScanChallenge(challenge))return null;
         const accepted={...challenge};await checkStorage();
@@ -199,6 +194,19 @@ function compose(options:Options,fixtureBind?:Bind){
           now<accepted.issuedMonoMs||now-accepted.issuedMonoMs>=challengeMaxAge)return null;
         return Object.freeze({...accepted,scanMonoMs:scan,observedMonoMs:now});
       }catch{return null;}
+    }
+  return Object.freeze({
+    async start(){if(stage!=="idle")throw unavailable();stage="starting";startup=initialize();try{await startup;}catch{await close().catch(()=>{});throw unavailable();}},
+    close,
+    // Local scan response only. An external root supervisor must bind the
+    // response to the pinned physical process through its authenticated local
+    // channel; this function cannot attest ownership or mint a PAPER receipt.
+    respondToSupervisorChallenge,
+    async answerRootSupervisorOnce(){
+      if(fixtureBind||stage!=="running"||signal.aborted||readinessExchange)return false;
+      const work=answerSupervisorOnce(custody,signal,respondToSupervisorChallenge);
+      readinessExchange=work;
+      try{return await work;}finally{if(readinessExchange===work)readinessExchange=undefined;}
     },
     async observeLocalReadiness(){
       // Nonsecret diagnostics only; never mint a PAPER worker physical owner

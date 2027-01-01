@@ -39,6 +39,15 @@ def policy(name,expected_uid,release):
  ex=exe.stat();assert stat.S_ISREG(ex.st_mode) and ex.st_uid==0 and not ex.st_mode&0o7022
  return {'pid':pid,'starttime':first['starttime'],'cgroup':first['cgroup'],'cwd':m.pair(st),'exe':m.pair(ex)}
 try:
+ # Separate disposable tmpfs root publication rehearsal, no actual host path.
+ # Uses the exact private writer primitive with explicitly synthetic receipt.
+ publication=docker('run','--rm','--network','none','--read-only','--pids-limit','64','--memory','128m','--security-opt','no-new-privileges','--cap-drop','ALL',
+  '--cap-add','CHOWN','--cap-add','SETUID','--cap-add','SETGID','--cap-add','DAC_OVERRIDE','--cap-add','FOWNER',
+  '--tmpfs','/run/tradeastra-kernel-readiness:rw,noexec,nosuid,nodev,mode=0750',
+  '--env','B29_HOSTED_FIXTURE=1','--mount',f'type=bind,source={repo}/tests/fixtures/b29-root-receipt-publication.py,target=/fixture/publication.py,readonly',
+  '--mount',f'type=bind,source={repo}/deploy/gcp/kernel-host-custody.py,target=/fixture/kernel-host-custody.py,readonly',
+  image,'python3','-B','/fixture/publication.py')
+ assert publication=='HOSTED_ROOT_RECEIPT_PUBLICATION_PASS exact_root_inode_atomic_replace_withdraw_unprivileged_read_only'
  for v in [rv,sv]:docker('volume','create',v);volumes.append(v)
  initial=json.loads(short('init'));expected_artifact=initial['release'];assert expected_artifact['release']==R;li=tuple(initial['lockIdentity'])
  def lock_status(status):

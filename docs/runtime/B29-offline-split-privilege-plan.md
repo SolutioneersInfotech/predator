@@ -74,3 +74,5 @@ other privileged execution path. The current source is still staged:
 Synthetic tests prove fail-closed comparison behavior only. They run in
 the existing hosted physical-custody gate; no production host/DB operation
 or provider query is involved.
+
+The static planned layout now includes the separate root-owned 0750 PAPER readiness publication directory. The staged supervisor creates only its fixed socket and receipt inside already-provisioned directories; production supervisor/scheduler wiring and live custody remain unverified.

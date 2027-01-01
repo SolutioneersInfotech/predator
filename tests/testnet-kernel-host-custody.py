@@ -1,5 +1,5 @@
 """Pure offline root evidence comparator tests. No provider/socket/process calls."""
-import unittest,sys,copy,importlib.util,os
+import unittest,sys,copy,importlib.util,os,json,time
 from pathlib import Path
 F=Path(__file__).resolve().parent.parent/'deploy/gcp/kernel-host-custody.py';spec=importlib.util.spec_from_file_location('host_custody',F);m=importlib.util.module_from_spec(spec);sys.modules[spec.name]=m;spec.loader.exec_module(m)
 release='a'*40;digest='b'*64
@@ -20,6 +20,15 @@ class Custody(unittest.TestCase):
   for record in [exact.replace('FLOCK','POSIX'),exact.replace('WRITE','READ'),exact.replace(':123',':124'),exact.replace('08:0a:','08:0b:'),'-> '+exact,'pos: 0']:
    self.assertEqual(m.exclusive_lock_records([record],identity),[])
   self.assertNotEqual(m.exclusive_lock_records([exact,exact],identity),[(101,'0','EOF')])
+ def test_fixed_publication_receipt_rejects_malformed_stale_or_foreign(self):
+  expected=fixture()[0];now=time.monotonic_ns()//1_000_000
+  value=dict(revision='b29-kernel-owner-receipt.1',release=release,closureDigest=digest,kernelPid=101,kernelStartTime='42',lockDev='3',lockInode='4',
+      bootId=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),scanMonoMs=now,issuedMonoMs=now,expiresMonoMs=now+1500,nonce='a'*64)
+  encode=lambda v:json.dumps(v,separators=(',',':'),sort_keys=True).encode()
+  m._verify_receipt_bytes(encode(value),expected)
+  for patch in [dict(kernelPid=102),dict(lockInode='5'),dict(expiresMonoMs=now+1501),dict(scanMonoMs=1,issuedMonoMs=1,expiresMonoMs=2),dict(owner='verified')]:
+   with self.subTest(patch=patch),self.assertRaises(m.Unverified):m._verify_receipt_bytes(encode(dict(value,**patch)),expected)
+  with self.assertRaises(m.Unverified):m._PinnedRootDirectory('/tmp',2104)
  def test_cgroup_overlap(self):
   for path in ['/system.slice/kernel.service','/system.slice/kernel.service/child','/system.slice','/','/system.slice/../api']:
    args=fixture();args[0]['api']['cgroup']=path;args[4]['cgroup']=path

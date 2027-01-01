@@ -16,7 +16,7 @@ test("external owner denial or preexisting loss fail closed, and hung verifier i
  const controller=new AbortController();controller.abort();
  for(const extra of [{ownerLost:controller.signal},{verifyExternalOwner:async()=>false},{verifyExternalOwner:()=>new Promise(()=>{})}]){
    const p=createDedicatedTestnetProcessFixture(options(extra),async()=>assert.fail("unexpected bind"));
-   await assert.rejects(p.start(),/unavailable/);await p.close();
+   await assert.rejects(p.start(),/unavailable/);assert.equal(await p.answerRootSupervisorOnce(),false);await p.close();
    assert.deepEqual(await p.observeLocalReadiness(),{stage:"closed",firstScan:"pending",listeners:"unavailable",physicalOwner:"unverified"});
  }
 });

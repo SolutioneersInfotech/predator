@@ -51,6 +51,7 @@ ROLES={
 CONDITIONAL={"TA_DELTA_POLL_PASSWORD":"ta_paper_poll","TA_SPOT_ADMISSION_PASSWORD":"ta_paper_spot_admission"}
 ENV_ROOT="/etc/tradeastra/split"
 SOCKET_ROOT="/run/tradeastra-control"
+READINESS_ROOT="/run/tradeastra-kernel-readiness"
 RELEASE_ROOT="/opt/tradeastra"
 ANCESTORS=("/","/etc","/etc/tradeastra","/run","/opt",RELEASE_ROOT)
 BLOCKERS=(
@@ -88,6 +89,7 @@ def build_plan(attestation,release,closure_digest,socket_gid,paper_gid):
         layout.extend((
             {"path":ENV_ROOT,"kind":"directory","uid":0,"gid":0,"mode":0o700},
             {"path":SOCKET_ROOT,"kind":"directory","uid":0,"gid":socket_gid,"mode":0o750},
+            {"path":READINESS_ROOT,"kind":"directory","uid":0,"gid":paper_gid,"mode":0o750},
             {"path":SOCKET_ROOT+"/sockets","kind":"directory","uid":identities["kernel"]["uid"],"gid":socket_gid,"mode":0o750},
             {"path":RELEASE_ROOT+"/"+release,"kind":"directory","uid":0,"gid":None,"mode":None},
             {"path":RELEASE_ROOT+"/.kernel-owner.lock","kind":"file","uid":0,"gid":0,"mode":0o600}))

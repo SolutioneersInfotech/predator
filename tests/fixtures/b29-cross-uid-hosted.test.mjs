@@ -6,6 +6,8 @@ import {execFileSync,spawn} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import readline from "node:readline";
 import {once} from "node:events";
+import net from "node:net";
+import {monotonicMs} from "../../src/runtime/kernelOwnerReceipt.ts";
 import {crossUidRoot,crossUidDirectory,crossUidPath,crossUidSocketNames} from "../../src/runtime/testnetCrossUidPath.ts";
 import {request,tokenB,board} from "./b29-read-uds-process.mjs";
 const root=crossUidRoot,dir=crossUidDirectory,socket=crossUidPath("control.sock");
@@ -91,6 +93,28 @@ test("isolated distinct kernel/API effective UIDs: exact socket custody, pinned 
   const accepted=await allApi.ask({action:"raw-all",name});assert.deepEqual(accepted,{responses:[{fixture:name,accepted:true}]});
  }
  assert.deepEqual(await all.ask({action:"all-count"}),{calls:crossUidSocketNames});
+ // Actual root-owned supervisor socket, synthetic kernel scan challenge.
+ // Existing physical host custody fixture authenticates the peer separately.
+ const supervisor=root+"/readiness.sock";assert.equal(existsSync(supervisor),false);
+ let answerResolve,answerReject;const answer=new Promise((r,j)=>{answerResolve=r;answerReject=j;});answer.catch(()=>{});
+ const challengeServer=net.createServer(s=>{
+  s.on("error",answerReject);let bytes=Buffer.alloc(0);
+  const q={revision:"b29-kernel-scan-challenge.1",nonce:"e".repeat(64),issuedMonoMs:monotonicMs()},body=Buffer.from(JSON.stringify(q));const header=Buffer.alloc(4);header.writeUInt32BE(body.length);
+  s.on("data",chunk=>{
+   bytes=Buffer.concat([bytes,chunk]);if(bytes.length>1028){s.destroy();answerReject(Error("fixture frame overflow"));return;}
+   if(bytes.length<4)return;const len=bytes.readUInt32BE(0);if(bytes.length<4+len)return;
+   try{assert.equal(bytes.length,len+4);const got=JSON.parse(bytes.subarray(4).toString());assert.equal(got.nonce,q.nonce);assert.equal(got.issuedMonoMs,q.issuedMonoMs);assert.ok(got.scanMonoMs<=got.observedMonoMs);answerResolve(true);}catch(e){answerReject(e);}
+   s.end();
+  });s.write(Buffer.concat([header,body]));
+ });
+ try{
+  await bounded(new Promise((r,j)=>{challengeServer.once("error",j);challengeServer.listen(supervisor,r);}),"root fixture bind");
+  chownSync(supervisor,0,2103);chmodSync(supervisor,0o660);pathMode(supervisor,0,2103,0o660);
+  chmodSync(supervisor,0o666);assert.deepEqual(await all.ask({action:"supervisor-answer"}),{answered:false});
+  chmodSync(supervisor,0o660);assert.deepEqual(await all.ask({action:"supervisor-answer"}),{answered:true});assert.equal(await bounded(answer,"root fixture answer"),true);
+ }finally{await bounded(new Promise(r=>challengeServer.close(r)),"root fixture close");}
+ assert.equal(existsSync(supervisor),false);
+
  // Actual unprivileged root-file reader on this disposable /run tmpfs.
  // Root data is a synthetic format/custody test, not a physical owner proof.
  const readinessDir="/run/tradeastra-kernel-readiness",file=readinessDir+"/paper.json";
