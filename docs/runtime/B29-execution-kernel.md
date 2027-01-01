@@ -266,3 +266,24 @@ mutation rolled back; verify current authorized status before any deliberate
 new enrollment. The mock GET and native AF_UNIX/mTLS fixtures use synthetic
 credentials only. No provider calls, database migrations or runtime wiring
 are introduced by this stage.
+
+### Staged broker disconnect capability
+
+The dedicated fixed `disconnect.sock` uses the independent
+`testnet-control-disconnect.1` protocol, disabled by default and not wired
+in production. Only the existing empty request is accepted; no caller scope,
+force, stale snapshot, or alternative operation is admitted. The token-derived
+member/tenant, exact session revision, required account/bot/audit grants,
+origin and CSRF are checked before preparation, at the existing service's final
+authority fence, and before disclosing a successful result.
+
+The sole implementation is the existing safe `service.disconnect` from #148.
+It performs the fresh owner-bound GET-only flat-account verification, complete
+journal reconciliation, canonical generation/cut and transactional deletion
+checks. The private ABI does not duplicate that logic, expose credentials or
+return a cached snapshot: success is only the existing canonical empty
+disconnected status. Any failure after preparation starts or a lost response
+is outcome unknown, never a claim that no deletion occurred. There is no
+automatic retry or command receipt. An explicit subsequent authorized request
+may observe already disconnected without any additional mutation or GET.
+No provider access, runtime wire-up or migration is introduced here.
