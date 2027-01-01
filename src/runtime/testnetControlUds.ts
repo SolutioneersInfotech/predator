@@ -10,6 +10,8 @@ import {retirementProtocol,retirementMaxAge,encodeRetirement,decodeRetirementRep
 
 import {refreshProtocol,refreshMaxAge,encodeRefresh,decodeRefreshReply,type RefreshRequest,type RefreshReply,type createRefreshDispatcher} from "./testnetControlRefresh.js";
 
+import {admissionProtocol,admissionMaxAge,encodeAdmission,decodeAdmissionReply,type AdmissionRequest,type AdmissionReply,type createAdmissionDispatcher} from "./testnetControlAdmission.js";
+
 type LocalPeer={path:string;ownerUid:number;ca:Buffer;cert:Buffer;key:Buffer;peerFingerprint256:string};
 const pins=/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/;
 const unavailable=()=>Error("testnet_control_unavailable");
@@ -164,7 +166,7 @@ async function startPrivateServer(config:LocalPeer,dispatch:Dispatch,lifetime=re
 // Fixed protocol admission at the socket boundary, independent of the
 // structurally similar injected dispatcher. A mispaired dispatcher cannot see
 // a frame for the other capability; no client-selected protocol negotiation.
-function bindPrivateProtocol(expected:typeof readProtocol|typeof commandProtocol|typeof retirementProtocol|typeof refreshProtocol,dispatch:Dispatch){
+function bindPrivateProtocol(expected:typeof readProtocol|typeof commandProtocol|typeof retirementProtocol|typeof refreshProtocol|typeof admissionProtocol,dispatch:Dispatch){
     return async(frame:Buffer,signal?:AbortSignal)=>{
         try{
             if(!Buffer.isBuffer(frame)||frame.length<2||frame.length>readMaxRequest)throw unavailable();
@@ -172,7 +174,7 @@ function bindPrivateProtocol(expected:typeof readProtocol|typeof commandProtocol
             if(!v||typeof v!=="object"||Array.isArray(v)||JSON.stringify(v)!==text||
                (v as {protocol?:unknown}).protocol!==expected)throw unavailable();
         }catch{
-            return Buffer.from(JSON.stringify({protocol:expected,...(expected===commandProtocol?{operation:"bot-lifecycle"}:expected===retirementProtocol?{operation:"retirement",action:null}:expected===refreshProtocol?{operation:"broker-refresh"}:{}),
+            return Buffer.from(JSON.stringify({protocol:expected,...(expected===commandProtocol?{operation:"bot-lifecycle"}:expected===retirementProtocol?{operation:"retirement",action:null}:expected===refreshProtocol?{operation:"broker-refresh"}:expected===admissionProtocol?{operation:"bot-admission"}:{}),
                 requestId:null,ok:false,code:"invalid_request"}),"utf8");
         }
         return dispatch(frame,signal);
@@ -182,7 +184,7 @@ export function bindPrivateReadProtocol(dispatch:(frame:Buffer)=>Promise<Buffer>
 export function bindPrivateCommandProtocol(dispatch:ReturnType<typeof createCommandDispatcher>){return bindPrivateProtocol(commandProtocol,dispatch);}
 export function bindPrivateRetirementProtocol(dispatch:ReturnType<typeof createRetirementDispatcher>){return bindPrivateProtocol(retirementProtocol,dispatch);}
 export function startPrivateReadServer(config:LocalPeer,dispatch:(frame:Buffer)=>Promise<Buffer>){
-    if(["command.sock","retirement.sock","refresh.sock"].includes(basename(config.path)))return Promise.reject(unavailable());
+    if(["command.sock","retirement.sock","refresh.sock","admission.sock"].includes(basename(config.path)))return Promise.reject(unavailable());
     return startPrivateServer(config,bindPrivateReadProtocol(dispatch));
 }
 export function startPrivateCommandServer(config:LocalPeer,dispatch:ReturnType<typeof createCommandDispatcher>){
@@ -227,7 +229,7 @@ function privateClient(config:LocalPeer,lifetime=readMaxAge){
 }
 
 export function createPrivateReadClient(config:LocalPeer){
-    if(["command.sock","retirement.sock","refresh.sock"].includes(basename(config.path)))throw unavailable();
+    if(["command.sock","retirement.sock","refresh.sock","admission.sock"].includes(basename(config.path)))throw unavailable();
     const call=privateClient(config);
     return <O extends ReadRequest["operation"]>(request:ReadRequest&{operation:O})=>
       call(request,(input:typeof request)=>encodeControlRead(input),(reply,expected)=>decodeControlRead<O>(reply,expected));
@@ -253,4 +255,15 @@ export function createPrivateRefreshClient(config:LocalPeer){
     if(basename(config.path)!=="refresh.sock")throw unavailable();
     const call=privateClient(config,refreshMaxAge);
     return (request:RefreshRequest):Promise<RefreshReply>=>call(request,encodeRefresh,decodeRefreshReply,true);
+}
+
+export function bindPrivateAdmissionProtocol(dispatch:ReturnType<typeof createAdmissionDispatcher>){return bindPrivateProtocol(admissionProtocol,dispatch);}
+export function startPrivateAdmissionServer(config:LocalPeer,dispatch:ReturnType<typeof createAdmissionDispatcher>){
+    if(basename(config.path)!=="admission.sock")return Promise.reject(unavailable());
+    return startPrivateServer(config,bindPrivateAdmissionProtocol(dispatch),admissionMaxAge,4);
+}
+export function createPrivateAdmissionClient(config:LocalPeer){
+    if(basename(config.path)!=="admission.sock")throw unavailable();
+    const call=privateClient(config,admissionMaxAge);
+    return (request:AdmissionRequest):Promise<AdmissionReply>=>call(request,encodeAdmission,decodeAdmissionReply,true);
 }
