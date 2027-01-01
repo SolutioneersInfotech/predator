@@ -371,7 +371,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
          lock.tenantId!==scope.tenantId||lock.memberId!==scope.memberId)throw new TestnetBusyError();
       const args=[scope.tenantId,scope.memberId,expected.generation,expected.venueUserId,expected.lastVerifiedAt,JSON.stringify(expected.snapshot),expected.readStartedAt];
       const apply=async()=>{
-        let committed=false;
+        let committed=false,commitAdmitted=false;
         try{
           // Stable MVCC evidence without locking account/bot rows during
           // expensive journal qualification. The canonical venue lock
@@ -400,6 +400,15 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
               where ((r.tenant_id,r.member_id)=($1,$2) or (b.tenant_id,b.member_id)=($1,$2))
                 and ((r.tenant_id,r.member_id,r.instrument) is distinct from (b.tenant_id,b.member_id,b.instrument_id)
                   or r.venue<>$3)
+            union all select from ta_testnet.intent i
+              where (i.tenant_id,i.member_id)=($1,$2) and i.venue_order_id is not null
+              group by case when i.venue_order_id ~ '^[0-9]{1,20}$'
+                then coalesce(nullif(ltrim(i.venue_order_id,'0'),''),'0') else i.venue_order_id end
+              having count(*)>1
+            union all select from ta_testnet.fill f join ta_testnet.bot b on b.id=f.bot_id
+              where (b.tenant_id,b.member_id)=($1,$2)
+                and f.venue_id ~* '^([0-9a-f]{32}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$'
+              group by lower(replace(f.venue_id,'-','')) having count(*)>1
             ) as clean`,[scope.tenantId,scope.memberId,expected.venueUserId]);
           if(proof?.clean!==true||!await transaction.run(held,()=>verifyJournal(bots.filter(b=>!b.disposed).map(b=>b.id))))return false;
           // Only the bounded final commit holds exclusive broker/bot rows.
@@ -442,10 +451,14 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
             where tenant_id=$1 and member_id=$2 and state in ('running','paused')`,args.slice(0,2));
           if(!lock.active)throw new TestnetBusyError();
           if(performance.now()>commitDeadline)return false;
+          // A failed or lost COMMIT acknowledgment cannot prove the
+          // credentials remain connected; surface an unknown outcome, then
+          // require an explicit, currently authorized repeat.
+          commitAdmitted=true;
           await held.query("commit");committed=true;
           return true;
         }catch(error){
-          if(["40001","55P03","57014"].includes((error as {code?:string}).code??""))return false;
+          if(!commitAdmitted&&["40001","55P03","57014"].includes((error as {code?:string}).code??""))return false;
           throw error;
         }finally{
           if(!committed)await held.query("rollback").catch(()=>{});

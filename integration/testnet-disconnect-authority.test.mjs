@@ -97,6 +97,35 @@ test("disconnect HTTP authority, fresh flat CAS, durable pending/intent fences a
    }finally{if(attempt==="gate")await db.query("update ta_testnet.release_admission set attempt_sha=null,requested_at=null where singleton and attempt_sha=$1",[gate]);}
  }
  mode="normal";transportMode="normal";hook=async()=>{};
+ // Retired historical records are immutable, not a reason to overlook
+ // contradictory account-wide ownership. Even if both bots have an
+ // authorized disposition, duplicate canonical order/fill identity blocks.
+ for(const collision of ["order","fill"]){
+   f=await fixture();await reset();phase=0;
+   await db.query("update ta_testnet.bot set state='stopped' where id=$1",[f.bot.id]);
+   const other={...f.bot,id:randomUUID(),state:"stopped"};
+   await store.insertBot(other);
+   const account=await current(),alias=randomUUID();
+   for(const [i,b] of [f.bot,other].entries()){
+     const client=randomUUID().replaceAll("-","");
+     const order=collision==="order"?(i===0?"123":"00123"):String(400+i);
+     const fill=collision==="fill"?(i===0?alias:alias.replaceAll("-","").toUpperCase()):randomUUID();
+     await db.query(`insert into ta_testnet.intent(client_id,bot_id,tenant_id,member_id,instrument_id,terms,reservation,state,venue_order_id)
+       values($1,$2,$3,$4,$5,'{}','0','observed_filled',$6)`,[client,b.id,b.tenantId,b.memberId,b.instrumentId,order]);
+     await db.query("insert into ta_testnet.fill(venue_id,client_id,bot_id,facts) values($1,$2,$3,'{}')",[fill,client,b.id]);
+     // Synthetic admin fixture only; no actual retirement/provider action.
+     await db.query(`insert into ta_testnet.retirement(bot_id,tenant_id,member_id,generation,venue,instrument,kind,revision,evidence)
+       values($1,$2,$3,$4,$5,$6,'archive',1,'{}')`,[b.id,b.tenantId,b.memberId,account.generation,account.venueUserId,b.instrumentId]);
+   }
+   let storeEntered=false,journalEntered=false;
+   const original=store.deleteBrokerVerified.bind(store);
+   store.deleteBrokerVerified=(scope,proof,check)=>{storeEntered=true;return original(scope,proof,ids=>{journalEntered=true;return check(ids);});};
+   try{
+     assert.equal((await request(f)).status,409,collision);
+     assert.equal(storeEntered,true);assert.equal(journalEntered,false);
+     assert.deepEqual((await current()).encryptedCredentials,account.encryptedCredentials);
+   }finally{store.deleteBrokerVerified=original;}
+ }
  const delay=()=>new Promise(resolve=>setTimeout(resolve,30));
  // Stop is the first durable lock holder. Disconnect cannot erase a
  // credential after that already-committed pending emergency stop.
@@ -180,4 +209,25 @@ test("disconnect HTTP authority, fresh flat CAS, durable pending/intent fences a
  assert.equal((await request(f)).status,503);assert.equal((await current()).state,"disconnected");
  n=calls.length;phase=0;mode="normal";assert.equal((await request(f)).status,200);
  assert.equal(calls.length,n);assert.equal((await current()).generation,String(BigInt(initial)+1n));
+ // Lost actual PostgreSQL COMMIT acknowledgment (including timeout code)
+ // is a 503 unknown outcome, never a false 409 that claims no deletion.
+ f=await fixture();await reset();phase=0;mode="normal";
+ const committedGeneration=(await current()).generation;
+ const lockMethod=store.withLock.bind(store);
+ store.withLock=(scope,key,work,venue)=>lockMethod(scope,key,async client=>{
+   if(key==="disconnect"){
+     const query=client.query.bind(client);
+     client.query=async(text,...args)=>{
+       const result=await query(text,...args);
+       if(text==="commit")throw Object.assign(Error("synthetic lost commit acknowledgement"),{code:"57014"});
+       return result;
+     };
+   }
+   return work(client);
+ },venue);
+ try{assert.equal((await request(f)).status,503);}
+ finally{store.withLock=lockMethod;}
+ assert.equal((await current()).state,"disconnected");
+ n=calls.length;phase=0;assert.equal((await request(f)).status,200);
+ assert.equal(calls.length,n);assert.equal((await current()).generation,String(BigInt(committedGeneration)+1n));
 });
