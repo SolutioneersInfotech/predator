@@ -25,6 +25,9 @@ import {selfProfile} from "./selfProfile.js";
 import {pendingInvitation,workspaceAccess} from "./workspaceAccess.js";
 import {brokerConnections} from "../brokers/upstox/router.js";
 import {marketRouter} from "./market.js";
+import {intelligenceRouter} from "./intelligence.js";
+import {deltaPublic,deltaPublicTransport} from "../marketData/delta/public.js";
+import type {MarketDataProvider} from "../marketData/public/provider.js";
 
 type Identity=Awaited<ReturnType<typeof createStagedApiIdentityPorts>>;
 type Data=Awaited<ReturnType<typeof createStagedApiDataPorts>>;
@@ -67,10 +70,10 @@ function validate(options:StagedOptions){
 // Trusted already-constructed internal component assembly. Local synthetic PG
 // fixture supplies mocked kernel replies here, never alternate role credentials.
 // Only the explicit public factory below builds actual private mTLS clients.
-export function assembleStagedApi(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,request:typeof fetch=async()=>{throw unavailable();}){
- return assemble(env,identity,data,clients,issuer,peerReady,"fixture_unverified",request,()=>{throw unavailable();});
+export function assembleStagedApi(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,request:typeof fetch=async()=>{throw unavailable();},source?:MarketDataProvider,clock=Date.now){
+ return assemble(env,identity,data,clients,issuer,peerReady,"fixture_unverified",request,()=>{throw unavailable();},source,clock);
 }
-async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned",request:typeof fetch,connect?:Parameters<typeof brokerConnections>[5]){
+async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned",request:typeof fetch,connect?:Parameters<typeof brokerConnections>[5],fixtureSource?:MarketDataProvider,intelligenceNow=Date.now){
  const origin=env.TA_ORIGIN;
  let closed=false,ready=false,attached=false,checking:Promise<boolean>|undefined,closing:Promise<void>|undefined;
  let closeStreams=()=>{};
@@ -124,13 +127,20 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   disposers.push(()=>connections.close());
   extension.use("/workspace-access",access.router);
   extension.use("/broker-connections",connections.router);
-  // Public REST only. A final current session fence runs after the bounded
-  // provider read, never while waiting for that read. Intelligence licensed
-  // grants, news and public/private socket parity remain separate work.
-  extension.use("/market/intelligence",noStoreUnavailable);
-  extension.use("/market",marketRouter(request,Date.now,undefined,async(token,session)=>{
+  // Public REST only. Final current authority is checked after the bounded
+  // provider read; no DB session lock is held during provider I/O. Current
+  // protected split profile admits no licensed intelligence/news config.
+  // The router therefore denies absent rights before requesting a provider.
+  const authorizeOutput=async(token:string,session:Parameters<typeof auth.withSession>[1])=>{
    try{await auth.withSession(token,session,async()=>{});return !closed&&ready&&!checking;}catch{return false;}
-  }));
+  };
+  const source=fixtureSource??deltaPublic("india-testnet",{...deltaPublicTransport(),fetch:request,connect:()=>{throw unavailable();}});
+  try{
+   const intelligence=intelligenceRouter(env,token=>auth.readPassive(token),source,request,intelligenceNow,authorizeOutput);
+   disposers.push(()=>intelligence.close());
+   extension.use("/market",intelligence.router);
+  }catch(error){source.close();throw error;}
+  extension.use("/market",marketRouter(request,Date.now,undefined,authorizeOutput));
   extension.use("/profile",selfProfile(directory,auth));
   extension.use("/notifications",picks.notifications.router);
   extension.use("/strategy-backtests",strategy.router);

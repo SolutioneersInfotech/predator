@@ -163,8 +163,16 @@ try{
  // explicitly mocked; real split-UID mTLS is a separate hosted rehearsal.
  await dataPorts.close();await ports.close();
  ports=await createStagedApiIdentityPorts(env);dataPorts=await createStagedApiDataPorts(env);
+ const intelligenceNow=Math.floor(Date.now()/300000)*300000+5000;
+ const intelligenceProduct={provider:"delta-india",environment:"india-testnet",symbol:"BTCUSD",market:"crypto",kind:"perpetual",
+  instrumentKey:"a".repeat(64),revision:"b".repeat(64),underlying:"BTC",historyEligible:true};
+ const intelligenceGrant={...intelligenceProduct,tenantId:a.tenantId,memberId:a.memberId,newsName:"Bitcoin",newsDisplay:true,aiProcessing:false,aiProviders:[],
+  analysis:true,retention:true,display:true,expiresAt:intelligenceNow+3600000,frames:["5m","1m"]};
+ // The explicit fixture-only assembly below supplies synthetic rights and a
+ // fake news key. The actual split profile still rejects these fields.
  const stagedEnv={...env,TA_ORIGIN:"https://tradeastra.solutioneers.in",TA_OIDC_ISSUER:"https://auth.solutioneers.in",TA_OIDC_CLIENT_ID:"fixture-web",TA_WORKSPACE_SECRET_KEY:pw(),
-  TA_MARKET_PICKS:"1",TA_INTELLIGENCE_PICKS:"1",TA_ONCHAIN_SPOT_PICKS:"1",TA_SYNTHETIC_PICKS:"1",TA_STRATEGY_SIMULATION:"1"};
+  TA_MARKET_PICKS:"1",TA_INTELLIGENCE_PICKS:"1",TA_ONCHAIN_SPOT_PICKS:"1",TA_SYNTHETIC_PICKS:"1",TA_STRATEGY_SIMULATION:"1",
+  TA_INTELLIGENCE_GRANTS:JSON.stringify([intelligenceGrant]),NEWS_API_KEY:pw(),TA_NEWS_DISCOVERY_PROVIDER:"newsapi",TA_NEWS_ANALYSIS_PROVIDER:"none",TA_INTELLIGENCE_AI_PER_HOUR:"0"};
  const health={fresh:false,state:"disconnected",lastVerifiedAt:null,failures:0,retryAt:null};
  const calls=[],watchCalls=[];let available=true,marker="a".repeat(64),peerBarrier,peerEntered,releaseHealthy;
  const noMutation=async()=>{throw Error("Unexpected fixture mutation");};
@@ -175,9 +183,25 @@ try{
  // credentials, browser exchange, WebSocket, quote or order reaches a venue.
  const providerCalls=[],fixtureSecret=pw(),fixtureToken=pw(),fixtureAccount="U1";
  let marketEntered,marketRelease,holdMarket=false;
+ let intelligenceEntered,intelligenceRelease,holdIntelligence=false,discoveryCount=0,historyCount=0,newsCount=0,sourceClosed=false;
+ const intelligenceSource={
+  async discover(){discoveryCount++;return [intelligenceProduct];},
+  resolve(key,revision){assert.equal(key,intelligenceProduct.instrumentKey);assert.equal(revision,intelligenceProduct.revision);return intelligenceProduct;},
+  async history(product,frame,start,end){
+   historyCount++;assert.equal(product,intelligenceProduct);
+   if(holdIntelligence){intelligenceEntered();await new Promise(resolve=>intelligenceRelease=resolve);}
+   const step=frame==="5m"?300000:60000;assert.equal(end-start,80*step);
+   return {missing:[],candles:Array.from({length:80},(_,i)=>{const opensAt=start+i*step,price=String(100+i);
+    return {product,resolution:frame,opensAt,closesAt:opensAt+step,availableAt:intelligenceNow,basis:"traded",finality:"closed_at_retrieval",open:price,low:price,high:price,close:price};})};
+  },close(){sourceClosed=true;}
+ };
  const providerMock=async(input,init)=>{
   const url=new URL(input),method=init?.method??"GET";providerCalls.push([url.origin,url.pathname,method]);
   assert.equal(init?.redirect,"error");
+  if(url.hostname==="newsapi.org"){
+   assert.equal(method,"GET");newsCount++;
+   return Response.json({status:"ok",articles:[{title:"Bitcoin market update",source:{name:"Fixture publisher"},description:"Bitcoin prices advanced.",url:"https://publisher.invalid/story",publishedAt:new Date(intelligenceNow-60000).toISOString()}]});
+  }
   if(url.origin==="https://api.upstox.com"){
    if(url.pathname==="/v2/login/authorization/token"){
     assert.equal(method,"POST");assert.equal(init.body.get("client_secret"),fixtureSecret);
@@ -197,7 +221,7 @@ try{
   }
   throw Error("Unexpected fixture provider request");
  };
- composition=await assembleStagedApi(stagedEnv,ports,dataPorts,clientsMock,issuerMock,async()=>{if(peerBarrier){peerEntered?.();await peerBarrier;}if(!available)throw Error("fixture unavailable");},providerMock);
+ composition=await assembleStagedApi(stagedEnv,ports,dataPorts,clientsMock,issuerMock,async()=>{if(peerBarrier){peerEntered?.();await peerBarrier;}if(!available)throw Error("fixture unavailable");},providerMock,intelligenceSource,()=>intelligenceNow);
  let composedServer=await new Promise(resolve=>{const s=composition.app.listen(0,"127.0.0.1",()=>resolve(s));});
  try{
   let base="http://127.0.0.1:"+composedServer.address().port;
@@ -283,7 +307,11 @@ try{
   assert.equal((await anonymous("/api/v1/market")).status,401);
   const market=await get("/api/v1/market?classification=v1");assert.equal(market.status,200);
   assert.equal((await market.json()).quotes[0].symbol,"BTCUSD");
-  assert.equal((await get("/api/v1/market/intelligence")).status,503);
+  assert.equal((await get("/api/v1/market/intelligence")).status,422);
+  const intelligencePath="/api/v1/market/intelligence?provider=delta-india&environment=india-testnet&symbol=BTCUSD&frame=5m&availability=v2";
+  assert.equal((await anonymous(intelligencePath)).status,401);
+  assert.equal((await get(intelligencePath,other)).status,403);
+  assert.equal(discoveryCount+historyCount+newsCount,0);
   // Revoke another member while an authorized public market request waits.
   // No session DB transaction is retained during provider I/O; final fence
   // denies disclosure even though the bounded provider mock returned.
@@ -297,6 +325,19 @@ try{
   assert.ok(marketCalls.every(x=>x[0]==="https://cdn-ind.testnet.deltaex.org"&&x[2]==="GET"));
   assert.equal(marketCalls.filter(x=>x[1]==="/v2/history/candles").length,1);
   assert.ok(marketCalls.filter(x=>x[1]==="/v2/tickers").length>=1&&marketCalls.filter(x=>x[1]==="/v2/tickers").length<=2);
+  // Qualified synthetic technical and publisher evidence use the real
+  // current dedicated session role, with no AI budget and no venue request.
+  const intelligence=await get(intelligencePath);assert.equal(intelligence.status,200);
+  const evidence=await intelligence.json();assert.equal(evidence.technicalState,"fresh");assert.equal(evidence.news.items[0].url,"https://publisher.invalid/story");
+  assert.equal(newsCount,1);assert.equal(historyCount,1);
+  assert.ok(!JSON.stringify(evidence).includes(stagedEnv.NEWS_API_KEY));
+  const otherSession=await ports.auth.issue(a.issuer,a.subject,a.tenantId);
+  let enterIntelligence;const intelligenceWaiting=new Promise(resolve=>enterIntelligence=resolve);intelligenceEntered=enterIntelligence;holdIntelligence=true;
+  const pendingIntelligence=get(intelligencePath.replace("frame=5m","frame=1m"),{Cookie:"__Host-ta_session="+otherSession.token});
+  await Promise.race([intelligenceWaiting,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error("intelligence checkpoint unavailable")),5000);t.unref();})]);
+  await ports.auth.revoke(otherSession.token,otherSession.session.csrfToken);intelligenceRelease();
+  assert.equal((await pendingIntelligence).status,403);holdIntelligence=false;
+  assert.equal(newsCount,1);assert.equal(historyCount,2);
   assert.equal((await post("/api/v1/ws-tickets",{},csrf)).status,503);
   const monitoring=await get("/api/v1/testnet/sync-health");
   assert.equal(monitoring.status,200);assert.deepEqual(await monitoring.json(),health);
@@ -351,10 +392,10 @@ try{
   assert.equal((await anonymous("/health")).status,200);
   assert.equal((await post("/api/v1/session/revoke",{},csrf)).status,204);
   assert.equal((await get("/api/v1/testnet/sync-health")).status,401);assert.equal(calls.length,1);
-  await composition.close();assert.equal(await composition.verify(),false);
+  await composition.close();assert.equal(sourceClosed,true);assert.equal(await composition.verify(),false);
   assert.equal((await anonymous("/health")).status,503);
- }finally{releaseHealthy?.();await composition.close();await new Promise(resolve=>composedServer.close(resolve));}
- console.log("PASS composed staged API with actual isolated cookie session, scoped data routers, mock kernel IPC, readiness/closed/role drift and denied provider routes");
+ }finally{releaseHealthy?.();marketRelease?.();intelligenceRelease?.();await composition.close();await new Promise(resolve=>composedServer.close(resolve));}
+ console.log("PASS composed staged API with actual isolated cookie session, scoped data routers, mock kernel IPC, readiness/closed/role drift, scoped vault and qualified mock market intelligence routes");
 
  console.log("PASS disposable PG16 dedicated API data roles, read-only mixed-job wrappers, actual synthetic linear/PAPER stores and complete 735-event replay, routed resource list, no worker or TESTNET privilege");
 }finally{
