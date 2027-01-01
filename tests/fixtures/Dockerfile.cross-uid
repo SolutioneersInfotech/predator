@@ -1,0 +1,3 @@
+# Isolated hosted fixture only, never production. Same Node version as foundation.
+FROM node:24.22.3-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends openssl util-linux acl && rm -rf /var/lib/apt/lists/*
