@@ -23,6 +23,9 @@ export function cookie(req: Request,name:string):string {
 export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
     const random=()=>randomBytes(32).toString("base64url");
     const pending=new Map<string,{state:string;nonce:string;verifier:string;expires:number}>();
+    // A consumed attempt remains cancelable while exchange or session issuance is in flight.
+    // It counts against the same bounded capacity and cannot be exchanged again.
+    const inFlight=new Map<string,{canceled:boolean}>();
     const redirectUri=origin+"/api/v1/auth/callback";
     return {
         begin(res:Response,interactive=false) {
@@ -30,7 +33,7 @@ export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
             const endpoint=new URL(issuer.authorizationEndpoint);
             if(endpoint.protocol!=="https:" || endpoint.username || endpoint.password) throw Error("unavailable");
             for(const [key,login] of pending) if(login.expires<=Date.now()) pending.delete(key);
-            if(pending.size>=1024) throw Error("unavailable");
+            if(pending.size+inFlight.size>=1024) throw Error("unavailable");
             const browser=random(),state=random(),nonce=random(),verifier=random();
             pending.set(browser,{state,nonce,verifier,expires:Date.now()+LOGIN_ATTEMPT_TTL_MS});
             endpoint.search=new URLSearchParams({response_type:"code",scope:"openid",client_id:issuer.clientId,
@@ -39,7 +42,16 @@ export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
             if(interactive) endpoint.searchParams.set("prompt","login");
             res.cookie("__Host-ta_login",browser,{...cookieOptions,maxAge:LOGIN_ATTEMPT_TTL_MS}).redirect(303,endpoint.href);
         },
-        async finish(req:Request,res:Response) {
+        cancel(req:Request,res:Response) {
+            const browser=cookie(req,"__Host-ta_login");
+            if(browser){
+                pending.delete(browser);
+                const active=inFlight.get(browser);
+                if(active)active.canceled=true;
+            }
+            res.clearCookie("__Host-ta_login",cookieOptions);
+        },
+        async finish(req:Request,res:Response,complete:(identity:Awaited<ReturnType<VerifiedIssuer["exchange"]>>,current:()=>boolean)=>Promise<void>) {
             if(!issuer) throw Error("unavailable");
             const browser=cookie(req,"__Host-ta_login"), login=pending.get(browser);
             const {code,state,iss}=req.query;
@@ -63,8 +75,16 @@ export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
             res.clearCookie("__Host-ta_login",cookieOptions);
             if(iss!==undefined&&typeof iss!=="string")throw Error("invalid_login");
             if(typeof code!=="string" || !code || code.length>4096)throw Error("invalid_login");
-            try {return await issuer.exchange({code,nonce:login.nonce,verifier:login.verifier,redirectUri,state:login.state,...(typeof iss==="string"?{responseIssuer:iss}:{})});}
-            catch {throw Error("invalid_login");}
+            const active={canceled:false};
+            inFlight.set(browser,active);
+            const current=()=>!active.canceled&&inFlight.get(browser)===active;
+            try {
+                let identity:Awaited<ReturnType<VerifiedIssuer["exchange"]>>;
+                try {identity=await issuer.exchange({code,nonce:login.nonce,verifier:login.verifier,redirectUri,state:login.state,...(typeof iss==="string"?{responseIssuer:iss}:{})});}
+                catch {throw Error("invalid_login");}
+                if(!current())throw Error("invalid_login");
+                await complete(identity,current);
+            }finally{inFlight.delete(browser);}
         }
     };
 }
