@@ -151,6 +151,76 @@ def build_launch_manifest(attestation,release,closure_digest,socket_gid,paper_gi
         "heartbeatLossDoesNotProveExit":True,"independentApiRelease":"UNVERIFIED_SEPARATE_ARTIFACT_AND_ABI_REQUIRED",
         "actualOwner":"unverified","blockers":list(plan["blockers"])}
 
+# Exact reviewed protocol labels are necessary, but not sufficient for a
+# re-pin. Independent content and schema digest qualification is also required.
+API_REPIN_PROTOCOLS={
+ "control.sock":"testnet-control-read.2",
+ "command.sock":"testnet-control-command.1",
+ "retirement.sock":"testnet-control-retirement.1",
+ "refresh.sock":"testnet-control-refresh.1",
+ "admission.sock":"testnet-control-admission.1",
+ "reveal.sock":"testnet-control-reveal.1",
+ "enroll.sock":"testnet-control-enroll.1",
+ "disconnect.sock":"testnet-control-disconnect.1"
+}
+API_REPIN_MAX_OBSERVATION_MS=10000
+
+def compare_independent_api_repin(approval,kernel_pin,kernel_measured,kernel_compatibility,before,after,lock,observed_kernel,observed_api,now_mono_ms):
+    """Offline evidence comparison only. Every expected pin/digest and measured
+    fact must be independently supplied by the trusted reviewer. No host read,
+    unit launch, compatibility inference, receipt issuance, or owner promotion.
+    """
+    try:
+        require(exact(approval,("revision","kernelRelease","kernelClosureDigest","apiRelease","apiClosureDigest",
+            "apiFragmentDigest","apiUid","abiContractDigest","schemaDigest","protocols")))
+        require(approval["revision"]=="b29-independent-api-repin.1" and identity(approval["apiUid"]))
+        require(all(token(approval[k],r"[a-f0-9]{40}") for k in ("kernelRelease","apiRelease")) and
+            approval["kernelRelease"]!=approval["apiRelease"])
+        require(all(token(approval[k],r"[a-f0-9]{64}") for k in ("kernelClosureDigest","apiClosureDigest","apiFragmentDigest","abiContractDigest","schemaDigest")))
+        require(exact(approval["protocols"],API_REPIN_PROTOCOLS) and approval["protocols"]==API_REPIN_PROTOCOLS)
+        compat={"protocols":API_REPIN_PROTOCOLS,"abiContractDigest":approval["abiContractDigest"],"schemaDigest":approval["schemaDigest"]}
+        require(kernel_compatibility==compat)
+        require(exact(kernel_pin,("release","closureDigest","kernelUid","socketGid","kernel","lockFd","lockIdentity")) and
+            kernel_pin["release"]==approval["kernelRelease"] and kernel_pin["closureDigest"]==approval["kernelClosureDigest"] and
+            kernel_pin["lockFd"]==_custody.STAGED_KERNEL_LOCK_FD and approval["apiUid"]!=kernel_pin["kernelUid"])
+        def artifact(value,sha,digest):
+            require(exact(value,("format","release","digest","entries","bytes")) and value["format"]=="tradeastra-kernel-full-artifact-v1" and
+                value["release"]==sha and value["digest"]==digest and uint(value["entries"]) and value["entries"]>0 and uint(value["bytes"]))
+        artifact(kernel_measured,approval["kernelRelease"],approval["kernelClosureDigest"])
+        def pair(v):
+            require(type(v) in (tuple,list) and len(v)==2 and all(uint(x) for x in v) and v[1]>0)
+            return tuple(v)
+        def pin(v):
+            require(exact(v,("pid","starttime","cgroup","cwd","exe")) and uint(v["pid"]) and v["pid"]>1 and uint(v["starttime"]) and v["starttime"]>0)
+            return {**v,"cwd":pair(v["cwd"]),"exe":pair(v["exe"])}
+        def process(v):
+            require(exact(v,("pid","starttime","cgroup","cwd","exe","uids","gids","groups","capEff","capPrm","capInh","noNewPrivs","state")))
+            require(all(type(v[k]) in (tuple,list) and all(uint(x) for x in v[k]) for k in ("uids","gids","groups")) and
+                all(uint(v[k]) for k in ("pid","starttime","capEff","capPrm","capInh","noNewPrivs")))
+            return {**v,"cwd":pair(v["cwd"]),"exe":pair(v["exe"]),"uids":tuple(v["uids"]),"gids":tuple(v["gids"]),"groups":tuple(v["groups"])}
+        def observation(v):
+            require(exact(v,("artifact","unitId","fragmentPath","fragmentDigest","compatibility","releaseIdentity","pin","observedMonoMs")))
+            artifact(v["artifact"],approval["apiRelease"],approval["apiClosureDigest"])
+            require(v["unitId"]==_custody.STAGED_API_UNIT and v["fragmentPath"]==_custody.STAGED_API_FRAGMENT and v["fragmentDigest"]==approval["apiFragmentDigest"])
+            require(v["compatibility"]==compat and uint(v["observedMonoMs"]))
+            identity_pair=pair(v["releaseIdentity"]);captured=pin(v["pin"]);require(identity_pair==captured["cwd"])
+            return {**v,"releaseIdentity":identity_pair,"pin":captured}
+        a,b=observation(before),observation(after)
+        require(uint(now_mono_ms) and a["observedMonoMs"]<=b["observedMonoMs"]<=now_mono_ms and
+            now_mono_ms-a["observedMonoMs"]<API_REPIN_MAX_OBSERVATION_MS)
+        require({k:v for k,v in a.items() if k!="observedMonoMs"}=={k:v for k,v in b.items() if k!="observedMonoMs"})
+        retained=pin(kernel_pin["kernel"])
+        require(retained["cwd"]!=b["releaseIdentity"])
+        kp,ap=process(observed_kernel),process(observed_api)
+        require(kp["state"] in ("R","S") and ap["state"] in ("R","S"))
+        require(exact(lock,("pid","starttime","fd","identity","exclusive")))
+        current_lock={**lock,"identity":pair(lock["identity"])}
+        expected={**kernel_pin,"kernel":retained,"lockIdentity":pair(kernel_pin["lockIdentity"]),"apiUid":approval["apiUid"],"api":b["pin"]}
+        require(_custody.verify_custody(expected,kernel_measured,current_lock,kp,ap))
+        return {"revision":"b29-independent-api-repin.1","status":"matching_offline_repin_evidence_only","activation":"FORBIDDEN",
+            "physicalOwner":"unverified","kernelRelease":kernel_pin["release"],"apiRelease":approval["apiRelease"]}
+    except Exception:raise PlanRejected() from None
+
 def compare_layout(attestation,release,closure_digest,socket_gid,paper_gid,observed):
     """Offline matching records supplied by trusted review; not host attestation."""
     try:

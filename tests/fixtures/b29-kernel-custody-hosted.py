@@ -2,11 +2,13 @@
 Does not run on a connected host, attach to existing containers, or mount host
 runtime/user credentials. Host /proc and cgroup verification is read-only.
 """
-import os,sys,json,subprocess,time,uuid,importlib.util,stat,socket
+import os,sys,json,subprocess,time,uuid,importlib.util,stat,socket,hashlib,copy
 from pathlib import Path
 assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted' and os.environ.get('B29_HOSTED_FIXTURE')=='1' and os.geteuid()==0
 repo=Path(__file__).resolve().parents[2]
 F=repo/'deploy/gcp/kernel-host-custody.py';sp=importlib.util.spec_from_file_location('kernel_host_custody',F);m=importlib.util.module_from_spec(sp);sys.modules[sp.name]=m;sp.loader.exec_module(m)
+# Offline comparison only; no production launcher or systemd interaction.
+ps=importlib.util.spec_from_file_location('split_privilege_plan',repo/'deploy/gcp/split-privilege-plan.py');pm=importlib.util.module_from_spec(ps);sys.modules[ps.name]=pm;ps.loader.exec_module(pm)
 id='b29-custody-fixture-'+uuid.uuid4().hex[:12];rv=id+'-release';sv=id+'-socket';pv=id+'-paper';kn=id+'-kernel';an=id+'-api';pn=id+'-paper';image='b29-kernel-custody-fixture:local';R='a'*40;N='b'*40
 containers=[];volumes=[]
 def docker(*args):return subprocess.check_output(['docker',*args],text=True,timeout=45).strip()
@@ -54,7 +56,7 @@ try:
   image,'python3','-B','/fixture/publication.py')
  assert publication=='HOSTED_ROOT_RECEIPT_PUBLICATION_PASS exact_root_inode_atomic_replace_withdraw_unprivileged_read_only'
  for v in [rv,sv,pv]:docker('volume','create',v);volumes.append(v)
- initial=json.loads(short('init'));expected_artifact=initial['release'];assert expected_artifact['release']==R;li=tuple(initial['lockIdentity'])
+ initial=json.loads(short('init'));expected_artifact=initial['release'];expected_api_artifact=initial['apiRelease'];assert expected_artifact['release']==R and expected_api_artifact['release']==N;li=tuple(initial['lockIdentity'])
  def lock_status(status):
   receipt=json.loads(short('probe-lock'));assert receipt=={'status':status,'lockIdentity':list(li)}
  lock_status('available')
@@ -114,6 +116,39 @@ try:
   expect_reject(lambda:m.issue_paper_readiness(expected,expected_artifact,peer))
   an2=id+'-api2';start(an2,'api');ready(an2,'fixture-api-ready');ap2=policy(an2,2102,N);assert ap2['pid']!=ap['pid'] and ap2['cgroup']!=ap['cgroup'];expected['api']=ap2
   assert verify();expect_reject(lambda:m.prove_physical_exit(handle,kp));lock_status('held')
+  # Independently measured second immutable artifact and current actual
+  # replacement PID/cgroup/UID. ABI+fragment digests below are explicit
+  # SYNTHETIC reviewed labels, never production compatibility evidence.
+  # The actual eight protocol shapes are separately tested; this fixture
+  # proves offline binding and physical custody, not systemd or full ABI.
+  digest=lambda label:hashlib.sha256(label.encode()).hexdigest()
+  compat={'protocols':dict(pm.API_REPIN_PROTOCOLS),'abiContractDigest':digest('synthetic-fixture-abi-contract'),
+          'schemaDigest':digest('synthetic-fixture-schema')}
+  approval={'revision':'b29-independent-api-repin.1','kernelRelease':R,'kernelClosureDigest':expected_artifact['digest'],
+            'apiRelease':N,'apiClosureDigest':expected_api_artifact['digest'],'apiFragmentDigest':digest('synthetic-fixture-api-unit'),'apiUid':2102,**compat}
+  retained={k:expected[k] for k in ('release','closureDigest','kernelUid','socketGid','kernel','lockFd','lockIdentity')}
+  def api_observation():
+   measured=json.loads(short('measure-api'));current=policy(an2,2102,N)
+   assert measured==expected_api_artifact
+   return {'artifact':measured,'unitId':m.STAGED_API_UNIT,'fragmentPath':m.STAGED_API_FRAGMENT,
+    'fragmentDigest':approval['apiFragmentDigest'],'compatibility':copy.deepcopy(compat),'releaseIdentity':current['cwd'],
+    'pin':current,'observedMonoMs':time.monotonic_ns()//1_000_000}
+  before,after=api_observation(),api_observation()
+  evidence=[approval,retained,json.loads(short('measure')),copy.deepcopy(compat),before,after,m.read_lock_owner(li,kp['pid'],7),
+   m.process_snapshot(kp['pid']),m.process_snapshot(ap2['pid']),time.monotonic_ns()//1_000_000]
+  frozen=copy.deepcopy(retained)
+  assert pm.compare_independent_api_repin(*evidence)['status']=='matching_offline_repin_evidence_only'
+  for field in ('apiClosureDigest','apiFragmentDigest','abiContractDigest','schemaDigest'):
+   wrong=copy.deepcopy(evidence);wrong[0][field]='0'*64
+   try:pm.compare_independent_api_repin(*wrong)
+   except pm.PlanRejected:pass
+   else:raise RuntimeError('fixture unapproved API evidence accepted')
+  stale=copy.deepcopy(evidence);stale[-1]=before['observedMonoMs']+pm.API_REPIN_MAX_OBSERVATION_MS
+  try:pm.compare_independent_api_repin(*stale)
+  except pm.PlanRejected:pass
+  else:raise RuntimeError('fixture stale API evidence accepted')
+  assert retained==frozen and m.process_snapshot(kp['pid'])['starttime']==kp['starttime']
+  lock_status('held')
   # A suspended physical owner still owns the lock; elapsed time is no proof.
   docker('kill','--signal','STOP',kn)
   for _ in range(50):
@@ -129,7 +164,7 @@ try:
    except m.Unverified:time.sleep(.05)
   else:raise RuntimeError('fixture physical exit unverified')
   lock_status('available');assert docker('logs',pn).splitlines().count('fixture-paper-ready')==1
-  print('HOSTED_CUSTODY_PASS distinct_cgroups pinned_release physical_flock pidfd_exit synthetic_boot_order_paper_withdrawal')
+  print('HOSTED_CUSTODY_PASS distinct_cgroups pinned_release physical_flock pidfd_exit synthetic_boot_order_paper_withdrawal independent_api_artifact_repin')
  finally:
   if peer is not None:peer.close()
   os.close(handle.fd)

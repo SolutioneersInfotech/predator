@@ -97,7 +97,7 @@ def init():
         for x in [base,*base.rglob('*')]:acl_clean(x)
     for x in [Path("/"),Path("/run"),Path("/opt"),ROOT,RUNTIME,PAPER_ROOT,DIR,RUNTIME/'keys-kernel',RUNTIME/'keys-kernel/fake.key',LOCK]:acl_clean(x)
     (ROOT/'current').symlink_to(RELEASE)
-    print(json.dumps({'release':manifest(RELEASE),'lockIdentity':list((LOCK.stat().st_dev,LOCK.stat().st_ino))}),flush=True)
+    print(json.dumps({'release':manifest(RELEASE),'apiRelease':manifest(NEXT),'lockIdentity':list((LOCK.stat().st_dev,LOCK.stat().st_ino))}),flush=True)
 def serve(role):
     if role=='kernel':
         fd=lockfd();fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -115,6 +115,7 @@ mode=sys.argv[1]
 if mode=='init':init()
 elif mode in ('kernel','api','paper'):serve(mode)
 elif mode=='measure':print(json.dumps(manifest(RELEASE)),flush=True)
+elif mode=='measure-api':print(json.dumps(manifest(NEXT)),flush=True)
 elif mode=='switch':
     assert os.readlink(ROOT/'current')==RELEASE;(ROOT/'current.next').symlink_to(NEXT);os.replace(ROOT/'current.next',ROOT/'current')
 elif mode=='probe-lock':
