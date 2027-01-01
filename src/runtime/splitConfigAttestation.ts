@@ -34,10 +34,14 @@ export type SplitService=keyof typeof roles;
 const services=["kernel","api","paper"] as const;
 const common={TA_PROFILE:"gcp-loopback",TA_RUNTIME:"postgres",B03_HOST:"127.0.0.1",
  TA_IDENTITY_STORE:"database",TA_EXECUTION_MODE:"PAPER"} as const;
+// These nonsecret flags control both PAPER/research production and API
+// read/display availability. Divergent values could hide published results or
+// advertise a disabled worker feature; validate the paired configuration.
+const pairedFlags=["TA_MARKET_PICKS","TA_INTELLIGENCE_PICKS","TA_ONCHAIN_SPOT_PICKS","TA_SYNTHETIC_PICKS","TA_STRATEGY_SIMULATION"] as const;
 const flags={
  kernel:["TA_TESTNET_ARMED"],
- api:["TA_DELTA_INDIA_PRODUCTION_READ","TA_GROWW_PRODUCTION_READ","TA_BREEZE_PRODUCTION_READ"],
- paper:["TA_MARKET_PICKS","TA_INTELLIGENCE_PICKS","TA_ONCHAIN_SPOT_PICKS","TA_SYNTHETIC_PICKS","TA_STRATEGY_SIMULATION"]
+ api:["TA_DELTA_INDIA_PRODUCTION_READ","TA_GROWW_PRODUCTION_READ","TA_BREEZE_PRODUCTION_READ",...pairedFlags],
+ paper:pairedFlags
 } as const;
 const extra={
  kernel:["TA_TESTNET_SECRET_KEY"],
@@ -84,6 +88,7 @@ export function attestSplitConfiguration(input:unknown):SplitConfigAttestation{
  if(Object.keys(root).length!==services.length||services.some(s=>!Object.hasOwn(root,s)))return fail("invalid_shape");
  const uids=new Set<number>(),secrets=new Set<string>();
  let dbPort="",armed=false;
+ const apiFlags=new Map<string,string>();
  const attestations:Readonly<{service:SplitService;configuredUid:number;databaseRoles:readonly string[]}>[]=[];
  for(const service of services){
   const profile=plain(root[service]);
@@ -98,6 +103,8 @@ export function attestSplitConfiguration(input:unknown):SplitConfigAttestation{
   for(const [key,value] of Object.entries(common))if(field(env,key)!==value)return fail("invalid_configuration");
   const p=field(env,"B03_PORT");if(!port(p)||dbPort&&p!==dbPort)return fail("invalid_configuration");dbPort=p;
   for(const key of flags[service])if(!["0","1"].includes(field(env,key)))return fail("invalid_configuration");
+  if(service==="api")for(const key of pairedFlags)apiFlags.set(key,field(env,key));
+  if(service==="paper")for(const key of pairedFlags)if(apiFlags.get(key)!==field(env,key))return fail("invalid_configuration");
   const secret=(name:string,tokenOnly=false)=>{
    const value=field(env,name);
    if(value.length<32||tokenOnly&&!/^[A-Za-z0-9_-]{32,256}$/.test(value))return fail("invalid_configuration");
