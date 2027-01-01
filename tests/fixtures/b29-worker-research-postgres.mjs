@@ -10,6 +10,10 @@ import {createServer} from "node:net";
 import {Client} from "pg";
 import {verifier} from "../../db/scripts/admin.mjs";
 import {createStagedPaperResearchPorts,stagedPaperResearchRoles} from "../../src/runtime/stagedPaperResearchPorts.ts";
+import {openStagedHistoryWorkerPort,stagedHistoryWorkerRole} from "../../src/runtime/stagedHistoryWorkerPort.ts";
+import {historyScheduler} from "../../src/strategyDaily/history-store.ts";
+import {fixture as historyFixture} from "../strategy-history.fixture.mjs";
+import {futuresValid} from "../../src/derivatives/api/validation.ts";
 import {workerResearchProfile} from "./b29-worker-research-profile.mjs";
 const bin=realpathSync(process.argv[2]??"");assert.equal(process.argv.length,3);
 const root=realpathSync(new URL("../../",import.meta.url)),tmp=realpathSync(mkdtempSync(join(tmpdir(),"b29-worker-research-"))),data=join(tmp,"data");
@@ -19,7 +23,7 @@ function execute(program,args,env=shellEnv){const r=spawnSync(program,args,{cwd:
 const port=await new Promise((done,reject)=>{const s=createServer();s.once("error",reject);s.listen(0,"127.0.0.1",()=>{const p=s.address().port;s.close(()=>done(p));});});
 const config={host:"127.0.0.1",port,user:"postgres",password,ssl:false};
 const {profile,expected,flags}=workerResearchProfile(port),roles=stagedPaperResearchRoles(flags);
-let db,ports,started=false;const clients=[];
+let db,ports,history,historyWorker,started=false;const clients=[];
 const denied=(c,q)=>assert.rejects(c.query(q),{code:"42501"});
 try{
  writeFileSync(join(tmp,"pw"),password+"\n",{mode:0o600});
@@ -66,8 +70,34 @@ try{
   [roles.linear.role,"grant execute on function ta.continuous_control(text,uuid,uuid,jsonb) to ","revoke execute on function ta.continuous_control(text,uuid,uuid,jsonb) from ",()=>ports.strategy.read()]
  ]){await db.query(grant+role);try{await assert.rejects(operation(),/unavailable/);await assert.rejects(ports.verifyResearchPorts(),/unavailable/);}finally{await db.query(revoke+role);}}
  assert.equal(await ports.verifyResearchPorts(),true);
- console.log("PASS disposable PG16 staged worker directory, notices, fenced research claims, no broad lifecycle/API/TESTNET privileges or fallback");
+ // A separate disposable history LOGIN has exactly the one existing 051
+ // queue definer; no table, general linear/operator or TESTNET access.
+ const hr=stagedHistoryWorkerRole,historyPassword=randomBytes(32).toString("hex"),historyEnv={B03_HOST:"127.0.0.1",B03_PORT:String(port),[hr.key]:historyPassword};
+ await assert.rejects(openStagedHistoryWorkerPort(historyEnv),/unavailable/);
+ await db.query(`create role ${hr.role} login noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication password '${verifier(historyPassword)}';
+  grant connect on database ta_paper to ${hr.role};grant usage on schema ta to ${hr.role};grant execute on function ${hr.functions.join(",")} to ${hr.role}`);
+ const rawHistory=new Client({...config,database:"ta_paper",user:hr.role,password:historyPassword});await rawHistory.connect();clients.push(rawHistory);
+ for(const q of ["select * from ta.strategy_history","select * from ta.web_session","select * from ta_testnet.broker_account","select ta.strategy_lab_daily_job('claim','{}')","select ta.continuous_control('claim',null,null,'{}')","set role ta_paper_linear"])await denied(rawHistory,q);
+ const historyForeign=new Client({...config,database:"ta_backtest",user:hr.role,password:historyPassword});
+ try{await assert.rejects(historyForeign.connect(),{code:"42501"});}finally{await historyForeign.end().catch(()=>{});}
+ history=await openStagedHistoryWorkerPort(historyEnv);assert.equal(await history.verify(),true);
+ const {dataset,window,bytes}=historyFixture();
+ dataset.tenantId=scope.tenantId;
+ const archiveEnv={TA_STRATEGY_HISTORY:JSON.stringify([dataset]),TA_STRATEGY_HISTORY_DIR:tmp};
+ writeFileSync(join(tmp,dataset.sha256+".json"),bytes,{mode:0o600});
+ const stop=new AbortController();
+ historyWorker=historyScheduler(archiveEnv,stop.signal,()=>history);
+ assert.equal((await history.request(dataset,window)).status,"pending");
+ const pass=historyWorker.poll();assert.equal(historyWorker.poll(),pass);await pass;
+ const replay=await history.request(dataset,window);
+ assert.equal(replay.status,"ready");assert.ok(futuresValid("HistoryResponse",replay));
+ assert.ok(replay.report.results.length>0);
+ await db.query("grant select on ta.environment to "+hr.role);
+ try{await assert.rejects(history.request(dataset,window),/unavailable/);}
+ finally{await db.query("revoke select on ta.environment from "+hr.role);}
+ assert.equal(await history.verify(),true);stop.abort();await historyWorker.close();await history.close();
+ console.log("PASS disposable PG16 staged worker directory, notices, fenced research claims, isolated history replay and ACL, no broad lifecycle/API/TESTNET privileges or fallback");
 }finally{
- await ports?.close().catch(()=>{});await Promise.allSettled(clients.map(c=>c.end()));await db?.end().catch(()=>{});
+ await historyWorker?.close().catch(()=>{});await history?.close().catch(()=>{});await ports?.close().catch(()=>{});await Promise.allSettled(clients.map(c=>c.end()));await db?.end().catch(()=>{});
  if(started)execute(join(bin,"pg_ctl"),["-D",data,"-m","immediate","-w","stop"]);rmSync(tmp,{recursive:true,force:true});
 }
