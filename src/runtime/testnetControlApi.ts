@@ -149,13 +149,19 @@ export function createStagedPrivateTestnetApi(clients:Clients,auth:Authority,ori
         throw write?unknown():unavailable();
       }
       if(reply.ok===false){
+        // Older compatible peers may return only a coarse code: named
+        // rejection reasons still reveal scoped state (flatness, orders,
+        // reconciliation, receipt conflicts, not-found). Fence all such
+        // replies before disclosure, not just the optional legacy detail.
+        // Truly generic unavailable/unknown carry no scoped facts.
+        if(reply.legacyError!==undefined||!["unavailable","outcome_unknown"].includes(reply.code)){
+          try{await authorization(mutation,needsProof,watch);}catch(error){throw write?unknown():error;}
+        }
         if(reply.legacyError!==undefined){
           const caps:Record<string,ErrorCapability>={[readProtocol]:"read",[commandProtocol]:"command",[admissionProtocol]:"admission",
             [retirementProtocol]:"retirement",[refreshProtocol]:"refresh",[revealProtocol]:"reveal",[enrollProtocol]:"enroll",[disconnectProtocol]:"disconnect"};
           const detail=legacyErrorDetail(caps[request.protocol],reply.code,reply.legacyError);
           if(!detail)throw write?unknown():unavailable();
-          // Current authority before disclosing even a scoped error detail.
-          try{await authorization(mutation,needsProof,watch);}catch(error){throw write?unknown():error;}
           throw new PrivateTestnetApiError(detail.status,detail.code,detail.message,detail.retryable);
         }
         throw failure(reply.code,write);

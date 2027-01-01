@@ -380,3 +380,9 @@ A successful fenced command/admission/retirement result followed by an outer
 authority or response error is always outcome unknown, even if that later
 error has the same typed text as a known business rejection. Only the known
 rejection before successful fenced completion may carry legacy detail.
+
+Current-authority recheck also covers coarse scoped failure codes from
+older peers without `legacyError`, including not-flat, outstanding orders,
+ambiguous close, preview requirements and receipt conflicts. Only generic
+unavailable/unknown results carry no scoped facts. Lost authority before
+disclosure of a mutation result or scoped failure becomes outcome unknown.

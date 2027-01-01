@@ -119,3 +119,39 @@ test("read DTO capture rejects reserved authorization fields and mutable/non-pri
  const noStream=context({session:{...session(scopeA),permissions:["account.read","bot.manage","audit.read"]}});
  await assert.rejects(createStagedPrivateTestnetApi(f.clients,authority,origin,()=>true)(noStream).watchWatermark(paperA),error(403,"forbidden"));
 });
+
+test("coarse scoped failure without legacy detail is fenced after IPC; lost current authority hides every known reason",async()=>{
+ const f=mockClients();
+ let current=true,passive=0,ipc=0;
+ const auth={readPassive:async()=>{passive++;return current?session(scopeA):null;}};
+ const scenarios=[
+  ["retirement","account_not_flat",a=>a.retirement("archive",{...base,confirmation:"archive"},randomUUID())],
+  ["retirement","outstanding_orders",a=>a.retirement("archive",{...base,confirmation:"archive"},randomUUID())],
+  ["retirement","ambiguous_close",a=>a.retirement("preview",base,randomUUID())],
+  ["command","testnet_resume_preview_required",a=>a.command({action:"resume",id,revision:"1"},randomUUID())],
+  ["admission","testnet_resume_preview_required",a=>a.command({action:"start",id,revision:"1"},randomUUID())]
+ ];
+ for(const [port,code,run] of scenarios){
+  current=true;passive=0;ipc=0;
+  const clients={...f.clients,[port]:async()=>{ipc++;current=false;return {ok:false,code};}};
+  const bind=createStagedPrivateTestnetApi(clients,auth,origin,()=>true);
+  await assert.rejects(run(bind(context())),error(503,"testnet_command_outcome_unknown"));
+  assert.equal(passive,2);assert.equal(ipc,1);
+ }
+ // A still-current caller retains the exact coarse reason.
+ current=true;passive=0;ipc=0;
+ const allowed={...f.clients,retirement:async()=>{ipc++;return {ok:false,code:"account_not_flat"};}};
+ await assert.rejects(createStagedPrivateTestnetApi(allowed,auth,origin,()=>true)(context()).retirement("archive",{...base,confirmation:"archive"},randomUUID()),error(409,"account_not_flat"));
+ assert.equal(passive,2);assert.equal(ipc,1);
+ // Identifier reveal is a nonmutating POST: revoked after coarse not-found
+ // cannot disclose the scoped denial reason, and is not a mutation unknown.
+ current=true;passive=0;ipc=0;
+ const reveal={...f.clients,reveal:async()=>{ipc++;current=false;return {ok:false,code:"forbidden"};}};
+ await assert.rejects(createStagedPrivateTestnetApi(reveal,auth,origin,()=>true)(context()).reveal(),error(403,"forbidden"));
+ assert.equal(passive,2);assert.equal(ipc,1);
+ // Generic unknown carries no scoped facts and needs no additional lookup.
+ current=true;passive=0;ipc=0;
+ const lost={...f.clients,disconnect:async()=>{ipc++;current=false;return {ok:false,code:"outcome_unknown"};}};
+ await assert.rejects(createStagedPrivateTestnetApi(lost,auth,origin,()=>true)(context()).disconnect(),error(503,"testnet_command_outcome_unknown"));
+ assert.equal(passive,1);assert.equal(ipc,1);
+});
