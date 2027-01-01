@@ -22,6 +22,7 @@ case "$1" in
   api-identity) script=b29-api-identity-postgres.mjs ;;
   api-data) script=b29-api-data-postgres.mjs ;;
   worker-research) script=b29-worker-research-postgres.mjs ;;
+  worker-continuous) script=b29-worker-continuous-postgres.mjs ;;
   *) exit 1 ;;
 esac
 pgbin=/usr/lib/postgresql/16/bin

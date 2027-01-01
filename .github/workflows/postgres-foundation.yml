@@ -84,7 +84,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fixture: [kernel-privileges, kernel-session-retirement, api-identity, api-data, worker-research]
+        fixture: [kernel-privileges, kernel-session-retirement, api-identity, api-data, worker-research, worker-continuous]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -101,7 +101,7 @@ jobs:
         run: |
           set -eu
           case "$FIXTURE" in
-            kernel-privileges|kernel-session-retirement|api-identity|worker-research) runtime=360 ;;
+            kernel-privileges|kernel-session-retirement|api-identity|worker-research|worker-continuous) runtime=360 ;;
             api-data) runtime=600 ;;
             *) exit 1 ;;
           esac

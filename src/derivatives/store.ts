@@ -167,9 +167,11 @@ export function createFuturesStoreFromPool(mode:FuturesMode,pool:pg.Pool,user:st
             work: (start: RunStart<S, M>, gate: RunGate) => Promise<{ next: S; decision: D | null; result: R }>,lease?:{worker:string;epoch:string}): Promise<R> {
             if (!UUID.test(id) || !Number.isSafeInteger(expected) || expected < 0) throw Error("Invalid strategy event identity");
             return transact(scope, event.at, async client => {
+                const workerFence=statements?.["select ta.continuous_fence($1,$2)"];
+                if(workerFence&&(!lease||workerFence!=="select ta.worker_continuous_fence($1,$2)"))throw Object.assign(Error("Worker lease unavailable"),{code:"42501"});
                 if(lease){
-                    if(statements)throw Object.assign(Error("API worker lease unavailable"),{code:"42501"});
-                    await client.query("select ta.continuous_fence($1,$2)",[lease.worker,lease.epoch]);
+                    if(statements&&workerFence!=="select ta.worker_continuous_fence($1,$2)")throw Object.assign(Error("API worker lease unavailable"),{code:"42501"});
+                    await client.query(workerFence??"select ta.continuous_fence($1,$2)",[lease.worker,lease.epoch]);
                 }
                 const start = await query<RunStart<S, M> | { duplicate: true; result: R }>(client,
                     "select ta.linear_run_start($1,$2,$3) as value", [id, JSON.stringify(event), expected]);
@@ -234,6 +236,11 @@ export function createFuturesStoreFromPool(mode:FuturesMode,pool:pg.Pool,user:st
         paperBroker<T>(scope:AccountScope){
             if(mode!=="PAPER")throw Error("PAPER required");
             return transact<T>(scope,1,client=>query<T>(client,"select ta.paper_broker_read() as value",[]),true);
+        },
+        workerBroker<T>(scope:AccountScope,lease:{worker:string;epoch:string}){
+            if(mode!=="PAPER"||statements?.["select ta.worker_continuous_broker($1,$2) as value"]!=="select ta.worker_continuous_broker($1,$2) as value")
+                throw Object.assign(Error("Worker broker proof unavailable"),{code:"42501"});
+            return transact<T>(scope,1,client=>query<T>(client,"select ta.worker_continuous_broker($1,$2) as value",[lease.worker,lease.epoch]),true);
         },
         dashboard<T>(scope:AccountScope,op:"snapshot"|"command",id:string|null,payload:object={}) {
             if(mode!=="PAPER")throw Error("PAPER required");
