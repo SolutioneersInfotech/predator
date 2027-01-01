@@ -36,8 +36,6 @@ export function createDedicatedStableTestnetKernel(options:Options){
   async function initialize(){
     requireOwner();
     validateDedicatedKernelCredentialEnvironment(env);
-    if(env.TA_IDENTITY_STORE!=="database"||env.TA_EXECUTION_MODE&&env.TA_EXECUTION_MODE!=="PAPER"||
-      env.TA_TESTNET_ARMED!==undefined&&!["0","1"].includes(env.TA_TESTNET_ARMED))throw Error("Dedicated TESTNET kernel unavailable");
     pool=createDedicatedTestnetKernelPool(env);
     await checkStorage();
     // Narrow Boolean authority only; no directory, B04, API identity, PAPER
