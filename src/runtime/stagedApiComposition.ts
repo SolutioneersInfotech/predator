@@ -1,0 +1,172 @@
+// Deliberately staged, opt-in API composition. No runtime registration,
+// process listener, live execution key, legacy database fallback or provider
+// adapter is created here. Production startRuntime remains unchanged.
+import express from "express";
+import type {IncomingMessage} from "node:http";
+import type {VerifiedIssuer} from "../session/login.js";
+import {verifiedOidc} from "../session/oidc/issuer.js";
+import {sessionRouter} from "../session/router.js";
+import {createStreamFoundation} from "../session/streams.js";
+import {bindSessionAccounts} from "../demo/profile.js";
+import {demoRouter} from "../demo/router.js";
+import {futuresRouter} from "../derivatives/api/router.js";
+import {botRouter} from "../derivatives/api/bots.js";
+import {picksRouter} from "../picks/router.js";
+import {strategyDailyRouter} from "../strategyDaily/router.js";
+import {createStagedApiIdentityPorts} from "./stagedApiIdentity.js";
+import {createStagedApiDataPorts} from "./stagedApiDataPorts.js";
+import {createPrivateTestnetClients,type PrivateTestnetPeers} from "./testnetControlApi.js";
+import {createStagedTestnetHttpRouter} from "./testnetControlHttp.js";
+import {probeSplitPrivatePeer} from "./testnetControlUds.js";
+import {crossUidPath,type CrossUidSocketName} from "./testnetCrossUidPath.js";
+import {validateSplitApiProfile,type SplitConfigAttestation} from "./splitConfigAttestation.js";
+import {mergeBindings} from "./config.js";
+import {selfProfile} from "./selfProfile.js";
+import {pendingInvitation,workspaceAccess} from "./workspaceAccess.js";
+
+type Identity=Awaited<ReturnType<typeof createStagedApiIdentityPorts>>;
+type Data=Awaited<ReturnType<typeof createStagedApiDataPorts>>;
+type Clients=ReturnType<typeof createPrivateTestnetClients>;
+type APIProfile={uid:number;env:NodeJS.ProcessEnv};
+type StagedOptions={mode:"staged-api.1";profile:APIProfile;attestation:SplitConfigAttestation;peers:PrivateTestnetPeers};
+const endpointNames={read:"control.sock",command:"command.sock",admission:"admission.sock",retirement:"retirement.sock",
+ refresh:"refresh.sock",reveal:"reveal.sock",enroll:"enroll.sock",disconnect:"disconnect.sock"} as const satisfies Record<keyof Clients,CrossUidSocketName>;
+const unavailable=()=>Error("Staged API unavailable");
+const noStoreUnavailable=(_req:express.Request,res:express.Response)=>res.set("Cache-Control","no-store").status(503).json({
+ code:"staged_capability_unavailable",status:503,message:"Capability unavailable in staged API.",retryable:false,correlationId:res.get("X-Correlation-Id"),issues:[]});
+const exact=(v:unknown,expected:readonly string[])=>!!v&&typeof v==="object"&&
+ Object.getPrototypeOf(v)===Object.prototype&&Reflect.ownKeys(v).length===expected.length&&
+ expected.every(k=>Object.hasOwn(Object.getOwnPropertyDescriptors(v)[k]??{},"value"));
+function validate(options:StagedOptions){
+ if(!exact(options,["mode","profile","attestation","peers"])||options.mode!=="staged-api.1")throw unavailable();
+ const {env,uid}=validateSplitApiProfile(options.profile,options.attestation);
+ const kernel=options.attestation.services.find(s=>s.service==="kernel");
+ const keys=Object.keys(endpointNames) as Array<keyof Clients>;
+ if(!kernel||!exact(options.peers,keys))throw unavailable();
+ const peers={} as PrivateTestnetPeers;
+ let gid:number|undefined;
+ for(const key of keys){
+  const p=options.peers[key];
+  if(!exact(p,["path","ownerUid","ca","cert","key","peerFingerprint256","crossUidCustody"])||
+    p.path!==crossUidPath(endpointNames[key])||p.ownerUid!==kernel.configuredUid||
+    !p.crossUidCustody||p.crossUidCustody.kernelUid!==kernel.configuredUid||p.crossUidCustody.apiUid!==uid||
+    gid!==undefined&&p.crossUidCustody.socketGid!==gid||
+    !Buffer.isBuffer(p.ca)||!p.ca.length||p.ca.length>65536||!Buffer.isBuffer(p.cert)||!p.cert.length||p.cert.length>65536||
+    !Buffer.isBuffer(p.key)||!p.key.length||p.key.length>65536)throw unavailable();
+  gid=p.crossUidCustody.socketGid;
+  peers[key]={...p,ca:Buffer.from(p.ca),cert:Buffer.from(p.cert),key:Buffer.from(p.key),crossUidCustody:structuredClone(p.crossUidCustody)};
+ }
+ // Unsupported external read adapters are deliberately unavailable, even if
+ // the operator has enabled their flag; reject mismatched activation instead
+ // of returning false readiness for a configured but uncomposed capability.
+ if([env.TA_DELTA_INDIA_PRODUCTION_READ,env.TA_GROWW_PRODUCTION_READ,env.TA_BREEZE_PRODUCTION_READ].some(v=>v!=="0"))throw unavailable();
+ return {env,peers,keys};
+}
+// Trusted already-constructed internal component assembly. Local synthetic PG
+// fixture supplies mocked kernel replies here, never alternate role credentials.
+// Only the explicit public factory below builds actual private mTLS clients.
+export async function assembleStagedApi(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>){
+ const origin=env.TA_ORIGIN;
+ let closed=false,ready=false,checking:Promise<boolean>|undefined,closing:Promise<void>|undefined;
+ // Existing router types historically expose Promise<void[]> close.
+ // The staged owner actually closes every lane once; adapt the unused
+ // return shape while retaining the real shared idempotent close.
+ const closeIdentity=async():Promise<void[]>=>{await identity.close();return [];};
+ const auth={...identity.auth,close:closeIdentity},directory={...identity.directory,close:closeIdentity};
+ const disposers:Array<()=>unknown>=[identity.close,data.close];
+ const verify=()=>checking??=(async()=>{
+  if(closed)return false;
+  ready=false;
+  try{
+   const [a,b,c]=await Promise.allSettled([Promise.resolve().then(identity.verify),Promise.resolve().then(data.verify),Promise.resolve().then(peerReady)]);
+   ready=!closed&&a.status==="fulfilled"&&a.value===true&&b.status==="fulfilled"&&b.value===true&&c.status==="fulfilled";return ready;
+  }catch{return false;}
+ })().finally(()=>{checking=undefined;});
+ const close=()=>{closed=true;ready=false;return closing??=(async()=>{
+  const pending=checking;if(pending)await pending.catch(()=>{});
+  const outcomes=await Promise.allSettled(disposers.map(f=>Promise.resolve().then(f)));
+  if(outcomes.some(r=>r.status==="rejected"))throw unavailable();
+ })();};
+ try{
+  if(Object.keys(env).some(k=>/^TA_TESTNET_|^B(?:04|09|10|12|15)_/.test(k))||!origin||origin!=="https://tradeastra.solutioneers.in"||
+    env.TA_OIDC_CLIENT_ID!==issuer.clientId||new URL(issuer.authorizationEndpoint).origin!==env.TA_OIDC_ISSUER)throw unavailable();
+  if(!await verify())throw unavailable();
+  const scope=async(s:{tenantId:string;userId:string})=>{
+   const rows=mergeBindings([],await directory.list(undefined,undefined,s.tenantId,s.userId),
+     await directory.memberships(undefined,undefined,s.tenantId,s.userId));
+   return rows.find(b=>b.tenantId===s.tenantId&&b.memberId===s.userId);
+  };
+  const extension=express.Router();
+  extension.use(async(_req,res,next)=>{
+   const s=res.locals.session,b=await scope(s);
+   if(!b)return res.sendStatus(403);
+   bindSessionAccounts(s,b.accounts);next();
+  });
+  const scoped=await demoRouter(env,auth,{replay:data.replay(),stores:{PAPER:data.demo("PAPER"),BACKTEST:data.demo("BACKTEST")}});
+  disposers.push(scoped.close);
+  const futures=futuresRouter(env,auth,mode=>data.futures(mode));disposers.push(futures.close);
+  const bots=botRouter(env,auth,()=>data.futures("PAPER",4));disposers.push(bots.close);
+  const picks=picksRouter(env,auth,directory,{store:data.futures("PAPER"),spot:data.spot(),intelligence:data.intelligence()});disposers.push(picks.close);
+  const strategy=strategyDailyRouter(env,auth,data.strategy());disposers.push(strategy.close);
+  // Keep workspace identity operations, but no credential save/delete or
+  // provider connection route (no local execution vault or retail call).
+  const access=workspaceAccess(directory,auth,undefined);
+  extension.use("/workspace-access",(req,res,next)=>{
+   if(req.method==="GET"||req.method==="POST"&&["rename","invite","dismiss","join","cancel","remove","role"].includes(req.body?.action))return next();
+   return noStoreUnavailable(req,res);
+  },access.router);
+  extension.use("/profile",selfProfile(directory,auth));
+  extension.use("/notifications",picks.notifications.router);
+  extension.use("/strategy-backtests",strategy.router);
+  extension.use("/futures",futures.router);
+  extension.use("/continuous",bots.router);
+  extension.use("/expert-picks",picks.router);
+  extension.use("/testnet",createStagedTestnetHttpRouter(clients,auth,origin,()=>ready&&!closed));
+  // Uncomposed provider surfaces and streaming cannot claim healthy tickets.
+  extension.use(["/market","/broker-connections","/copilot","/ws-tickets","/snapshots"],noStoreUnavailable);
+  extension.use(scoped.router);
+  const ingress=(req:IncomingMessage)=>req.socket.remoteAddress==="127.0.0.1"&&req.headers["x-forwarded-proto"]==="https"&&
+   req.headers.host===new URL(origin).host&&!req.headers.forwarded&&!req.headers["x-forwarded-for"]&&!req.headers["x-forwarded-host"];
+  const streams=createStreamFoundation({origin,ingress,readSession:auth.readPassive,authorize:async()=>false});
+  disposers.push(()=>streams.close());
+  const app=express();app.disable("x-powered-by");
+  app.use((req,res,next)=>{
+   res.set("Cache-Control","no-store");
+   if(!ingress(req))return res.sendStatus(403);
+   if(req.path!=="/health"&&(!ready||closed))return noStoreUnavailable(req,res);
+   next();
+  });
+  // No application-level broker/worker/scanner/production health claim.
+  app.get("/health",async(_req,res)=>{
+   const available=await verify();
+   res.status(available?200:503).json({status:available?"ready":"unavailable",scope:"staged_api",databaseRoles:available?"verified":"unavailable",
+    privateTransport:available?"peer_tls_pinned":"unavailable",live:false,productionActivated:false,executionHealth:"unverified"});
+  });
+  app.post("/api/v1/workspace-invitation",...pendingInvitation(origin));
+  app.use("/api/v1",sessionRouter(origin,auth,streams,issuer,extension));
+  app.use(noStoreUnavailable);
+  app.use((_err:unknown,req:express.Request,res:express.Response,_next:express.NextFunction)=>noStoreUnavailable(req,res));
+  return Object.freeze({app,verify,close});
+ }catch{await close().catch(()=>{});throw unavailable();}
+}
+// The deliberate staged entry uses exact API-only profile and sanitized
+// attestation. It never accepts ambient process.env or a legacy role alias.
+// No listener or production main() is registered by importing this module.
+export async function createStagedApiComposition(options:StagedOptions){
+ let identity:Identity|undefined,data:Data|undefined;
+ try{
+  const {env,peers,keys}=validate(options);
+  const ready=()=>Promise.all(keys.map(k=>probeSplitPrivatePeer(peers[k],endpointNames[k]))).then(()=>{});
+  await ready();
+  const clients=createPrivateTestnetClients(peers);
+  identity=await createStagedApiIdentityPorts(env);data=await createStagedApiDataPorts(env);
+  const directory=identity.directory;
+  const issuer=await verifiedOidc(env,[],fetch,async(iss,sub)=>{
+   const row=(await directory.list(iss,sub))[0];if(row?.state==="revoked")throw unavailable();
+   return row??await directory.enroll(iss,sub);
+  });
+  return await assembleStagedApi(env,identity,data,clients,issuer,ready);
+ }catch{
+  await Promise.allSettled([identity?.close(),data?.close()]);throw unavailable();
+ }
+}

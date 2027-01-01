@@ -41,9 +41,10 @@ function scopedId(scope:Scope,user:string,key:string,command:string) {
 }
 type RunHeader={state:"queued"|"running"|"complete"|"failed"|"canceled";cursor:number;runHash:string;updatedAt:string};
 
-export async function demoRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>) {
-    const router=express.Router(),replay=replayStore(env,true),operator=paperOperator(env,true),worker=paperWorker(env,true);
-    const stores={PAPER:demoStore(env,"PAPER"),BACKTEST:demoStore(env,"BACKTEST")};
+type StagedDemoPorts={replay:ReturnType<typeof replayStore>;stores:Record<Mode,ReturnType<typeof demoStore>>};
+export async function demoRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,staged?:StagedDemoPorts) {
+    const router=express.Router(),replay=staged?staged.replay:replayStore(env,true),operator=staged?undefined:paperOperator(env,true),worker=staged?undefined:paperWorker(env,true);
+    const stores=staged?staged.stores:{PAPER:demoStore(env,"PAPER"),BACKTEST:demoStore(env,"BACKTEST")};
     const fixture=await syntheticExperiment(),holder=randomUUID(),active=new Set<string>(),cursors=demoCursors();
     const feed=[...events,{kind:"disconnect",id:"demo-feed-exhausted",availableAt:events.at(-1)!.availableAt+1} as const];
     const binding=(ctx:{token:string;scope:Scope},operation:string)=>hash([ctx.token,ctx.scope,operation]);
@@ -298,6 +299,7 @@ export async function demoRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof cr
         const ctx=await authorize(res,"bot.manage","PAPER",id(req.params.accountId));
         if(ctx.scope.accountId!==anchor(res.locals.session,"PAPER")) fail(404);
         await capability(ctx);
+        if(!worker||!operator)return fail(503); // staged API never owns the forward worker
         const result=await bounded(ctx,req,async(count,ack,deadline)=>{
             let data=await projection(ctx);
             if(!data) return fail(404);
@@ -324,5 +326,5 @@ export async function demoRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof cr
         const status=code?({P0412:412,P0404:404,"42501":404,"23505":409,"40001":409,"40P01":409} as Record<string,number>)[code]:undefined;
         next(status?new DemoError(status):err);
     });
-    return {router,close:()=>Promise.all([replay.close(),worker.close(),operator.close(),stores.PAPER.close(),stores.BACKTEST.close()])};
+    return {router,close:()=>Promise.all([replay.close(),worker?.close(),operator?.close(),stores.PAPER.close(),stores.BACKTEST.close()])};
 }

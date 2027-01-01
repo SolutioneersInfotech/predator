@@ -18,16 +18,19 @@ import {eventKinds,simulatedPlans} from "./plans.js";
 
 type Plan=ReturnType<typeof simulatedPlans>[number];
 type Board={items:Plan[];notifications:Array<{id:string;read:boolean}>;subscribed:boolean};
-export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,directory?:ReturnType<typeof identityDirectory>){
-    const store=createFuturesStore("PAPER",env),router=express.Router();
+export function picksRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,directory?:ReturnType<typeof identityDirectory>,staged?:{
+    store:ReturnType<typeof createFuturesStore>;spot:NonNullable<Parameters<typeof spotBoardRouter>[2]>;intelligence:NonNullable<Parameters<typeof intelligenceRouter>[2]>;
+}){
+    if(staged&&(!staged.store||!staged.spot||!staged.intelligence))throw Error("Staged picks unavailable");
+    const store=staged?staged.store:createFuturesStore("PAPER",env),router=express.Router();
     let plans:Plan[]|undefined;
     const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const exact=(b:unknown,keys:string[])=>!!b&&typeof b==="object"&&!Array.isArray(b)&&Object.keys(b).sort().join(",")===[...keys].sort().join(",");
     const fail=(res:express.Response,status:number)=>res.status(status).json({code:"picks_unavailable"});
     const status=(error:unknown)=>{const code=(error as {code?:string})?.code;return code==="42501"?403:code==="22023"||code==="22P02"?422:code==="55P03"?409:503;};
-    const spot=spotBoardRouter(env,auth);
+    const spot=spotBoardRouter(env,auth,staged?.spot);
     router.use("/intelligence/spot",spot.router);
-    const intelligence=intelligenceRouter(env,auth);
+    const intelligence=intelligenceRouter(env,auth,staged?.intelligence);
     router.use("/intelligence",intelligence.router);
     router.use("/discovery",discoveryRouter(auth));
     router.all("/lab",async(req,res)=>{

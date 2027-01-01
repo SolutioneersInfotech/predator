@@ -80,6 +80,10 @@ test("isolated distinct kernel/API effective UIDs: exact socket custody, pinned 
  // separate disposable PG fixture tests the actual typed service handlers.
  const all=await spawnChild("cross-kernel-all",2101);assert.equal(all.ready.ready,true);
  const allApi=await spawnChild("cross-api",2102);assert.equal(allApi.ready.ready,true);
+ assert.deepEqual(await allApi.ask({action:"probe-all"}),{probed:true});
+ assert.deepEqual(await all.ask({action:"all-count"}),{calls:[]});
+ assert.deepEqual(await allApi.ask({action:"probe-all",wrong:true}),{error:"testnet_control_unavailable"});
+ assert.deepEqual(await all.ask({action:"all-count"}),{calls:[]});
  for(const name of crossUidSocketNames){
   pathMode(crossUidPath(name),2101,2103,0o660);
   const rejected=await allApi.ask({action:"raw-all",name,wrong:true});
