@@ -248,7 +248,15 @@ try{
  const initialIdle=await beforeReadIdle();
  const initialBots=(await store.listBots(retirementScope)).map(b=>[b.id,b.state,b.revision]).sort();
  const countIntents=async()=>Number((await db.query("select count(*) from ta_testnet.intent")).rows[0].count);
- const initialIntents=await countIntents(),initialRequests=requests;
+ const initialIntents=await countIntents();
+ // Ordinary urgent refresh has a real two-second verified-snapshot cache
+ // window. Wait until it expires rather than bypassing production cache
+ // behavior or counting a cached read as a mock transport request.
+ const verifiedAt=Date.parse((await store.getBroker(retirementScope)).snapshot.lastVerifiedAt);
+ assert.ok(Number.isFinite(verifiedAt)&&verifiedAt<=Date.now());
+ const untilRefresh=Math.max(0,verifiedAt+2100-Date.now());assert.ok(untilRefresh<=2100);
+ await new Promise(resolve=>setTimeout(resolve,untilRefresh));
+ const initialRequests=requests;
  const samples={kernelCatalog:[],sessionPassivePlusAnchor:[],scopedBoard:[],mockGetRefresh:[]};
  await resetBudget();const resources=resourceStart();
  const loaded=await Promise.allSettled([
