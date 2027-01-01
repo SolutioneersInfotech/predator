@@ -39,6 +39,12 @@ test("HTTP enrollment authenticates before GET-only preparation and finally unde
    assert.equal(witness.acquired,false);
   }
   if(mode==="revoke-before"&&at===1||mode==="revoke-after"&&at===2)await auth.revoke(token,session.csrfToken);
+  if(mode==="stale"&&at===2)offset+=16000;
+  if(mode==="refresh"&&at===2){
+   const current=await store.getBroker(scope);
+   assert.ok(current);assert.equal(await store.refreshBroker({...current,state:"error",lastError:"fixture changed snapshot"}),true);
+  }
+  if(mode==="bot"&&at===2)await db.query("update ta_testnet.bot set revision=revision+1,updated_at=clock_timestamp() where tenant_id=$1 and member_id=$2",[scope.tenantId,scope.memberId]);
   if(mode==="generation"&&at===2){const current=await store.getBroker(scope);assert.ok(current);assert.equal(await store.upsertBroker(current,current.generation),true);}
   if(mode==="gate"&&at===2)await db.query("update ta_testnet.release_admission set attempt_sha=$1,requested_at=now() where singleton",[gate]);
   if(mode==="flag"&&at===2)flags=false;
@@ -66,8 +72,16 @@ test("HTTP enrollment authenticates before GET-only preparation and finally unde
  await tick();phase=0;mode="normal";failedProvider=false;
  const first=await enroll();assert.equal(first.status,200);assert.equal(first.body.state,"connected");assert.ok(!JSON.stringify(first.body).includes(apiKey));assert.match(first.headers.get("cache-control"),/no-store/);
  const initial=await record();assert.equal(initial.venueUserId,String(venue));
+ await tick();phase=0;mode="stale";let rejected=await enroll(issued,newKey,newSecret);assert.equal(rejected.status,409);assert.match(rejected.body.message,/evidence expired/);assert.equal((await record()).generation,initial.generation);
+ await tick();phase=0;mode="refresh";rejected=await enroll(issued,newKey,newSecret);assert.equal(rejected.status,409);assert.match(rejected.body.message,/evidence changed/);
+ let sameGeneration=await record();assert.equal(sameGeneration.generation,initial.generation);assert.equal(sameGeneration.state,"error");assert.equal(sameGeneration.lastError,"fixture changed snapshot");assert.deepEqual(sameGeneration.encryptedCredentials,initial.encryptedCredentials);
+ await tick();phase=0;mode="normal";assert.equal((await enroll()).status,200);
+ await tick();const stopped=(await service.command(scope,{action:"create",instrumentId:"91",strategyId:"TA-001.futures@1",frame:"5m",positionSize:"1",maxPositionSize:"2",maxDailyLoss:"10",stopLossPct:"1",takeProfitPct:"2"})).bot;
+ assert.equal(stopped.state,"stopped");sameGeneration=await record();
+ await tick();phase=0;mode="bot";rejected=await enroll(issued,newKey,newSecret);assert.equal(rejected.status,409);assert.match(rejected.body.message,/evidence changed/);assert.equal((await record()).generation,sameGeneration.generation);assert.deepEqual((await record()).encryptedCredentials,sameGeneration.encryptedCredentials);
+ const moved=await store.getBot(scope,stopped.id);assert.equal(moved.state,"stopped");assert.equal(moved.revision,Number(stopped.revision)+1);
  await tick();phase=0;mode="generation";assert.equal((await enroll(issued,newKey,newSecret)).status,409);
- const rotatedExternally=await record();assert.notEqual(rotatedExternally.generation,initial.generation);assert.deepEqual(rotatedExternally.encryptedCredentials,initial.encryptedCredentials);
+ const rotatedExternally=await record();assert.notEqual(rotatedExternally.generation,sameGeneration.generation);assert.deepEqual(rotatedExternally.encryptedCredentials,sameGeneration.encryptedCredentials);
  await tick();phase=0;mode="gate";try{assert.equal((await enroll(issued,newKey,newSecret)).status,409);}finally{await openGate();}
  assert.equal((await record()).generation,rotatedExternally.generation);
  await tick();phase=0;mode="normal";venueId=venue+1;assert.equal((await enroll(issued,newKey,newSecret)).status,409);assert.equal((await record()).venueUserId,String(venue));venueId=venue;
