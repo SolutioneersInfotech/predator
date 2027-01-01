@@ -257,7 +257,67 @@ try{
   await drainDb.query("update ta_testnet.bot set state='stopped' where id=$1",[drainBot]);
   await drainDb.end();
  }
- await service.disconnect(scope);
+ // The rehearsal deliberately created contradictory/nonflat historical
+ // journals. The current disconnect must reject even after the synthetic
+ // venue becomes flat. Always use the CURRENT compiled service/store, not
+ // a pre-029/pre-043 compatibility object that predates this safety fence.
+ const currentStorage=await import('../../dist/testnet/store.js');
+ const currentService=await import('../../dist/testnet/service.js');
+ const {createSessionAuthority}=await import('../../dist/session/authority.js');
+ const {mergeBindings,permissionsForIdentity}=await import('../../dist/runtime/config.js');
+ const cleanupDb=await admin('ta_paper');
+ const cleanupDirectory=identityDirectory(env);
+ const cleanupAuthority=createSessionAuthority(env,false,[],{allowFixture:false,permissions:async r=>
+   permissionsForIdentity(mergeBindings([],await cleanupDirectory.list(r.issuer,r.subject)),r)});
+ const cleanupStore=currentStorage.createPostgresTestnetStore(currentStorage.createTestnetPool(env));
+ const cleanupService=currentService.createTestnetControlService(env,cleanupStore,globalThis.fetch);
+ const args=[scope.tenantId,scope.memberId];
+ const history=async()=> (await cleanupDb.query(`select jsonb_build_object(
+   'bots',(select jsonb_agg(to_jsonb(b) order by b.id) from ta_testnet.bot b where (b.tenant_id,b.member_id)=($1,$2)),
+   'intents',(select jsonb_agg(to_jsonb(i) order by i.client_id) from ta_testnet.intent i where (i.tenant_id,i.member_id)=($1,$2)),
+   'events',(select jsonb_agg(to_jsonb(e) order by e.sequence) from ta_testnet.event e join ta_testnet.intent i using(client_id) where (i.tenant_id,i.member_id)=($1,$2)),
+   'fills',(select jsonb_agg(to_jsonb(f) order by f.venue_id) from ta_testnet.fill f join ta_testnet.bot b on b.id=f.bot_id where (b.tenant_id,b.member_id)=($1,$2)),
+   'retirement',(select jsonb_agg(to_jsonb(r) order by r.bot_id,r.kind) from ta_testnet.retirement r where (r.tenant_id,r.member_id)=($1,$2))
+ ) as history`,args)).rows[0].history;
+ try{
+  const issued=await cleanupAuthority.issue(env.TA_OIDC_ISSUER,'maintenance-fixture',scope.tenantId);
+  assert.equal(issued.session.userId,scope.memberId);
+  assert.ok(['bot.manage','audit.read','account.read'].every(p=>issued.session.permissions.includes(p)));
+  await cleanupAuthority.withSession(issued.token,issued.session,async()=>{});
+  // Reset only the already bootstrapped disposable shared request budget.
+  await cleanupDb.query("update ta_testnet.request_budget set admissions='{}',blocked_until='-infinity'");
+  const before=await cleanupStore.getBroker(scope),retained=await history();
+  assert.equal(before.venueUserId,'834110');
+  let finalFenced=false;
+  await assert.rejects(cleanupService.disconnect(scope,work=>cleanupAuthority.withSession(issued.token,issued.session,async()=>{
+   finalFenced=true;return work();
+  })),error=>error.status===409);
+  assert.equal(finalFenced,true,"Qualified flat GET must reach the current local journal fence");
+  const after=await cleanupStore.getBroker(scope);
+  assert.equal(after.state,'connected');
+  assert.equal(after.snapshot.positions.length,0);assert.equal(after.snapshot.orders.length,0);
+  assert.equal(after.generation,before.generation);
+  assert.ok(after.encryptedCredentials.equals(before.encryptedCredentials));
+  assert.deepEqual(await history(),retained);
+  // Fixture-only administrative cleanup, AFTER safety rejection. This file
+  // runs only on an explicitly freshly bootstrapped disposable cluster.
+  // Do not call the old disconnect, remove journals/bots, or provide a
+  // production override. The next standby rehearsal requires no accounts.
+  assert.equal(process.env.TA_BOOTSTRAP,'fresh-dedicated-pg16');
+  assert.equal(process.env.B03_HOST,'127.0.0.1');
+  const removed=await cleanupDb.query(`update ta_testnet.broker_account a
+    set state='disconnected',encrypted_credentials=''::bytea,account_hint='',snapshot=null,
+      last_verified_at=null,last_error=null,updated_at=clock_timestamp()
+    where (a.tenant_id,a.member_id)=($1,$2) and a.verified_venue_id=$3 and a.generation=$4
+      and a.state='connected' and not exists(select from ta_testnet.bot b
+        where (b.tenant_id,b.member_id)=(a.tenant_id,a.member_id) and b.state in ('running','paused'))`,
+    [...args,after.venueUserId,after.generation]);
+  assert.equal(removed.rowCount,1);
+  assert.deepEqual(await history(),retained);
+  assert.deepEqual(await cleanupStore.listAllConnectedScopes(),[]);
+ }finally{
+  await cleanupService.close();await cleanupStore.close();await cleanupAuthority.close();await cleanupDirectory.close();await cleanupDb.end();
+ }
 }finally{process.chdir(root);globalThis.fetch=deny;service.close?.();await store.close();}
 // No connected accounts. An actual compiled standby must stay inert until grant.
 const {fork}=await import('node:child_process');

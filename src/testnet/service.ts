@@ -7,9 +7,9 @@ import {retirement,RetirementError} from "./retirement.js";
 import {localQuota,retrySeconds,type Priority} from './quota.js';
 import {syncHints} from './hints.js';
 import { verifyTestnetIdentity } from "./identity.js";
-import {TestnetDeploymentDrainError,TestnetFillScopeError,TestnetEventScopeError,TestnetEventStaleError,type ScopedEventState,type StoredBrokerRecord} from "./store.js";
+import {TestnetDeploymentDrainError,TestnetStopDisconnectedError,TestnetFillScopeError,TestnetEventScopeError,TestnetEventStaleError,type ScopedEventState,type StoredBrokerRecord} from "./store.js";
 import {evaluateResume,validResumeIdentity,rawResumeIdentityComplete,sealResumeSnapshot,verifiedResumeSnapshot,type ResumeIdentity,type ResumeSnapshotProof} from "./resume.js";
-import {captureOpenOrders,captureReconciliation,completeProductFillIdentities,type OpenOrderCapture} from "./orderEvidenceCapture.js";
+import {captureOpenOrders,recoverOpenOrders,captureReconciliation,completeProductFillIdentities,type OpenOrderCapture} from "./orderEvidenceCapture.js";
 import { canonical } from "../backtest/manifest.js";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { boundedDeltaResponse, deltaFailure, deltaTestnetRest } from "../brokers/deltaRead.js";
@@ -239,6 +239,7 @@ export class TestnetError extends Error {
 
 type BotCommandResult={bot:TestnetBotReport|null;board:TestnetBotBoard};
 export type BotCommandFence=(work:()=>Promise<BotCommandResult>)=>Promise<BotCommandResult>;
+export type BrokerDisconnectFence=(work:()=>Promise<TestnetBrokerStatus>)=>Promise<TestnetBrokerStatus>;
 
 export type AuthorizeScopeFn = (scope: TestnetScope) => Promise<boolean>;
 
@@ -1462,12 +1463,14 @@ function buildTestnetService(
   // Project public reads against the same binding that supplied the snapshot,
   // including coalesced refreshes. Internal consumers still need the full sync state.
   async function synchronize(scope:TestnetScope,urgent=false,maintenance=false,project:(s:TestnetBrokerStatus,venueId:string,bindingCurrent:boolean)=>TestnetBrokerStatus=s=>s,
-      recoverResumeHistory=false){
+      recoverResumeHistory=false,pinned?:{venueUserId:string;generation:string}){
     const expected=await store.getBroker(scope);
-    if(!expected?.venueUserId||expected.state==="disconnected")return emptyStatus();
+    if(!expected?.venueUserId||expected.state==="disconnected"||pinned&&
+      (expected.venueUserId!==pinned.venueUserId||expected.generation!==pinned.generation))return emptyStatus();
     return store.withLock(scope,"refresh",async()=>{
       const acct=await store.getBroker(scope);
-      if(!acct?.venueUserId||acct.generation!==expected.generation||acct.state==="disconnected")return emptyStatus();
+      if(!acct?.venueUserId||acct.generation!==expected.generation||acct.state==="disconnected"||
+        pinned&&(acct.venueUserId!==pinned.venueUserId||acct.tenantId!==scope.tenantId||acct.memberId!==scope.memberId))return emptyStatus();
       const prior=acct.snapshot,started=now();
       if(prior && ((prior.sync?.retryAt??0)>started ||
         (!maintenance&&snapshotFresh(prior)&&started-Date.parse(prior.lastVerifiedAt!)<(urgent?2000:10000))))return project(prior,acct.venueUserId,acct.state==="connected"&&!acct.lastError&&acct.lastVerifiedAt===prior.lastVerifiedAt&&acct.tenantId===scope.tenantId&&acct.memberId===scope.memberId);
@@ -1611,17 +1614,104 @@ function buildTestnetService(
       return synchronize(scope,true,false,(s,id,bindingCurrent)=>view(s,id,includeProof&&bindingCurrent,bindingCurrent),true);
     },
 
-    async disconnect(scope: TestnetScope): Promise<TestnetBrokerStatus> {
-      if(!await store.entryAdmissionOpen().catch(()=>false))
-        throw new TestnetError(409,"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
-      try{await store.withLock(scope,"disconnect",async () => {await store.deleteBroker(scope);});}
-      catch(error){
-        if(error instanceof TestnetDeploymentDrainError)
-          throw new TestnetError(409,"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
+    async disconnect(scope: TestnetScope,fence:BrokerDisconnectFence): Promise<TestnetBrokerStatus> {
+      if(!fence)throw new TestnetError(403,"Session authority required.");
+      const reject=()=>new TestnetError(409,"Fresh verified flat TESTNET account, no working orders and fully reconciled bot history required before disconnecting.");
+      const gate=()=>new TestnetError(409,"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
+      const expected=await store.getBroker(scope);
+      // Explicit repeat after a lost response neither mutates generation nor
+      // creates a tombstone, but still needs current session authority.
+      if(!expected||expected.state==="disconnected")return fence(async()=>{
+        const current=await store.getBroker(scope);
+        if(current?.generation!==expected?.generation||current?.venueUserId!==expected?.venueUserId||
+            current&&current.state!=="disconnected")throw reject();
+        return emptyStatus("disconnected");
+      });
+      if(expected.tenantId!==scope.tenantId||expected.memberId!==scope.memberId||
+         !expected.venueUserId||!/^[1-9]\d{0,19}$/.test(expected.venueUserId)||
+         !/^[1-9]\d{0,18}$/.test(expected.generation))throw reject();
+      if(!await store.entryAdmissionOpen().catch(()=>false))throw gate();
+      const binding={...scope,venueUserId:expected.venueUserId,generation:expected.generation};
+      const started=now();
+      // One ordinary GET-only snapshot, not optional full-history recovery.
+      const snapshot=await synchronize(scope,true,true,s=>s,false,binding);
+      const observedAt=snapshot.lastVerifiedAt;
+      const qualified=()=>{
+        try{
+          if(!observedAt||!snapshotFresh(snapshot)||snapshot.lastError||!snapshot.enrolled||
+              snapshot.provider!=="delta-india"||snapshot.environment!=="india-testnet"||snapshot.mode!=="TESTNET"||
+              snapshot.sync?.riskVenueUserId!==binding.venueUserId||snapshot.sync?.failures!==0||snapshot.sync.retryAt!==0||
+              !verifiedResumeSnapshot(snapshot,binding.venueUserId)||
+              snapshot.orders.length||snapshot.positions.some(p=>! /^[1-9]\d{0,19}$/.test(p.productId)||! /^0(?:\.0+)?$/.test(p.size))||
+              new Set(snapshot.positions.map(p=>p.productId)).size!==snapshot.positions.length||
+              !uniqueDisplayFillIds(snapshot.fills.map(f=>f.id)))return false;
+          const capture=recoverOpenOrders(snapshot.sync.orderEvidence,binding,observedAt,
+            {positions:snapshot.positions,orders:snapshot.orders,fills:snapshot.fills},now());
+          return !!capture&&capture.interval.started>=started&&capture.orders.length===0;
+        }catch{return false;}
+      };
+      const readStartedAt=snapshot.sync?.orderEvidence?.interval.started;
+      if(!observedAt||typeof readStartedAt!=="number"||!qualified())throw reject();
+      try{
+        const response=await fence(()=>store.withLock(scope,"disconnect",async()=>{
+          const current=await store.getBroker(scope);
+          if(!current||current.state!=="connected"||current.lastError||current.generation!==binding.generation||
+              current.venueUserId!==binding.venueUserId||current.tenantId!==scope.tenantId||current.memberId!==scope.memberId||
+              current.lastVerifiedAt!==observedAt||canonical(current.snapshot)!==canonical(snapshot)||!qualified())throw reject();
+          const saved=await store.deleteBrokerVerified(scope,{...binding,lastVerifiedAt:observedAt,readStartedAt,snapshot},async ids=>{
+            try{
+              if(ids.length>64)return false;
+              const bots=await store.listBots(scope,"all");
+              const selected=ids.map(id=>bots.find(bot=>bot.id===id));
+              if(selected.some(bot=>!bot||bot.stopPending||bot.tenantId!==scope.tenantId||bot.memberId!==scope.memberId))return false;
+              let count=0;
+              const byProduct=new Map<string,{start:number;journal:Journal}[]>();
+              const receiptIds:string[]=[];
+              const symbols=new Map(snapshot.instruments.map(i=>[i.id,i.symbol]));
+              for(const bot of selected){
+                if(!bot)return false;
+                const journal=await store.dailyLossJournal(bot);
+                count+=journal.intents.length+journal.fills.length;
+                if(count>10000)return false;
+                if(!journal.intents.length&&!journal.fills.length)continue;
+                const terms=snapshot.sync?.riskProducts?.[bot.instrumentId];
+                if(!terms||symbols.get(bot.instrumentId)!==bot.symbol||await store.netConfirmedLots(bot.id)!==0||
+                    !rawResumeIdentityComplete(journal.fills.map(f=>f.facts),"fill",binding.venueUserId,symbols))return false;
+                receiptIds.push(...journal.fills.map(f=>f.venueId));
+                const result=evaluateDailyLoss({journal,product:bot.instrumentId,venueUserId:binding.venueUserId,terms,
+                  currentSize:0,mark:null,entryPrice:null,maxLoss:bot.maxDailyLoss,now:Date.parse(observedAt),micros:fillMicros});
+                if(!result.flatGenesis){
+                  if(result.historyStart===null||!verifiedResumeSnapshot(snapshot,binding.venueUserId)?.fillHistoryComplete)return false;
+                  const group=byProduct.get(bot.instrumentId)??[];
+                  // Every local abort/no-fill rejection was already proved by
+                  // the individual replay, not inferred from venue absence.
+                  group.push({start:result.historyStart,journal:{...journal,intents:journal.intents.filter(i=>
+                    i.state==="observed_filled"||i.state==="observed_canceled")}});
+                  byProduct.set(bot.instrumentId,group);
+                }
+              }
+              if(!uniqueDisplayFillIds(receiptIds))return false;
+              for(const [product,group] of byProduct){
+                // Treat sequential bots' known receipts as one account-level
+                // set, while retaining the separately proved zero per bot.
+                // Unmatched or duplicate venue fills since the earliest
+                // proved genesis still block credential deletion.
+                group.sort((a,b)=>a.start-b.start);
+                const combined={intents:group.flatMap(g=>g.journal.intents),fills:group.flatMap(g=>g.journal.fills)};
+                if(!verifyBotHistory(combined,product,snapshot.fills,fillMicros,Date.parse(observedAt)))return false;
+              }
+              return qualified();
+            }catch{return false;}
+          });
+          if(!saved)throw reject();
+          return emptyStatus("disconnected");
+        },binding.venueUserId));
+        void hints.invalidate(scope);
+        return response;
+      }catch(error){
+        if(error instanceof TestnetDeploymentDrainError)throw gate();
         throw error;
       }
-      void hints.invalidate(scope);
-      return emptyStatus("disconnected");
     },
 
     async performance(scope:TestnetScope,includeEvidence=false) {
@@ -1775,7 +1865,12 @@ function buildTestnetService(
       }
 
       if (cmd.action === "emergency_stop") {
-        const written = await store.requestStop(scope,cmd.id);
+        let written:number;
+        try{written=await store.requestStop(scope,cmd.id);}
+        catch(error){
+          if(error instanceof TestnetStopDisconnectedError)throw new TestnetError(409,"TESTNET account disconnected. Verify protection and any orders directly at the broker.");
+          throw error;
+        }
         if (cmd.id && !written) throw new TestnetError(404,"Bot not found.");
         const bot = cmd.id ? await store.getBot(scope,cmd.id) : null;
         return {bot:bot ? await toReport(bot,acct?.snapshot) : null,board:await buildBoard(scope)};

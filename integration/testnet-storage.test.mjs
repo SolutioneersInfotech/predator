@@ -97,7 +97,9 @@ test("release admission is administrator-fenced and serializes with durable entr
     assert.equal(await store.getBot(scope,newStrategy.id),null);
     assert.equal(await store.upsertBroker({...scope,encryptedCredentials:Buffer.from("fixture"),accountHint:"fixture",
       venueUserId:"7123419",generation:"0",state:"connected",lastVerifiedAt:null,lastError:null,snapshot:null},"0"),false);
-    await assert.rejects(store.deleteBroker(scope),TestnetDeploymentDrainError);
+    await assert.rejects(store.withLock(scope,"disconnect",()=>store.deleteBrokerVerified(scope,
+      {venueUserId:"7123419",generation:"1",lastVerifiedAt:new Date().toISOString(),readStartedAt:Date.now(),snapshot:{}},
+      ()=>assert.fail("held gate must not evaluate journal")),"7123419"),TestnetDeploymentDrainError);
     assert.deepEqual(await store.listUnresolvedIntents(bot.id),[]);
     const scheduledExit=intent("close");
     scheduledExit.terms.candleClose=1800000000;
@@ -126,8 +128,15 @@ test("canonical account, generation, durable stop, and command receipt fences ac
     await assert.rejects(rival.withLock(other,"18",async()=>{},broker.venueUserId),TestnetBusyError);
     await assert.rejects(rival.withLock(scope,"18",async()=>{}),TestnetBusyError);
   });
+  const initial=await store.getBroker(scope),observedAt=new Date().toISOString();
+  // This store-level fixture tests the generation CAS, not provider I/O.
+  // The dedicated disconnect HTTP fixture exercises genuine snapshot proof.
+  const snapshot={state:"connected",positions:[],orders:[],lastVerifiedAt:observedAt};
+  assert.equal(await store.refreshBroker({...initial,lastVerifiedAt:observedAt,snapshot}),true);
   const first=await store.getBroker(scope);
-  await rival.deleteBroker(scope);
+  assert.equal(await rival.withLock(scope,"disconnect",()=>rival.deleteBrokerVerified(scope,{
+    venueUserId:first.venueUserId,generation:first.generation,lastVerifiedAt:observedAt,readStartedAt:Date.parse(observedAt),snapshot},
+    async ids=>{assert.deepEqual(ids,[]);return true;}),first.venueUserId),true);
   assert.equal(await store.refreshBroker(first),false);
   assert.equal((await store.getBroker(scope)).state,"disconnected");
   assert.equal(await store.upsertBroker(broker,first.generation),false);
@@ -261,7 +270,10 @@ test("idle worker and API share one venue refresh across pools and recover persi
  assert.equal((await stores[1].getBot(scope,created.bot.id)).state,"paused");
  assert.deepEqual(await api.command(scope,create,key),created);
  assert.equal(calls.length,count);
- await api.disconnect(scope);
+ await assert.rejects(api.disconnect(scope,work=>work()),error=>error.status===409);
+ assert.equal(calls.length,count); // backoff cannot be relabeled flat evidence
+ assert.equal((await stores[1].getBot(scope,created.bot.id)).state,"paused");
+ assert.notEqual((await stores[1].getBroker(scope)).state,"disconnected");
 });
 
 test("shared request quota reserves emergency capacity and honors shared cooldown",async t=>{

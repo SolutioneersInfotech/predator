@@ -186,6 +186,7 @@ export function testnetRouter(service: TestnetControlService,auth?:Pick<ReturnTy
   });
 
   router.post("/broker/disconnect", async (req, res) => {
+    res.set("Cache-Control","private, no-store");
     const session = res.locals.session as Session;
     if (!req.is("application/json") || !futuresValid("Empty", req.body)) {
       return res.status(422).json({
@@ -198,7 +199,12 @@ export function testnetRouter(service: TestnetControlService,auth?:Pick<ReturnTy
       });
     }
     try {
-      const status = await service.disconnect({ tenantId: session.tenantId, memberId: session.userId });
+      const token=res.locals.token;
+      if(!auth||typeof token!=="string"||!token)throw new TestnetError(403,"Session authority required.");
+      // Do not retain the authority transaction over the ordinary GETs.
+      await auth.withSession(token,session,async()=>{});
+      const status = await service.disconnect({ tenantId: session.tenantId, memberId: session.userId },
+        work=>auth.withSession(token,session,work));
       return sendChecked(res, "TestnetBrokerStatus", status);
     } catch (error) {
       return handleError(res, error);

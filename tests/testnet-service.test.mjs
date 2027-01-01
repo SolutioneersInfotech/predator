@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import express from "express";
 import { createTestnetService, createTestnetControlService, createTestnetExecutionService, TestnetError } from "../src/testnet/service.ts";
-import { TestnetBusyError, TestnetDeploymentDrainError, TestnetFillScopeError, TestnetEventScopeError, TestnetEventStaleError } from "../src/testnet/store.ts";
+import { TestnetBusyError, TestnetDeploymentDrainError, TestnetFillScopeError, TestnetEventScopeError, TestnetEventStaleError, TestnetStopDisconnectedError } from "../src/testnet/store.ts";
 import { testnetRouter } from "../src/testnet/router.ts";
 import { futuresValid } from "../src/derivatives/api/validation.ts";
 
@@ -79,15 +79,27 @@ function createMemoryStore() {
       brokers.set(key,structuredClone(record));
       return true;
     },
-    async deleteBroker(scope) {
+    async deleteBrokerVerified(scope,expected,verifyJournal) {
       if(drain)throw new TestnetDeploymentDrainError();
       const row = await store.getBroker(scope);
-      brokers.set(`${scope.tenantId}:${scope.memberId}`,{...scope,...row,state:"disconnected",generation:String(Number(row?.generation??0)+1)});
+      if(!row||row.state!=="connected"||row.generation!==expected.generation||row.venueUserId!==expected.venueUserId||
+        row.lastVerifiedAt!==expected.lastVerifiedAt||JSON.stringify(row.snapshot)!==JSON.stringify(expected.snapshot))return false;
+      const targets=await store.listBots(scope);
+      if(targets.some(bot=>bot.stopPending)||[...intents.values()].some(i=>
+        (i.tenantId===scope.tenantId&&i.memberId===scope.memberId||targets.some(b=>b.id===i.botId))&&
+        (!targets.some(b=>b.id===i.botId&&b.instrumentId===i.instrumentId)||i.tenantId!==scope.tenantId||i.memberId!==scope.memberId||
+          !["observed_filled","observed_canceled","observed_rejected","not_dispatched"].includes(i.state))))return false;
+      if(!await verifyJournal(targets.map(b=>b.id)))return false;
+      brokers.set(`${scope.tenantId}:${scope.memberId}`,{...row,state:"disconnected",generation:String(Number(row.generation)+1),
+        encryptedCredentials:Buffer.alloc(0),snapshot:null,lastVerifiedAt:null,lastError:null,accountHint:""});
+      for(const bot of targets)if(["running","paused"].includes(bot.state))bots.set(bot.id,{...bot,state:"stopped",revision:bot.revision+1});
+      return true;
     },
     async listAllConnectedScopes() {
       return [...brokers.values()].filter(b => b.state === "connected").map(b => structuredClone(b));
     },
     async requestStop(scope,id) {
+      if((await store.getBroker(scope))?.state==="disconnected")throw new TestnetStopDisconnectedError();
       const targets = (await store.listBots(scope)).filter(bot=>id===undefined||bot.id===id);
       for (const bot of targets) bots.set(bot.id,{...bot,revision:bot.revision+1,stopPending:true,state:"emergency_stopped",lastError:"Emergency stop pending exchange reconciliation."});
       return targets.length;
@@ -813,7 +825,7 @@ test("paged account snapshot overlaps fills, retains history and preserves enrol
  assert.deepEqual(board.instruments,[]);
  assert.ok(futuresValid("TestnetBotBoard",board));
  await assert.rejects(svc.command(scope,{action:"start",id:bot.id,revision:bot.revision}),/Fresh TESTNET/);
- await svc.disconnect(scope);
+ await assert.rejects(svc.disconnect(scope,work=>work()),error=>error.status===409);
  assert.equal((await svc.board(scope)).items[0].id,bot.id);
 });
 
@@ -1254,7 +1266,7 @@ test("Delta key reveal is explicit, session-fenced, owner-only and never returns
   assert.equal(result.headers.get("cdn-cache-control"),"no-store");
   assert.equal(result.headers.has("etag"),false);
   assert.deepEqual(await result.json(),{apiKey});
-  await svc.disconnect(scope);
+  await svc.disconnect(scope,work=>work());
   assert.equal((await read()).status,403);
 });
 
@@ -1280,7 +1292,7 @@ test("deployment drain holds new entries without pausing running bots, then resu
   const running=await svc.command(scope,{action:"start",id:bot.id,revision:bot.revision});
   store._debug.setDrain(true);
   await assert.rejects(svc.enroll(scope,{apiKey:"replacementkey",apiSecret:"replacementsecret"}),error=>error.status===409);
-  await assert.rejects(svc.disconnect(scope),error=>error.status===409);
+  await assert.rejects(svc.disconnect(scope,work=>work()),error=>error.status===409);
   assert.equal((await store.getBroker(scope)).state,"connected");
   await svc.tickAll(async()=>true);
   assert.equal((await store.getBot(scope,bot.id)).state,"running");
@@ -2385,4 +2397,131 @@ test("live intent admission failure never falls back to legacy insert or sends a
     if(committed)assert.equal((await store.listUnresolvedIntents(bot.id)).length,1);
   }finally{svc.close();}
  }
+});
+
+test("disconnect requires a fresh scoped flat snapshot, rejects backoff/mismatched proof and retains credentials",async()=>{
+  for(const mode of ["position","order","duplicate","owner","malformed","failure","backoff","unresolved","pending","journal","revoked","generation","cut","gate"]){
+    const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore();
+    let now=Date.now(),stage="normal",fenceCalls=0,gets=0;
+    const mock=mockDeltaTransport({position:()=>stage==="position"?[{product_id:27,size:"1"}]:
+      stage==="duplicate"?[{product_id:27,size:"0"},{product_id:27,size:"0"}]:
+      stage==="owner"?[{product_id:27,size:"0",user_id:43}]:stage==="malformed"?[{product_id:27,size:null}]:[],
+      openOrders:()=>stage==="order"?[{id:"77",product_id:27,size:"1",unfilled_size:"1",state:"open",side:"buy"}]:[],fills:()=>[]});
+    const svc=createTestnetService(SECRET_ENV,store,async(url,init)=>{
+      assert.equal(init.method,"GET");gets++;
+      if(stage==="failure"&&url.pathname==="/v2/positions/margined")return Response.json({success:false},{status:503});
+      return mock.fn(url,init);
+    },()=>now);
+    try{
+      await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+      const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+        positionSize:"1",maxPositionSize:"2",maxDailyLoss:"10",stopLossPct:"1",takeProfitPct:"2"});
+      await seedRunningFixture(store,scope,bot);
+      if(mode==="backoff"){
+        const a=await store.getBroker(scope);
+        await store.refreshBroker({...a,snapshot:{...a.snapshot,sync:{...a.snapshot.sync,retryAt:now+30000}}});
+      }else if(mode==="pending"){
+        await store.requestStop(scope,bot.id);
+      }else if(mode==="unresolved"){
+        await store.beginIntent({...scope,clientId:"u",botId:bot.id,instrumentId:"27",terms:{action:"open",product:"27",side:"buy",size:1,limit:null},reservation:"1"});
+      }else if(mode==="journal"){
+        await seedQualifiedEntry(store,scope,bot,now);
+      }
+      const before=await store.getBroker(scope),priorBot=await store.getBot(scope,bot.id),priorGets=gets;
+      stage=mode==="backoff"?"normal":mode;
+      const fence=async work=>{
+        fenceCalls++;
+        if(mode==="revoked")throw Error("unauthorized");
+        if(mode==="generation"){
+          const a=await store.getBroker(scope);await store.upsertBroker(a,a.generation);
+        }
+        if(mode==="cut"){
+          const a=await store.getBroker(scope);await store.refreshBroker({...a,snapshot:{...a.snapshot,pnl:{...a.snapshot.pnl,currency:"CONFLICT"}}});
+        }
+        if(mode==="gate")store._debug.setDrain(true);
+        return work();
+      };
+      await assert.rejects(svc.disconnect(scope,fence),error=>mode==="revoked"?error.message==="unauthorized":error.status===409,mode);
+      const after=await store.getBroker(scope);
+      assert.notEqual(after.state,"disconnected",mode);
+      assert.equal(after.encryptedCredentials.length,before.encryptedCredentials.length,mode);
+      assert.deepEqual(await store.getBot(scope,bot.id),priorBot,mode);
+      assert.ok(gets-priorGets<8,"one bounded ordinary GET snapshot");
+      if(mode==="backoff")assert.equal(gets,priorGets);
+      if(["position","order","duplicate","owner","malformed","failure","backoff"].includes(mode))assert.equal(fenceCalls,0,mode);
+    }finally{await svc.close();}
+  }
+});
+
+test("disconnect success only stops verified-flat bots, repeat/absent is authoritative without GET or generation mutation",async()=>{
+  const scope={tenantId:randomUUID(),memberId:randomUUID()},absent={tenantId:randomUUID(),memberId:randomUUID()};
+  const store=createMemoryStore(),mock=mockDeltaTransport({fills:()=>[]});
+  const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>Date.now());
+  const fence=work=>work();
+  try{
+    await assert.rejects(svc.disconnect(absent),error=>error.status===403);
+    assert.equal((await svc.disconnect(absent,fence)).state,"disconnected");
+    assert.equal(await store.getBroker(absent),null);assert.equal(mock.calls.length,0);
+    await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+    const {bot}=await svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+      positionSize:"1",maxPositionSize:"2",maxDailyLoss:"10",stopLossPct:"1",takeProfitPct:"2"});
+    await seedRunningFixture(store,scope,bot);
+    const before=await store.getBroker(scope);
+    assert.equal((await svc.disconnect(scope,fence)).state,"disconnected");
+    const after=await store.getBroker(scope),stopped=await store.getBot(scope,bot.id),count=mock.calls.length;
+    assert.equal(after.generation,String(Number(before.generation)+1));assert.equal(after.encryptedCredentials.length,0);
+    assert.equal(stopped.state,"stopped");assert.ok(!stopped.stopPending);
+    assert.equal((await svc.disconnect(scope,fence)).state,"disconnected");
+    assert.equal((await store.getBroker(scope)).generation,after.generation);assert.equal(mock.calls.length,count);
+    await assert.rejects(svc.command(scope,{action:"emergency_stop",id:bot.id}),error=>error.status===409);
+    assert.deepEqual(await store.getBot(scope,bot.id),stopped);
+    assert.ok(mock.calls.every(c=>c.method==="GET"));
+  }finally{await svc.close();}
+});
+
+test("disconnect proves each zero bot and one account-wide receipt set for sequential same-product histories",async()=>{
+  for(const mode of ["qualified","alias","owner","extra","unknown"]){
+    const scope={tenantId:randomUUID(),memberId:randomUUID()},store=createMemoryStore(),now=Date.now(),venueFills=[];
+    const mock=mockDeltaTransport({fills:()=>venueFills});
+    const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>now);
+    const sharedId=randomUUID().replaceAll("-","");
+    try{
+      await svc.enroll(scope,{apiKey:randomUUID(),apiSecret:randomUUID()});
+      const create=()=>svc.command(scope,{action:"create",instrumentId:"27",strategyId:"TA-001.futures@1",frame:"5m",
+        positionSize:"1",maxPositionSize:"2",maxDailyLoss:"10",stopLossPct:"1",takeProfitPct:"2"});
+      const first=(await create()).bot,second=(await create()).bot,third=(await create()).bot;
+      for(const [index,bot] of [first,second].entries()){
+        const admitted=now-50000+index*20000;
+        for(const [leg,action] of ["open","close"].entries()){
+          const clientId=randomUUID().replaceAll("-",""),orderId=String(800+index*2+leg);
+          const fillId=index===1&&leg===0&&mode==="alias"?
+            [sharedId.slice(0,8),sharedId.slice(8,12),sharedId.slice(12,16),sharedId.slice(16,20),sharedId.slice(20)].join("-"):
+            index===0&&leg===0?sharedId:randomUUID();
+          const side=action==="open"?"buy":"sell",at=admitted+leg*5000;
+          const terms={action,product:"27",side,size:1,limit:null,
+            riskBasis:{currency:"USD",multiplier:"0.001",venueUserId:"42",generation:"1",admittedAt:at,flatGenesis:leg===0}};
+          await store.beginIntent({...scope,clientId,botId:bot.id,instrumentId:"27",terms,reservation:"0"});
+          const receipt=qualifiedFill({id:fillId,order_id:orderId,side,size:"1",product_id:"27",price:"95000",
+            user_id:"42",created_at:String((at+1000)*1000)});
+          await store.recordFill(fillId,clientId,bot.id,{...receipt,...(mode==="owner"&&index===1&&leg===0?{user_id:"43"}:{})});
+          await store.recordEvent(clientId,"observed","observed_filled",{venueId:orderId,rawState:"closed",remaining:0,riskVenueUserId:"42"},orderId);
+          if(!(mode==="alias"&&index===1&&leg===0))venueFills.push(receipt);
+        }
+      }
+      // Proven local abort is terminal without needing a venue receipt.
+      const aborted=randomUUID().replaceAll("-","");
+      await store.beginIntent({...scope,clientId:aborted,botId:third.id,instrumentId:"27",terms:{
+        action:"open",product:"27",side:"buy",size:1,limit:null,candleClose:Math.floor(now/1000)-300},reservation:"0"});
+      await store.recordEvent(aborted,mode==="unknown"?"unknown":"not_dispatched",mode==="unknown"?"unknown":"not_dispatched",
+        {localOutcome:"not_dispatched",reason:"expired_before_dispatch"});
+      if(mode==="extra")venueFills.push(qualifiedFill({id:randomUUID(),order_id:"888",side:"sell",size:"1",product_id:"27",price:"95000",
+        user_id:"42",created_at:String((now-5000)*1000)}));
+      if(mode==="qualified")assert.equal((await svc.disconnect(scope,work=>work())).state,"disconnected");
+      else{
+        await assert.rejects(svc.disconnect(scope,work=>work()),error=>error.status===409,mode);
+        assert.equal((await store.getBroker(scope)).state,"connected",mode);
+      }
+      assert.ok(mock.calls.every(c=>c.method==="GET"));
+    }finally{await svc.close();}
+  }
 });
