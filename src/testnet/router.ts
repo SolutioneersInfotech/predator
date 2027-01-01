@@ -132,9 +132,11 @@ export function testnetRouter(service: TestnetControlService,auth?:Pick<ReturnTy
       if(!req.is("application/json") || !futuresValid("Empty",req.body) || Object.keys(req.query).length)
         throw new TestnetError(422,"Invalid key request.");
       const session=res.locals.session as Session;
-      const result=await auth.withSession(res.locals.token,session,()=>service.revealApiKey({
+      const token=res.locals.token;
+      await auth.withSession(token,session,async()=>{});
+      const result=await service.revealApiKey({
         tenantId:session.tenantId,memberId:session.userId
-      }));
+      },work=>auth.withSession(token,session,work));
       if(!futuresValid("TestnetKeyIdentifier",result))throw new TestnetError(503,"TESTNET key unavailable.");
       // No ETag, conditional response or durable command receipt for this private read.
       return res.type("application/json").end(JSON.stringify(result));
@@ -142,6 +144,7 @@ export function testnetRouter(service: TestnetControlService,auth?:Pick<ReturnTy
   });
 
   router.post("/broker/enroll", async (req, res) => {
+    res.set("Cache-Control","private, no-store");
     const session = res.locals.session as Session;
     if (!req.is("application/json") || !futuresValid("TestnetEnrollRequest", req.body)) {
       return res.status(422).json({
@@ -154,9 +157,13 @@ export function testnetRouter(service: TestnetControlService,auth?:Pick<ReturnTy
       });
     }
     try {
+      if(!auth||!res.locals.token)throw new TestnetError(403,"Session verification required.");
+      const token=res.locals.token;
+      await auth.withSession(token,session,async()=>{});
       const status = await service.enroll(
         { tenantId: session.tenantId, memberId: session.userId },
         req.body as { apiKey: string; apiSecret: string; accountId?: string },
+        work=>auth.withSession(token,session,work),
       );
       return sendChecked(res, "TestnetBrokerStatus", status);
     } catch (error) {
