@@ -98,3 +98,37 @@ test("private endpoint path trust rejects mismatched euid, writable ancestors, p
  assert.throws(()=>validatePrivateReadPath({...base,path:join(aliasDir,"control.sock")},"directory"));
  chmodSync(root,0o755);assert.throws(()=>validatePrivateReadPath(base,"directory"));
 });
+
+test("integrated read, admission and reveal capabilities have disjoint protocol and socket boundaries",async()=>{
+    const {bindPrivateReadProtocol,bindPrivateAdmissionProtocol,bindPrivateRevealProtocol,
+        createPrivateReadClient,createPrivateAdmissionClient,createPrivateRevealClient,
+        startPrivateReadServer,startPrivateAdmissionServer,startPrivateRevealServer}=await import("../src/runtime/testnetControlUds.ts");
+    const {readProtocol}=await import("../src/runtime/testnetControlReadV2.ts");
+    const {admissionProtocol}=await import("../src/runtime/testnetControlAdmission.ts");
+    const {revealProtocol}=await import("../src/runtime/testnetControlReveal.ts");
+    const sentinel=Buffer.from('{"fixture":true}'),seen=[];
+    const capabilities=[
+        {protocol:readProtocol,bind:bindPrivateReadProtocol,client:createPrivateReadClient,start:startPrivateReadServer,socket:"control.sock"},
+        {protocol:admissionProtocol,bind:bindPrivateAdmissionProtocol,client:createPrivateAdmissionClient,start:startPrivateAdmissionServer,socket:"admission.sock"},
+        {protocol:revealProtocol,bind:bindPrivateRevealProtocol,client:createPrivateRevealClient,start:startPrivateRevealServer,socket:"reveal.sock"},
+    ];
+    for(const owner of capabilities){
+        const dispatch=owner.bind(async()=>{seen.push(owner.protocol);return sentinel;});
+        for(const caller of capabilities){
+            const frame=Buffer.from(JSON.stringify({protocol:caller.protocol}));
+            const result=await dispatch(frame);
+            if(owner===caller)assert.deepEqual(result,sentinel);
+            else{
+                assert.equal(JSON.parse(result).protocol,owner.protocol);
+                assert.equal(JSON.parse(result).ok,false);
+                assert.equal(JSON.parse(result).code,"invalid_request");
+                const config={path:"/unused/"+caller.socket,ownerUid:process.geteuid(),
+                    ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),
+                    peerFingerprint256:"AA:".repeat(31)+"AA"};
+                assert.throws(()=>owner.client(config),/testnet_control_unavailable/);
+                await assert.rejects(owner.start(config,()=>assert.fail("cross-socket dispatch")),/testnet_control_unavailable/);
+            }
+        }
+    }
+    assert.deepEqual(seen,capabilities.map(x=>x.protocol));
+});
