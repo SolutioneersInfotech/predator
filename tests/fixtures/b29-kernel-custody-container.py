@@ -11,6 +11,24 @@ import {observeCrossUidCustody,crossUidPath,sameCrossUidAncestors,sameCrossUidSo
 const c={version:"testnet-cross-uid-path.1",kernelUid:2101,apiUid:2102,socketGid:2103},p=crossUidPath("control.sock"),pin="AA:".repeat(31)+"AA";
 process.umask(0o077);if(process.getuid()!==2101||process.getgid()!==2103||fs.fstatSync(7).uid!==0||fs.fstatSync(8).ino!==fs.fstatSync(7).ino)throw Error("fixture identity");
 const pre=observeCrossUidCustody(c,"kernel",p,"control.sock",pin,"directory");const s=net.createServer(x=>x.destroy());s.listen(p,()=>{const bound=observeCrossUidCustody(c,"kernel",p,"control.sock",pin,"bound");if(!sameCrossUidAncestors(pre,bound))throw Error("fixture custody");fs.chmodSync(p,0o660);const ready=observeCrossUidCustody(c,"kernel",p,"control.sock",pin,"ready");if(!sameCrossUidSocket(bound,ready))throw Error("fixture custody");process.stdout.write("fixture-kernel-ready\\n");});
+// Synthetic scan answer for the actual host peer/lock challenge only. The
+// dedicated process's real scan responder is tested separately.
+const supervisor="/run/tradeastra-control/receipt-challenge.sock";
+let connected=false;
+const check=setInterval(()=>{
+ if(connected||!fs.existsSync(supervisor))return;connected=true;clearInterval(check);
+ const x=net.createConnection(supervisor);let data=Buffer.alloc(0);const timeout=setTimeout(()=>x.destroy(),3000);
+ x.on("error",()=>{});x.on("close",()=>clearTimeout(timeout));x.on("data",chunk=>{
+  data=Buffer.concat([data,chunk]);if(data.length>1028){x.destroy();return;}if(data.length<4)return;
+  const len=data.readUInt32BE(0);if(len<2||len>1024){x.destroy();return;}if(data.length<4+len)return;
+  if(data.length!==4+len){x.destroy();return;}
+  const q=JSON.parse(data.subarray(4).toString("utf8")),now=Number(process.hrtime.bigint()/1000000n);
+  if(q.revision!=="b29-kernel-scan-challenge.1"||typeof q.nonce!=="string"||now<q.issuedMonoMs){x.destroy();return;}
+  const reply=Buffer.from(JSON.stringify({...q,scanMonoMs:now,observedMonoMs:now}));const h=Buffer.alloc(4);h.writeUInt32BE(reply.length);
+  x.end(Buffer.concat([h,reply]));
+ });
+},50);
+
 '''
 API='''import fs from "node:fs";import {observeCrossUidCustody,crossUidPath} from "./testnetCrossUidPath.js";
 const c={version:"testnet-cross-uid-path.1",kernelUid:2101,apiUid:2102,socketGid:2103},p=crossUidPath("control.sock");if(process.getuid()!==2102||process.getgid()!==2103)throw Error("fixture identity");

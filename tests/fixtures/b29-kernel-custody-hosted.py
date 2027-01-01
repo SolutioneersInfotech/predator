@@ -2,7 +2,7 @@
 Does not run on a connected host, attach to existing containers, or mount host
 runtime/user credentials. Host /proc and cgroup verification is read-only.
 """
-import os,sys,json,subprocess,time,uuid,importlib.util,stat
+import os,sys,json,subprocess,time,uuid,importlib.util,stat,socket
 from pathlib import Path
 assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted' and os.environ.get('B29_HOSTED_FIXTURE')=='1' and os.geteuid()==0
 repo=Path(__file__).resolve().parents[2]
@@ -49,6 +49,22 @@ try:
  expected={'release':R,'closureDigest':expected_artifact['digest'],'kernelUid':2101,'apiUid':2102,'socketGid':2103,'kernel':kp,'api':ap,'lockFd':7,'lockIdentity':li}
  def verify():return m.verify_custody(expected,json.loads(short('measure')),m.read_lock_owner(li,kp['pid'],7),m.process_snapshot(kp['pid']),m.process_snapshot(expected['api']['pid']))
  assert verify();assert m.pair((Path('/proc')/str(kp['pid'])/'fd/8').stat())==li;expect_reject(lambda:m.read_lock_owner(li,kp['pid'],8));handle=m.open_pinned_pidfd(kp)
+ # Real host-side AF_UNIX peer PID/UID/GID + actual physical flock custody.
+ # This probe is isolated to the disposable socket volume and the synthetic
+ # kernel worker's challenge implementation; no root receipt file is published.
+ measured_for_receipt=json.loads(short('measure'))
+ path=Path('/proc')/str(kp['pid'])/'root/run/tradeastra-control/receipt-challenge.sock'
+ listener=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);peer=None
+ try:
+  assert not path.exists();listener.bind(str(path));os.chown(path,0,2103);os.chmod(path,0o660)
+  listener.listen(1);listener.settimeout(4);peer,_=listener.accept()
+  issued=json.loads(m.issue_paper_readiness(expected,measured_for_receipt,peer))
+  assert issued['kernelPid']==kp['pid'] and issued['kernelStartTime']==str(kp['starttime']) and issued['release']==R and issued['closureDigest']==expected_artifact['digest']
+  assert issued['expiresMonoMs']<=issued['issuedMonoMs']+1500 and issued['expiresMonoMs']<=issued['scanMonoMs']+15000
+ finally:
+  listener.close()
+  if path.exists():path.unlink()
+
  try:
   # Switch only synthetic 'current'; API restarts in new independent cgroup,
   # exact kernel pinned path/PID/starttime/owner lock retained.
@@ -61,7 +77,7 @@ try:
    if m.process_snapshot(kp['pid'])['state']=='T':break
    time.sleep(.02)
   else:raise RuntimeError('fixture old owner not suspended')
-  lock_status('held');expect_reject(lambda:m.prove_physical_exit(handle,kp))
+  lock_status('held');expect_reject(lambda:m.prove_physical_exit(handle,kp));expect_reject(lambda:m.issue_paper_readiness(expected,expected_artifact,peer))
   # Physical predecessor exit, pidfd event, old isolated cgroup empty/gone,
   # only then test lock availability. No successor starts or trades.
   docker('kill','--signal','KILL',kn);docker('wait',kn);docker('rm',kn);containers.remove(kn)
@@ -70,7 +86,9 @@ try:
    except m.Unverified:time.sleep(.05)
   else:raise RuntimeError('fixture physical exit unverified')
   lock_status('available');print('HOSTED_CUSTODY_PASS distinct_cgroups pinned_release physical_flock pidfd_exit')
- finally:os.close(handle.fd)
+ finally:
+  if peer is not None:peer.close()
+  os.close(handle.fd)
 finally:
  for name in reversed(containers):subprocess.run(['docker','rm','-f',name],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
  for name in reversed(volumes):subprocess.run(['docker','volume','rm',name],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)

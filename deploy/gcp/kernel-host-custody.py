@@ -142,3 +142,64 @@ def prove_physical_exit(handle,expected,proc=Path('/proc'),cgroups=Path('/sys/fs
             require(not cg.exists())
         return True
     except Exception:raise Unverified() from None
+
+# Staged root supervisor challenge/receipt issuer. No listener, key, writer,
+# daemon or service is provisioned. The caller supplies a dedicated accepted
+# Unix connection from the pinned kernel, not a caller-authored scan dict.
+def issue_paper_readiness(expected,measured,connection):
+    import json
+    import secrets
+    import socket
+    import struct
+    import time
+    revision='b29-kernel-scan-challenge.1'
+    def mono(): return time.monotonic_ns()//1_000_000
+    def peer():
+        require(isinstance(connection,socket.socket) and connection.family==socket.AF_UNIX and connection.type==socket.SOCK_STREAM)
+        pid,uid,gid=struct.unpack('3i',connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+        require((pid,uid,gid)==(expected['kernel']['pid'],expected['kernelUid'],expected['socketGid']))
+    def custody():
+        kernel=process_snapshot(expected['kernel']['pid'])
+        api=process_snapshot(expected['api']['pid'])
+        lock=read_lock_owner(expected['lockIdentity'],expected['kernel']['pid'],expected['lockFd'])
+        require(kernel['state'] in ('R','S') and verify_custody(expected,measured,lock,kernel,api))
+    def unique(pairs):
+        require(len({k for k,v in pairs})==len(pairs))
+        return dict(pairs)
+    def receive(n,deadline):
+        out=bytearray()
+        while len(out)<n:
+            remaining=(deadline-mono())/1000
+            require(remaining>0)
+            connection.settimeout(remaining)
+            part=connection.recv(n-len(out));require(part);out.extend(part)
+        return bytes(out)
+    try:
+        require(os.geteuid()==0)
+        peer();custody()
+        issued=mono();deadline=issued+3000;nonce=secrets.token_hex(32)
+        challenge={'revision':revision,'nonce':nonce,'issuedMonoMs':issued}
+        wire=json.dumps(challenge,separators=(',',':')).encode('utf-8')
+        connection.settimeout(3)
+        connection.sendall(struct.pack('!I',len(wire))+wire)
+        length=struct.unpack('!I',receive(4,deadline))[0];require(2<=length<=1024)
+        raw=receive(length,deadline)
+        answer=json.loads(raw.decode('utf-8'),object_pairs_hook=unique)
+        require(isinstance(answer,dict) and set(answer)==set(challenge)|{'scanMonoMs','observedMonoMs'})
+        require(all(answer[key]==value and type(answer[key]) is type(value) for key,value in challenge.items()))
+        scan,observed=answer['scanMonoMs'],answer['observedMonoMs']
+        now=mono()
+        require(integer(scan) and integer(observed) and scan>0 and scan<=observed and issued<=observed<=now and now<deadline and now-observed<=1000 and now-scan<15000)
+        peer();custody()
+        now=mono();require(now<deadline and now-observed<=1000 and now-scan<15000)
+        boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        require(re.fullmatch('[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}',boot_id))
+        wire=json.dumps({'revision':'b29-kernel-owner-receipt.1','release':expected['release'],
+            'closureDigest':expected['closureDigest'],'kernelPid':expected['kernel']['pid'],
+            'kernelStartTime':str(expected['kernel']['starttime']),'lockDev':str(expected['lockIdentity'][0]),
+            'lockInode':str(expected['lockIdentity'][1]),'bootId':boot_id,'scanMonoMs':scan,
+            'issuedMonoMs':now,'expiresMonoMs':min(now+1500,scan+15000),'nonce':nonce},
+            separators=(',',':'),sort_keys=True).encode('utf-8')
+        require(len(wire)<=2048)
+        return wire
+    except Exception: raise Unverified() from None

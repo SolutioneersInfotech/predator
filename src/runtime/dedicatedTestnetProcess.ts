@@ -17,6 +17,7 @@ import {createDisconnectDispatcher} from "./testnetControlDisconnect.js";
 import {startPrivateReadServer,startPrivateCommandServer,startPrivateRetirementServer,startPrivateRefreshServer,startPrivateAdmissionServer,startPrivateRevealServer,startPrivateEnrollServer,startPrivateDisconnectServer,bindPrivateReadProtocol,bindPrivateCommandProtocol,bindPrivateRetirementProtocol,bindPrivateRefreshProtocol,bindPrivateAdmissionProtocol,bindPrivateRevealProtocol,bindPrivateEnrollProtocol,bindPrivateDisconnectProtocol} from "./testnetControlUds.js";
 import {crossUidPath,crossUidSocketNames,type CrossUidCustody,type CrossUidSocketName,observeCrossUidCustody,sameCrossUidSocket,type CustodySnapshot} from "./testnetCrossUidPath.js";
 import type {Pool} from "pg";
+import {validKernelScanChallenge,monotonicMs,challengeMaxAge,scanMaxAge,type KernelScanAnswer} from "./kernelOwnerReceipt.js";
 
 const unavailable=()=>Error("Dedicated TESTNET process unavailable");
 const kernelKeys=["B03_HOST","B03_PORT","TA_PROFILE","TA_RUNTIME","TA_IDENTITY_STORE","TA_EXECUTION_MODE","TA_TESTNET_ARMED","TA_TESTNET_KERNEL_PASSWORD","TA_TESTNET_AUTHORITY_PASSWORD","TA_TESTNET_SECRET_KEY"];
@@ -73,7 +74,7 @@ function compose(options:Options,fixtureBind?:Bind){
   const custody=structuredClone(options.custody),peer={ca:Buffer.from(options.peer.ca),cert:Buffer.from(options.peer.cert),key:Buffer.from(options.peer.key),peerFingerprint256:options.peer.peerFingerprint256};
   const stop=new AbortController(),signal=AbortSignal.any([options.ownerLost,options.shutdown,stop.signal]);
   const listeners:Bound[]=[],pending=new Set<Promise<Buffer>>();
-  let stage:"idle"|"starting"|"running"|"closed"="idle",lastScan=0;
+  let stage:"idle"|"starting"|"running"|"closed"="idle",lastScan=0,lastScanMono=0;
   let pool:Pool|undefined,store:ReturnType<typeof createPostgresTestnetStore>|undefined;
   let session:Awaited<ReturnType<typeof createKernelSessionAuthority>>|undefined,attester:Awaited<ReturnType<typeof createTestnetRetirementAttester>>|undefined,authority:Awaited<ReturnType<typeof createTestnetScopeAuthority>>|undefined;
   let control:ReturnType<typeof createTestnetControlService>|undefined,execution:ReturnType<typeof createTestnetExecutionService>|undefined,loop:ReturnType<typeof createExecutionKernelLoop>|undefined;
@@ -163,8 +164,8 @@ function compose(options:Options,fixtureBind?:Bind){
       tickAll:async a=>{try{
         await checkStorage();const failures=execution!.metrics.failures;
         await execution!.tickAll(a);active();
-        lastScan=execution!.metrics.failures===failures?Date.now():0;
-      }catch(error){lastScan=0;throw error;}},
+        lastScan=execution!.metrics.failures===failures?Date.now():0;lastScanMono=lastScan?monotonicMs():0;
+      }catch(error){lastScan=0;lastScanMono=0;throw error;}},
       metrics:execution.metrics
     },authorize,signal,wait);
     // All eight fixed endpoints must bind successfully before starting the
@@ -177,7 +178,7 @@ function compose(options:Options,fixtureBind?:Bind){
     for(const handle of [...listeners].reverse())try{await handle.close();}catch{failed=true;}
     await Promise.allSettled([...pending]);
     for(const dispose of [()=>loop?.join(),()=>control?.close(),()=>execution?.close(),()=>store?store.close():pool?.end(),()=>attester?.close(),()=>session?.close(),()=>authority?.close()])try{await dispose();}catch{failed=true;}
-    stage="closed";lastScan=0;signal.removeEventListener("abort",onAbort);if(failed)throw unavailable();
+    stage="closed";lastScan=0;lastScanMono=0;signal.removeEventListener("abort",onAbort);if(failed)throw unavailable();
   }
   function close(){if(closing)return closing;closing=Promise.resolve().then(cleanup);stop.abort();loop?.stop();return closing;}
   function onAbort(){void close().catch(()=>{});}
@@ -185,6 +186,20 @@ function compose(options:Options,fixtureBind?:Bind){
   return Object.freeze({
     async start(){if(stage!=="idle")throw unavailable();stage="starting";startup=initialize();try{await startup;}catch{await close().catch(()=>{});throw unavailable();}},
     close,
+    // Local scan response only. An external root supervisor must bind the
+    // response to the pinned physical process through its authenticated local
+    // channel; this function cannot attest ownership or mint a PAPER receipt.
+    async respondToSupervisorChallenge(challenge:unknown):Promise<KernelScanAnswer|null>{
+      try{
+        if(fixtureBind||stage!=="running"||!validKernelScanChallenge(challenge))return null;
+        const accepted={...challenge};await checkStorage();
+        for(const listener of listeners)listener.check();active();
+        const now=monotonicMs(),scan=lastScanMono;
+        if(stage!=="running"||!loop?.scanned||listeners.length!==8||!scan||now<scan||now-scan>=scanMaxAge||
+          now<accepted.issuedMonoMs||now-accepted.issuedMonoMs>=challengeMaxAge)return null;
+        return Object.freeze({...accepted,scanMonoMs:scan,observedMonoMs:now});
+      }catch{return null;}
+    },
     async observeLocalReadiness(){
       // Nonsecret diagnostics only; never mint a PAPER worker physical owner
       // receipt. Fixture bindings cannot qualify as actual listeners.

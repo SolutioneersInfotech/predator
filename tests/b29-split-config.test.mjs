@@ -107,7 +107,7 @@ test("API and PAPER paired read/producer capability flags are explicit and equal
  }
 });
 
-import {createSplitPaperWorker} from "../src/runtime/splitPaperWorker.ts";
+import {createSplitPaperWorker,createSplitPaperWorkerFixture} from "../src/runtime/splitPaperWorker.ts";
 import {validateSplitPaperProfile} from "../src/runtime/splitConfigAttestation.ts";
 import {noticeAccess,noticeAccessForCapabilities,configuredNoticeProjector} from "../src/picks/notifications.ts";
 const sleep=()=>new Promise(r=>setImmediate(r));
@@ -135,8 +135,12 @@ function workerFixture(enable=false){
  wait:(ms,signal)=>new Promise(resolve=>{if(signal.aborted)return resolve();if(ms===250)waiters.push(resolve);signal.addEventListener("abort",resolve,{once:true})})};
  return {p,options,f,calls,callbacks,shutdown,verify:()=>state="verified",withdraw:()=>state="pending",revoke:()=>members=[],step:async()=>{for(let i=0;!waiters.length&&i<40;i++)await sleep();assert.ok(waiters.length);waiters.shift()();await sleep()}};
 }
+test("nonfixture PAPER rejects a caller-authorized self-claimed kernel receipt",()=>{
+ const a=workerFixture(true);a.verify();
+ assert.throws(()=>createSplitPaperWorker(a.options),/Kernel ownership readiness unavailable/);
+});
 test("worker independently runs PAPER and LAB, gates new market work on exact kernel readiness",async()=>{
- const a=workerFixture(true),w=createSplitPaperWorker(a.options),run=w.start();
+ const a=workerFixture(true),w=createSplitPaperWorkerFixture(a.options),run=w.start();
  const rejected=assert.rejects(run,/Split PAPER worker unavailable/);
  await sleep();await sleep();
  assert.ok(a.calls.includes("paper")&&a.calls.includes("lab"));assert.ok(!a.calls.includes("market"));
@@ -158,12 +162,12 @@ test("worker fails closed before dispatch on unverified ports, unexpected factor
   if(variant==="factory")a.p.factories.unexpected=()=>{};
   if(variant==="budget")a.options.makePoll=async()=>{throw Error("not ready")};
   if(variant==="spot")a.options.makeSpot=async()=>{throw Error("not ready")};
-  const w=createSplitPaperWorker(a.options);await assert.rejects(w.start(),/Split PAPER worker unavailable/);
+  const w=createSplitPaperWorkerFixture(a.options);await assert.rejects(w.start(),/Split PAPER worker unavailable/);
   assert.ok(!a.calls.includes("paper"));assert.ok(a.calls.includes("close:directory"));assert.equal(w.status.portsReady,false);
  }
 });
 test("disabled research flags do not connect dedicated gates",async()=>{
- const a=workerFixture();a.options.makePoll=async()=>{throw Error("unexpected")};a.options.makeSpot=a.options.makePoll;const w=createSplitPaperWorker(a.options);
+ const a=workerFixture();a.options.makePoll=async()=>{throw Error("unexpected")};a.options.makeSpot=a.options.makePoll;const w=createSplitPaperWorkerFixture(a.options);
  const run=w.start();await sleep();await sleep();assert.ok(a.calls.includes("paper"));
  assert.equal(w.status.runtimeHealth,"unverified");a.shutdown.abort();await run;assert.equal(w.status.stage,"closed");
  assert.throws(()=>validateSplitPaperProfile({...a.f.paper,uid:2100},a.options.expected),{code:"invalid_configuration"});
