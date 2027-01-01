@@ -13,9 +13,9 @@ import {configuration,mergeBindings,applyProfiles} from './config.js';
 import {paperDispatcher} from "../derivatives/continuous/dispatch.js";
 import {continuousRuntime} from '../derivatives/continuous/runtime.js';
 import {listenDelta} from "../testnet/privateHints.js";
-import {createTestnetExecutionService,type AuthorizeScopeFn} from '../testnet/service.js';
+import {createTestnetExecutionService} from '../testnet/service.js';
 import {createPostgresTestnetStore,createTestnetPool} from '../testnet/store.js';
-import {createExecutionKernelLoop} from "./executionKernel.js";
+import {createExecutionKernelLoop,executionScopeAuthority} from "./executionKernel.js";
 import {diagnosticFor} from './diagnostics.js';
 export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  const config=configuration(env);
@@ -40,11 +40,7 @@ export async function runWorker(env:NodeJS.ProcessEnv,signal:AbortSignal){
  const notices=noticeProjector(env);
  const testnetStore=env.TA_TESTNET_SECRET_KEY&&env.TA_TESTNET_SECRET_KEY.length>=32?createPostgresTestnetStore(createTestnetPool(env)):undefined;
  const testnet=testnetStore?createTestnetExecutionService(env,testnetStore,fetch,Date.now,listenDelta):undefined;
- const authorizeScope:AuthorizeScopeFn=async scope=>{
-  const active=mergeBindings(bindings,directory?await directory.list(undefined,undefined,scope.tenantId,scope.memberId):[]);
-  const match=active.find(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId);
-  return Boolean(match&&['bot.manage','audit.read'].every(p=>match.permissions.includes(p)));
- };
+ const authorizeScope=executionScopeAuthority(bindings,directory);
  // account.read is implicit in session authority, not a configurable binding permission.
  const permitted=(b:typeof bindings[number])=>["bot.manage","audit.read"].every(p=>b.permissions.includes(p));
  const dispatcher=paperDispatcher(runtime,async({scope})=>{

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {createReadFrameDecoder} from "../src/runtime/testnetControlUds.ts";
 import {encodeControlRead,decodeControlRead,readMaxRequest,readMaxReply} from "../src/runtime/testnetControlReadV2.ts";
-import {fixture,request,tokenB,csrf,id,scopeA,scopeB,board,broker,performance,lifecycle,preview} from "./fixtures/b29-read-uds-process.mjs";
+import {fixture,request,tokenB,csrf,id,scopeA,scopeB,paperA,paperB,board,broker,performance,lifecycle,preview} from "./fixtures/b29-read-uds-process.mjs";
 
 test("read v2 scope, all typed read capabilities, exact opt-ins, no command/credential/scope injection",async()=>{
  const f=fixture(),call=async r=>decodeControlRead(await f.dispatch(encodeControlRead(r)),r);
@@ -13,6 +13,7 @@ test("read v2 scope, all typed read capabilities, exact opt-ins, no command/cred
    ["sync-health",{},{fresh:false,state:"disconnected",lastVerifiedAt:null,failures:0,retryAt:null}],
    ["execution",{},{armed:true}],["lifecycle",{filter:"all"},lifecycle],["resume-preview",{id,csrf},preview],
    ["watermark",{},createHash("sha256").update(JSON.stringify(scopeA)).digest("hex")],
+   ["watch-watermark",{paperAccountId:paperA},createHash("sha256").update(JSON.stringify(scopeA)).digest("hex")],
    ["bot-count",{},2],["account-proof",{},{generation:"1",stamp:"2026-01-01T00:00:00.000Z"}]
  ];
  for(const [operation,extra,value] of cases)assert.deepEqual(await call(request(operation,extra)),{ok:true,value},operation);
@@ -20,6 +21,8 @@ test("read v2 scope, all typed read capabilities, exact opt-ins, no command/cred
  assert.deepEqual(await call(request("bot-count",{token:tokenB})),{ok:true,value:3});
  assert.deepEqual(f.calls().at(-1).scope,scopeB);
  assert.deepEqual(await call(request("account-proof",{token:tokenB})),{ok:true,value:null});
+ assert.deepEqual(await call(request("watch-watermark",{token:tokenB,paperAccountId:paperB})),{ok:true,value:createHash("sha256").update(JSON.stringify(scopeB)).digest("hex")});
+ assert.deepEqual(await call(request("watch-watermark",{token:tokenB,paperAccountId:paperA})),{ok:false,code:"forbidden"});
  const before=f.calls().length;
  for(const op of ["command","enroll","reveal-key","refresh","disconnect","archive","delete","preview","confirm","watch-watermark","order","gate","owner","tickAll","maintenance"])
    assert.throws(()=>encodeControlRead(request(op)));
@@ -94,4 +97,38 @@ test("private endpoint path trust rejects mismatched euid, writable ancestors, p
  const aliasDir=join(root,"directory-alias");symlinkSync(child,aliasDir);
  assert.throws(()=>validatePrivateReadPath({...base,path:join(aliasDir,"control.sock")},"directory"));
  chmodSync(root,0o755);assert.throws(()=>validatePrivateReadPath(base,"directory"));
+});
+
+test("integrated read, admission and reveal capabilities have disjoint protocol and socket boundaries",async()=>{
+    const {bindPrivateReadProtocol,bindPrivateAdmissionProtocol,bindPrivateRevealProtocol,
+        createPrivateReadClient,createPrivateAdmissionClient,createPrivateRevealClient,
+        startPrivateReadServer,startPrivateAdmissionServer,startPrivateRevealServer}=await import("../src/runtime/testnetControlUds.ts");
+    const {readProtocol}=await import("../src/runtime/testnetControlReadV2.ts");
+    const {admissionProtocol}=await import("../src/runtime/testnetControlAdmission.ts");
+    const {revealProtocol}=await import("../src/runtime/testnetControlReveal.ts");
+    const sentinel=Buffer.from('{"fixture":true}'),seen=[];
+    const capabilities=[
+        {protocol:readProtocol,bind:bindPrivateReadProtocol,client:createPrivateReadClient,start:startPrivateReadServer,socket:"control.sock"},
+        {protocol:admissionProtocol,bind:bindPrivateAdmissionProtocol,client:createPrivateAdmissionClient,start:startPrivateAdmissionServer,socket:"admission.sock"},
+        {protocol:revealProtocol,bind:bindPrivateRevealProtocol,client:createPrivateRevealClient,start:startPrivateRevealServer,socket:"reveal.sock"},
+    ];
+    for(const owner of capabilities){
+        const dispatch=owner.bind(async()=>{seen.push(owner.protocol);return sentinel;});
+        for(const caller of capabilities){
+            const frame=Buffer.from(JSON.stringify({protocol:caller.protocol}));
+            const result=await dispatch(frame);
+            if(owner===caller)assert.deepEqual(result,sentinel);
+            else{
+                assert.equal(JSON.parse(result).protocol,owner.protocol);
+                assert.equal(JSON.parse(result).ok,false);
+                assert.equal(JSON.parse(result).code,"invalid_request");
+                const config={path:"/unused/"+caller.socket,ownerUid:process.geteuid(),
+                    ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),
+                    peerFingerprint256:"AA:".repeat(31)+"AA"};
+                assert.throws(()=>owner.client(config),/testnet_control_unavailable/);
+                await assert.rejects(owner.start(config,()=>assert.fail("cross-socket dispatch")),/testnet_control_unavailable/);
+            }
+        }
+    }
+    assert.deepEqual(seen,capabilities.map(x=>x.protocol));
 });
