@@ -1,3 +1,4 @@
+import {legacyErrorField,validLegacyErrorFields} from "./testnetControlError.js";
 // Staged credential-blind refresh only. No runtime wiring or provider writes.
 import {timingSafeEqual} from "node:crypto";
 import type {Session,createSessionAuthority} from "../session/authority.js";
@@ -16,7 +17,7 @@ export type RefreshRequest={protocol:typeof refreshProtocol;operation:"broker-re
 type Result=Awaited<ReturnType<Service["refresh"]>>;
 const failures=["invalid_request","forbidden","expired","busy","unavailable","outcome_unknown"] as const;
 type Failure=typeof failures[number];
-export type RefreshReply={ok:true;value:Result}|{ok:false;code:Failure};
+export type RefreshReply={ok:true;value:Result}|{ok:false;code:Failure;legacyError?:string};
 const keys=["protocol","operation","requestId","sentAt","token","sessionRevision","origin","csrf","fetchSite","input","positionPnlEvidence"];
 const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
 const text=(v:unknown):v is string=>typeof v==="string";
@@ -58,8 +59,8 @@ function validResult(r:RefreshRequest,v:unknown){
   return futuresValid("TestnetBrokerStatus",v)&&record(v)&&
     (r.positionPnlEvidence||!Array.isArray(v.positions)||!v.positions.some(p=>record(p)&&Object.hasOwn(p,"unrealizedPnlEvidence")));
 }
-function errorReply(key:string|null,code:Failure){
-  return encode({protocol:refreshProtocol,operation:"broker-refresh",requestId:key,ok:false,code},readMaxReply);
+function errorReply(key:string|null,code:Failure,error?:unknown){
+  return encode({protocol:refreshProtocol,operation:"broker-refresh",requestId:key,ok:false,code,...legacyErrorField("refresh",code,error)},readMaxReply);
 }
 class Expired extends Error{}
 export function decodeRefreshReply(wire:Uint8Array,r:RefreshRequest,now=Date.now):RefreshReply{
@@ -67,7 +68,7 @@ export function decodeRefreshReply(wire:Uint8Array,r:RefreshRequest,now=Date.now
   let v:unknown;
   try{v=parse(wire,readMaxReply);}catch{throw Error("testnet_command_outcome_unknown");}
   if(!record(v)||v.protocol!==refreshProtocol||v.operation!==r.operation||v.requestId!==r.requestId)throw Error("testnet_command_outcome_unknown");
-  if(v.ok===false&&exact(v,["protocol","operation","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure};
+  if(v.ok===false&&validLegacyErrorFields("refresh",v,["protocol","operation","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure,...(typeof v.legacyError==="string"?{legacyError:v.legacyError}:{})};
   if(v.ok!==true||!exact(v,["protocol","operation","requestId","ok","value"])||!validResult(r,v.value))throw Error("testnet_command_outcome_unknown");
   return {ok:true,value:v.value as Result};
 }

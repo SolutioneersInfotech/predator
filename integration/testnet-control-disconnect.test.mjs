@@ -6,6 +6,7 @@ import {createSessionAuthority} from "../src/session/authority.ts";
 import {createPostgresTestnetStore,createTestnetPool} from "../src/testnet/store.ts";
 import {createTestnetControlService} from "../src/testnet/service.ts";
 import {createStagedPrivateTestnetApi,PrivateTestnetApiError} from "../src/runtime/testnetControlApi.ts";
+import {legacyErrorDetail} from "../src/runtime/testnetControlError.ts";
 import {createDisconnectDispatcher,encodeDisconnect,decodeDisconnectReply,disconnectProtocol} from "../src/runtime/testnetControlDisconnect.ts";
 
 test("Staged disconnect ABI real authority, fresh verified flat and journal fences, explicit repeat after unknown",{timeout:90000},async t=>{
@@ -77,7 +78,9 @@ test("Staged disconnect ABI real authority, fresh verified flat and journal fenc
    if(attempt==="unresolved")await store.beginIntent({...f.scope,clientId:randomUUID().replaceAll("-",""),botId:f.bot.id,instrumentId:"91",terms:{action:"open",product:"91",side:"buy",size:1,limit:null},reservation:"1"});
    n=calls.length;
    try{
-     assert.deepEqual(await request(f,await f.issue()),attempt==="revoke-before"?forbidden:unknown,attempt);
+     const result=await request(f,await f.issue());
+     if(attempt.startsWith("revoke"))assert.deepEqual(result,attempt==="revoke-before"?forbidden:unknown,attempt);
+     else{assert.equal(result.code,"legacy_rejected",attempt);assert.equal(legacyErrorDetail("disconnect",result.code,result.legacyError)?.status,409,attempt);}
      if(attempt==="revoke-before")assert.equal(calls.length,n);
      assert.notEqual((await current()).state,"disconnected");
      assert.deepEqual((await current()).encryptedCredentials,before.encryptedCredentials);

@@ -337,3 +337,112 @@ The frozen operation copy is used both to choose CSRF/stream proof requirements
 and construct the request; the trusted token/revision/headers are applied
 last. Caller mutation while an identity lookup is pending cannot switch the
 authorized operation or scope.
+
+### Staged HTTP parity and safe known failure details
+
+`testnetControlHttp.ts` is a standalone, disabled-by-default HTTP router
+constructed only from the request-bound private clients and passive current
+session authority. It is **not** registered by the production API. No local
+TESTNET service/store, broker signing key, provider fallback or API identity
+transaction across IPC is introduced. It mirrors existing route method,
+request and response validators, same query opt-ins, idempotency keys,
+correlation envelope and cache behavior (including identifier-only reveal
+without ETag/conditional response). It also fails closed for absent,
+revoked or mismatched session, incorrect origin/CSRF, cross-site, disabled
+capability and unavailable peer. The additional current-session/origin
+checks are intentional security boundaries, not a silent legacy bypass.
+
+Private failure frames can carry a finite allowlisted `legacyError` identifier
+for exact known typed service errors. This identifier resolves to a fixed
+status/code/message/retryable tuple; the raw error text never crosses the
+socket. Unknown IDs, capability or coarse-code mismatch, extra fields, and
+attempts to attach a rejection to an unknown outcome fail closed. The
+adapter rechecks current session before disclosing a known scoped error.
+Known 409/422 business reasons, not-found, reveal errors, service lock and
+idempotency conflicts retain the legacy detail. In particular, enrollment
+and disconnect emit a qualified rejection only for the known typed 409
+business guard before a successful fenced result; revoked, lost commit,
+transport loss and arbitrary errors stay unknown. An ambiguous older peer
+reply without a known identifier remains coarse; never fabricate exact
+legacy details, and never auto-retry an unknown mutation. This additive
+staged error format requires exact producer/consumer deployment together;
+older strict decoders fail closed rather than accepting new fields.
+
+The local loopback HTTP parity test compares existing router and staged
+router response DTOs, status, safe error text/retryability and cache headers
+for all public TESTNET routes on synthetic fixtures. Additional actual
+disposable PostgreSQL tests distinguish typed rejected actions from
+post-commit/transport-unknown behavior. Existing native UDS/mTLS hosted
+checks remain mandatory. No production route substitution, migration,
+real provider/account operation or deployment is authorized by this stage.
+
+A successful fenced command/admission/retirement result followed by an outer
+authority or response error is always outcome unknown, even if that later
+error has the same typed text as a known business rejection. Only the known
+rejection before successful fenced completion may carry legacy detail.
+
+Current-authority recheck also covers coarse scoped failure codes from
+older peers without `legacyError`, including not-flat, outstanding orders,
+ambiguous close, preview requirements and receipt conflicts. Only generic
+unavailable/unknown results carry no scoped facts. Lost authority before
+disclosure of a mutation result or scoped failure becomes outcome unknown.
+
+### Staged private kernel current session authority
+
+The independent `stagedKernelSessionAuthority.ts` is a fixed, dedicated
+`ta_paper_testnet_session` LOGIN and `ta_paper_testnet_session_definer` NOLOGIN
+contract. The **only** application execution grant is the exact
+`ta_testnet.kernel_session_current(bytea,boolean)` function, with a digest
+of the current token and explicit passive/fence mode. It validates idle
+and absolute expiry, exact stored issuer/subject and active member/tenant,
+ready primary runtime binding, required bot/audit grants, canonical PAPER
+account, exact account grant and controller anchor. It does not surface
+issuer, subject, token hash, directory, credentials, broad account lists or
+unrelated profile permissions. Guest, environment-only legacy and fixture
+issuer are denied; primary DB-backed imports are a prerequisite. Passive
+lookup neither touches idle expiry nor locks authority rows.
+
+The dedicated definer has only explicit column SELECT and minimal
+single-column UPDATE rights required for PostgreSQL FOR SHARE locking,
+plus exact read/lock RLS policies with false write checks. It owns no
+tables or additional functions and cannot log in. The fixed SQL contains
+no data mutation, no dynamic SQL and returns only session/member IDs,
+revision, expiry and canonical PAPER anchor. The login has no table/schema
+`ta` access, no role membership/alias, no foreign database access. Startup
+and live readiness verify separate login/definer, exact function
+body/signature/search path/language/ACL, column rights, RLS policies and
+absence of extra privileges. Drift/unavailable is not verified revocation.
+
+Current local fence holds all seven exact session/identity/binding/account/
+grant/anchor row locks through trusted local callback and final current
+cut, then commits. No API IPC, provider GET preparation or nested
+authority pool query may run under the fence. It deliberately never
+releases authority early on a timer while an independent local transaction
+could still commit; transport/connection failure or expiry after work
+must produce unknown rather than claim rollback. Connection acquisition,
+statement and lock waits are bounded; the trusted caller owns the finite
+local transaction work. The minimal session projection adds only the
+existing account.read/stream.read, bot.manage/audit.read rights, not
+profile grants. The watch resolver now takes the same current token as
+well as the expected member: no arbitrary scope-only anchor lookup.
+
+The standalone native disposable PG16 fixture is the only provisioning
+DDL in this stage. It checks actual role denials, current scope/grant and
+revision, passive no-touch, guest/legacy/foreign/expired/fixture denial,
+all seven concurrent revocation locks, live ACL drift, watch dispatcher
+composition and post-work idle expiry. No production principal, migration,
+runtime config, provider call or deployment is changed.
+
+The definer-specific UPDATE lock policy has a separate **RESTRICTIVE**
+`WITH CHECK(false)` guard. Its check cannot be OR-bypassed by a permissive
+PUBLIC UPDATE policy. Readiness verifies the exact three role-specific
+policies and all existing PUBLIC scoped policies on the five FORCE-RLS
+tables; no additional/changed PUBLIC policy or missing/altered restrictive
+guard is accepted. The disposable fixture proves actual definer UPDATE
+denial even under injected permissive PUBLIC drift and confirms readiness
+fails closed; ordinary fixed reads and FOR SHARE locks remain functional.
+Readiness requires literal Boolean true, never a truthy malformed value.
+A rollback-only positive control in the disposable cluster removes the
+restrictive guard under injected PUBLIC drift and verifies that the old
+permissive-only policy would allow the same no-op UPDATE. Rolling back
+restores the guard, and actual UPDATE is denied again.
