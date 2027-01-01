@@ -16,7 +16,7 @@ import type {StoredBotRecord} from "./store.js";
 export const protectionEpisodeRevision="staged-testnet-protection.1" as const;
 type Phase="latched"|"cancel_claimed"|"entry_terminal"|"close_claimed"|"complete"|"residual_requires_review";
 type Direction="buy"|"sell";
-type Close={clientId:string;side:Direction;lots:string};
+type Close={clientId:string;side:Direction;lots:string;claimedAt:string};
 type Receipt={id:string;digest:string};
 export type ProtectionEpisode={revision:typeof protectionEpisodeRevision;id:string;scope:OrderScope;botId:string;
   botRevision:number;product:string;symbol:string;entryClientId:string;entryVenueId:string;
@@ -182,17 +182,24 @@ export function decideStagedProtection(e:ProtectionEpisode,c:StageCut,closeClien
     }
     if(e.phase==="entry_terminal"){
       need(q.orders.length===1&&entry.kind==="terminal"&&e.close===null);
+      // The venue's margined positions can lag despite a successful GET.
+      // Require a genuinely later complete account observation (including
+      // the start of its independent capture) to corroborate the terminal
+      // fill-derived residual before a simulated close or flat conclusion.
+      if(Date.parse(c.accountStamp)<=Date.parse(e.lastObservedAt)||
+        !c.snapshot.sync?.orderEvidence||c.snapshot.sync.orderEvidence.interval.started<=Date.parse(e.lastObservedAt))return wait("unverified");
       if(q.lots===0n)return advance(e,"complete",null,observed);
       if(c.quotaAdmitted!==true)return wait("quota");
       need(client.test(closeClientId)&&closeClientId!==e.entryClientId);
-      const close:Close={clientId:closeClientId,side:q.lots>0n?"sell":"buy",lots:String(q.lots>0n?q.lots:-q.lots)};
-      return advance(e,"close_claimed",{kind:"reduce_only",...close},observed,close);
+      const close:Close={clientId:closeClientId,side:q.lots>0n?"sell":"buy",lots:String(q.lots>0n?q.lots:-q.lots),claimedAt:c.accountStamp};
+      return advance(e,"close_claimed",{kind:"reduce_only",clientId:close.clientId,side:close.side,lots:close.lots},observed,close);
     }
     need(e.phase==="close_claimed"&&e.close&&client.test(e.close.clientId)&&entry.kind==="terminal");
     // No exact receipt (including lost ACK) cannot establish absence.
     if(q.orders.length===1)return observeOrWait();
     const exit=q.orders[1]!;
-    need(exit.clientId===e.close.clientId&&exit.reduceOnly&&exit.side===e.close.side&&exit.size===e.close.lots);
+    need(exit.clientId===e.close.clientId&&exit.reduceOnly&&exit.side===e.close.side&&exit.size===e.close.lots&&
+      Number((c.journal.intents[1]!.submitting as {riskBasis?:{admittedAt?:number}})?.riskBasis?.admittedAt)>=Date.parse(e.close.claimedAt));
     if(exit.kind!=="terminal")return observeOrWait();
     return advance(e,q.lots===0n?"complete":"residual_requires_review",null,observed);
   }catch{return wait("unverified");}
