@@ -757,6 +757,15 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       return r?{...r,lastVerifiedAt:r.lastVerifiedAt?.toISOString()??null}:null;
     },
 
+    // Staged diagnostic only: include disposed peers and do not enumerate
+    // unrelated bot details or mistake hidden history for exclusive ownership.
+    async protectionCoveragePeerExists(scope:TestnetScope,product:string,botId:string):Promise<boolean>{
+      const {rows:[row]}=await db().query(`select exists(select 1 from ta_testnet.bot
+        where tenant_id=$1 and member_id=$2 and instrument_id=$3 and id<>$4) as peer`,
+        [scope.tenantId,scope.memberId,product,botId]);
+      return row?.peer!==false;
+    },
+
     async orderEvidenceIndex(scope:TestnetScope,since:number){
       const {rows:[proof]}=await db().query(`select exists(
         select from ta_testnet.intent i join ta_testnet.bot b on b.id=i.bot_id

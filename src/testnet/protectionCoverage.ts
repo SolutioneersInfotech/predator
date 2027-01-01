@@ -2,9 +2,11 @@
 // access, submission/cancel, or admission capability. A threshold observation
 // is NOT proof of an executed close or of future protection continuity.
 import {canonical} from "../backtest/manifest.js";
+import {decimal} from "../quantitative/decimal.js";
 import {verifiedResumeSnapshot} from "./resume.js";
 import {collectScopedOrderEvidence} from "./orderEvidenceCollector.js";
 import {verifyBotHistory} from "./performance.js";
+import {recoverOpenOrders,recoverReconciliation} from "./orderEvidenceCapture.js";
 import {evaluateDailyLoss} from "./dailyLoss.js";
 import {fillMicros,protectionMove,type AuthorizeScopeFn,type TestnetScope} from "./service.js";
 import type {TestnetStore} from "./store.js";
@@ -57,16 +59,24 @@ export async function collectProtectionCoverage(store:TestnetStore,scope:Testnet
       // than guessing exclusive ownership from equal net lots. A visible
       // peer even with no history also precludes this diagnostic.
       const index=await store.orderEvidenceIndex(scope,0);
-      const peers=await store.listBots(scope,"all");
       if(index.some(i=>i.product===bot.instrumentId&&i.botId!==bot.id)||
-        peers.some(b=>b.instrumentId===bot.instrumentId&&b.id!==bot.id))return unavailable("ambiguous");
+        await store.protectionCoveragePeerExists(scope,bot.instrumentId,bot.id))return unavailable("ambiguous");
       const journal=await store.dailyLossJournal(bot),unresolved=journal.intents.filter(i=>!terminal.has(i.state));
       if(journal.intents.length>100||journal.fills.length>=1000||
         index.filter(i=>i.botId===bot.id).length!==journal.intents.length||
         journal.intents.some(i=>!index.some(r=>r.clientId===i.clientId&&r.botId===bot.id&&r.product===bot.instrumentId&&r.state===i.state))||
         journal.fills.some(f=>!validFill(f.venueId))||
         new Set(journal.fills.map(f=>fillKey(f.venueId))).size!==journal.fills.length||
-        journal.intents.some(i=>i.venueOrderId&&(i.submitting as {riskBasis?:{generation?:string;venueUserId?:string}}|null)?.riskBasis?.generation!==account.generation))return unavailable("incomplete");
+        journal.intents.some(i=>{
+          const basis=(i.submitting as {riskBasis?:{generation?:string;venueUserId?:string}}|null)?.riskBasis;
+          return i.venueOrderId&&(basis?.generation!==account.generation||basis?.venueUserId!==account.venueUserId||
+            canonical(i.submitting)!==canonical(i.terms));
+        })||journal.fills.some(f=>{
+          const raw=f.facts as {user_id?:unknown;product_id?:unknown;product_symbol?:unknown}|null;
+          return !raw||raw.product_id!==bot.instrumentId||
+            (Object.hasOwn(raw,"user_id")&&raw.user_id!==account.venueUserId)||
+            (Object.hasOwn(raw,"product_symbol")&&raw.product_symbol!==bot.symbol);
+        }))return unavailable("incomplete");
       const positions=snapshot.positions.filter(p=>p.productId===bot.instrumentId),pos=positions[0];
       if(positions.length>1||pos&&(pos.symbol!==bot.symbol||!integer.test(pos.size)))return unavailable("ambiguous");
       const lots=await store.netConfirmedLots(bot.id),size=Number(pos?.size??"0");
@@ -88,6 +98,16 @@ export async function collectProtectionCoverage(store:TestnetStore,scope:Testnet
           return unavailable("incomplete");
         const w=working[0]!,filled=BigInt(w.size)-BigInt(w.remaining);
         if(BigInt(lots)!==(w.side==="buy"?filled:-filled))return unavailable("ambiguous");
+        // Match the current observed basis to the exact weighted fill basis
+        // without using a floating tolerance or inventing a missing price.
+        if(filled>0n){
+          if(!positive(pos?.entryPrice))return unavailable("incomplete");
+          const weighted=journal.fills.reduce((sum,f)=>{
+            const fact=f.facts as {size:string;price:string};
+            return sum+BigInt(fact.size)*decimal(fact.price);
+          },0n);
+          if(weighted!==filled*decimal(pos.entryPrice))return unavailable("ambiguous");
+        }
       }else if(journal.intents.length){
         evaluateDailyLoss({journal,product:bot.instrumentId,venueUserId:account.venueUserId!,
           terms:snapshot.sync.riskProducts[bot.instrumentId]!,currentSize:lots,
@@ -103,12 +123,25 @@ export async function collectProtectionCoverage(store:TestnetStore,scope:Testnet
         if(!Number.isFinite(move))return unavailable("incomplete");
         threshold=move<=-Number(bot.stopLossPct)?"stop_loss":move>=Number(bot.takeProfitPct)?"take_profit":"inside";
       }
-      const latest=await store.orderEvidenceAccount(scope),finalNow=clock();
-      if(finalNow<now||finalNow-asOf>=15000)return unavailable("stale");
-      if(!await authorize(scope)||canonical(account)!==canonical(latest)||
+      const latest=await store.orderEvidenceAccount(scope);
+      if(canonical(account)!==canonical(latest)||
         canonical(bot)!==canonical(await store.getBot(scope,botId))||
         canonical(index)!==canonical(await store.orderEvidenceIndex(scope,0))||
-        await store.watermark(scope)!==watermark)return unavailable("changed");
+        await store.protectionCoveragePeerExists(scope,bot.instrumentId,bot.id)||
+        canonical(journal)!==canonical(await store.dailyLossJournal(bot))||
+        !await authorize(scope)||await store.watermark(scope)!==watermark)return unavailable("changed");
+      const finalNow=clock();
+      if(finalNow<now||finalNow-asOf>=15000)return unavailable("stale");
+      const identity={...scope,venueUserId:account.venueUserId!,generation:account.generation};
+      const open=recoverOpenOrders(snapshot.sync.orderEvidence,identity,account.lastVerifiedAt!,
+        {positions:snapshot.positions,orders:snapshot.orders,fills:snapshot.fills},finalNow);
+      if(!open||proof.orders.some(o=>{
+        if(o.botId!==bot.id)return false;
+        const i=journal.intents.find(i=>i.clientId===o.clientId);
+        return !i||!recoverReconciliation((i.observed as {orderEvidence?:unknown}|null)?.orderEvidence,
+          {...identity,botId:bot.id,product:bot.instrumentId,clientId:i.clientId},
+          journal.fills.filter(f=>f.clientId===i.clientId).map(f=>f.facts),open,finalNow);
+      }))return unavailable("stale");
       return {kind:"observed",observedAt:account.lastVerifiedAt!,threshold,confirmedLots:String(lots),
         unresolved:unresolved.length,workingEntryRemaining:sumRemaining(false),workingCloseRemaining:sumRemaining(true),
         path:bot.stopPending?"pending_stop":unresolved.length?"reconciliation_blocks_mark_path":bot.state!=="running"?"not_running":"mark_path_candidate",coverage:"not_proven"};

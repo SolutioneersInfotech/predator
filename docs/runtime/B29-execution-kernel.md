@@ -148,3 +148,72 @@ The next coherent split integration is a disabled-by-default mode, not automatic
 Separate OS/DB custody remains to be built and explicitly authorized: root-owned pinned kernel release/dependency/config closure, distinct service UIDs and reviewed cross-UID socket ACL/path/mTLS trust (current staged sockets intentionally same UID), narrowed effective DB operation grants with current PAPER compatibility and shared quota parity, and independently verified TESTNET key separation. The existing workspace vault fallback to TESTNET key prohibits simply dropping that key from API config. First adoption must be flat-only, gate held, complete fresh scoped all-account proof, no working/pending/unowned exposure, physical predecessor exit before new single owner acquires, exact schema/ABI/current auth health; rollback also requires verified physical exit and flat proof. Ordinary later compatible API/PAPER releases must demonstrably retain kernel PID, invocation/cgroup/UID, immutable closure and unchanged supported ABI/schema; kernel updates cannot be allowed merely because another process remains alive.
 
 Working-order safety is still unproven: current evaluateAndExecuteBot first reconciles unresolved intents and returns early before mark-driven protection on any unresolved result; current venue order path is market-only and no verified native stop/OCO protection exists. Stage A/B attribution proves ownership only, not continuous protection. Before relaxing deployment guard, independently qualify complete raw orders/fills/current and potential inventory, preserve exact reduce-only protective eligibility and no duplicate/unowned dispatch, prove partial/late fill, cancellation ambiguity, lost ACK, timeout, quota/DB/CPU starvation, lease loss and supervisor recovery behavior, and enforce either verified venue-native protection or independently tested owner continuity. Never infer safety from flatness alone or silently stop active bots; unresolved/unowned evidence remains fail closed. No production guard relaxation or kernel adoption is part of current patch.
+
+### Staged mark-protection coverage diagnostic (not runtime activation)
+
+The current running TESTNET worker reconciles existing unresolved intents
+before evaluating stop-loss and take-profit marks. An unsettled lookup returns
+before that mark path; separate recovery traversal can also defer the bot for
+the current tick, and startup reconciliation can pause it. The two paths must
+not be confused: a known partially filled entry may already have exposure even
+while a remaining order can increase that exposure. An uncertain POST outcome
+must not be interpreted as no order and must not cause a second protective
+submission. The database's canonical execution context serializes an admitted
+intent insert, not an independent universal single-nonterminal-intent invariant.
+
+`collectProtectionCoverage` is **staged, read-only, not called by the running
+worker/API/release gate**. It reuses the existing committed signed-GET order
+collector, account snapshot freshness and receipt digest, exact scoped
+journal, complete fill history from flat genesis and existing directional
+mark function. It does not make a refresh, venue request, read credentials,
+reserve an intent, perform an action, or affect trading. Separate canonical
+lock acquisitions avoid nested collector locks; exact persisted account,
+bot, journal, index and watermark checks refuse a changed cut, including
+late receipts. The capture's original 15-second evidence interval is
+rechecked at the final cut. Scope and authorization are rechecked; histories
+over the existing 100-order or complete-fill bounds, explicit identity
+contradiction, duplicate UUID aliases, hidden/disposed same-instrument peers,
+unowned working orders, lost ACK, missing receipts or stale evidence cannot
+produce a positive coverage conclusion.
+
+A demonstrated narrow case is a single flat-genesis entry with one exact
+attributed partial fill and a verified working remainder. Matching net
+inventory and a breached mark allow the diagnostic to say that
+`reconciliation_blocks_mark_path`; the remaining entry lots are separately
+reported, not added to the current position or assumed filled. A terminal
+history additionally needs existing exact daily-loss replay, including cost
+basis; a paused bot cannot be called protected merely because the order
+settled. More complicated partial close/reopen and mixed historical
+nonterminal cases are explicitly unverified pending a qualified replay.
+All result kinds are diagnostic only, and every observed result carries
+`coverage: "not_proven"`. Even `mark_path_candidate` is not dispatch
+authorization, guaranteed execution, continuous protection, or a pass of
+the B29 release gate.
+
+The disposable PostgreSQL fixture uses the real current reconciliation and
+snapshot persistence with mock GET-only venue transport, a lost-ACK intent,
+partial entry and late fill, an unowned competing order, stale capture and
+same-instrument peer. It observes the prior mark-path gap, refuses incomplete
+ownership, and checks that collecting this diagnostic itself does not mutate
+the journal or issue any request. No real account or order is involved.
+
+Closing the remaining gap is a distinct policy decision, not an evidence
+classifier change. Options need separate review and representative tests:
+
+- Keep observing and reconcile the outstanding entry; no second send is
+  allowed, but a breached mark remains unprotected until settlement.
+- An explicitly authorized order-management policy could first prove and
+  cancel the outstanding entry remainder, then re-read exact fills and
+  current position before any protective reduce-only exit. Cancellation/ACK
+  loss, late fills between observations, repeated recovery, stale data,
+  emergency priority quota, and only-one-owner semantics require a durable
+  protocol; a cancel response alone is never proof of flatness.
+- Venue-native conditional protection could be considered only with verified
+  provider support, authenticated ownership, trigger and reduce-only semantics,
+  exact size adjustment/fill reconciliation and loss/restart tests. Its
+  availability is not established in this fixture.
+
+Neither protective cancellation, flattening, parallel submission nor native
+conditional orders are implemented/enabled here. No deployment safeguard is
+relaxed; continuous protection for partially filled or unresolved orders
+remains unproven.
