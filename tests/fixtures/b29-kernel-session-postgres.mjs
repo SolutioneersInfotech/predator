@@ -46,7 +46,8 @@ try{
  for(const [table,spec] of Object.entries(kernelSessionColumns)){
   await db.query(`grant select(${spec.select.join(",")}),update(${spec.lock}) on ta.${table} to ${owner}`);
   if(spec.rls)await db.query(`create policy b29_session_read on ta.${table} for select to ${owner} using(true);
-   create policy b29_session_lock on ta.${table} for update to ${owner} using(true) with check(false)`);
+   create policy b29_session_lock on ta.${table} for update to ${owner} using(true) with check(false);
+   create policy b29_session_no_write on ta.${table} as restrictive for update to ${owner} using(true) with check(false)`);
  }
  await db.query(`create function ta_testnet.kernel_session_current(token_digest bytea,hold_rows boolean) returns jsonb language plpgsql volatile security definer set search_path=pg_catalog,pg_temp as $body$${kernelSessionBody}$body$;
  revoke all on function ta_testnet.${kernelSessionFunction} from public;
@@ -141,6 +142,41 @@ try{
  await db.query("update ta.web_session set idle_until=clock_timestamp()-interval '1 sec' where token_hash=$1",[digest(issued.token)]);assert.equal(await authority.readPassive(issued.token),null);
  await db.query("update ta.web_session set idle_until=clock_timestamp()+interval '10 min',expires_at=clock_timestamp()-interval '1 sec' where token_hash=$1",[digest(issued.token)]);assert.equal(await authority.readPassive(issued.token),null);
  const fresh=await issue(primary);await auth.revoke(fresh.token,fresh.session.csrfToken);assert.equal(await authority.readPassive(fresh.token),null);
+ // Restrictive guard blocks actual writes even if an admin accidentally
+ // adds a permissive PUBLIC UPDATE policy. Readiness also rejects drift.
+ const forbiddenDefinerUpdate=async()=>{
+   await db.query("set role "+owner);
+   try{await assert.rejects(db.query("update ta.account set state='ready' where tenant_id=$1 and account_id=$2",[other.tenantId,other.paperId]),{code:"42501"});}
+   finally{await db.query("reset role");}
+ };
+ await forbiddenDefinerUpdate();
+ await db.query("create policy accidental_public_update on ta.account for update to public using(true) with check(true)");
+ try{
+   await forbiddenDefinerUpdate();
+   // Positive control: old permissive-only arrangement would permit this
+   // exact UPDATE under injected PUBLIC policy. Remove restrictive guard
+   // only in a disposable rollback-only transaction to prove its effect.
+   await db.query("begin");
+   try{
+     await db.query("drop policy b29_session_no_write on ta.account");
+     await db.query("set local role "+owner);
+     assert.equal((await db.query("update ta.account set state='ready' where tenant_id=$1 and account_id=$2",[other.tenantId,other.paperId])).rowCount,1);
+   }finally{await db.query("rollback");}
+   await forbiddenDefinerUpdate();
+   await assert.rejects(authority.readPassive(otherIssued.token),/unavailable/);
+   await assert.rejects(createKernelSessionAuthority(env),/unavailable/);
+ }finally{await db.query("drop policy accidental_public_update on ta.account");}
+ assert.ok(await authority.readPassive(otherIssued.token));
+ await db.query("alter policy scoped on ta.tenant using(true) with check(true)");
+ try{await assert.rejects(authority.readPassive(otherIssued.token),/unavailable/);}
+ finally{await db.query("alter policy scoped on ta.tenant using(tenant_id=ta.tenant_key()) with check(tenant_id=ta.tenant_key())");}
+ assert.ok(await authority.readPassive(otherIssued.token));
+ // Missing or permissive guard must also fail closed, even when baseline
+ // PUBLIC policy has not been modified.
+ await db.query("drop policy b29_session_no_write on ta.account");
+ try{await assert.rejects(authority.readPassive(otherIssued.token),/unavailable/);}
+ finally{await db.query(`create policy b29_session_no_write on ta.account as restrictive for update to ${owner} using(true) with check(false)`);}
+ assert.ok(await authority.readPassive(otherIssued.token));
  // Role cannot be widened silently; old role aliases and ACL/body drift rejected.
  for(const [add,remove] of [
   ["grant usage on schema ta to "+role,"revoke usage on schema ta from "+role],

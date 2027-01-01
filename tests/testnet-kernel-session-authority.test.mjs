@@ -50,7 +50,7 @@ test("invalid/aliased dedicated role config and malformed projection fail closed
  const f=mock();
  for(const extra of [{B03_HOST:"external.invalid"},{B03_PORT:"65536"},{B04_PAPER_PASSWORD:password},{TA_TESTNET_SECRET_KEY:password},{[kernelSessionPassword]:"short"}])
    await assert.rejects(createKernelSessionAuthority({...env,...extra},f.make),/configuration/);
- f.setReady(false);await assert.rejects(createKernelSessionAuthority(env,f.make),/unavailable/);
+ for(const malformed of [false,"true",1,null]){f.setReady(malformed);await assert.rejects(createKernelSessionAuthority(env,f.make),/unavailable/);}
  f.setReady(true);const authority=await createKernelSessionAuthority(env,f.make);
  for(const row of [{...projection,issuer:"hidden"}, {...projection,sessionRevision:"01"}, {...projection,paperAccountId:"invalid"}, {...projection,expiresAt:"bad"}]){
   f.setRow(row);await assert.rejects(authority.readPassive(token),/unavailable/);
