@@ -12,7 +12,9 @@ export function replayStore(env:NodeJS.ProcessEnv,lockDemoGrant=false) {
     if (env.B03_HOST!=="127.0.0.1"||!env.B03_PORT||!/^\d+$/.test(env.B03_PORT)||Number(env.B03_PORT)<1||
         Number(env.B03_PORT)>65535||!env.B09_BACKTEST_PASSWORD||env.B09_BACKTEST_PASSWORD.length<32)
         throw Error("Explicit loopback BACKTEST configuration required");
-    const {transaction,close}=syntheticTransaction(env.B03_HOST,Number(env.B03_PORT),env.B09_BACKTEST_PASSWORD,"BACKTEST","ta_backtest_replay");
+    return replayStoreFromTransaction(syntheticTransaction(env.B03_HOST,Number(env.B03_PORT),env.B09_BACKTEST_PASSWORD,"BACKTEST","ta_backtest_replay"),lockDemoGrant);
+}
+export function replayStoreFromTransaction({transaction,close}:ReturnType<typeof syntheticTransaction>,lockDemoGrant=false){
     return {
         close,
         create:(principal:AccountScope,runId:string,botId:string,manifest:string,events:string,configHash:string,codeHash:string,policy:Policy)=>

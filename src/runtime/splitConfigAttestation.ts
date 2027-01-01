@@ -1,11 +1,12 @@
 // Staged configuration validation only. No runtime composition, credential
 // loading, network, database, service, ownership election, or activation.
-export const splitConfigRevision="b29-split-config.1" as const;
+export const splitConfigRevision="b29-split-config.2" as const;
 const roles={
  kernel:{
   TA_TESTNET_KERNEL_PASSWORD:"ta_paper_testnet_kernel",
   TA_TESTNET_AUTHORITY_PASSWORD:"ta_paper_testnet_authority",
-  TA_TESTNET_ATTESTATION_PASSWORD:"ta_paper_testnet_attestation"
+  TA_TESTNET_ATTESTATION_PASSWORD:"ta_paper_testnet_attestation",
+  TA_TESTNET_SESSION_PASSWORD:"ta_paper_testnet_session"
  },
  api:{
   TA_API_PAPER_IDENTITY_PASSWORD:"ta_paper_api_identity",
@@ -123,7 +124,7 @@ function inspectProfile(service:SplitService,input:unknown,secrets:Set<string>,e
     else if(Object.hasOwn(env,key))return fail("invalid_configuration");
    }
   }
-  for(const key of Object.keys(roleMap))secret(key,Object.hasOwn(conditionalPaperRoles,key));
+  for(const key of Object.keys(roleMap))secret(key,Object.hasOwn(conditionalPaperRoles,key)||key==="TA_TESTNET_SESSION_PASSWORD"||service==="api");
   const summary=Object.freeze({service,configuredUid:uid,databaseRoles:Object.freeze(Object.values(roleMap))});
   const paired=service==="kernel"?undefined:Object.freeze(Object.fromEntries(splitPaperFlags.map(k=>[k,env[k]]))) as SplitPaperFlags;
   return {summary,dbPort:p,paired,armed:env.TA_TESTNET_ARMED==="1",env:Object.freeze(env as NodeJS.ProcessEnv)};
@@ -147,4 +148,16 @@ export function validateSplitPaperProfile(input:unknown,expected:SplitConfigAtte
  const prior=expected.services.find(x=>x.service==="paper");
  if(!prior||prior.configuredUid!==p.summary.configuredUid||JSON.stringify(prior.databaseRoles)!==JSON.stringify(p.summary.databaseRoles)||p.dbPort!==expected.paper.dbPort||!p.paired)return fail("invalid_configuration");
  return Object.freeze({env:p.env,flags:p.paired});
+}
+
+
+// API receives only its own protected map plus the sanitized operator
+// attestation. It must never receive the kernel or PAPER secrets.
+export function validateSplitApiProfile(input:unknown,expected:SplitConfigAttestation){
+ if(expected.revision!==splitConfigRevision||expected.status!=="configuration_only"||expected.actualPrivileges!=="unverified"||
+ expected.testnet.configured!==true||expected.testnet.runtimeHealth!=="unverified"||expected.testnet.physicalOwner!=="unverified")return fail("invalid_configuration");
+ const p=inspectProfile("api",input,new Set<string>(),expected.paper.flags);
+ const prior=expected.services.find(x=>x.service==="api");
+ if(!prior||prior.configuredUid!==p.summary.configuredUid||JSON.stringify(prior.databaseRoles)!==JSON.stringify(p.summary.databaseRoles)||p.dbPort!==expected.paper.dbPort||!p.paired)return fail("invalid_configuration");
+ return Object.freeze({env:p.env,flags:p.paired,uid:p.summary.configuredUid});
 }

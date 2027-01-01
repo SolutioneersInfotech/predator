@@ -3,8 +3,8 @@ import type {createSessionAuthority,Session} from "../session/authority.js";
 import {futuresValid} from "../derivatives/api/validation.js";
 import {strategyDailyStore} from "./store.js";
 import {disabledBoard,readStrategyBoard} from "./schedule.js";
-export function strategyDailyRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>){
- const router=express.Router(),enabled=env.TA_STRATEGY_SIMULATION==="1",store=enabled?strategyDailyStore(env):undefined;
+export function strategyDailyRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,staged?:Pick<ReturnType<typeof strategyDailyStore>,"read"|"close">){
+ const router=express.Router(),enabled=env.TA_STRATEGY_SIMULATION==="1",store=enabled?(staged??strategyDailyStore(env)):undefined;
  router.all("/",async(req,res)=>{
   const fail=(status:number)=>res.status(status).json({code:"strategy_simulation_unavailable",status,message:"Strategy simulation request could not be completed",retryable:status===503,correlationId:res.get("X-Correlation-Id"),issues:[]});
   const session=res.locals.session as Session,token=res.locals.token as string;

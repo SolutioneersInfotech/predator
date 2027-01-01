@@ -1,0 +1,186 @@
+"""Pure B29 candidate planning/comparison, never a provisioner or activator.
+
+Consumes ONLY the sanitized split-config descriptor and independently collected
+non-secret facts. No CLI, I/O against host state, DDL, credentials, service calls,
+lock acquisition, signals or provider. Matching offline facts are not live proof.
+"""
+import importlib.util
+import re
+import sys
+from pathlib import Path
+
+# Reuse the exact existing custody comparisons, not a parallel owner rule.
+_spec=importlib.util.spec_from_file_location("b29_existing_kernel_custody",Path(__file__).with_name("kernel-host-custody.py"))
+_custody=importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name]=_custody
+_spec.loader.exec_module(_custody)
+
+class PlanRejected(RuntimeError):
+    def __init__(self):super().__init__("split_privilege_plan_rejected")
+def require(ok):
+    if not ok:raise PlanRejected()
+def exact(x,keys):return type(x) is dict and set(x)==set(keys)
+def uint(n):return type(n) is int and n>=0
+def identity(n):return uint(n) and 1000<=n<=2147483647
+def token(x,pattern):return type(x) is str and bool(re.fullmatch(pattern,x))
+SERVICES=("kernel","api","paper")
+FLAGS=("TA_MARKET_PICKS","TA_INTELLIGENCE_PICKS","TA_ONCHAIN_SPOT_PICKS","TA_SYNTHETIC_PICKS","TA_STRATEGY_SIMULATION")
+ROLES={
+ "kernel":{
+  "TA_TESTNET_KERNEL_PASSWORD":"ta_paper_testnet_kernel",
+  "TA_TESTNET_AUTHORITY_PASSWORD":"ta_paper_testnet_authority",
+  "TA_TESTNET_ATTESTATION_PASSWORD":"ta_paper_testnet_attestation",
+  "TA_TESTNET_SESSION_PASSWORD":"ta_paper_testnet_session"},
+ "api":{
+  "TA_API_PAPER_IDENTITY_PASSWORD":"ta_paper_api_identity",
+  "TA_API_BACKTEST_IDENTITY_PASSWORD":"ta_backtest_api_identity",
+  "TA_API_PAPER_ONBOARDING_PASSWORD":"ta_paper_api_onboarding",
+  "TA_API_BACKTEST_ONBOARDING_PASSWORD":"ta_backtest_api_onboarding",
+  "TA_API_PAPER_LINEAR_PASSWORD":"ta_paper_api_linear",
+  "TA_API_BACKTEST_LINEAR_PASSWORD":"ta_backtest_api_linear",
+  "TA_API_BACKTEST_REPLAY_PASSWORD":"ta_backtest_api_replay",
+  "TA_API_PAPER_OPERATOR_PASSWORD":"ta_paper_api_operator"},
+ "paper":{
+  "TA_PAPER_AUTHORITY_PASSWORD":"ta_paper_worker_identity",
+  "TA_PAPER_LINEAR_PASSWORD":"ta_paper_worker_linear",
+  "TA_PAPER_BACKTEST_LINEAR_PASSWORD":"ta_backtest_worker_linear",
+  "TA_PAPER_BACKTEST_REPLAY_PASSWORD":"ta_backtest_worker_replay",
+  "TA_PAPER_OPERATOR_PASSWORD":"ta_paper_worker_operator",
+  "TA_PAPER_FORWARD_PASSWORD":"ta_paper_worker_forward"}
+}
+CONDITIONAL={"TA_DELTA_POLL_PASSWORD":"ta_paper_poll","TA_SPOT_ADMISSION_PASSWORD":"ta_paper_spot_admission"}
+ENV_ROOT="/etc/tradeastra/split"
+SOCKET_ROOT="/run/tradeastra-control"
+RELEASE_ROOT="/opt/tradeastra"
+ANCESTORS=("/","/etc","/etc/tradeastra","/run","/opt",RELEASE_ROOT)
+BLOCKERS=(
+ "real_distinct_paper_role_ports_and_effective_acl_unverified",
+ "root_supervisor_authenticated_owner_and_first_scan_unwired",
+ "split_unit_environment_and_tls_private_custody_unwired",
+ "workspace_vault_ciphertext_compatibility_and_key_transition_unverified",
+ "complete_api_paper_private_stream_and_protection_parity_unverified",
+ "actual_identity_group_acl_and_release_proof_unverified",
+ "protected_flat_held_first_adoption_and_authorization_required"
+)
+
+def build_plan(attestation,release,closure_digest,socket_gid,paper_gid):
+    try:
+        require(exact(attestation,("revision","status","services","paper","testnet","actualPrivileges")))
+        require(attestation["revision"]=="b29-split-config.2" and attestation["status"]=="configuration_only" and attestation["actualPrivileges"]=="unverified")
+        t=attestation["testnet"];p=attestation["paper"]
+        require(exact(t,("configured","requestedArmed","runtimeHealth","physicalOwner")) and t["configured"] is True and type(t["requestedArmed"]) is bool and t["runtimeHealth"]==t["physicalOwner"]=="unverified")
+        require(exact(p,("dbPort","flags")) and token(p["dbPort"],r"[1-9][0-9]{0,4}") and int(p["dbPort"])<=65535 and exact(p["flags"],FLAGS) and all(v in ("0","1") for v in p["flags"].values()))
+        require(token(release,r"[a-f0-9]{40}") and token(closure_digest,r"[a-f0-9]{64}") and identity(socket_gid) and identity(paper_gid) and socket_gid!=paper_gid)
+        flags=p["flags"];expected_roles={s:dict(ROLES[s]) for s in SERVICES}
+        if flags["TA_MARKET_PICKS"]=="1" or flags["TA_INTELLIGENCE_PICKS"]=="1":expected_roles["paper"]["TA_DELTA_POLL_PASSWORD"]=CONDITIONAL["TA_DELTA_POLL_PASSWORD"]
+        if flags["TA_ONCHAIN_SPOT_PICKS"]=="1":expected_roles["paper"]["TA_SPOT_ADMISSION_PASSWORD"]=CONDITIONAL["TA_SPOT_ADMISSION_PASSWORD"]
+        summaries=attestation["services"];require(type(summaries) is list and len(summaries)==3)
+        identities={}
+        for s,summary in zip(SERVICES,summaries):
+            require(exact(summary,("service","configuredUid","databaseRoles")) and summary["service"]==s and identity(summary["configuredUid"]))
+            require(summary["databaseRoles"]==list(expected_roles[s].values()))
+            gid=paper_gid if s=="paper" else socket_gid
+            identities[s]={"name":"tradeastra-"+s,"uid":summary["configuredUid"],"gid":gid,"groups":[gid],"login":"disabled",
+                "roleCredentialNames":[{"key":k,"role":v,"database":"ta_backtest" if v.startswith("ta_backtest_") else "ta_paper"} for k,v in expected_roles[s].items()],
+                "protectedEnvironmentPath":ENV_ROOT+"/"+s+".env"}
+        require(len({v["uid"] for v in identities.values()})==3)
+        layout=[{"path":path,"kind":"directory","uid":0,"gid":None,"mode":None} for path in ANCESTORS]
+        layout.extend((
+            {"path":ENV_ROOT,"kind":"directory","uid":0,"gid":0,"mode":0o700},
+            {"path":SOCKET_ROOT,"kind":"directory","uid":0,"gid":socket_gid,"mode":0o750},
+            {"path":SOCKET_ROOT+"/sockets","kind":"directory","uid":identities["kernel"]["uid"],"gid":socket_gid,"mode":0o750},
+            {"path":RELEASE_ROOT+"/"+release,"kind":"directory","uid":0,"gid":None,"mode":None},
+            {"path":RELEASE_ROOT+"/.kernel-owner.lock","kind":"file","uid":0,"gid":0,"mode":0o600}))
+        layout.extend({"path":v["protectedEnvironmentPath"],"kind":"file","uid":0,"gid":0,"mode":0o600} for v in identities.values())
+        return {"revision":"b29-split-privilege-plan.1","status":"plan_only","activation":"FORBIDDEN","physicalOwner":"unverified",
+            "actualDatabasePrivileges":"unverified","release":{"sha":release,"closureDigest":closure_digest,"path":RELEASE_ROOT+"/"+release},
+            "dbPort":p["dbPort"],"paperFlags":dict(flags),"requestedArmed":t["requestedArmed"],
+            "identities":identities,"socketGroup":{"gid":socket_gid,"memberUids":[identities[s]["uid"] for s in ("kernel","api")]},
+            "paperGroup":{"gid":paper_gid,"memberUids":[identities["paper"]["uid"]]},
+            "plannedLayout":layout,"keyCustody":{"kernelVaultName":"TA_TESTNET_SECRET_KEY","apiVaultName":"TA_WORKSPACE_SECRET_KEY",
+                   "apiOidcSecret":"conditional_on_protected_config","tlsPrivateMaterial":"unwired_no_file_layout_authority"},
+            "blockers":list(BLOCKERS),"adoptionSteps":[
+                "independent_release_digest_identity_allocation_and_existing_key_compatibility_review",
+                "protected_flat_held_maintenance_and_legacy_owner_physical_exit_required",
+                "separately_approved_additive_roles_and_root_owned_protected_files_only",
+                "verify_every_effective_database_acl_and_distinct_service_mount_environment",
+                "prove_single_kernel_physical_lock_and_fresh_reconciled_eight_socket_readiness",
+                "verify_paper_first_scan_api_role_and_scanner_continuity_before_separate_activation_approval"],
+            "rollbackChecks":[
+                "before_new_owner_start_preserve_legacy_roles_keys_release_and_protected_admission_hold",
+                "remove_only_proven_candidate_only_resources_after_explicit_approved_rollback",
+                "after_new_owner_start_require_drain_pidfd_exit_empty_cgroup_and_exact_lock_evidence",
+                "reconcile_durable_intents_and_venue_state_before_legacy_or_successor_ownership",
+                "restore_only_independently_verified_compatible_legacy_config_and_release_with_approval",
+                "on_any_ambiguous_state_keep_held_never_start_duplicate_owner"]}
+    except Exception:raise PlanRejected() from None
+
+def compare_layout(attestation,release,closure_digest,socket_gid,paper_gid,observed):
+    """Offline matching records supplied by trusted review; not host attestation."""
+    try:
+        plan=build_plan(attestation,release,closure_digest,socket_gid,paper_gid)
+        require(exact(observed,("identities","socketGroup","paperGroup","paths")))
+        expected_id={s:{k:v[k] for k in ("name","uid","gid","groups","login")} for s,v in plan["identities"].items()}
+        require(observed["identities"]==expected_id and observed["socketGroup"]==plan["socketGroup"] and observed["paperGroup"]==plan["paperGroup"])
+        require(type(observed["paths"]) is list and len(observed["paths"])==len(plan["plannedLayout"]))
+        found={x["path"]:x for x in observed["paths"]};require(set(found)=={p["path"] for p in plan["plannedLayout"]})
+        pairs=set()
+        for expected in plan["plannedLayout"]:
+            fact=found[expected["path"]]
+            require(exact(fact,("path","realpath","kind","uid","gid","mode","nlink","device","inode","acl")) and fact["realpath"]==expected["path"] and fact["kind"]==expected["kind"] and fact["uid"]==expected["uid"] and fact["acl"]=="none")
+            require(all(uint(fact[k]) for k in ("uid","gid","mode","nlink","device","inode")) and fact["inode"]>0 and fact["nlink"]>0 and fact["mode"]<=0o7777)
+            require(expected["gid"] is None or fact["gid"]==expected["gid"])
+            require((fact["mode"]&0o7022)==0 if expected["mode"] is None else fact["mode"]==expected["mode"])
+            if fact["kind"]=="directory" and expected["mode"] is None:
+                # Root must traverse every ancestor. Services share immutable
+                # release traversal, not a writable ACL or a second GID.
+                require(fact["mode"]&0o500==0o500)
+                if fact["path"] in ("/","/run","/opt",RELEASE_ROOT,plan["release"]["path"]):
+                    require(fact["mode"]&0o005==0o005)
+            require(fact["kind"]!="file" or fact["nlink"]==1)
+            pair=(fact["device"],fact["inode"]);require(pair not in pairs);pairs.add(pair)
+        return {"status":"matching_offline_layout_only","activation":"FORBIDDEN","actualDatabasePrivileges":"unverified"}
+    except Exception:raise PlanRejected() from None
+
+def compare_processes(attestation,release,closure_digest,socket_gid,paper_gid,layout,expected,measured,lock,observed):
+    """Reuse root-pinned physical comparison for kernel/API; add separate PAPER.
+    The caller is responsible for independent trusted collection and freshness.
+    A matching snapshot cannot authorize an owner or establish live readiness.
+    """
+    try:
+        plan=build_plan(attestation,release,closure_digest,socket_gid,paper_gid)
+        compare_layout(attestation,release,closure_digest,socket_gid,paper_gid,layout)
+        require(exact(observed,SERVICES) and exact(expected,("kernel","api","paper","lockFd","lockIdentity")))
+        ids=plan["identities"]
+        # Accept JSON pairs/arrays, canonicalize only the fields used by existing
+        # custody verifier. Never read process environment, argv or keys here.
+        def pair(v):
+            require(type(v) in (tuple,list) and len(v)==2 and all(uint(x) for x in v) and v[1]>0)
+            return tuple(v)
+        def launch(v):
+            require(exact(v,("pid","starttime","cgroup","cwd","exe")))
+            return {**v,"cwd":pair(v["cwd"]),"exe":pair(v["exe"])}
+        def process(v):
+            require(exact(v,("pid","starttime","cgroup","cwd","exe","uids","gids","groups","capEff","capPrm","capInh","noNewPrivs","state")))
+            require(all(type(v[k]) in (tuple,list) and all(uint(x) for x in v[k]) for k in ("uids","gids","groups")))
+            require(all(uint(v[k]) for k in ("pid","starttime","capEff","capPrm","capInh","noNewPrivs")))
+            return {**v,"cwd":pair(v["cwd"]),"exe":pair(v["exe"]),"uids":tuple(v["uids"]),"gids":tuple(v["gids"]),"groups":tuple(v["groups"])}
+        by_path={v["path"]:v for v in layout["paths"]}
+        def physical(path):
+            item=by_path[path];return (item["device"],item["inode"])
+        release_inode=physical(plan["release"]["path"]);lock_inode=physical(RELEASE_ROOT+"/.kernel-owner.lock")
+        expected={**expected,**{s:launch(expected[s]) for s in SERVICES},"lockIdentity":pair(expected["lockIdentity"])}
+        observed={s:process(observed[s]) for s in SERVICES}
+        require(all(expected[s]["cwd"]==release_inode for s in SERVICES) and expected["lockIdentity"]==lock_inode)
+        require(all(expected[s]["exe"]==expected["kernel"]["exe"] for s in SERVICES))
+        require(exact(lock,("pid","starttime","fd","identity","exclusive")))
+        lock={**lock,"identity":pair(lock["identity"])}
+        pin={"release":plan["release"]["sha"],"closureDigest":plan["release"]["closureDigest"],"kernelUid":ids["kernel"]["uid"],
+             "apiUid":ids["api"]["uid"],"socketGid":ids["api"]["gid"],"kernel":expected["kernel"],"api":expected["api"],
+             "lockFd":expected["lockFd"],"lockIdentity":expected["lockIdentity"]}
+        require(_custody.verify_custody(pin,measured,lock,observed["kernel"],observed["api"]))
+        _custody.verify_process(expected["paper"],observed["paper"],ids["paper"]["uid"],ids["paper"]["gid"])
+        paths=[observed[s]["cgroup"] for s in SERVICES];require(len({observed[s]["pid"] for s in SERVICES})==3)
+        require(all(a!=b and not a.startswith(b+"/") and not b.startswith(a+"/") for i,a in enumerate(paths) for b in paths[i+1:]))
+        return {"status":"matching_offline_process_facts_only","activation":"FORBIDDEN","physicalOwner":"unverified"}
+    except Exception:raise PlanRejected() from None

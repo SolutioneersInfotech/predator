@@ -4,7 +4,7 @@ import type {Session,createSessionAuthority} from "../../session/authority.js";
 import {intelligenceStore} from "./store.js";
 import {HistoryBusy,historyRequest,readHistory} from "./history.js";
 import {readIntelligence} from "./scheduler.js";
-export function intelligenceRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,store=intelligenceStore(env)){
+export function intelligenceRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,store:Pick<ReturnType<typeof intelligenceStore>,"read"|"history"|"close">=intelligenceStore(env)){
  const router=express.Router();
  router.all(["/","/history"],async(req,res)=>{
   res.set("Cache-Control","private, no-store");
