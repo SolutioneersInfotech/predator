@@ -77,3 +77,48 @@ jobs:
           trap 'docker compose -f compose.postgres.yml down -v; rm -rf "$dir"' EXIT
           docker compose -f compose.postgres.yml up -d --wait
           node deploy/gcp/verify.mjs "$dir/roles"
+  b29-role-rehearsals:
+    name: B29 PG16 role rehearsal (${{ matrix.fixture }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [kernel-privileges, kernel-session-retirement, api-identity]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - run: npm ci --ignore-scripts --no-audit
+      - name: Rehearse exact B29 roles against a self-owned isolated PG16 cluster
+        timeout-minutes: 10
+        shell: bash
+        env:
+          FIXTURE: ${{ matrix.fixture }}
+        run: |
+          set -eu
+          case "$FIXTURE" in kernel-privileges|kernel-session-retirement|api-identity) ;; *) exit 1 ;; esac
+          image="b29-pg16-role-fixture:local"
+          fixture="b29-pg16-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$FIXTURE"
+          trap 'timeout 20s docker rm -f "$fixture" >/dev/null 2>&1 || true' EXIT
+          timeout --kill-after=10s 180s docker build -t "$image" - < tests/fixtures/Dockerfile.b29-role-postgres
+          timeout --kill-after=10s 360s docker run --rm --name "$fixture" --network none --read-only \
+            --user postgres:postgres --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 1g \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 \
+            --tmpfs /var/lib/postgresql/data:ro,noexec,nosuid,nodev,mode=0555 \
+            --mount "type=bind,source=$PWD/src,target=/repo/src,readonly" \
+            --mount "type=bind,source=$PWD/contracts,target=/repo/contracts,readonly" \
+            --mount "type=bind,source=$PWD/db,target=/repo/db,readonly" \
+            --mount "type=bind,source=$PWD/deploy,target=/repo/deploy,readonly" \
+            --mount "type=bind,source=$PWD/docs/runtime,target=/repo/docs/runtime,readonly" \
+            --mount "type=bind,source=$PWD/integration,target=/repo/integration,readonly" \
+            --mount "type=bind,source=$PWD/tests/fixtures,target=/repo/tests/fixtures,readonly" \
+            --mount "type=bind,source=$PWD/node_modules,target=/repo/node_modules,readonly" \
+            --mount "type=bind,source=$PWD/package.json,target=/repo/package.json,readonly" \
+            --mount "type=bind,source=$PWD/tsconfig.json,target=/repo/tsconfig.json,readonly" \
+            --workdir /repo --entrypoint /usr/bin/env "$image" -i \
+            PATH=/usr/local/bin:/usr/lib/postgresql/16/bin:/usr/bin:/bin LANG=C HOME=/tmp TMPDIR=/tmp \
+            UV_THREADPOOL_SIZE=2 B29_PG_ROLE_DISPOSABLE=1 /bin/sh /repo/tests/fixtures/b29-pg-role-hosted.sh "$FIXTURE"
