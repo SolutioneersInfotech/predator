@@ -108,3 +108,15 @@ physical ownership or stop the protective loop. Existing independent kernel
 owner checks are unchanged. Startup, heartbeat lifecycle, actual service
 ownership and API pin replacement still require protected orchestration and
 real physical acceptance before activation.
+
+The staged retained-owner observer combines a successful *initial* independent
+root publication with the actual inherited local lock FD, exact root-owned
+0600 inode and sole exclusive Linux FLOCK record in both fdinfo and
+/proc/locks. It rechecks process identity, boot-root pin, FD identity around
+the read and permanently marks a certified-but-lost local lock unverified.
+A subsequent missing root publication is reported separately from the retained
+descriptor evidence; it does not prove physical exit. The observer does not
+authorize entries, protective orders, promotion, service startup or deployment.
+The dedicated runtime still needs reviewed distinct admission versus existing
+protection wiring and a real disposable cross-UID/retained-FD acceptance test
+before any production use. No operator host resource is installed by this code.
