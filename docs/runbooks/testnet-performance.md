@@ -17,6 +17,12 @@ Reference: Delta Exchange India REST API documentation, "Get margined positions"
 
 ## Owner acceptance after deployment
 
-In an authenticated existing workspace with Delta India TESTNET already connected, open Profit Manager. Verify historical account realized is labeled unavailable, open-position realized and unrealized show separate currency-labelled values where supplied or safely derived, bot rows match the same bot revision and snapshot observation, and unavailable reasons are actionable (missing mark/currency, incomplete journal, inventory discrepancy, stale snapshot). A legitimate zero is distinct from missing data. Do not open a new broker connection, place or cancel orders, refresh repeatedly, or use production/LIVE.
+In an authenticated existing workspace with Delta India TESTNET already connected, open Profit Manager. Check closed position totals against exchange fill snapshots by currency, open-position realized and unrealized show separate currency-labelled values where supplied or safely derived, bot rows match the same bot revision and snapshot observation, and unavailable reasons are actionable (missing mark/currency, incomplete journal, inventory discrepancy, stale snapshot). A legitimate zero is distinct from missing data. Do not open a new broker connection, place or cancel orders, refresh repeatedly, or use production/LIVE.
 
 Local synthetic proof includes strict API contract, tenant isolation, missing permission, stale and raced snapshots, zero additional mock provider calls, precision, long/short partial fills, opening commission/unknown fee, and same-size external position replacement. Real provider data and actual owner acceptance were not accessed in development.
+
+### Account closures
+
+With accountPnlEvidence=v1 and Accept `application/json; history=closed-positions-v1`, closedPositions covers fully closed trades across the signed account, including manual trades. Sum the final new_position.realized_pnl once per flat transition in verified /v2/fills history. The period starts at the earliest verified fill. Open inventory must reconcile. Open positions, separate wallet adjustments and independent funding or fee entries are excluded. The lifetime historicalRealized field remains unavailable.
+
+An explicit broker refresh can recover older snapshots. A missing final amount, no closures, ambiguous ordering, reversal through zero, incomplete history or the 1000-fill cap prevents reporting a total. Confirm availability of final position metadata on the venue before relying on this display.
