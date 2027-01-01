@@ -113,7 +113,10 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
    if(!b)return res.sendStatus(403);
    bindSessionAccounts(s,b.accounts);next();
   });
-  const scoped=await demoRouter(env,auth,{replay:data.replay(),stores:{PAPER:data.demo("PAPER"),BACKTEST:data.demo("BACKTEST")}});
+  const authorizeOutput=async(token:string,session:Parameters<typeof auth.withSession>[1])=>{
+   try{await auth.withSession(token,session,async()=>{});return !closed&&ready&&!checking;}catch{return false;}
+  };
+  const scoped=await demoRouter(env,auth,{replay:data.replay(),stores:{PAPER:data.demo("PAPER"),BACKTEST:data.demo("BACKTEST")},authorizePortfolio:authorizeOutput});
   disposers.push(scoped.close);
   const futures=futuresRouter(env,auth,mode=>data.futures(mode));disposers.push(futures.close);
   const bots=botRouter(env,auth,()=>data.futures("PAPER",4));disposers.push(bots.close);
@@ -131,9 +134,6 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   // provider read; no DB session lock is held during provider I/O. Current
   // protected split profile admits no licensed intelligence/news config.
   // The router therefore denies absent rights before requesting a provider.
-  const authorizeOutput=async(token:string,session:Parameters<typeof auth.withSession>[1])=>{
-   try{await auth.withSession(token,session,async()=>{});return !closed&&ready&&!checking;}catch{return false;}
-  };
   const source=fixtureSource??deltaPublic("india-testnet",{...deltaPublicTransport(),fetch:request,connect:()=>{throw unavailable();}});
   try{
    const intelligence=intelligenceRouter(env,token=>auth.readPassive(token),source,request,intelligenceNow,authorizeOutput);

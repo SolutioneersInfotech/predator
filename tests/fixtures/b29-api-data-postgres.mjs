@@ -221,7 +221,22 @@ try{
   }
   throw Error("Unexpected fixture provider request");
  };
- composition=await assembleStagedApi(stagedEnv,ports,dataPorts,clientsMock,issuerMock,async()=>{if(peerBarrier){peerEntered?.();await peerBarrier;}if(!available)throw Error("fixture unavailable");},providerMock,intelligenceSource,()=>intelligenceNow);
+ // Pause only the fixture wrapper AFTER the actual dedicated PG projection.
+ // This isolates the real revocation/read race without changing any database
+ // grants, requests, or production code paths.
+ let holdPortfolio=false,portfolioEntered,portfolioRelease;
+ const fixtureData={...dataPorts,demo:mode=>{
+  const store=dataPorts.demo(mode);
+  if(mode!=="PAPER")return store;
+  return {...store,read:async(...args)=>{
+   const result=await store.read(...args);
+   if(holdPortfolio&&args[1]==="paper"){
+    portfolioEntered();await new Promise(resolve=>portfolioRelease=resolve);
+   }
+   return result;
+  }};
+ }};
+ composition=await assembleStagedApi(stagedEnv,ports,fixtureData,clientsMock,issuerMock,async()=>{if(peerBarrier){peerEntered?.();await peerBarrier;}if(!available)throw Error("fixture unavailable");},providerMock,intelligenceSource,()=>intelligenceNow);
  let composedServer=await new Promise(resolve=>{const s=composition.app.listen(0,"127.0.0.1",()=>resolve(s));});
  try{
   let base="http://127.0.0.1:"+composedServer.address().port;
@@ -266,6 +281,27 @@ try{
    const response=await get(path,csrf);assert.equal(response.status,200,path);
    assert.equal(response.headers.get("cache-control")?.includes("no-store"),true);
   }
+  const portfolioPath="/api/v1/modes/PAPER/accounts/"+a.accounts.PAPER+"/portfolio";
+  const portfolioResponse=await get(portfolioPath);assert.equal(portfolioResponse.status,200);
+  const portfolio=await portfolioResponse.json();
+  assert.deepEqual(portfolio.scope,{tenantId:a.tenantId,accountId:a.accounts.PAPER,mode:"PAPER"});
+  assert.ok(Array.isArray(portfolio.balances));
+  assert.equal(portfolioResponse.headers.get("cache-control"),"no-store");
+  assert.equal((await anonymous(portfolioPath)).status,401);
+  assert.equal((await get(portfolioPath.replace(a.accounts.PAPER,b.accounts.PAPER))).status,404);
+  const separate=await ports.auth.issue(a.issuer,a.subject,a.tenantId);
+  const pendingPortfolioEntered=new Promise(resolve=>portfolioEntered=resolve);holdPortfolio=true;
+  const pendingPortfolio=get(portfolioPath,{Cookie:"__Host-ta_session="+separate.token});
+  await Promise.race([pendingPortfolioEntered,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error("portfolio checkpoint unavailable")),5000);t.unref();})]);
+  await ports.auth.revoke(separate.token,separate.session.csrfToken);
+  portfolioRelease();holdPortfolio=false;
+  const revokedPortfolio=await pendingPortfolio;assert.equal(revokedPortfolio.status,403);
+  assert.equal(Object.hasOwn(await revokedPortfolio.json(),"balances"),false);
+  // Neither production nor stage currently has a RiskStreamSource for
+  // risk.decision snapshots. Do not infer a snapshot from the watch digest.
+  assert.equal((await post("/api/v1/snapshots",{subscription:{topic:"risk.decision",scope:{tenantId:a.tenantId,accountId:a.accounts.PAPER,mode:"PAPER"}}},csrf)).status,503);
+  assert.equal((await get("/api/v1/snapshots/"+randomUUID())).status,503);
+  assert.equal(providerCalls.length,0);assert.equal(calls.length,0);
   const access=await get("/api/v1/workspace-access");assert.equal(access.status,200);assert.equal((await access.json()).protectedStorage,true);
   assert.equal((await post("/api/v1/demo/paper/"+b.accounts.PAPER+"/advance",{},csrf)).status,404);
   assert.equal((await post("/api/v1/demo/paper/"+a.accounts.PAPER+"/advance",{},csrf)).status,503);
@@ -394,7 +430,7 @@ try{
   assert.equal((await get("/api/v1/testnet/sync-health")).status,401);assert.equal(calls.length,1);
   await composition.close();assert.equal(sourceClosed,true);assert.equal(await composition.verify(),false);
   assert.equal((await anonymous("/health")).status,503);
- }finally{releaseHealthy?.();marketRelease?.();intelligenceRelease?.();await composition.close();await new Promise(resolve=>composedServer.close(resolve));}
+ }finally{releaseHealthy?.();marketRelease?.();intelligenceRelease?.();portfolioRelease?.();await composition.close();await new Promise(resolve=>composedServer.close(resolve));}
  console.log("PASS composed staged API with actual isolated cookie session, scoped data routers, mock kernel IPC, readiness/closed/role drift, scoped vault and qualified mock market intelligence routes");
 
  console.log("PASS disposable PG16 dedicated API data roles, read-only mixed-job wrappers, actual synthetic linear/PAPER stores and complete 735-event replay, routed resource list, no worker or TESTNET privilege");
