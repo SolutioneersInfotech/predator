@@ -46,5 +46,6 @@ jobs:
         run: |
           set -eu
           python3 -B tests/testnet-kernel-host-custody.py
+          python3 -B tests/testnet-split-privilege-plan.py
           timeout --kill-after=10s 180s docker build -t b29-kernel-custody-fixture:local - < tests/fixtures/Dockerfile.kernel-host-custody
           sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" B29_HOSTED_FIXTURE=1 python3 -B tests/fixtures/b29-kernel-custody-hosted.py
