@@ -1,7 +1,7 @@
 # Offline B29 kernel privilege split rehearsal
 
 This is NOT a migration, host role provisioning, readiness implementation or
-runtime change. It targets integrated 4b7a161 and the existing schema 001–050.
+runtime change. It originally targeted integrated 4b7a161 at schema 001–050; the current fixture also includes additive migration 051 and asserts the historical research table and function remain outside the kernel role.
 The exact proposed capability manifest is
 `fixtures/b29-kernel-privileges.json`. The self-contained PG16 fixture creates
 and destroys its own fresh loopback cluster. Do not point it at a deployed

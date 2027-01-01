@@ -126,7 +126,7 @@ try{
  client=new Client({...config,user:caller,password});await client.connect();
  assert.deepEqual((await client.query("select current_user as current_role,session_user as login,current_database() as db")).rows,[{current_role:caller,login:caller,db:"ta_paper"}]);
  const foreign=new Client({...config,user:caller,password,database:"ta_backtest"});try{await assert.rejects(foreign.connect(),{code:"42501"});}finally{await foreign.end().catch(()=>{});}
- for(const sql of ["select * from ta.web_session","select * from ta.retirement_attestation","select * from ta.runtime_bindings(null,null,null,null)","select ta.b10_status(0)","select ta.intelligence_step('fixture')","set role ta_paper_operator","set role ta_paper_identity","select * from ta_testnet.request_budget","update ta_testnet.release_admission set attempt_sha=null","update ta_testnet.intent set terms=terms","update ta_testnet.bot set strategy_id=strategy_id","update ta_testnet.command_receipt set fingerprint=fingerprint","update ta_testnet.broker_account set tenant_id=tenant_id","delete from ta_testnet.intent","update ta_testnet.event set facts=facts","insert into ta_testnet.retirement(bot_id) values(null)"])await deny(client,sql);
+ for(const sql of ["select * from ta.web_session","select * from ta.retirement_attestation","select * from ta.runtime_bindings(null,null,null,null)","select ta.b10_status(0)","select ta.intelligence_step('fixture')","select * from ta.strategy_history","select ta.strategy_history_job('claim','fixture','{}')","set role ta_paper_operator","set role ta_paper_identity","select * from ta_testnet.request_budget","update ta_testnet.release_admission set attempt_sha=null","update ta_testnet.intent set terms=terms","update ta_testnet.bot set strategy_id=strategy_id","update ta_testnet.command_receipt set fingerprint=fingerprint","update ta_testnet.broker_account set tenant_id=tenant_id","delete from ta_testnet.intent","update ta_testnet.event set facts=facts","insert into ta_testnet.retirement(bot_id) values(null)"])await deny(client,sql);
  for(const [grant,revoke] of [
  ["grant update on ta_testnet.intent to "+caller,"revoke update on ta_testnet.intent from "+caller],
  ["grant select on ta_testnet.request_budget to "+caller,"revoke select on ta_testnet.request_budget from "+caller],
@@ -221,7 +221,7 @@ try{
  assert.equal((await store.getBot(pristine,fresh.bot.id)).state,"stopped");
  assert.equal(await readiness(db,caller),true);
  // Independently provision the exact narrow authority role/function in
- // this same disposable schema050 cluster, not a broad B04 directory.
+ // this same disposable schema051 cluster, not a broad B04 directory.
  const authorityRole="ta_paper_testnet_authority",authorityOwner=authorityRole+"_definer";
  const noOwner=new AbortController(),shutdown=new AbortController();let kernelGets=0,lookups=0,clock=Date.now();
  const pendingId=randomUUID().replaceAll("-","");
@@ -306,7 +306,7 @@ try{
  assert.deepEqual(await receipt(),{state:"observed_canceled",venue_order_id:"811"});
  assert.equal(await store.countIntents(bot.id),2);
  console.log("B29_RESOURCE_KERNEL "+JSON.stringify(resourceFinish(resources,samples,{mockGetRequests:kernelGets,heldDelayMs:100,noFalseRevocation:true,noPostOwnerLossAdmission:true})));
- console.log("PASS staged dedicated kernel pool + narrow authority composition on schema050; actual GET-only recovery, storage/authority drift denial and owner-loss join");
+ console.log("PASS staged dedicated kernel pool + narrow authority composition on schema051; actual GET-only recovery, storage/authority drift denial and owner-loss join");
  console.log("PASS disposable PG16 kernel exact ACL; stripped PAPER inventory; poll/spot isolation; actual enrollment/reveal/create/start/receipt/intent-abort/disconnect mock GET; independent identity attestation remains blocked");
 }finally{
  if(typeof releaseHeld==="function")releaseHeld();await kernel?.close().catch(()=>{});

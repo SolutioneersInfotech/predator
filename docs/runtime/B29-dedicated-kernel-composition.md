@@ -22,7 +22,7 @@ the existing execution service from persisted account records.
 
 The dedicated storage checker uses one catalog snapshot and a fixed,
 flattened copy of the reviewed effective privilege manifest for schema
-001–050. Focused tests and the actual role fixture compare this pinned set
+001–051. Focused tests and the actual role fixture compare this pinned set
 byte-for-byte semantically to `fixtures/b29-kernel-privileges.json`.
 It checks exact current and session role, database, search path, login/role
 flags, missing/excess table and column rights, sequence/function rights,
@@ -50,7 +50,7 @@ constructed. The optional existing hint seam remains owner-fenced; this
 rehearsal has no actual private stream, Redis or market network capability.
 
 The actual combined self-owned PG16 fixture provisions both dedicated roles
-on the same fresh schema050 and checks all existing ACL, PAPER isolation and
+on the same fresh schema051 and checks all existing ACL, PAPER isolation and
 control regression tests. It exercises the exact new composition with injected
 GET-only venue fixtures, including one pending intent recovered once, bad
 kernel/authority/legacy credentials failing before any request, excess storage

@@ -4,11 +4,14 @@ import {strategyDailyStore} from "./store.js";
 import {source,validSnapshot,type Board,type Snapshot} from "./model.js";
 import {futuresValid} from "../derivatives/api/validation.js";
 export async function computeStrategyDaily(cut:string,signal:AbortSignal):Promise<Snapshot>{
+ return runResearch(cut,signal) as Promise<Snapshot>;
+}
+export async function runResearch(input:unknown,signal:AbortSignal):Promise<unknown>{
  if(signal.aborted)throw Error("Strategy LAB stopped");
  const dev=import.meta.url.endsWith(".ts"),moduleUrl=new URL(dev?"./compute.ts":"./compute.js",import.meta.url);
  const bootstrap='import("tsx/esm/api").then(({register})=>{register();return import('+JSON.stringify(moduleUrl.href)+')})';
  // Fixed bounded input/one thread, no inherited service credentials, no network port.
- const w=new Worker(dev?bootstrap:moduleUrl,{workerData:cut,env:{},execArgv:[],resourceLimits:{maxOldGenerationSizeMb:64},...(dev?{eval:true}:{})});
+ const w=new Worker(dev?bootstrap:moduleUrl,{workerData:input,env:{},execArgv:[],resourceLimits:{maxOldGenerationSizeMb:64},...(dev?{eval:true}:{})});
  let timer:ReturnType<typeof setTimeout>|undefined,stop:()=>void=()=>{};
  try{return await new Promise((resolve,reject)=>{
   stop=()=>reject(Error("Strategy LAB stopped"));signal.addEventListener("abort",stop,{once:true});

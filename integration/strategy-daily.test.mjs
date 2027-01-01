@@ -1,3 +1,7 @@
+import {fixture} from "../tests/strategy-history.fixture.mjs";
+import {mkdtemp,rm,writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
@@ -42,7 +46,7 @@ test("daily LAB job fences concurrent workers, cut, retry, restart and actual au
  const prior=await evaluateSnapshot(new Date(Date.parse(cut)-day).toISOString());
  await db.query("update ta.strategy_lab_daily set last_cut=$1::date,last_success=clock_timestamp()-interval '1 day',model_hash=$2,periods=$3::jsonb,pending_cut=null,lease=null,lease_until=null,attempts=0,failed=false,due='-infinity'",[prior.cut.slice(0,10),prior.modelHash,JSON.stringify(prior.periods)]);
  const stale=await readStrategyBoard(a);assert.equal(stale.status,"stale");assert.equal(stale.cut,prior.cut);assert.deepEqual(stale.periods,prior.periods);
- const binding={issuer:"https://"+randomUUID()+".invalid",subject:randomUUID(),tenantId:randomUUID(),memberId:randomUUID(),accounts:{PAPER:randomUUID(),BACKTEST:randomUUID()},permissions:[]};
+ const binding={issuer:"https://"+randomUUID()+".invalid",subject:randomUUID(),tenantId:randomUUID(),memberId:randomUUID(),accounts:{PAPER:randomUUID(),BACKTEST:randomUUID()},permissions:["research.read","research.run"]};
  for(const [mode,conn] of [["PAPER",db],["BACKTEST",bdb]]){
   await conn.query("insert into ta.tenant values($1,'active')",[binding.tenantId]);
   await conn.query("insert into ta.member values($1,$2,$3,$4,'active')",[binding.tenantId,binding.memberId,binding.issuer,binding.subject]);
@@ -51,6 +55,12 @@ test("daily LAB job fences concurrent workers, cut, retry, restart and actual au
   await conn.query("insert into ta.b11_anchor values($1,$2,$3)",[binding.tenantId,binding.accounts[mode],binding.memberId]);
   await conn.query("insert into ta.capability_grant select $1,$2,cap_id from ta.capability_grant where tenant_id='00000000-0000-4000-8000-000000000001' and account_id=$3",[binding.tenantId,binding.accounts[mode],mode==="PAPER"?"b1100000-0000-4000-8000-000000000001":"b1110000-0000-4000-8000-000000000001"]);
  }
+ const {dataset,window,bytes}=fixture();
+ dataset.tenantId=binding.tenantId;
+ env.TA_STRATEGY_HISTORY=JSON.stringify([dataset]);
+ env.TA_STRATEGY_HISTORY_DIR=await mkdtemp(join(tmpdir(),"strategy-runtime-"));
+ t.after(()=>rm(env.TA_STRATEGY_HISTORY_DIR,{recursive:true}));
+ await writeFile(join(env.TA_STRATEGY_HISTORY_DIR,dataset.sha256+".json"),bytes);
  env.TA_BINDINGS=JSON.stringify([binding]);env.PORT=String(await loopbackPort());env.TA_ORIGIN="http://127.0.0.1:"+env.PORT;
  const auth=createSessionAuthority(env),session=await auth.issue(binding.issuer,binding.subject,binding.tenantId);
  t.after(()=>auth.close());
@@ -64,11 +74,20 @@ test("daily LAB job fences concurrent workers, cut, retry, restart and actual au
  assert.equal((await read()).cut,prior.cut);
  const counts=async()=>{const r=await db.query("select (select count(*) from ta.journal) as journal,(select count(*) from ta.posting) as posting,(select count(*) from ta_testnet.intent) as intent");return r.rows;};
  const baseline=await counts();
+ const history=async csrf=>fetch(runtime.origin+"/api/v1/strategy-backtests/history",{method:"POST",
+  headers:{Origin:env.TA_ORIGIN,Cookie:"__Host-ta_session="+session.token,"X-CSRF-Token":csrf,"Content-Type":"application/json"},body:JSON.stringify(window)});
+ assert.equal((await request("/history",null)).status,401);
+ assert.equal((await history("invalid")).status,403);
+ assert.equal((await (await request("/history")).json()).datasets.length,1);
+ const replay=async()=>{const r=await history(session.session.csrfToken);assert.equal(r.status,200);return r.json()};
+ assert.equal((await replay()).status,"pending");
  const controller=new AbortController();const worker=runWorker(env,controller.signal);
  try{
   let result;
   for(let i=0;i<120;i++){result=await read();if(result.status==="ready")break;await new Promise(r=>setTimeout(r,150));}
   assert.equal(result?.status,"ready");assert.equal(result.cut,cut);assert.deepEqual(result.periods,snapshot.periods);
+  for(let i=0;i<60&&(await replay()).status==="pending";i++)await new Promise(r=>setTimeout(r,150));
+  assert.equal((await replay()).status,"ready");
   assert.deepEqual(await counts(),baseline);
  }finally{controller.abort();await worker;}
  const published=await read();assert.deepEqual(await a.claim(),{});

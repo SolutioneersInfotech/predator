@@ -4214,6 +4214,79 @@
           }
         }
       }
+    },
+    "/strategy-backtests/history": {
+      "get": {
+        "operationId": "getHistoryCatalogue",
+        "responses": {
+          "200": {
+            "description": "Authorized historical research only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryCatalogue"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "requestHistoryReplay",
+        "description": "Idempotent cached UTC replay request. End exclusive. Requires catalog.read, research.read and research.run.",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryWindow"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized historical research only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sanitized problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -15936,7 +16009,8 @@
           "evidence": {
             "type": "string",
             "enum": [
-              "finalized-hour-range-sampled-hashes","finalized-hour-range-all-events",
+              "finalized-hour-range-sampled-hashes",
+              "finalized-hour-range-all-events",
               "finalized-per-swap-block-headers"
             ],
             "description": "Actual source verification mode; sampled hour-range evidence has no per-swap timestamps and does not independently verify every log."
@@ -16179,6 +16253,557 @@
             ]
           }
         }
+      },
+      "HistoryWindow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "start",
+          "end",
+          "sha256"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+          },
+          "start": {
+            "type": "string",
+            "format": "date"
+          },
+          "end": {
+            "type": "string",
+            "format": "date"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "HistoryCatalogue": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "datasets"
+        ],
+        "properties": {
+          "datasets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "start",
+                "end",
+                "sha256",
+                "provider",
+                "instrument",
+                "quote",
+                "frame",
+                "feeBps",
+                "slippageBps",
+                "expiresAt"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+                },
+                "start": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "end": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "provider": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+                },
+                "instrument": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+                },
+                "quote": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+                },
+                "frame": {
+                  "type": "string",
+                  "enum": [
+                    "1h",
+                    "4h",
+                    "1d"
+                  ]
+                },
+                "feeBps": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 500
+                },
+                "slippageBps": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 500
+                },
+                "expiresAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            },
+            "minItems": 0,
+            "maxItems": 24
+          }
+        }
+      },
+      "HistoryMetrics": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "strategyId",
+          "netPct",
+          "drawdownPct",
+          "trades",
+          "winRate",
+          "profitFactor",
+          "sharpe",
+          "sortino",
+          "holdout",
+          "curve",
+          "regimes"
+        ],
+        "properties": {
+          "strategyId": {
+            "type": "string",
+            "pattern": "^(TA-00[1-4]|grid|donchian|bands)[.]futures@1$"
+          },
+          "netPct": {
+            "type": "string",
+            "maxLength": 60,
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "drawdownPct": {
+            "type": "string",
+            "maxLength": 60,
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "trades": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9000
+          },
+          "winRate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 60,
+                "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profitFactor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 60,
+                "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sharpe": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 60,
+                "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sortino": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 60,
+                "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "holdout": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 60,
+                "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "curve": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "time",
+                "netPct"
+              ],
+              "properties": {
+                "time": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "netPct": {
+                  "type": "string",
+                  "maxLength": 60,
+                  "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                }
+              }
+            },
+            "minItems": 2,
+            "maxItems": 97
+          },
+          "regimes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "bars",
+                "contribution"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "enum": [
+                    "bull",
+                    "bear",
+                    "sideways"
+                  ]
+                },
+                "bars": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9000
+                },
+                "contribution": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 60,
+                      "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        }
+      },
+      "HistoryReport": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "start",
+          "end",
+          "sha256",
+          "model",
+          "provenance",
+          "generatedAt",
+          "bars",
+          "benchmark",
+          "results"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+          },
+          "start": {
+            "type": "string",
+            "format": "date"
+          },
+          "end": {
+            "type": "string",
+            "format": "date"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "model": {
+            "type": "string",
+            "enum": [
+              "close-replay.2"
+            ]
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "bars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9000
+          },
+          "benchmark": {
+            "type": "string",
+            "maxLength": 60,
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "strategyId",
+                "metrics"
+              ],
+              "properties": {
+                "strategyId": {
+                  "type": "string",
+                  "pattern": "^(TA-00[1-4]|grid|donchian|bands)[.]futures@1$"
+                },
+                "metrics": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HistoryMetrics"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "minItems": 7,
+            "maxItems": 7
+          },
+          "provenance": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "model",
+              "artifactKind",
+              "nodeVersion",
+              "simulatorHash",
+              "codeHash",
+              "files",
+              "datasetId",
+              "provider",
+              "instrument",
+              "quote",
+              "frame",
+              "tick",
+              "feeBps",
+              "slippageBps",
+              "archive",
+              "warmupBars",
+              "initialUnits",
+              "positionUnits"
+            ],
+            "properties": {
+              "model": {
+                "type": "string",
+                "enum": [
+                  "close-replay.2"
+                ]
+              },
+              "artifactKind": {
+                "type": "string",
+                "enum": [
+                  "typescript-source",
+                  "compiled-js"
+                ]
+              },
+              "nodeVersion": {
+                "type": "string",
+                "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+              },
+              "simulatorHash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "codeHash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "files": {
+                "type": "array",
+                "minItems": 9,
+                "maxItems": 9,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "path",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "pattern": "^(strategyDaily/(model|history|compute|schedule)|strategy/candleSignals|quantitative/(decimal|trendFeatures)|derivatives/futuresProfiles|strategy/research/features)\\.(ts|js)$"
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  }
+                }
+              },
+              "datasetId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+              },
+              "provider": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+              },
+              "instrument": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+              },
+              "quote": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+              },
+              "frame": {
+                "type": "string",
+                "enum": [
+                  "1d",
+                  "4h",
+                  "1h"
+                ]
+              },
+              "tick": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,19})(\\.[0-9]{1,18})?$"
+              },
+              "feeBps": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 500
+              },
+              "slippageBps": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 500
+              },
+              "archive": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "first",
+                  "end",
+                  "sha256"
+                ],
+                "properties": {
+                  "first": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "end": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              },
+              "warmupBars": {
+                "type": "integer",
+                "enum": [
+                  22
+                ]
+              },
+              "initialUnits": {
+                "type": "integer",
+                "enum": [
+                  3
+                ]
+              },
+              "positionUnits": {
+                "type": "integer",
+                "enum": [
+                  3
+                ]
+              }
+            }
+          }
+        }
+      },
+      "HistoryResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "failed",
+                  "busy",
+                  "pending"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "report"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "ready"
+                ]
+              },
+              "report": {
+                "$ref": "#/components/schemas/HistoryReport"
+              }
+            }
+          }
+        ]
       }
     },
     "securitySchemes": {
