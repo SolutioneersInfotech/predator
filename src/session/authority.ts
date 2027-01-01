@@ -17,7 +17,8 @@ const digest=(value:string)=>createHash("sha256").update(value).digest();
 const csrfFor=(token:string)=>digest("csrf-v1:"+token).toString("base64url");
 const validToken=(token:unknown): token is string => typeof token==="string" && /^[A-Za-z0-9_-]{43}$/.test(token);
 
-export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=false, fixturePermissions:readonly string[]=[], policy?:{allowFixture:boolean;namedWorkspaces?:boolean;permissions:(row:Readonly<RecordRow>)=>readonly string[]|Promise<readonly string[]>}) {
+export type SessionAuthorityPolicy={allowFixture:boolean;namedWorkspaces?:boolean;permissions:(row:Readonly<RecordRow>)=>readonly string[]|Promise<readonly string[]>};
+export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=false, fixturePermissions:readonly string[]=[], policy?:SessionAuthorityPolicy) {
     const host=env.B03_HOST,port=Number(env.B03_PORT);
     const remote=privatePaperConnection(env);
     if(!remote && host!=="127.0.0.1" || !Number.isInteger(port) || port<1 || port>65535)
@@ -32,6 +33,12 @@ export function createSessionAuthority(env:NodeJS.ProcessEnv, streamEnabled=fals
         return pool;
     };
     const pools={PAPER:poolFor("PAPER"),BACKTEST:remote?undefined:poolFor("BACKTEST")};
+    return createSessionAuthorityFromPools(pools,streamEnabled,fixturePermissions,policy);
+}
+// Trusted pool injection only; keeps the existing session lifecycle and
+// authorization semantics. Staged split composition supplies its separately
+// verified fixed API roles, never maps passwords to old B04 names.
+export function createSessionAuthorityFromPools(pools:{PAPER:Pool;BACKTEST?:Pool},streamEnabled=false,fixturePermissions:readonly string[]=[],policy?:SessionAuthorityPolicy){
     const permissions=["catalog.read","account.read",...(streamEnabled?["stream.read"]:[])];
     async function admit(row:RecordRow){if(policy){if(!policy.allowFixture&&row.issuer==="fixture")throw Error("unauthorized");await policy.permissions(row);}}
     const session=async(row:RecordRow,token:string):Promise<Session>=>{

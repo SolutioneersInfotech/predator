@@ -446,3 +446,59 @@ A rollback-only positive control in the disposable cluster removes the
 restrictive guard under injected PUBLIC drift and verifies that the old
 permissive-only policy would allow the same no-op UPDATE. Rolling back
 restores the guard, and actual UPDATE is denied again.
+
+### Staged API identity/onboarding ports and remaining API composition
+
+The separate staged API identity factory reuses existing session lifecycle
+and directory code through trusted fixed pool constructors, without
+renaming any secret into B04/B10/B15 or granting membership in old roles.
+Legacy direct factory defaults are unchanged. The exact staged API LOGIN
+roles are:
+
+* `ta_paper_api_identity` / `TA_API_PAPER_IDENTITY_PASSWORD`: existing
+  eight-column web_session SELECT/INSERT/UPDATE/DELETE (needed for real
+  issue, touch, tenant switch and revoke), and exact identity projections,
+  runtime identity fence, stored primary/guest bindings, profile grants and
+  workspace-label read functions.
+* `ta_backtest_api_identity` / `TA_API_BACKTEST_IDENTITY_PASSWORD`: only
+  existing BACKTEST account and capability projection functions.
+* `ta_paper_api_onboarding` / `TA_API_PAPER_ONBOARDING_PASSWORD`: only
+  existing onboard/activate and authorized workspace/profile/control/
+  display-name/rename procedures.
+* `ta_backtest_api_onboarding` / `TA_API_BACKTEST_ONBOARDING_PASSWORD`:
+  only existing onboard/activate mirror procedures.
+
+Unlike the narrow kernel digest reader, the trusted API owns normal
+web-session creation and mutation through the original server-side
+authentication lifecycle. It does not expose the database role to browser
+requests. All four roles have exact direct grants and local DB CONNECT
+only, no role membership, foreign DB, unrelated table or function,
+TESTNET schema/vault/signing access, grant option, object ownership or
+schema CREATE. Startup and pre-port access verify the precise role
+manifest using separate probe pools; no alias/fallback exists. API
+session pools and directory lanes remain distinct, including credentials
+and profile lanes, preserving the existing no-nested-pool authority seam.
+Policy uses exact current DB-backed primary/invited guest mappings and
+the existing approved profile overlay. Environment-only legacy bindings
+must first be imported via the approved existing path, not silently
+reconstructed. The API request-bound TESTNET port uses only
+`auth.readPassive` and never holds API identity locks across IPC.
+
+The config-only attestation is now revision `b29-split-config.2`; the
+kernel must have its own distinct `TA_TESTNET_SESSION_PASSWORD`, unavailable
+to API/PAPER profiles. The standalone self-owned PG16 fixture is the only
+role provisioning DDL in this stage. It exercises actual two-database
+onboarding and mirroring, real session issue/read/touch/tenant switch/
+revoke, guest join/removal and profile overlay, current scoped TESTNET
+API client checks, direct role denial and live ACL drift. It never
+contacts the identity issuer or broker.
+
+Remaining gated prerequisites before full API activation: dedicated
+PAPER/BACKTEST linear, BACKTEST replay and PAPER operator adapters (the
+existing demo/store, futures, strategy, notices and continuous routes
+still construct their old role-bound pools); new full API configuration
+and storage validation with these exact roles; signed/validated ingress,
+OIDC/session middleware and existing route composition with the staged
+HTTP client. The current production API entry point, old pools and
+runtime service configuration are untouched. No production role creation,
+migration, release, or live user changes.

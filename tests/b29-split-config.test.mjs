@@ -7,7 +7,7 @@ const token=()=>randomBytes(32).toString("hex");
 const common=()=>({TA_PROFILE:"gcp-loopback",TA_RUNTIME:"postgres",B03_HOST:"127.0.0.1",B03_PORT:"5432",TA_IDENTITY_STORE:"database",TA_EXECUTION_MODE:"PAPER"});
 const pairedFlags=["TA_MARKET_PICKS","TA_INTELLIGENCE_PICKS","TA_ONCHAIN_SPOT_PICKS","TA_SYNTHETIC_PICKS","TA_STRATEGY_SIMULATION"];
 const fixture=()=>({
- kernel:{uid:2001,env:{...common(),TA_TESTNET_ARMED:"0",TA_TESTNET_SECRET_KEY:token(),TA_TESTNET_KERNEL_PASSWORD:token(),TA_TESTNET_AUTHORITY_PASSWORD:token(),TA_TESTNET_ATTESTATION_PASSWORD:token()}},
+ kernel:{uid:2001,env:{...common(),TA_TESTNET_ARMED:"0",TA_TESTNET_SECRET_KEY:token(),TA_TESTNET_KERNEL_PASSWORD:token(),TA_TESTNET_AUTHORITY_PASSWORD:token(),TA_TESTNET_ATTESTATION_PASSWORD:token(),TA_TESTNET_SESSION_PASSWORD:token()}},
  api:{uid:2002,env:{...common(),PORT:"3000",TA_ORIGIN:"https://tradeastra.solutioneers.in",TA_OIDC_ISSUER:"https://auth.solutioneers.in",TA_OIDC_CLIENT_ID:"fixture-web",TA_OIDC_CLIENT_AUTH_METHOD:"client_secret_basic",
   TA_WORKSPACE_SECRET_KEY:token(),TA_OIDC_CLIENT_SECRET:token(),TA_DELTA_INDIA_PRODUCTION_READ:"0",TA_GROWW_PRODUCTION_READ:"0",TA_BREEZE_PRODUCTION_READ:"0",
   ...Object.fromEntries(pairedFlags.map(k=>[k,"0"])),
@@ -23,7 +23,7 @@ test("split configuration only: no secret, digest, health, or ownership claim",(
  const f=fixture(),output=attestSplitConfiguration(f);
  assert.deepEqual(output.testnet,{configured:true,requestedArmed:false,runtimeHealth:"unverified",physicalOwner:"unverified"});
  assert.equal(output.actualPrivileges,"unverified");
- assert.deepEqual(output.services[0].databaseRoles,["ta_paper_testnet_kernel","ta_paper_testnet_authority","ta_paper_testnet_attestation"]);
+ assert.deepEqual(output.services[0].databaseRoles,["ta_paper_testnet_kernel","ta_paper_testnet_authority","ta_paper_testnet_attestation","ta_paper_testnet_session"]);
  assert.equal(new Set(output.services.flatMap(x=>x.databaseRoles)).size,output.services.flatMap(x=>x.databaseRoles).length);
  for(const {env} of Object.values(f))for(const [k,v] of Object.entries(env))if(/PASSWORD|SECRET/.test(k))assert.ok(!JSON.stringify(output).includes(v));
  assert.ok(Object.isFrozen(output.services[0].databaseRoles));
@@ -32,7 +32,7 @@ test("split configuration only: no secret, digest, health, or ownership claim",(
 test("split rejects inherited or forbidden role/key/configuration and identity alias",()=>{
  for(const service of ["api","paper","kernel"])for(const key of ["B03_ADMIN_PASSWORD","DATABASE_URL","B10_OPERATOR_PASSWORD","B04_PAPER_PASSWORD","TA_BINDINGS","TA_ISSUER_MODULE","NODE_OPTIONS","PGPASSWORD","TA_POSTGRES_CA"])
   reject(f=>{f[service].env[key]=token()},"unknown_field");
- for(const service of ["api","paper"])for(const key of ["TA_TESTNET_SECRET_KEY","TA_TESTNET_KERNEL_PASSWORD","TA_TESTNET_ARMED"])
+ for(const service of ["api","paper"])for(const key of ["TA_TESTNET_SECRET_KEY","TA_TESTNET_KERNEL_PASSWORD","TA_TESTNET_SESSION_PASSWORD","TA_TESTNET_ARMED"])
   reject(f=>{f[service].env[key]=token()},"unknown_field");
  reject(f=>{f.kernel.env.TA_WORKSPACE_SECRET_KEY=token()},"unknown_field");
  reject(f=>{f.api.uid=f.kernel.uid},"duplicate_identity");
@@ -45,11 +45,14 @@ test("split rejects inherited or forbidden role/key/configuration and identity a
  reject(f=>{f.kernel.env.TA_TESTNET_ARMED="true"},"invalid_configuration");
 });
 test("keys are independently required; reject cross-profile secret reuse and no fallback",()=>{
- for(const [service,key] of [["kernel","TA_TESTNET_SECRET_KEY"],["kernel","TA_TESTNET_ATTESTATION_PASSWORD"],["api","TA_WORKSPACE_SECRET_KEY"],["paper","TA_PAPER_OPERATOR_PASSWORD"]])
+ for(const [service,key] of [["kernel","TA_TESTNET_SECRET_KEY"],["kernel","TA_TESTNET_ATTESTATION_PASSWORD"],["kernel","TA_TESTNET_SESSION_PASSWORD"],["api","TA_WORKSPACE_SECRET_KEY"],["paper","TA_PAPER_OPERATOR_PASSWORD"]])
   reject(f=>{delete f[service].env[key]},"missing_field");
  reject(f=>{f.api.env.TA_WORKSPACE_SECRET_KEY=f.kernel.env.TA_TESTNET_SECRET_KEY},"shared_secret");
  reject(f=>{f.paper.env.TA_PAPER_OPERATOR_PASSWORD=f.kernel.env.TA_TESTNET_KERNEL_PASSWORD},"shared_secret");
  reject(f=>{f.api.env.TA_API_PAPER_LINEAR_PASSWORD=f.paper.env.TA_PAPER_LINEAR_PASSWORD},"shared_secret");
+ reject(f=>{f.api.env.TA_API_PAPER_IDENTITY_PASSWORD=f.kernel.env.TA_TESTNET_SESSION_PASSWORD},"shared_secret");
+ reject(f=>{f.kernel.env.TA_TESTNET_SESSION_PASSWORD=f.kernel.env.TA_TESTNET_AUTHORITY_PASSWORD},"shared_secret");
+ reject(f=>{f.kernel.env.TA_TESTNET_SESSION_PASSWORD="x".repeat(32)+"!"},"invalid_configuration");
  reject(f=>{f.api.env.TA_OIDC_CLIENT_SECRET=f.kernel.env.TA_TESTNET_SECRET_KEY},"shared_secret");
  reject(f=>{f.api.env.TA_WORKSPACE_SECRET_KEY=" "+token()},"invalid_configuration");
  reject(f=>{f.kernel.env.TA_TESTNET_SECRET_KEY="short"},"invalid_configuration");
