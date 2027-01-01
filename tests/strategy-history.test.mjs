@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {replay,hash,available,namespace,historyTenantKey,validWindow,datasets,historyProvenance,sameHistoryProvenance,canonicalHistory} from "../src/strategyDaily/history.ts";
+import {replay,hash,available,namespace,historyTenantKey,archiveRows,utc,validWindow,datasets,historyProvenance,sameHistoryProvenance,canonicalHistory} from "../src/strategyDaily/history.ts";
 import {futuresValid} from "../src/derivatives/api/validation.ts";
 import {fixture} from "./strategy-history.fixture.mjs";
 test("market replay validates archive coverage, warmup, finality and licensing",()=>{
@@ -74,4 +74,20 @@ test("history catalogue remains readable but replay POST requires research.run b
  permissions=["catalog.read","research.read","research.run"];
  tenantId="00000000-0000-4000-8000-000000000002";assert.equal((await request("POST")).status,403);assert.deepEqual([checks,queries],[1,0]);
  tenantId=dataset.tenantId;const run=await request("POST");assert.equal(run.status,200);assert.deepEqual(await run.json(),{status:"pending"});assert.deepEqual([checks,queries],[2,1]);
+});
+
+
+test("insolvent fresh-capital holdout does not erase a solvent full-window replay",async()=>{
+ const {simulate,warmupBars}=await import("../src/strategyDaily/model.ts");
+ const {dataset:d,window:w,rows}=fixture(),strategyId="TA-001.futures@1";
+ const revised=rows.map((r,i)=>{const p=Math.max(20,Math.round(1000*0.975**(i<87?i:86)*(i<87?1:6)));return [r[0],String(p),String(p+1),String(p-1),String(p)];});
+ const bytes=Buffer.from(JSON.stringify(revised)),sha256=hash(bytes),dataset={...d,sha256},window={...w,sha256};
+ const prices=archiveRows(dataset,bytes,Date.now()).slice((utc(w.start)-utc(d.first))/86400000-warmupBars);
+ const trace={step:86400,tick:d.tick,costBps:d.feeBps+d.slippageBps,equity:[],trades:[]};
+ const full=simulate(prices,strategyId,trace),split=Math.floor((prices.length-warmupBars)*.75);
+ assert.equal(full.netPct,"2.8");
+ assert.throws(()=>simulate(prices.slice(split),strategyId,{...trace,equity:[],trades:[]}),/Screen cannot model insolvency/);
+ const report=replay(dataset,window,bytes,Date.now()),m=report.results.find(x=>x.strategyId===strategyId).metrics;
+ assert(futuresValid("HistoryReport",report));assert.ok(m,"preserve valid full-window metrics");
+ assert.equal(m.netPct,full.netPct);assert.equal(m.drawdownPct,full.drawdownPct);assert.equal(m.trades,trace.trades.length);assert.equal(m.curve.at(-1).netPct,full.netPct);assert.equal(m.holdout,null);
 });

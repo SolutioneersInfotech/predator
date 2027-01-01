@@ -87,7 +87,13 @@ function metrics(prices:Price[],id:string,d:Dataset){
  const losses=trace.trades.reduce((a,b)=>b<0n?a-b:a,0n);
  const split=Math.floor(n*0.75);
  // Fixed rules, fresh capital, no inherited positions or fitting on the holdout.
- const holdout=n-split>=7?simulate(prices.slice(split),id,{...trace,equity:[],trades:[]}).netPct:null;
+ let holdout:string|null=null;
+ if(n-split>=7){
+  // Fresh-capital insolvency or an otherwise invalid holdout is missing
+  // holdout evidence, not a reason to erase a valid full-window result.
+  try{holdout=simulate(prices.slice(split),id,{...trace,equity:[],trades:[]}).netPct;}
+  catch{holdout=null;}
+ }
  return {strategyId:id,netPct:full.netPct,drawdownPct:full.drawdownPct,trades:trace.trades.length,
    winRate:trace.trades.length?pct(BigInt(wins.length),BigInt(trace.trades.length)):null,
    profitFactor:losses?format(round(gross*100n,losses)*SCALE/100n):null,
