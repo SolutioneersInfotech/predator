@@ -104,11 +104,15 @@ test("disconnect HTTP authority, fresh flat CAS, durable pending/intent fences a
  let stopLocked,allowStop,finalEntered;
  const stopped=new Promise(resolve=>stopLocked=resolve),waitStop=new Promise(resolve=>allowStop=resolve),
    entered=new Promise(resolve=>finalEntered=resolve);
- const stopFirst=rival.withCommand(f.scope,randomUUID(),"stop-first",async()=>{
-   const count=await rival.requestStop(f.scope,f.bot.id);stopLocked();await waitStop;return {count};
- });
- await stopped;
- hook=async()=>finalEntered();
+ let stopFirst;
+ // Stage the stop after the ordinary sync has committed its fresh cut,
+ // before the disconnect's final local authority/venue-lock transaction.
+ hook=async()=>{
+   stopFirst=rival.withCommand(f.scope,randomUUID(),"stop-first",async()=>{
+     const count=await rival.requestStop(f.scope,f.bot.id);stopLocked();await waitStop;return {count};
+   });
+   await stopped;finalEntered();
+ };
  const rejected=request(f);
  try{await Promise.race([entered,rejected.then(result=>assert.fail(JSON.stringify(result)))]);await delay();}
  finally{allowStop();}
