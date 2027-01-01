@@ -11,6 +11,7 @@ const verify=(role,phase,snap,extra={})=>verifyCrossUidCustody(extra.config??con
 test("fixed cross-UID path role, exact modes and exclusive primary group; BigInt inode custody",()=>{
  assert.equal(verify("kernel","directory",dir),dir);assert.equal(verify("kernel","bound",bound),bound);assert.equal(verify("api","ready",ready),ready);
  assert.equal(sameCrossUidAncestors(dir,bound),true);assert.equal(sameCrossUidSocket(bound,ready),true);
+ assert.deepEqual([...crossUidSocketNames],["control.sock","command.sock","retirement.sock","refresh.sock","admission.sock","reveal.sock","enroll.sock","disconnect.sock"]);
  for(const name of crossUidSocketNames)assert.equal(verify("api","ready",ready,{path:crossUidPath(name),name}),ready);
  assert.throws(()=>crossUidPath("other.sock"),/testnet_control_unavailable/);
  const fresh={...ready,socket:{...ready.socket,ino:9007199254740993n}};assert.equal(sameCrossUidSocket(ready,fresh),false);
