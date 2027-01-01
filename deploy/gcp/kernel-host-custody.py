@@ -9,6 +9,7 @@ import re
 import select
 import stat
 from pathlib import Path
+from dataclasses import dataclass
 
 class Unverified(RuntimeError):
     def __init__(self): super().__init__('kernel_host_custody_unverified')
@@ -31,6 +32,9 @@ def cgroup_name(s):
     require(isinstance(s,str) and s.startswith('/') and len(s)<4096 and s!='/' and all(re.fullmatch(r'[A-Za-z0-9_.:@-]+',x) and x not in ('.','..') for x in s[1:].split('/')))
     return s
 
+def process_cgroup(pid,proc=Path('/proc')):
+    c=(proc/str(pid)/'cgroup').read_text().splitlines();require(len(c)==1 and c[0].startswith('0::'));return cgroup_name(c[0][3:])
+
 def process_snapshot(pid,proc=Path('/proc')):
     """Read only required non-secret Linux process facts; no argv/environ/keys."""
     try:
@@ -41,19 +45,20 @@ def process_snapshot(pid,proc=Path('/proc')):
             k,_,v=line.partition(':')
             if k in selected: status[k]=v.strip()
         require(set(status)==selected)
-        c=(p/'cgroup').read_text().splitlines();require(len(c)==1 and c[0].startswith('0::'));cg=cgroup_name(c[0][3:])
-        require(read_starttime(pid,proc)==start)
+        cg=process_cgroup(pid,proc)
+        cwd,exe=pair((p/'cwd').stat()),pair((p/'exe').stat())
+        require(read_starttime(pid,proc)==start and process_cgroup(pid,proc)==cg)
         return {'pid':pid,'starttime':start,'uids':tuple(map(int,status['Uid'].split())),'gids':tuple(map(int,status['Gid'].split())),
             'groups':tuple(map(int,status['Groups'].split())),'capInh':int(status['CapInh'],16),'capPrm':int(status['CapPrm'],16),'capEff':int(status['CapEff'],16),
             'noNewPrivs':int(status['NoNewPrivs']),'state':status['State'].split()[0],'cgroup':cg,
-            'cwd':pair((p/'cwd').stat()),'exe':pair((p/'exe').stat())}
+            'cwd':cwd,'exe':exe}
     except Exception: raise Unverified() from None
 
 def read_lock_owner(lock_pair,pid,fd,proc=Path('/proc')):
     """A retained exclusive flock on exact root-pinned device/inode and FD."""
     try:
         require(os.geteuid()==0 and integer(fd) and fd>=3 and integer(pid) and pid>1)
-        s=(proc/str(pid)/'fd'/str(fd)).stat();require(stat.S_ISREG(s.st_mode) and s.st_uid==0 and stat.S_IMODE(s.st_mode)==0o600 and s.st_nlink==1 and pair(s)==lock_pair)
+        s=(proc/str(pid)/'fd'/str(fd)).stat();require(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_gid==0 and stat.S_IMODE(s.st_mode)==0o600 and s.st_nlink==1 and pair(s)==lock_pair)
         found=[]
         for line in (proc/'locks').read_text().splitlines():
             words=line.split()
@@ -87,32 +92,42 @@ def verify_custody(expected,measured,lock,kernel,api):
         return True
     except Exception: raise Unverified() from None
 
+@dataclass(frozen=True)
+class PinnedOwnerExit:
+    fd: int
+    fd_identity: tuple
+    pid: int
+    starttime: int
+    cgroup: str
+
 def open_pinned_pidfd(expected,proc=Path('/proc')):
     """Open before waiting for old owner; reject PID reuse around pidfd_open."""
     try:
-        require(os.geteuid()==0 and hasattr(os,'pidfd_open') and read_starttime(expected['pid'],proc)==expected['starttime'])
+        require(os.geteuid()==0 and hasattr(os,'pidfd_open') and read_starttime(expected['pid'],proc)==expected['starttime'] and process_cgroup(expected['pid'],proc)==expected['cgroup'])
         fd=os.pidfd_open(expected['pid'],0)
-        try:require(read_starttime(expected['pid'],proc)==expected['starttime']);return fd
+        try:
+            require(read_starttime(expected['pid'],proc)==expected['starttime'] and process_cgroup(expected['pid'],proc)==expected['cgroup'])
+            info=(proc/'self'/'fdinfo'/str(fd)).read_text().splitlines()
+            require(any(x.startswith('Pid:') and int(x.split(':',1)[1])==expected['pid'] for x in info))
+            return PinnedOwnerExit(fd,pair(os.fstat(fd)),expected['pid'],expected['starttime'],cgroup_name(expected['cgroup']))
         except Exception:os.close(fd);raise
     except Exception:raise Unverified() from None
 
-def prove_physical_exit(pidfd,expected,proc=Path('/proc'),cgroups=Path('/sys/fs/cgroup')):
-    """Exact pinned pidfd must signal death AND old cgroup must be empty/gone.
+def prove_physical_exit(handle,expected,proc=Path('/proc'),cgroups=Path('/sys/fs/cgroup')):
+    """Exact pinned pidfd must signal death AND old cgroup be empty/gone.
     No lease expiry, heartbeat, lock release or PID disappearance alone qualifies.
     Does not acquire lock, signal a process, or grant a successor authority.
     """
     try:
-        require(os.geteuid()==0 and integer(pidfd) and pidfd>=3 and integer(expected['pid']) and integer(expected['starttime']))
-        # Linux pidfd fdinfo names the associated process while alive; after
-        # death it may be -1. Caller must retain returned pinned descriptor,
-        # not substitute a different descriptor after acquiring the proof token.
-        info=(proc/'self'/'fdinfo'/str(pidfd)).read_text().splitlines();require(any(x.startswith('Pid:') for x in info))
-        p=select.poll();p.register(pidfd,select.POLLIN);events=p.poll(0);require(any(fd==pidfd and mask&select.POLLIN for fd,mask in events))
-        try: require(read_starttime(expected['pid'],proc)!=expected['starttime'])
+        require(os.geteuid()==0 and isinstance(handle,PinnedOwnerExit) and handle.fd>=3 and (handle.pid,handle.starttime,handle.cgroup)==(expected['pid'],expected['starttime'],expected['cgroup']) and pair(os.fstat(handle.fd))==handle.fd_identity)
+        info=(proc/'self'/'fdinfo'/str(handle.fd)).read_text().splitlines()
+        require(any(x.startswith('Pid:') and int(x.split(':',1)[1]) in (handle.pid,-1) for x in info))
+        p=select.poll();p.register(handle.fd,select.POLLIN);events=p.poll(0);require(any(fd==handle.fd and mask&select.POLLIN for fd,mask in events))
+        try: require(read_starttime(handle.pid,proc)!=handle.starttime)
         except FileNotFoundError: pass
-        cg=cgroups/cgroup_name(expected['cgroup']).lstrip('/')
+        cg=cgroups/cgroup_name(handle.cgroup).lstrip('/')
         try:
-            require(cg.is_dir());events=(cg/'cgroup.events').read_text().splitlines();require('populated 0' in events)
+            st=cg.lstat();require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and cg.resolve(strict=True)==cg);events=(cg/'cgroup.events').read_text().splitlines();require('populated 0' in events)
         except FileNotFoundError:
             require(not cg.exists())
         return True
