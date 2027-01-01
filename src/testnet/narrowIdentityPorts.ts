@@ -116,13 +116,20 @@ async function open(kind:Kind,env:NodeJS.ProcessEnv,make:Factory){
  const ready=async()=>{const r=await pool.query<{ready:boolean}>(readySql,args);return r.rows.length===1&&r.rows[0]?.ready===true;};
  try{pool.on("error",()=>{});if(!await ready())throw Error("unready");}catch{await pool.end().catch(()=>{});throw Error("Dedicated TESTNET identity unavailable");}
  let closed=false,closing:Promise<void>|undefined;
- return {async call(sql:string,values:unknown[]){if(closed)return false;try{
-   // Current ACL and exact ABI are checked on every call. The separate
-   // privileged admin must hold maintenance and stop dependent services
-   // before changing roles/functions; no security against malicious DBA.
-   if(!await ready()||closed)return false;
-   const r=await pool.query<{ok:boolean}>(sql,values);return !closed&&r.rows.length===1&&r.rows[0]?.ok===true;
- }catch{return false;}},close(){closed=true;return closing??=pool.end().catch(()=>{throw Error("Dedicated TESTNET identity close failed");});}};
+ return {async call(sql:string,values:unknown[]){
+   try {
+     // The worker interprets Boolean false as verified revocation and can
+     // pause bots. Preserve its old unavailable/error semantic: malformed,
+     // failed/closed or drifted authority is NOT a confirmed denial.
+     if(closed||!await ready()||closed)throw Error("unavailable");
+     const r=await pool.query<{ok:boolean}>(sql,values);
+     if(closed||r.rows.length!==1||typeof r.rows[0]?.ok!=="boolean")throw Error("unavailable");
+     return r.rows[0].ok;
+   } catch {
+     if(kind==="authority")throw Error("Dedicated TESTNET identity unavailable");
+     return false;
+   }
+ },close(){closed=true;return closing??=pool.end().catch(()=>{throw Error("Dedicated TESTNET identity close failed");});}};
 }
 const id=(s:unknown):s is string=>typeof s==="string"&&validateContract("Id",s);
 export async function createTestnetScopeAuthority(env:NodeJS.ProcessEnv,make:Factory=o=>new Pool(o)){
