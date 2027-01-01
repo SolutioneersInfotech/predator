@@ -7,7 +7,7 @@ import {fileURLToPath} from "node:url";
 import {once} from "node:events";
 import {randomUUID} from "node:crypto";
 import tls from "node:tls";
-import {revealRequest,tokenB,scopeB,keyA,keyB} from "../tests/fixtures/b29-reveal-uds-process.mjs";
+import {revealRequest,tokenB,scopeB,keyA,keyB,secret} from "../tests/fixtures/b29-reveal-uds-process.mjs";
 import {config,request} from "../tests/fixtures/b29-read-uds-process.mjs";
 import {encodeControlRead,readMaxReply} from "../src/runtime/testnetControlReadV2.ts";
 import {createPrivateRevealClient,createPrivateCommandClient,createPrivateReadClient,createReadFrameDecoder} from "../src/runtime/testnetControlUds.ts";
@@ -49,13 +49,15 @@ test("fixed reveal UDS mTLS: identifier-only scope, API replacement during revea
  raw.on("data",chunk=>{const v=decoder(chunk);if(v)replies.push(JSON.parse(v));});
  const closed=once(raw,"close");raw.write(Buffer.concat([h,wire]));await closed;
  assert.deepEqual(replies,[{protocol:"testnet-control-reveal.1",operation:"broker-reveal",requestId:null,ok:false,code:"invalid_request"}]);
- assert.equal((await ask(kernel,"state")).calls.length,2);
+ assert.equal((await ask(kernel,"state")).calls.length,2);assert.equal((await ask(kernel,"state")).reads,2);
  await ask(kernel,"delay");const before=(await ask(kernel,"state")).settled;
  api.send(revealRequest());await until(kernel,s=>s.calls.length===3);
  const gone=once(api,"exit");api.kill("SIGKILL");await gone;
  await until(kernel,s=>s.settled>before);await ask(kernel,"normal");
- api=await spawn("reveal-api");assert.equal(kernel.pid,pid);assert.equal((await ask(kernel,"state")).calls.length,3);
+ api=await spawn("reveal-api");assert.equal(kernel.pid,pid);assert.equal((await ask(kernel,"state")).calls.length,3);assert.equal((await ask(kernel,"state")).reads,2);
  // No cached replay or command receipt; explicit request performs a new current read.
  assert.equal((await ask(api,revealRequest())).result.ok,true);assert.equal((await ask(kernel,"state")).calls.length,4);
+ await ask(kernel,"bad");const bad=await ask(api,revealRequest());assert.deepEqual(bad,{result:{ok:false,code:"unavailable"}});assert.ok(!JSON.stringify(bad).includes(secret));
+ await ask(kernel,"disabled");assert.deepEqual(await ask(api,revealRequest()),{result:{ok:false,code:"unavailable"}});assert.equal((await ask(kernel,"state")).calls.length,5);
  const done=once(kernel,"exit");kernel.send("close");await done;
 });
