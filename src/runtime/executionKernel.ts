@@ -3,6 +3,19 @@
 // were in worker.ts; this object does not elect or promote an owner.
 import {setTimeout as delay} from "node:timers/promises";
 import type {AuthorizeScopeFn,TestnetExecutionService} from "../testnet/service.js";
+import {mergeBindings,type Binding,type StoredBinding} from "./config.js";
+
+type ScopeDirectory={list(issuer?:string,subject?:string,tenantId?:string,memberId?:string):Promise<StoredBinding[]>};
+// Exact existing worker policy: current primary bindings, no profile or
+// invitation overlay and no cached positive authority. Directory failures
+// propagate to the existing fail-closed scheduler boundary.
+export function executionScopeAuthority(bindings:Binding[],directory?:ScopeDirectory):AuthorizeScopeFn{
+    return async scope=>{
+        const active=mergeBindings(bindings,directory?await directory.list(undefined,undefined,scope.tenantId,scope.memberId):[]);
+        const match=active.find(b=>b.tenantId===scope.tenantId&&b.memberId===scope.memberId);
+        return Boolean(match&&["bot.manage","audit.read"].every(p=>match.permissions.includes(p)));
+    };
+}
 
 type LoopService=Pick<TestnetExecutionService,"reconcileOnStartup"|"tickAll"|"metrics">;
 type Wait=(signal:AbortSignal)=>Promise<unknown>;
