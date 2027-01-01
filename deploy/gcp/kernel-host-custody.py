@@ -500,10 +500,15 @@ STAGED_KERNEL_CGROUP='/system.slice/'+STAGED_KERNEL_UNIT
 STAGED_KERNEL_FRAGMENT='/etc/systemd/system/'+STAGED_KERNEL_UNIT
 STAGED_KERNEL_LOCK='/opt/tradeastra/.kernel-owner.lock'
 STAGED_KERNEL_LOCK_FD=7
+STAGED_API_UNIT='tradeastra-split-api.service'
+STAGED_API_CGROUP='/system.slice/'+STAGED_API_UNIT
+STAGED_API_FRAGMENT='/etc/systemd/system/'+STAGED_API_UNIT
 _UNIT_KEYS=('Id','LoadState','ActiveState','SubState','MainPID','ExecMainPID','ControlGroup','FragmentPath','DropInPaths','NeedDaemonReload')
 
-def parse_staged_kernel_unit(raw):
+def _parse_fixed_staged_unit(raw,unit):
     """Exact sanitized systemd properties, no argv/environment or discovery."""
+    require(unit in (STAGED_KERNEL_UNIT,STAGED_API_UNIT))
+    cgroup='/system.slice/'+unit;fragment='/etc/systemd/system/'+unit
     try:
         require(type(raw) is str and len(raw)<=8192)
         values={}
@@ -511,22 +516,28 @@ def parse_staged_kernel_unit(raw):
             key,sep,value=line.partition('=')
             require(sep=='=' and key in _UNIT_KEYS and key not in values and '\x00' not in value)
             values[key]=value
-        require(set(values)==set(_UNIT_KEYS) and values['Id']==STAGED_KERNEL_UNIT and
+        require(set(values)==set(_UNIT_KEYS) and values['Id']==unit and
             values['LoadState']=='loaded' and values['ActiveState']=='active' and values['SubState']=='running' and
-            values['ControlGroup']==STAGED_KERNEL_CGROUP and values['FragmentPath']==STAGED_KERNEL_FRAGMENT and
+            values['ControlGroup']==cgroup and values['FragmentPath']==fragment and
             values['DropInPaths']=='' and values['NeedDaemonReload']=='no')
         pid=values['MainPID'];require(re.fullmatch('[1-9][0-9]{0,9}',pid) and int(pid)>1 and values['ExecMainPID']==pid)
-        return {'pid':int(pid),'cgroup':STAGED_KERNEL_CGROUP}
+        return {'pid':int(pid),'cgroup':cgroup}
     except Exception:raise Unverified() from None
 
-def _systemd_staged_kernel_identity():
+def parse_staged_kernel_unit(raw):return _parse_fixed_staged_unit(raw,STAGED_KERNEL_UNIT)
+def parse_staged_api_unit(raw):return _parse_fixed_staged_unit(raw,STAGED_API_UNIT)
+
+def _systemd_fixed_staged_identity(unit):
     import subprocess
-    command=['/usr/bin/systemctl','show','--no-pager',*['--property='+key for key in _UNIT_KEYS],STAGED_KERNEL_UNIT]
+    require(unit in (STAGED_KERNEL_UNIT,STAGED_API_UNIT))
+    command=['/usr/bin/systemctl','show','--no-pager',*['--property='+key for key in _UNIT_KEYS],unit]
     require(os.geteuid()==0)
     try:
         result=subprocess.run(command,check=True,capture_output=True,text=True,timeout=2,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
-        return parse_staged_kernel_unit(result.stdout)
+        return _parse_fixed_staged_unit(result.stdout,unit)
     except Exception:raise Unverified() from None
+
+def _systemd_staged_kernel_identity():return _systemd_fixed_staged_identity(STAGED_KERNEL_UNIT)
 
 def _root_file_digest(path):
     import hashlib
@@ -570,3 +581,74 @@ def capture_staged_kernel_pin(release,closure_digest,approved_fragment_digest,ke
         _verify_current_physical_kernel(expected,measured)
         return expected
     except Exception:raise Unverified() from None
+
+def capture_staged_api_pin(release,approved_fragment_digest,api_uid,socket_gid):
+    """Read only; allow re-pinning the independently approved API unit,
+    never a different kernel or a caller-selected service."""
+    try:
+        require(os.geteuid()==0 and re.fullmatch('[a-f0-9]{40}',release) and
+            re.fullmatch('[a-f0-9]{64}',approved_fragment_digest) and integer(api_uid) and api_uid>=1000 and integer(socket_gid) and socket_gid>=1000)
+        require(_root_file_digest(STAGED_API_FRAGMENT)==approved_fragment_digest)
+        first=_systemd_fixed_staged_identity(STAGED_API_UNIT)
+        path='/opt/tradeastra/'+release
+        r=os.lstat(path);node=os.stat('/usr/bin/node');node_link=os.lstat('/usr/bin/node')
+        require(stat.S_ISDIR(r.st_mode) and r.st_uid==0 and not r.st_mode&0o7022 and
+          stat.S_ISREG(node.st_mode) and node.st_uid==0 and not node.st_mode&0o7022 and node_link.st_uid==0)
+        snap=process_snapshot(first['pid'])
+        expected=dict(pid=first['pid'],starttime=snap['starttime'],cgroup=first['cgroup'],cwd=pair(r),exe=pair(node))
+        verify_process(expected,snap,api_uid,socket_gid);require(snap['state'] in ('R','S'))
+        require(first==_systemd_fixed_staged_identity(STAGED_API_UNIT) and _root_file_digest(STAGED_API_FRAGMENT)==approved_fragment_digest and
+          pair(os.lstat(path))==pair(r) and pair(os.stat('/usr/bin/node'))==pair(node))
+        verify_process(expected,process_snapshot(first['pid']),api_uid,socket_gid)
+        return expected
+    except Exception:raise Unverified() from None
+
+class _RootScanBinding:
+    """One scan publication tied to exact API identity. API loss/replacement
+    closes that binding, not the separate physical owner publisher."""
+    def __init__(self,kernel,api_uid,bind):
+        self.kernel=kernel;self.api_uid=api_uid;self.bind=bind;self.current=None;self.handle=None
+    def close(self):
+        handle=self.handle;self.handle=None;self.current=None
+        if handle:handle.close()
+    def refresh(self,api):
+        if api is None:self.close();return False
+        require(type(api) is dict and api['cgroup']==STAGED_API_CGROUP and api['pid']!=self.kernel['kernel']['pid'])
+        if self.current!=api:
+            self.close()
+            self.handle=self.bind(dict(self.kernel,apiUid=self.api_uid,api=dict(api)))
+            self.current=dict(api)
+        return self.handle.refresh_once()
+
+def run_staged_root_split_supervisor(kernel,measured,api_fragment_digest,api_uid,paper_gid,stop):
+    """Staged root orchestration, not integrated or installed.
+    The kernel pin is fixed once by independent launch evidence; no dynamic
+    recapture or owner election. Only a separately approved API can be re-pinned.
+    A scanner stall/replacement never controls the physical heartbeat thread.
+    """
+    import threading
+    require(os.geteuid()==0 and isinstance(stop,threading.Event) and integer(api_uid) and api_uid>=1000 and
+        api_uid!=kernel['kernelUid'] and integer(paper_gid) and paper_gid>=1000 and paper_gid!=kernel['socketGid'] and
+        re.fullmatch('[a-f0-9]{64}',api_fragment_digest))
+    if stop.is_set():return
+    _verify_current_physical_kernel(kernel,measured)
+    physical_done=threading.Event();physical_failed=[]
+    def physical():
+        try:run_physical_owner_heartbeat(kernel,measured,stop)
+        except Exception:physical_failed.append(True)
+        finally:physical_done.set()
+    thread=threading.Thread(target=physical,name='staged-root-physical-owner',daemon=False)
+    scan=_RootScanBinding(kernel,api_uid,lambda expected:RootReadinessSupervisor(expected,measured,paper_gid))
+    thread.start()
+    try:
+        while not stop.is_set() and not physical_done.is_set():
+            try:api=capture_staged_api_pin(kernel['release'],api_fragment_digest,api_uid,kernel['socketGid'])
+            except Unverified:api=None
+            try:scan.refresh(api)
+            except Exception:scan.close()
+            stop.wait(0.25)
+    finally:
+        stop.set()
+        try:scan.close()
+        finally:thread.join()
+    if physical_failed:raise Unverified()

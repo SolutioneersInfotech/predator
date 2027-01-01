@@ -84,4 +84,28 @@ class StagedUnitPin(unittest.TestCase):
   for raw in [wire(values)+'\nMainPID=102',wire(values)+'\nEnvironment=secret',wire(values).replace('NeedDaemonReload=no',''), '']:
    with self.assertRaises(m.Unverified):m.parse_staged_kernel_unit(raw)
 
+class StagedScanBinding(unittest.TestCase):
+ def test_api_replacement_closes_only_scan_and_pins_each_new_identity(self):
+  k=fixture()[0];events=[]
+  k['kernel']['cgroup']=m.STAGED_KERNEL_CGROUP
+  class H:
+   def __init__(self,p):self.pid=p['api']['pid'];events.append(('bind',self.pid));self.pin=p
+   def refresh_once(self):events.append(('refresh',self.pid));return True
+   def close(self):events.append(('close',self.pid))
+  binding=m._RootScanBinding(k,2102,H)
+  a=dict(pid=201,starttime=10,cgroup=m.STAGED_API_CGROUP,cwd=(1,2),exe=(1,3))
+  self.assertTrue(binding.refresh(a));self.assertTrue(binding.refresh(a))
+  self.assertFalse(binding.refresh(None));self.assertFalse(binding.refresh(None))
+  self.assertTrue(binding.refresh(dict(a,pid=202,starttime=11)));binding.close()
+  self.assertEqual(events,[('bind',201),('refresh',201),('refresh',201),('close',201),('bind',202),('refresh',202),('close',202)])
+  self.assertEqual(k['kernel']['pid'],101)
+  for bad in [dict(a,pid=101),dict(a,cgroup='/legacy')]:
+   with self.assertRaises(m.Unverified):binding.refresh(bad)
+ def test_api_unit_parser_never_accepts_kernel_or_legacy_unit(self):
+  vals=dict(Id=m.STAGED_API_UNIT,LoadState='loaded',ActiveState='active',SubState='running',
+   MainPID='201',ExecMainPID='201',ControlGroup=m.STAGED_API_CGROUP,FragmentPath=m.STAGED_API_FRAGMENT,DropInPaths='',NeedDaemonReload='no')
+  wire=lambda x:'\n'.join(f'{k}={v}' for k,v in x.items())
+  self.assertEqual(m.parse_staged_api_unit(wire(vals)),{'pid':201,'cgroup':m.STAGED_API_CGROUP})
+  with self.assertRaises(m.Unverified):m.parse_staged_kernel_unit(wire(vals))
+  with self.assertRaises(m.Unverified):m.parse_staged_api_unit(wire(dict(vals,Id='tradeastra@api.service')))
 if __name__=='__main__':unittest.main()
