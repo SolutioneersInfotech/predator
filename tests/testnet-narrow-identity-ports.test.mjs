@@ -22,8 +22,8 @@ test("worker predicate no enumeration, fresh proof per call, malformed denied",a
  const f=mock("authority"),p=await createTestnetScopeAuthority(env,f.make);
  assert.equal(await p.allowed(scope),true);assert.deepEqual(f.calls.at(-1),{sql:"select ta_testnet.execution_scope_allowed($1,$2) as ok",args:[scope.tenantId,scope.memberId]});
  const n=f.calls.length;assert.equal(await p.allowed({tenantId:null,memberId:scope.memberId}),false);assert.equal(f.calls.length,n);
- f.setReady(false);assert.equal(await p.allowed(scope),false);f.setReady(true);f.setResult([{ok:"true"}]);assert.equal(await p.allowed(scope),false);
- f.fail();assert.equal(await p.allowed(scope),false);await p.close();await p.close();assert.equal(f.closed(),1);assert.equal(await p.allowed(scope),false);
+ f.setReady(false);await assert.rejects(p.allowed(scope),/unavailable/);f.setReady(true);f.setResult([{ok:"true"}]);await assert.rejects(p.allowed(scope),/unavailable/);f.setResult([{ok:false}]);assert.equal(await p.allowed(scope),false);
+ f.fail();await assert.rejects(p.allowed(scope),/unavailable/);await p.close();await p.close();assert.equal(f.closed(),1);await assert.rejects(p.allowed(scope),/unavailable/);
 });
 test("witness only inside authenticated callback; no raw token, one use, no reuse or cross-scope",async()=>{
  const f=mock("attestation"),p=await createTestnetRetirementAttester(env,f.make);

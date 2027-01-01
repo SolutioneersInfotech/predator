@@ -21,7 +21,7 @@ uniqueness rejects contradictory duplicate scope. The Boolean query accepts a
 scope already discovered from the trusted kernel's own persisted TESTNET
 account record; it is not HTTP authorization or a proof from user-supplied
 tenant IDs. Current role/function ACL checked at startup and every call;
-failure denies and no cache. The existing kernel must still independently
+failure throws a fixed unavailable error (not Boolean revocation) and no cache, so transient DB/ACL failure does not falsely pause a bot. Only a verified Boolean false records a denial. The existing kernel must still independently
 check venue binding, generation, risk and current ownership.
 
 ## Retirement witness

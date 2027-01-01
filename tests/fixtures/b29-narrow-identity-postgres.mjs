@@ -132,7 +132,7 @@ try{
  assert.equal((await db.query("select count(*)::int n from ta.retirement_attestation")).rows[0].n,before);
  // Live drift closes each port. Any function alteration/ACL leak denied.
  for(const [role,fn,portFactory,run] of [
-  ["ta_paper_testnet_authority","execution_scope_allowed(uuid,uuid)",createTestnetScopeAuthority,()=>authority.allowed(primary)],
+  ["ta_paper_testnet_authority","execution_scope_allowed(uuid,uuid)",createTestnetScopeAuthority,async()=>{await assert.rejects(authority.allowed(primary),/unavailable/);return false;}],
   ["ta_paper_testnet_attestation","attest_retirement(xid8,bytea,bigint,jsonb)",createTestnetRetirementAttester,async()=>{await kernel.query("begin");const liveTx=(await kernel.query("select pg_current_xact_id()::text tx")).rows[0].tx;try{await assert.rejects(attester.withWitness(auth,live.token,live.session,w=>w(liveTx,proof)),/denied/);return false;}finally{await kernel.query("rollback");}}]
  ]){
   for(const [add,remove] of [
