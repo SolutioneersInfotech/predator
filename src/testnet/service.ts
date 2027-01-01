@@ -240,6 +240,8 @@ export class TestnetError extends Error {
 type BotCommandResult={bot:TestnetBotReport|null;board:TestnetBotBoard};
 export type BotCommandFence=(work:()=>Promise<BotCommandResult>)=>Promise<BotCommandResult>;
 export type BrokerDisconnectFence=(work:()=>Promise<TestnetBrokerStatus>)=>Promise<TestnetBrokerStatus>;
+export type BrokerEnrollmentFence=(work:()=>Promise<TestnetBrokerStatus>)=>Promise<TestnetBrokerStatus>;
+export type BrokerRevealFence=(work:()=>Promise<{apiKey:string}>)=>Promise<{apiKey:string}>;
 
 export type AuthorizeScopeFn = (scope: TestnetScope) => Promise<boolean>;
 
@@ -1538,32 +1540,47 @@ function buildTestnetService(
       return view(acct.snapshot ?? {...emptyStatus("error",acct.lastError??"TESTNET snapshot unavailable."),enrolled:true,accountHint:acct.accountHint},acct.venueUserId,includeProof&&bindingCurrent,bindingCurrent);
     },
 
-    async revealApiKey(scope: TestnetScope) {
-      // Serialize with rotation and disconnect. Never return the credential object or signing secret.
+    async revealApiKey(scope: TestnetScope,fence?:BrokerRevealFence) {
+      // Capture the canonical venue binding, then serialize with rotation and
+      // disconnect. Never wait for the venue lock inside a session transaction.
+      const expected=await store.getBroker(scope);
+      if(!expected?.venueUserId||expected.state==="disconnected"||
+         expected.tenantId!==scope.tenantId||expected.memberId!==scope.memberId)
+        throw new TestnetError(403,"No verified TESTNET enrollment.");
       return store.withLock(scope,"reveal",async()=>{
-        const account=await store.getBroker(scope);
-        if (!account?.venueUserId || account.state==="disconnected" ||
-            account.tenantId!==scope.tenantId || account.memberId!==scope.memberId)
-          throw new TestnetError(403,"No verified TESTNET enrollment.");
-        const {apiKey,apiSecret}=unseal(scope,account.encryptedCredentials);
-        if (apiKey===apiSecret || maskKey(apiKey)!==account.accountHint)
-          throw new TestnetError(503,"TESTNET key unavailable.");
-        return {apiKey};
-      });
+        const read=async()=>{
+          const account=await store.getBroker(scope);
+          if (!account?.venueUserId || account.state==="disconnected" ||
+              account.tenantId!==scope.tenantId || account.memberId!==scope.memberId ||
+              account.venueUserId!==expected.venueUserId || account.generation!==expected.generation)
+            throw new TestnetError(403,"No current verified TESTNET enrollment.");
+          const {apiKey,apiSecret}=unseal(scope,account.encryptedCredentials);
+          if (apiKey===apiSecret || maskKey(apiKey)!==account.accountHint)
+            throw new TestnetError(503,"TESTNET key unavailable.");
+          return {apiKey};
+        };
+        return fence?fence(read):read();
+      },expected.venueUserId);
     },
 
     async enroll(
       scope: TestnetScope,
       input: { apiKey: string; apiSecret: string; accountId?: string },
+      fence?:BrokerEnrollmentFence,
     ): Promise<TestnetBrokerStatus> {
       if(!await store.entryAdmissionOpen().catch(()=>false))
         throw new TestnetError(409,"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
       const previous = await store.getBroker(scope);
       const failed=async(failure:TestnetBrokerStatus)=>{
-        const current=await store.getBroker(scope);
-        if(!current?.venueUserId||current.state==="disconnected")return view({...failure,enrolled:false});
-        return view({...current.snapshot??emptyStatus(),state:failure.state,enrolled:true,
-          accountHint:current.accountHint,lastError:failure.lastError});
+        // Failed GET preparation is not an exemption from final authority.
+        // Do not disclose even the current masked broker view after revocation.
+        const read=async()=>{
+          const current=await store.getBroker(scope);
+          if(!current?.venueUserId||current.state==="disconnected")return view({...failure,enrolled:false});
+          return view({...current.snapshot??emptyStatus(),state:failure.state,enrolled:true,
+            accountHint:current.accountHint,lastError:failure.lastError});
+        };
+        return fence?fence(read):read();
       };
       const hint = maskKey(input.apiKey);
       let status: TestnetBrokerStatus;
@@ -1578,21 +1595,34 @@ function buildTestnetService(
       }
       if (status.state !== "connected") return failed(status);
       try {
+        // Existing verified venue is immutable; never choose a different lock
+        // for its rotation. SQL CAS remains the final atomic mutation guard.
+        const lockVenue=previous?.venueUserId??venueId;
         return await store.withLock(scope,"enroll",async () => {
-          if (previous && !previous.venueUserId && await store.hasOrders(scope)) {
-            throw new TestnetError(409,"Legacy TESTNET orders lack verified venue ownership. Owner reconciliation is required.");
-          }
-          const saved = await store.upsertBroker({
-            ...scope, encryptedCredentials:seal(scope,input), accountHint:hint,
-            venueUserId:venueId, generation:previous?.generation??"0",state:"connected",
-            lastVerifiedAt:status.lastVerifiedAt,lastError:null,snapshot:status,
-          },previous?.generation??"0");
-          if (!saved) throw new TestnetError(409,await store.entryAdmissionOpen().catch(()=>false)
-            ?"TESTNET enrollment changed. Refresh before retrying."
-            :"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
-          void hints.invalidate(scope);
-          return view(status,venueId,false,true);
-        },venueId);
+          const commit=async()=>{
+            if(previous?.venueUserId&&previous.venueUserId!==venueId)
+              throw new TestnetError(409,"TESTNET enrollment changed. Refresh before retrying.");
+            const current=await store.getBroker(scope);
+            if((current?.generation??"0")!==(previous?.generation??"0")||
+               (current?.venueUserId??null)!==(previous?.venueUserId??null)||
+               current&&(current.tenantId!==scope.tenantId||current.memberId!==scope.memberId))
+              throw new TestnetError(409,"TESTNET enrollment changed. Refresh before retrying.");
+            if (current && !current.venueUserId && await store.hasOrders(scope)) {
+              throw new TestnetError(409,"Legacy TESTNET orders lack verified venue ownership. Owner reconciliation is required.");
+            }
+            const saved = await store.upsertBroker({
+              ...scope, encryptedCredentials:seal(scope,input), accountHint:hint,
+              venueUserId:venueId, generation:previous?.generation??"0",state:"connected",
+              lastVerifiedAt:status.lastVerifiedAt,lastError:null,snapshot:status,
+            },previous?.generation??"0");
+            if (!saved) throw new TestnetError(409,await store.entryAdmissionOpen().catch(()=>false)
+              ?"TESTNET enrollment changed. Refresh before retrying."
+              :"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
+            void hints.invalidate(scope);
+            return view(status,venueId,false,true);
+          };
+          return fence?fence(commit):commit();
+        },lockVenue);
       } catch (error) {
         if ((error as {code?: string}).code === "23505") throw new TestnetError(409,"TESTNET venue account already assigned.");
         throw error;
