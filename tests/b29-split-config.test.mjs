@@ -90,3 +90,74 @@ test("API and PAPER paired read/producer capability flags are explicit and equal
   assert.ok(!result.services[1].databaseRoles.some(x=>x==="ta_paper_poll"||x==="ta_paper_spot_admission"));
  }
 });
+
+import {createSplitPaperWorker} from "../src/runtime/splitPaperWorker.ts";
+import {validateSplitPaperProfile} from "../src/runtime/splitConfigAttestation.ts";
+import {noticeAccess,noticeAccessForCapabilities,configuredNoticeProjector} from "../src/picks/notifications.ts";
+const sleep=()=>new Promise(r=>setImmediate(r));
+const owner={issuer:"issuer",subject:"fixture",tenantId:"tenant",memberId:"member",accounts:{PAPER:"paper",BACKTEST:"backtest"},permissions:["bot.manage","audit.read","picks.read"],state:"ready"};
+const scope={tenantId:"tenant",memberId:"member",accountId:"paper"};
+function workerFixture(enable=false){
+ const f=fixture();if(enable){
+ for(const k of pairedFlags)f.api.env[k]=f.paper.env[k]="1";
+ f.paper.env.TA_DELTA_POLL_PASSWORD=token();f.paper.env.TA_SPOT_ADMISSION_PASSWORD=token();
+ }
+ let state="pending",members=[owner],callbacks={},calls=[],waiters=[];
+ const shutdown=new AbortController();
+ const poll=name=>({poll:()=>calls.push(name),close:()=>calls.push("close:"+name)});
+ const factories=enable?{
+   market:(_s,a,b)=>{callbacks.market=a;callbacks.budget=b;return poll("market")},
+   intelligence:()=>poll("intelligence"),spot:(_s,a)=>{callbacks.spot=a;return poll("spot")},
+   spotEvaluation:()=>poll("eval"),lab:(_s,a)=>{callbacks.lab=a;return poll("lab")},
+   strategy:()=>({run:async()=>{calls.push("strategy")},close:()=>calls.push("close:strategy")})}: {};
+ const p={verify:async()=>true,directory:{list:async(_i,_s,t,m)=>members.filter(b=>!t||b.tenantId===t&&b.memberId===m),profileGrants:async()=>[],close:()=>calls.push("close:directory")},
+ runtime:{list:async()=>[{id:"fixture-bot",started:true,state:"paused"}],pass:async(s)=>{assert.deepEqual(s,scope);calls.push("paper");return 1},status:async()=>{throw Error("unexpected")},close:()=>calls.push("close:runtime")},
+ notices:{projectNotices:async(_s,access)=>calls.push("notice:"+access.join(",")),close:()=>calls.push("close:notices")},factories};
+ const options={profile:f.paper,expected:attestSplitConfiguration(f),shutdown:shutdown.signal,kernelScan:async()=>({firstScan:state,owner:state==="verified"?"verified":"unavailable"}),openPorts:async()=>p,
+ makePoll:async()=>({admit:async(n)=>{calls.push("budget:"+n);return true},close:()=>calls.push("close:budget")}),
+ makeSpot:async()=>({open:async()=>{calls.push("spotgate");return true},close:()=>calls.push("close:spotgate")}),
+ wait:(ms,signal)=>new Promise(resolve=>{if(signal.aborted)return resolve();if(ms===250)waiters.push(resolve);signal.addEventListener("abort",resolve,{once:true})})};
+ return {p,options,f,calls,callbacks,shutdown,verify:()=>state="verified",withdraw:()=>state="pending",revoke:()=>members=[],step:async()=>{for(let i=0;!waiters.length&&i<40;i++)await sleep();assert.ok(waiters.length);waiters.shift()();await sleep()}};
+}
+test("worker independently runs PAPER and LAB, gates new market work on exact kernel readiness",async()=>{
+ const a=workerFixture(true),w=createSplitPaperWorker(a.options),run=w.start();
+ const rejected=assert.rejects(run,/Split PAPER worker unavailable/);
+ await sleep();await sleep();
+ assert.ok(a.calls.includes("paper")&&a.calls.includes("lab"));assert.ok(!a.calls.includes("market"));
+ assert.equal(await a.callbacks.market(scope),false);assert.equal(await a.callbacks.budget(0),false);
+ assert.ok(a.calls.some(x=>x.startsWith("notice:")&&x.includes("testnet")));
+ a.verify();await a.step();
+ assert.equal(w.status.stage,"scanned");assert.ok(["market","intelligence","spot","eval","strategy"].every(x=>a.calls.includes(x)));
+ assert.equal(await a.callbacks.market(scope),true);assert.equal(await a.callbacks.market({...scope,accountId:"foreign"}),false);
+ assert.equal(await a.callbacks.budget(0),true);assert.equal(await a.callbacks.spot(),true);
+ a.revoke();assert.equal(await a.callbacks.market(scope),false);await a.step();
+ assert.equal(a.calls.filter(x=>x==="strategy").length,1);
+ a.withdraw();assert.equal(await a.callbacks.budget(0),false);assert.equal(await a.callbacks.budget(12),false);assert.ok(a.calls.includes("budget:12"));
+ await a.step();await rejected;assert.equal(w.status.stage,"unavailable");assert.ok(a.calls.includes("close:directory"));
+});
+test("worker fails closed before dispatch on unverified ports, unexpected factory or unavailable gate",async()=>{
+ for(const variant of ["verify","factory","budget","spot"]){
+  const a=workerFixture(true);
+  if(variant==="verify")a.p.verify=async()=>false;
+  if(variant==="factory")a.p.factories.unexpected=()=>{};
+  if(variant==="budget")a.options.makePoll=async()=>{throw Error("not ready")};
+  if(variant==="spot")a.options.makeSpot=async()=>{throw Error("not ready")};
+  const w=createSplitPaperWorker(a.options);await assert.rejects(w.start(),/Split PAPER worker unavailable/);
+  assert.ok(!a.calls.includes("paper"));assert.ok(a.calls.includes("close:directory"));assert.equal(w.status.portsReady,false);
+ }
+});
+test("disabled research flags do not connect dedicated gates",async()=>{
+ const a=workerFixture();a.options.makePoll=async()=>{throw Error("unexpected")};a.options.makeSpot=a.options.makePoll;const w=createSplitPaperWorker(a.options);
+ const run=w.start();await sleep();await sleep();assert.ok(a.calls.includes("paper"));
+ assert.equal(w.status.runtimeHealth,"unverified");a.shutdown.abort();await run;assert.equal(w.status.stage,"closed");
+ assert.throws(()=>validateSplitPaperProfile({...a.f.paper,uid:2100},a.options.expected),{code:"invalid_configuration"});
+ assert.throws(()=>validateSplitPaperProfile({...a.f.paper,env:{...a.f.paper.env,TA_TESTNET_SECRET_KEY:token()}},a.options.expected),{code:"unknown_field"});
+});
+test("configured notices preserve legacy sources with immutable capability and no TESTNET secret",async()=>{
+ const grants=owner.permissions,cap={marketPicks:true,testnetConfigured:true},env={TA_MARKET_PICKS:"1",TA_TESTNET_SECRET_KEY:token()};
+ assert.deepEqual(noticeAccess(env,grants),noticeAccessForCapabilities(cap,grants));
+ let got;const projector=configuredNoticeProjector({projectNotices:async(_s,access)=>{got=access},close:async()=>{}},cap);
+ cap.marketPicks=false;cap.testnetConfigured=false;projector.poll([owner]);await projector.close();
+ assert.deepEqual(got,["picks","market","paper","testnet"]);
+ assert.deepEqual(noticeAccessForCapabilities({marketPicks:true,testnetConfigured:true},["picks.read"]),["picks","market"]);
+});
