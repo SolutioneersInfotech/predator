@@ -13,13 +13,16 @@ import {paperOperator} from "../../src/paper/store.ts";
 import {createPostgresTestnetStore} from "../../src/testnet/store.ts";
 import {createTestnetControlService} from "../../src/testnet/service.ts";
 import {createDedicatedPollBudget} from "../../src/testnet/pollBudget.ts";
+import {createDedicatedTestnetKernelPool,validateDedicatedTestnetKernelPool,dedicatedKernelPrivilegeFacts} from "../../src/testnet/dedicatedKernelStorage.ts";
+import {createDedicatedStableTestnetKernel} from "../../src/runtime/dedicatedStableTestnetKernel.ts";
+import {executionAuthorityBody} from "../../src/testnet/narrowIdentityPorts.ts";
 import {createDedicatedSpotAdmission} from "../../src/testnet/spotAdmission.ts";
 const caller="ta_paper_testnet_kernel";
 const bin=realpathSync(process.argv[2]??"");
 assert.equal(process.argv.length,3);
 const root=realpathSync(new URL("../../",import.meta.url));
 const tmp=realpathSync(mkdtempSync(join(tmpdir(),"b29-kernel-privileges-")));
-const data=join(tmp,"data"),pw=()=>randomBytes(32).toString("hex"),adminPassword=pw(),password=pw();
+const data=join(tmp,"data"),pw=()=>randomBytes(32).toString("hex"),adminPassword=pw(),password=pw(),authorityPassword=pw(),vault=pw();
 const shellEnv={PATH:process.env.PATH??"/usr/bin:/bin",HOME:tmp,LANG:"C",
  ...(process.env.LD_LIBRARY_PATH?{LD_LIBRARY_PATH:process.env.LD_LIBRARY_PATH}:{})};
 function execute(program,args,env=shellEnv){
@@ -30,7 +33,7 @@ const port=await new Promise((done,reject)=>{
  const s=createServer();s.once("error",reject);s.listen(0,"127.0.0.1",()=>{const n=s.address().port;s.close(()=>done(n));});
 });
 const config={host:"127.0.0.1",port,database:"ta_paper",user:"postgres",password:adminPassword,ssl:false};
-const env={B03_HOST:"127.0.0.1",B03_PORT:String(port),TA_TESTNET_KERNEL_PASSWORD:password};
+const env={B03_HOST:"127.0.0.1",B03_PORT:String(port),TA_TESTNET_KERNEL_PASSWORD:password,TA_TESTNET_AUTHORITY_PASSWORD:authorityPassword,TA_TESTNET_SECRET_KEY:vault,TA_IDENTITY_STORE:"database",TA_TESTNET_ARMED:"1"};
 const manifest=JSON.parse(readFileSync(join(root,"docs/runtime/fixtures/b29-kernel-privileges.json"),"utf8"));
 const legacy="ta_paper_operator",empty={tables:{},columns:{},sequences:[],functions:[]};
 const tablePrivs=["SELECT","INSERT","UPDATE","DELETE","TRUNCATE","REFERENCES","TRIGGER"],columnPrivs=["SELECT","INSERT","UPDATE","REFERENCES"];
@@ -89,7 +92,7 @@ async function readiness(db,role){
  return role===caller&&r?.ready===true&&canonical(await inventory(db,role,"ta_testnet"))===canonical(manifest.kernel)
  &&canonical(await inventory(db,role,"ta"))===canonical({...empty,functions:manifest.publicTaFunctions});
 }
-let db,client,old,store,service,poll,spot,started=false;
+let db,client,old,store,service,poll,spot,dedicatedPool,kernel,releaseHeld,started=false;
 const deny=(c,sql)=>assert.rejects(c.query(sql),{code:"42501"});
 try{
  writeFileSync(join(tmp,"pw"),adminPassword+"\n",{mode:0o600});
@@ -106,8 +109,19 @@ try{
  assert.equal(await readiness(db,legacy),false);
  await db.query(`create role ${caller} login noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication password '${verifier(password)}';
  grant connect on database ta_paper to ${caller};grant usage on schema ta_testnet to ${caller}`);
- assert.equal(await readiness(db,caller),false);await grants(db,caller,manifest.kernel);
+ assert.equal(await readiness(db,caller),false);
+ dedicatedPool=createDedicatedTestnetKernelPool(env);
+ await assert.rejects(validateDedicatedTestnetKernelPool(dedicatedPool),/unavailable/);
+ await grants(db,caller,manifest.kernel);
  assert.equal(await readiness(db,caller),true);
+ await validateDedicatedTestnetKernelPool(dedicatedPool);
+ const expectedFacts=[];
+ for(const [name,rights] of Object.entries(manifest.kernel.tables))for(const right of rights)expectedFacts.push("table:ta_testnet."+name+":"+right);
+ for(const [name,rights] of Object.entries(manifest.kernel.columns))for(const right of rights)expectedFacts.push("column:ta_testnet."+name+":"+right);
+ for(const name of manifest.kernel.sequences)expectedFacts.push("sequence:ta_testnet."+name+":USAGE");
+ for(const name of manifest.kernel.functions)expectedFacts.push("function:ta_testnet."+name+":EXECUTE");
+ for(const name of manifest.publicTaFunctions)expectedFacts.push("function:ta."+name+":EXECUTE");
+ assert.deepEqual(dedicatedKernelPrivilegeFacts,expectedFacts.sort());
  client=new Client({...config,user:caller,password});await client.connect();
  assert.deepEqual((await client.query("select current_user as current_role,session_user as login,current_database() as db")).rows,[{current_role:caller,login:caller,db:"ta_paper"}]);
  const foreign=new Client({...config,user:caller,password,database:"ta_backtest"});try{await assert.rejects(foreign.connect(),{code:"42501"});}finally{await foreign.end().catch(()=>{});}
@@ -120,8 +134,8 @@ try{
  ["grant select on ta_testnet.bot to "+caller+" with grant option","revoke grant option for select on ta_testnet.bot from "+caller],
  ["grant execute on function ta_testnet.retire(uuid,uuid,uuid,integer,bigint,text,jsonb) to public","revoke execute on function ta_testnet.retire(uuid,uuid,uuid,integer,bigint,text,jsonb) from public"]
  ]){
-  await db.query(grant);try{assert.equal(await readiness(db,caller),false);}finally{await db.query(revoke);await grants(db,caller,manifest.kernel);}
-  assert.equal(await readiness(db,caller),true);
+  await db.query(grant);try{assert.equal(await readiness(db,caller),false);await assert.rejects(validateDedicatedTestnetKernelPool(dedicatedPool),/unavailable/);}finally{await db.query(revoke);await grants(db,caller,manifest.kernel);}
+  assert.equal(await readiness(db,caller),true);await validateDedicatedTestnetKernelPool(dedicatedPool);
  }
  // Both independent infrastructure roles in same cluster, exact original ports.
  const pollPassword=pw(),spotPassword=pw();
@@ -166,11 +180,11 @@ try{
  assert.equal(await readiness(db,caller),true);assert.equal(await spot.open(),true);assert.equal(await poll.admit(0),true);
  // Actual integrated service/store operations through new restricted kernel
  // login, synthetic fixture values, no provider transport other than mock GET.
- const scope={tenantId:randomUUID(),memberId:randomUUID()},apiKey=randomUUID(),apiSecret=randomUUID();
- await db.query("insert into ta.tenant values($1,'active')",[scope.tenantId]);await db.query("insert into ta.member values($1,$2,'fixture',$3,'active')",[scope.tenantId,scope.memberId,randomUUID()]);
- store=createPostgresTestnetStore(new Pool({...config,user:caller,password}));
+ const scope={tenantId:randomUUID(),memberId:randomUUID()},apiKey=randomUUID(),apiSecret=randomUUID(),subject=randomUUID();
+ await db.query("insert into ta.tenant values($1,'active')",[scope.tenantId]);await db.query("insert into ta.member values($1,$2,'fixture',$3,'active')",[scope.tenantId,scope.memberId,subject]);
+ store=createPostgresTestnetStore(dedicatedPool);
  let calls=0,venue=1234567;
- service=createTestnetControlService({TA_TESTNET_ARMED:"1",TA_TESTNET_SECRET_KEY:randomUUID()},store,async(url,init)=>{
+ service=createTestnetControlService(env,store,async(url,init)=>{
   assert.equal(init.method,"GET");calls++;
   const p=url.pathname,result=p.endsWith("balances")?[{user_id:venue,asset_symbol:"USD",balance:"100"}]:
    p.endsWith("trading_preferences")?{user_id:venue}:p.endsWith("products")?[{id:91,symbol:"BTCUSD",contract_type:"perpetual_futures",state:"live",tick_size:"0.5",contract_value:"0.001",settling_asset:{symbol:"USD"}}]:[];
@@ -205,9 +219,88 @@ try{
  assert.equal((await store.getBroker(pristine)).state,"disconnected");
  assert.equal((await store.getBot(pristine,fresh.bot.id)).state,"stopped");
  assert.equal(await readiness(db,caller),true);
+ // Independently provision the exact narrow authority role/function in
+ // this same disposable schema050 cluster, not a broad B04 directory.
+ const authorityRole="ta_paper_testnet_authority",authorityOwner=authorityRole+"_definer";
+ const noOwner=new AbortController(),shutdown=new AbortController();let kernelGets=0,lookups=0,clock=Date.now();
+ const pendingId=randomUUID().replaceAll("-","");
+ const mock=async(url,init)=>{
+   assert.equal(init.method,"GET");kernelGets++;
+   const p=new URL(url).pathname;
+   if(p.includes("/orders/client_order_id/")){
+     assert.equal(p.split("/").at(-1),pendingId);lookups++;
+     return Response.json({success:true,result:{id:"811",client_order_id:pendingId,product_id:"91",side:"buy",size:"1",unfilled_size:"1",reduce_only:false,state:"canceled"}});
+   }
+   if(releaseHeld===null){await new Promise(resolve=>{releaseHeld=resolve;});}
+   const result=p.endsWith("balances")?[{user_id:1234567,asset_symbol:"USD",balance:"100"}]:
+     p.endsWith("trading_preferences")?{user_id:1234567}:p.endsWith("products")?
+     [{id:"91",symbol:"BTCUSD",contract_type:"perpetual_futures",state:"live",tick_size:"0.5",contract_value:"0.001",settling_asset:{symbol:"USD"}}]:[];
+   return Response.json({success:true,result,meta:{after:null}});
+ };
+ const missing=createDedicatedStableTestnetKernel({env,ownerLost:noOwner.signal,shutdown:shutdown.signal,transport:mock});
+ await assert.rejects(missing.start(),/unavailable/);assert.equal(missing.state,"closed");assert.equal(kernelGets,0);
+ await db.query(`create role ${authorityRole} login noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication password '${verifier(authorityPassword)}';
+ create role ${authorityOwner} nologin noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication;
+ grant connect on database ta_paper to ${authorityRole};
+ grant usage on schema ta_testnet to ${authorityRole},${authorityOwner};
+ grant usage on schema ta to ${authorityOwner};
+ grant execute on function ta.runtime_bindings(text,text,uuid,uuid) to ${authorityOwner};
+ alter default privileges for role ${authorityOwner} revoke execute on functions from public;
+ grant create on schema ta_testnet to ${authorityOwner};
+ create function ta_testnet.execution_scope_allowed(t uuid,u uuid) returns boolean language sql stable security definer set search_path=pg_catalog,pg_temp as $body$${executionAuthorityBody}$body$;
+ revoke all on function ta_testnet.execution_scope_allowed(uuid,uuid) from public;
+ alter function ta_testnet.execution_scope_allowed(uuid,uuid) owner to ${authorityOwner};
+ revoke create on schema ta_testnet from ${authorityOwner};
+ grant execute on function ta_testnet.execution_scope_allowed(uuid,uuid) to ${authorityRole}`);
+ await db.query("insert into ta.runtime_binding(issuer,subject,tenant_id,member_id,paper_id,backtest_id,permissions,state) values('fixture',$1,$2,$3,$4,$5,ARRAY['bot.manage','audit.read'],'ready')",[subject,scope.tenantId,scope.memberId,randomUUID(),randomUUID()]);
+ await store.beginIntent({...scope,clientId:pendingId,botId:bot.id,instrumentId:"91",terms:{action:"open",product:"91",side:"buy",size:1,limit:null},reservation:"1"});
+ // The actual dedicated startup reconciles the synthetic pending intent,
+ // proving existing store semantics without credentials from legacy roles.
+ let step,arrivals=0,arrived=Promise.withResolvers();
+ const wait=signal=>new Promise(resolve=>{
+   const finish=()=>{signal.removeEventListener("abort",finish);resolve();};
+   step=finish;arrivals++;arrived.resolve();
+   if(signal.aborted)finish();else signal.addEventListener("abort",finish,{once:true});
+ });
+ const waitFor=async(n)=>{while(arrivals<n)await arrived.promise;};
+ const advance=async()=>{const target=arrivals+1;arrived=Promise.withResolvers();step();await waitFor(target);};
+ for(const bad of [{...env,B10_OPERATOR_PASSWORD:pw()},{...env,B04_PAPER_PASSWORD:pw()},{...env,TA_TESTNET_KERNEL_PASSWORD:pw()},{...env,TA_TESTNET_AUTHORITY_PASSWORD:pw()}]){
+   const failed=createDedicatedStableTestnetKernel({env:bad,ownerLost:noOwner.signal,shutdown:shutdown.signal,transport:mock});
+   await assert.rejects(failed.start(),/unavailable/);assert.equal(failed.state,"closed");
+ }
+ assert.equal(kernelGets,0);
+ await reset();
+ kernel=createDedicatedStableTestnetKernel({env,ownerLost:noOwner.signal,shutdown:shutdown.signal,transport:mock,now:()=>clock,wait});
+ await kernel.start();await waitFor(1);
+ assert.equal(kernel.state,"running");assert.equal(kernel.scanned,true);assert.equal(lookups,1);
+ assert.equal((await store.listUnresolvedIntents(bot.id)).length,0);
+ const receipt=async()=> (await db.query("select state,venue_order_id from ta_testnet.intent where client_id=$1",[pendingId])).rows[0];
+ assert.deepEqual(await receipt(),{state:"observed_canceled",venue_order_id:"811"});
+ const beforeDrift=kernelGets;
+ await db.query("grant select on ta_testnet.request_budget to "+caller);
+ try{await advance();assert.equal(kernelGets,beforeDrift);assert.equal((await store.getBot(scope,bot.id)).state,"running");}
+ finally{await db.query("revoke select on ta_testnet.request_budget from "+caller);}
+ await db.query("grant usage on schema ta to "+authorityRole);
+ try{await advance();assert.equal(kernelGets,beforeDrift);assert.equal((await store.getBot(scope,bot.id)).state,"running");}
+ finally{await db.query("revoke usage on schema ta from "+authorityRole);}
+ // Genuine scoped authority removal is distinguished from unavailable ACL.
+ await db.query("update ta.runtime_binding set permissions=array['audit.read'] where tenant_id=$1 and member_id=$2",[scope.tenantId,scope.memberId]);
+ await advance();assert.equal(kernelGets,beforeDrift);assert.equal((await store.getBot(scope,bot.id)).state,"paused");
+ await db.query("update ta.runtime_binding set permissions=array['bot.manage','audit.read'] where tenant_id=$1 and member_id=$2",[scope.tenantId,scope.memberId]);
+ clock+=20000;await reset();releaseHeld=null;arrived=Promise.withResolvers();step();
+ // Bounded wait for the actual first admitted GET. Do not abandon it on
+ // owner loss; stop all further admissions after its result settles.
+ for(let i=0;i<100&&releaseHeld===null;i++)await new Promise(resolve=>setTimeout(resolve,20));
+ assert.equal(typeof releaseHeld,"function");const heldGets=kernelGets;noOwner.abort();
+ releaseHeld();await kernel.close();assert.equal(kernel.state,"closed");assert.equal(kernelGets,heldGets);
+ assert.equal((await store.getBot(scope,bot.id)).state,"paused");assert.equal(lookups,1);
+ assert.deepEqual(await receipt(),{state:"observed_canceled",venue_order_id:"811"});
+ assert.equal(await store.countIntents(bot.id),2);
+ console.log("PASS staged dedicated kernel pool + narrow authority composition on schema050; actual GET-only recovery, storage/authority drift denial and owner-loss join");
  console.log("PASS disposable PG16 kernel exact ACL; stripped PAPER inventory; poll/spot isolation; actual enrollment/reveal/create/start/receipt/intent-abort/disconnect mock GET; independent identity attestation remains blocked");
 }finally{
- await Promise.resolve().then(()=>service?.close()).catch(()=>{});await store?.close().catch(()=>{});await poll?.close().catch(()=>{});await spot?.close().catch(()=>{});
+ if(typeof releaseHeld==="function")releaseHeld();await kernel?.close().catch(()=>{});
+ await Promise.resolve().then(()=>service?.close()).catch(()=>{});await store?.close().catch(()=>{});if(!store)await dedicatedPool?.end().catch(()=>{});await poll?.close().catch(()=>{});await spot?.close().catch(()=>{});
  await client?.end().catch(()=>{});await old?.end().catch(()=>{});await db?.end().catch(()=>{});
  if(started)execute(join(bin,"pg_ctl"),["-D",data,"-m","immediate","-w","stop"]);rmSync(tmp,{recursive:true,force:true});
 }

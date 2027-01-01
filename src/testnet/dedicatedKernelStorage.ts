@@ -115,15 +115,21 @@ export const dedicatedKernelPrivilegeFacts=Object.freeze([
 ] as const);
 const unavailable=()=>Error("Dedicated TESTNET kernel storage unavailable");
 const configError=()=>Error("Dedicated TESTNET kernel storage configuration required");
-const credentialKeys=new Set(["TA_TESTNET_KERNEL_PASSWORD","TA_TESTNET_AUTHORITY_PASSWORD","TA_TESTNET_SECRET_KEY"]);
+// Only the protected execution-only map, not process.env. Separate service
+// profiles/retirement authority and their secrets are deliberately absent.
+const configurationKeys=new Set(["B03_HOST","B03_PORT","TA_PROFILE","TA_RUNTIME","TA_IDENTITY_STORE","TA_EXECUTION_MODE","TA_TESTNET_ARMED",
+  "TA_TESTNET_KERNEL_PASSWORD","TA_TESTNET_AUTHORITY_PASSWORD","TA_TESTNET_SECRET_KEY"]);
 export function validateDedicatedKernelCredentialEnvironment(env:NodeJS.ProcessEnv){
   const port=env.B03_PORT,kernel=env.TA_TESTNET_KERNEL_PASSWORD,authority=env.TA_TESTNET_AUTHORITY_PASSWORD,key=env.TA_TESTNET_SECRET_KEY;
   if(env.B03_HOST!=="127.0.0.1"||!port||!/^[1-9]\d{0,4}$/.test(port)||Number(port)>65535||
     !kernel||!authority||!passwordPattern.test(kernel)||!passwordPattern.test(authority)||kernel===authority||
-    !key||key.length<32||key.length>4096||key===kernel||key===authority||
-    env.TA_BINDINGS!==undefined||env.B03_ADMIN_USER!==undefined||
-    Object.entries(env).some(([name,value])=>value!==undefined&&!credentialKeys.has(name)&&
-       (/(?:PASSWORD|SECRET|SECRET_KEY|TOKEN|API_KEY)$/.test(name)||value===kernel||value===authority||value===key)))
+    !key||key.length<32||key.length>4096||key.trim()!==key||/[\x00-\x1f\x7f]/.test(key)||key===kernel||key===authority||
+    Object.keys(env).some(name=>!configurationKeys.has(name))||
+    env.TA_PROFILE!==undefined&&env.TA_PROFILE!=="gcp-loopback"||
+    env.TA_RUNTIME!==undefined&&env.TA_RUNTIME!=="postgres"||
+    env.TA_IDENTITY_STORE!=="database"||
+    env.TA_EXECUTION_MODE!==undefined&&env.TA_EXECUTION_MODE!=="PAPER"||
+    env.TA_TESTNET_ARMED!==undefined&&!["0","1"].includes(env.TA_TESTNET_ARMED))
       throw configError();
 }
 export function createDedicatedTestnetKernelPool(env:NodeJS.ProcessEnv):Pool{
