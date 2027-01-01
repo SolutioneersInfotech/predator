@@ -125,7 +125,10 @@ export class TestnetDeploymentDrainError extends Error {
 }
 
 
-export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv) {
+export type RetirementWitness=(tx:string,proof:Record<string,unknown>)=>Promise<void>;
+export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv,options?:Readonly<{retirementAttestation:"narrow"}>) {
+  const narrow=options?.retirementAttestation==="narrow";
+  if(options!==undefined&&(!narrow||apiEnv!==undefined))throw Error("Dedicated retirement attestation configuration required");
   // Only the standard API can attest. No TESTNET table access for identity.
   const identity=apiEnv?.B04_PAPER_PASSWORD && apiEnv.B03_HOST==="127.0.0.1" ?
     new Pool({host:"127.0.0.1",port:Number(apiEnv.B03_PORT),database:"ta_paper",user:"ta_paper_identity",
@@ -815,8 +818,14 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
         from ta_testnet.bot b where b.tenant_id=$1 and b.member_id=$2 and b.id=$3`,args);
       return row;
     },
-    async retire(scope:TestnetScope,id:string,revision:string,generation:string,kind:string,evidence:object){
-      if(identity && transaction.getStore()){
+    async retire(scope:TestnetScope,id:string,revision:string,generation:string,kind:string,evidence:object,witness?:RetirementWitness){
+      if(narrow){
+        // The witness can only attest an existing target withCommand transaction, never a pool-level SQL call.
+        if(!witness||!transaction.getStore())throw Error("Dedicated retirement witness required");
+        const {rows:[{tx}]}=await db().query("select pg_current_xact_id()::text tx");
+        await witness(tx,evidence as Record<string,unknown>);
+      }else if(witness)throw Error("Dedicated retirement attestation configuration required");
+      else if(identity && transaction.getStore()){
         const {rows:[{tx}]}=await db().query("select pg_current_xact_id()::text tx");
         await identity.query("insert into ta.retirement_attestation values($1,sha256(convert_to($2::jsonb::text,'UTF8')))",[tx,evidence]);
       }
