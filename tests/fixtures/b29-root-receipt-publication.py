@@ -53,4 +53,22 @@ try:
  publisher._publish(wire());target.write_text('mutated root fixture');reject(publisher.withdraw);assert target.read_text()=='mutated root fixture';target.unlink();publisher.withdraw()
  assert not list(directory.iterdir())
 finally:publisher.close()
+# Separate fixed root physical-proof file, synthetic bytes only. No real
+# operator or process promotion; paired host custody test validates issuance.
+control=Path('/run/tradeastra-control')
+assert any(line.split()[4]==str(control) and ' - tmpfs ' in line for line in Path('/proc/self/mountinfo').read_text().splitlines())
+assert control.is_dir() and not list(control.iterdir())
+os.chown(control,0,2103);control.chmod(0o750)
+physical=dict(expected,socketGid=2103)
+physical_target=control/'kernel-owner.json'
+physical_writer=m._RootReceiptPublication(physical,2103,physical=True)
+try:
+ value=json.loads(wire());value.pop('scanMonoMs');value['revision']='b29-kernel-physical-owner.1'
+ raw=json.dumps(value,separators=(',',':'),sort_keys=True).encode()
+ physical_writer._publish(raw)
+ st=physical_target.lstat()
+ assert st.st_uid==0 and st.st_gid==2103 and stat.S_IMODE(st.st_mode)==0o640 and physical_target.read_bytes()==raw
+ reject(lambda:physical_writer._publish(wire()));assert not physical_target.exists()
+finally:physical_writer.close()
+assert not list(control.iterdir())
 print('HOSTED_ROOT_RECEIPT_PUBLICATION_PASS exact_root_inode_atomic_replace_withdraw_unprivileged_read_only')

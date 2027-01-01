@@ -29,6 +29,24 @@ class Custody(unittest.TestCase):
   for patch in [dict(kernelPid=102),dict(lockInode='5'),dict(expiresMonoMs=now+1501),dict(scanMonoMs=1,issuedMonoMs=1,expiresMonoMs=2),dict(owner='verified')]:
    with self.subTest(patch=patch),self.assertRaises(m.Unverified):m._verify_receipt_bytes(encode(dict(value,**patch)),expected)
   with self.assertRaises(m.Unverified):m._PinnedRootDirectory('/tmp',2104)
+ def test_physical_proof_distinct_without_api_dependency(self):
+  from unittest.mock import patch
+  expected,measured,lock,kernel,api=fixture()
+  del expected['api'];del expected['apiUid']
+  with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'process_snapshot',return_value=kernel) as snapshot,patch.object(m,'read_lock_owner',return_value=lock):
+   issued=m.issue_physical_kernel_owner(expected,measured)
+   self.assertEqual(json.loads(issued)['revision'],'b29-kernel-physical-owner.1')
+   self.assertNotIn('scanMonoMs',json.loads(issued))
+   self.assertTrue(all(c.args==(101,) for c in snapshot.call_args_list))
+   m._verify_physical_receipt_bytes(issued,expected)
+   for update in [dict(scanMonoMs=1),dict(kernelPid=102),dict(expiresMonoMs=1),dict(closureDigest='d'*64)]:
+    raw=json.dumps(dict(json.loads(issued),**update),separators=(',',':'),sort_keys=True).encode()
+    with self.assertRaises(m.Unverified):m._verify_physical_receipt_bytes(raw,expected)
+   snapshot.return_value=dict(kernel,state='T')
+   with self.assertRaises(m.Unverified):m.issue_physical_kernel_owner(expected,measured)
+   snapshot.return_value=kernel
+  with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'process_snapshot',return_value=kernel),patch.object(m,'read_lock_owner',return_value=dict(lock,exclusive=False)):
+   with self.assertRaises(m.Unverified):m.issue_physical_kernel_owner(expected,measured)
  def test_cgroup_overlap(self):
   for path in ['/system.slice/kernel.service','/system.slice/kernel.service/child','/system.slice','/','/system.slice/../api']:
    args=fixture();args[0]['api']['cgroup']=path;args[4]['cgroup']=path

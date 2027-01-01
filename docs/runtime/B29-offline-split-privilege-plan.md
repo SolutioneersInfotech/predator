@@ -76,3 +76,25 @@ the existing hosted physical-custody gate; no production host/DB operation
 or provider query is involved.
 
 The static planned layout now includes the separate root-owned 0750 PAPER readiness publication directory. The staged supervisor creates only its fixed socket and receipt inside already-provisioned directories; production supervisor/scheduler wiring and live custody remain unverified.
+
+## Independent physical-owner receipt (staged)
+
+The root-only physical publication primitive is distinct from the existing
+scan-qualified PAPER receipt: `/run/tradeastra-control/kernel-owner.json`
+belongs to the socket group and has a maximum 1,500ms monotonic lifetime. It
+requires the exact launch-pinned kernel PID/start time, independently measured
+artifact digest, sole flock device/inode/FD and live process identity. It does
+not require an API process or a first scan: an API rollout must not invalidate
+physical ownership solely because the API is restarted. The kernel reader
+checks its own UID/GID, PID/start time, boot, immutable path ancestry and
+root-owned 0640 single-link receipt; a scan receipt cannot be substituted.
+
+This is only an independently issued physical proof primitive. No service,
+polling daemon, role provisioning, owner transfer or production integration is
+installed. Expiry or missing publication is **not** proof that the predecessor
+has physically exited, and by itself cannot permit starting a successor.
+Before wiring the kernel guard, distinguish unavailable supervisor telemetry
+from actual lost physical ownership so verified protective exits are not
+interrupted unnecessarily; no new-entry/adoption authorization based on this
+primitive alone. Hosted disposable custody tests exercise API restart and
+suspended owner negatives; local pure tests do not qualify actual GCP custody.

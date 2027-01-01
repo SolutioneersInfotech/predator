@@ -214,6 +214,7 @@ READINESS_DIRECTORY='/run/tradeastra-kernel-readiness'
 READINESS_FILE='paper.json'
 SUPERVISOR_DIRECTORY='/run/tradeastra-control'
 SUPERVISOR_SOCKET='readiness.sock'
+PHYSICAL_OWNER_FILE='kernel-owner.json'
 
 class _PinnedRootDirectory:
     def __init__(self,path,gid):
@@ -267,35 +268,80 @@ def _verify_receipt_bytes(wire,expected):
     scan,issued,expires=(value[x] for x in ('scanMonoMs','issuedMonoMs','expiresMonoMs'))
     require(all(integer(x) for x in (scan,issued,expires)) and 0<scan<=issued<=now<expires<=min(issued+1500,scan+15000))
 
+def _verify_current_physical_kernel(expected,measured):
+    # Unlike scanner-ready evidence, physical kernel ownership must remain
+    # independent of an API process restart or the kernel's first scan.
+    require(os.geteuid()==0)
+    release=expected['release'];digest=expected['closureDigest'];uid=expected['kernelUid'];gid=expected['socketGid']
+    require(re.fullmatch('[a-f0-9]{40}',release) and re.fullmatch('[a-f0-9]{64}',digest))
+    require(measured['format']=='tradeastra-kernel-full-artifact-v1' and measured['release']==release and
+            measured['digest']==digest and integer(measured['entries']) and measured['entries']>0 and integer(measured['bytes']))
+    kernel=process_snapshot(expected['kernel']['pid'])
+    verify_process(expected['kernel'],kernel,uid,gid)
+    require(kernel['state'] in ('R','S'))
+    lock=read_lock_owner(expected['lockIdentity'],expected['kernel']['pid'],expected['lockFd'])
+    require(lock=={'pid':kernel['pid'],'starttime':kernel['starttime'],'fd':expected['lockFd'],'identity':expected['lockIdentity'],'exclusive':True})
+
+def issue_physical_kernel_owner(expected,measured):
+    import json,secrets,time
+    _verify_current_physical_kernel(expected,measured)
+    boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    require(re.fullmatch('[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}',boot))
+    now=time.monotonic_ns()//1_000_000
+    wire=json.dumps(dict(revision='b29-kernel-physical-owner.1',release=expected['release'],closureDigest=expected['closureDigest'],
+      kernelPid=expected['kernel']['pid'],kernelStartTime=str(expected['kernel']['starttime']),lockDev=str(expected['lockIdentity'][0]),
+      lockInode=str(expected['lockIdentity'][1]),bootId=boot,issuedMonoMs=now,expiresMonoMs=now+1500,nonce=secrets.token_hex(32)),
+      separators=(',',':'),sort_keys=True).encode()
+    _verify_current_physical_kernel(expected,measured)
+    _verify_physical_receipt_bytes(wire,expected)
+    return wire
+
+def _verify_physical_receipt_bytes(wire,expected):
+    import json,time
+    require(type(wire) is bytes and 2<=len(wire)<=2048)
+    value=json.loads(wire.decode('utf8'))
+    fields={'revision','release','closureDigest','kernelPid','kernelStartTime','lockDev','lockInode','bootId','issuedMonoMs','expiresMonoMs','nonce'}
+    require(type(value) is dict and set(value)==fields and json.dumps(value,separators=(',',':'),sort_keys=True).encode()==wire)
+    require(value['revision']=='b29-kernel-physical-owner.1' and value['release']==expected['release'] and value['closureDigest']==expected['closureDigest'] and
+      type(value['kernelPid']) is int and value['kernelPid']==expected['kernel']['pid'] and value['kernelStartTime']==str(expected['kernel']['starttime']) and
+      value['lockDev']==str(expected['lockIdentity'][0]) and value['lockInode']==str(expected['lockIdentity'][1]) and
+      value['bootId']==Path('/proc/sys/kernel/random/boot_id').read_text().strip() and isinstance(value['nonce'],str) and re.fullmatch('[a-f0-9]{64}',value['nonce']))
+    issued,expires=value['issuedMonoMs'],value['expiresMonoMs']
+    require(integer(issued) and integer(expires) and 0<issued<=time.monotonic_ns()//1_000_000<expires<=issued+1500)
+
 class _RootReceiptPublication:
     # Internal primitive. The public supervisor ONLY supplies the immediately
     # verified issuer result. Root is trusted, other writers are forbidden.
-    def __init__(self,expected,paper_gid):
+    def __init__(self,expected,paper_gid,*,physical=False):
         import copy
-        self.expected=copy.deepcopy(expected);self.directory=_PinnedRootDirectory(READINESS_DIRECTORY,paper_gid);self.current=None
-        try:require(self.directory.entry(READINESS_FILE) is None)
+        self.expected=copy.deepcopy(expected)
+        require(type(physical) is bool and (not physical or paper_gid==expected['socketGid']))
+        self.name=PHYSICAL_OWNER_FILE if physical else READINESS_FILE
+        self.verify=_verify_physical_receipt_bytes if physical else _verify_receipt_bytes
+        self.directory=_PinnedRootDirectory(SUPERVISOR_DIRECTORY if physical else READINESS_DIRECTORY,paper_gid);self.current=None
+        try:require(self.directory.entry(self.name) is None)
         except Exception:self.directory.close();raise Unverified() from None
     def _same_target(self):
-        d=self.directory;d.check();st=d.entry(READINESS_FILE)
+        d=self.directory;d.check();st=d.entry(self.name)
         require(st is None if self.current is None else _receipt_file(st,d.gid) and _receipt_stamp(st)==self.current)
     def _publish(self,wire):
         import secrets
-        d=self.directory;tmp='.'+READINESS_FILE+'-'+secrets.token_hex(16);fd=None;temp_id=None
+        d=self.directory;tmp='.'+self.name+'-'+secrets.token_hex(16);fd=None;temp_id=None
         try:
-            _verify_receipt_bytes(wire,self.expected);self._same_target()
+            self.verify(wire,self.expected);self._same_target()
             fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_WRONLY|os.O_CLOEXEC,0o600,dir_fd=d.fd)
             st=os.fstat(fd);temp_id=pair(st);require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1)
             with os.fdopen(os.dup(fd),'wb',closefd=True) as out:out.write(wire);out.flush()
             os.fchown(fd,0,d.gid);os.fchmod(fd,0o640);os.fsync(fd)
             st=os.fstat(fd);named=d.entry(tmp);require(_receipt_file(st,d.gid) and st.st_size==len(wire) and named is not None and pair(named)==temp_id)
-            self._same_target();_verify_receipt_bytes(wire,self.expected)
+            self._same_target();self.verify(wire,self.expected)
             # The root-only pinned directory and unique fixed listener forbid
             # concurrent nonroot writers. Uncoordinated root mutation is out
             # of the trust boundary; never intentionally replace foreign data.
-            os.replace(tmp,READINESS_FILE,src_dir_fd=d.fd,dst_dir_fd=d.fd)
+            os.replace(tmp,self.name,src_dir_fd=d.fd,dst_dir_fd=d.fd)
             after=os.fstat(fd);require(_receipt_file(after,d.gid) and pair(after)==temp_id)
             self.current=_receipt_stamp(after);temp_id=None
-            os.fsync(d.fd);self._same_target();_verify_receipt_bytes(wire,self.expected)
+            os.fsync(d.fd);self._same_target();self.verify(wire,self.expected)
         except Exception:
             try:self.withdraw()
             except Exception:pass
@@ -308,13 +354,42 @@ class _RootReceiptPublication:
     def withdraw(self):
         d=self.directory;d.check()
         if self.current is None:return
-        st=d.entry(READINESS_FILE)
+        st=d.entry(self.name)
         if st is None:self.current=None;return
         require(_receipt_file(st,d.gid) and _receipt_stamp(st)==self.current)
-        os.unlink(READINESS_FILE,dir_fd=d.fd);self.current=None;os.fsync(d.fd);d.check()
+        os.unlink(self.name,dir_fd=d.fd);self.current=None;os.fsync(d.fd);d.check()
     def close(self):
         try:self.withdraw()
         finally:self.directory.close()
+
+class RootPhysicalOwnerPublication:
+    """Root-only staged, no API/scan dependency and no owner promotion.
+    Missing or stale publication is not predecessor exit proof. This adapter
+    is never a scheduler or independently sufficient protection authority.
+    """
+    def __init__(self,expected,measured):
+        import copy,threading
+        self.expected=copy.deepcopy(expected);self.measured=copy.deepcopy(measured)
+        _verify_current_physical_kernel(self.expected,self.measured)
+        self.publication=_RootReceiptPublication(self.expected,self.expected['socketGid'],physical=True)
+        self.busy=threading.Lock();self.closed=False
+    def refresh_once(self):
+        require(os.geteuid()==0 and not self.closed and self.busy.acquire(blocking=False))
+        try:
+            wire=issue_physical_kernel_owner(self.expected,self.measured)
+            self.publication._publish(wire)
+            _verify_current_physical_kernel(self.expected,self.measured)
+            return True
+        except Exception:
+            self.publication.withdraw()
+            return False
+        finally:self.busy.release()
+    def close(self):
+        if self.closed:return
+        require(os.geteuid()==0 and self.busy.acquire(blocking=False))
+        self.closed=True
+        try:self.publication.close()
+        finally:self.busy.release()
 
 class RootReadinessSupervisor:
     """One bounded refresh at a time. No scheduler, provisioning or owner transfer.

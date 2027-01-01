@@ -1,5 +1,7 @@
 // Staged, read-only supervisor receipt. No owner election or file publication.
 import {constants,closeSync,fstatSync,lstatSync,openSync,readSync,readFileSync,realpathSync,type BigIntStats} from "node:fs";
+export const physicalOwnerPath="/run/tradeastra-control/kernel-owner.json";
+export const physicalOwnerRevision="b29-kernel-physical-owner.1";
 export const kernelOwnerReceiptPath="/run/tradeastra-kernel-readiness/paper.json";
 export const receiptRevision="b29-kernel-owner-receipt.1";
 export const challengeRevision="b29-kernel-scan-challenge.1";
@@ -15,6 +17,7 @@ const exact=(x:unknown,keys:string[]):x is Record<string,unknown>=>record(x)&&Ob
 const boot=(x:unknown)=>typeof x==="string"&&/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
 export const monotonicMs=()=>Number(process.hrtime.bigint()/1000000n);
 export type KernelOwnerPin=Readonly<{release:string;closureDigest:string;kernelPid:number;kernelStartTime:string;lockDev:string;lockInode:string;paperUid:number;paperGid:number}>;
+export type PhysicalKernelOwnerPin=Readonly<{release:string;closureDigest:string;kernelPid:number;kernelStartTime:string;lockDev:string;lockInode:string;kernelUid:number;socketGid:number}>;
 export type KernelScanChallenge=Readonly<{revision:typeof challengeRevision;nonce:string;issuedMonoMs:number}>;
 export type KernelScanAnswer=Readonly<{revision:typeof challengeRevision;nonce:string;issuedMonoMs:number;scanMonoMs:number;observedMonoMs:number}>;
 export function validKernelScanChallenge(value:unknown,now=monotonicMs()):value is KernelScanChallenge{
@@ -72,6 +75,67 @@ export function createKernelOwnerReceiptReader(pin:KernelOwnerPin){
    if(!parents(expected).every((x,i)=>same(x,ancestry[i]!)))return false;
    const bootId=readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim();
    return matchesKernelOwnerReceipt(b.subarray(0,total),expected,bootId,monotonicMs());
+  }catch{return false;}finally{if(fd!==undefined)closeSync(fd);}
+ }});
+}
+
+// Distinct startup/physical custody evidence: deliberately has no scan status,
+// API PID, strategy readiness or permission to transfer ownership.
+export function validatePhysicalKernelOwnerPin(value:unknown):value is PhysicalKernelOwnerPin{
+ return exact(value,["release","closureDigest","kernelPid","kernelStartTime","lockDev","lockInode","kernelUid","socketGid"])&&
+  hex(value.release,40)&&hex(value.closureDigest,64)&&number(value.kernelPid)&&value.kernelPid>1&&decimal(value.kernelStartTime)&&value.kernelStartTime!=="0"&&
+  decimal(value.lockDev)&&decimal(value.lockInode)&&value.lockInode!=="0"&&id(value.kernelUid)&&id(value.socketGid);
+}
+export function matchesPhysicalKernelOwnerReceipt(bytes:Buffer,pin:PhysicalKernelOwnerPin,bootId:string,now:number):boolean{
+ try{
+  if(!Buffer.isBuffer(bytes)||bytes.length<2||bytes.length>maxBytes||!validatePhysicalKernelOwnerPin(pin)||!boot(bootId)||!number(now))return false;
+  const text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes),v:unknown=JSON.parse(text);
+  if(!exact(v,["revision","release","closureDigest","kernelPid","kernelStartTime","lockDev","lockInode","bootId","issuedMonoMs","expiresMonoMs","nonce"]))return false;
+  if(JSON.stringify(Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])))!==text)return false;
+  return v.revision===physicalOwnerRevision&&v.release===pin.release&&v.closureDigest===pin.closureDigest&&
+   v.kernelPid===pin.kernelPid&&v.kernelStartTime===pin.kernelStartTime&&v.lockDev===pin.lockDev&&v.lockInode===pin.lockInode&&
+   v.bootId===bootId&&hex(v.nonce,64)&&number(v.issuedMonoMs)&&number(v.expiresMonoMs)&&v.issuedMonoMs>0&&
+   v.issuedMonoMs<=now&&now<v.expiresMonoMs&&v.expiresMonoMs<=v.issuedMonoMs+receiptMaxAge;
+ }catch{return false;}
+}
+function ownStartTime(pid:number){
+ const raw=readFileSync("/proc/self/stat","utf8"),end=raw.lastIndexOf(")");
+ if(!raw.startsWith(String(pid)+" (")||end<0)throw unavailable();
+ const field=raw.slice(end+1).trim().split(/\s+/)[19];
+ if(!decimal(field)||field==="0")throw unavailable();
+ return field;
+}
+// The kernel may only read a proof pinned to its own PID/start time, release,
+// credential lane, retained lock inode and boot. No caller supplied clock or
+// source. Absence is unverified, NOT proof of physical predecessor death.
+export function createPhysicalKernelOwnerReader(pin:PhysicalKernelOwnerPin){
+ if(!validatePhysicalKernelOwnerPin(pin))throw unavailable();
+ const expected=Object.freeze({...pin}),dir="/run/tradeastra-control";
+ const ancestry=()=>{
+  if(realpathSync(dir)!==dir)throw unavailable();
+  const found=[dir,"/run","/"].map(path=>lstatSync(path,{bigint:true}));
+  if(found.some((x,i)=>!x.isDirectory()||x.uid!==0n||x.ino===0n||
+   (i===0?(x.gid!==BigInt(expected.socketGid)||(x.mode&0o7777n)!==0o750n):(x.mode&0o7022n)!==0n)))throw unavailable();
+  return found;
+ };
+ return Object.freeze({verified(){
+  let fd:number|undefined;
+  try{
+   if(process.platform!=="linux"||process.pid!==expected.kernelPid||ownStartTime(process.pid)!==expected.kernelStartTime||
+    process.getuid?.()!==expected.kernelUid||process.geteuid?.()!==expected.kernelUid||
+    process.getgid?.()!==expected.socketGid||process.getegid?.()!==expected.socketGid||
+    process.getgroups?.().some(g=>g!==expected.socketGid)||typeof constants.O_NOFOLLOW!=="number")return false;
+   const parents=ancestry(),before=lstatSync(physicalOwnerPath,{bigint:true});
+   if(!before.isFile()||before.uid!==0n||before.gid!==BigInt(expected.socketGid)||(before.mode&0o7777n)!==0o640n||
+    before.nlink!==1n||before.size<2n||before.size>BigInt(maxBytes))return false;
+   fd=openSync(physicalOwnerPath,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+   if(!sameFile(before,fstatSync(fd,{bigint:true})))return false;
+   const b=Buffer.alloc(maxBytes+1);let total=0;
+   while(total<b.length){const n=readSync(fd,b,total,b.length-total,null);if(!n)break;total+=n;}
+   if(BigInt(total)!==before.size||!sameFile(before,fstatSync(fd,{bigint:true}))||!sameFile(before,lstatSync(physicalOwnerPath,{bigint:true})))return false;
+   if(!ancestry().every((x,i)=>same(x,parents[i]!))||ownStartTime(process.pid)!==expected.kernelStartTime)return false;
+   const bootId=readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim();
+   return matchesPhysicalKernelOwnerReceipt(b.subarray(0,total),expected,bootId,monotonicMs());
   }catch{return false;}finally{if(fd!==undefined)closeSync(fd);}
  }});
 }

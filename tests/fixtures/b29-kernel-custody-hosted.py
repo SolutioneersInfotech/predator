@@ -44,6 +44,7 @@ try:
  publication=docker('run','--rm','--network','none','--read-only','--pids-limit','64','--memory','128m','--security-opt','no-new-privileges','--cap-drop','ALL',
   '--cap-add','CHOWN','--cap-add','SETUID','--cap-add','SETGID','--cap-add','DAC_OVERRIDE','--cap-add','FOWNER',
   '--tmpfs','/run/tradeastra-kernel-readiness:rw,noexec,nosuid,nodev,mode=0750',
+  '--tmpfs','/run/tradeastra-control:rw,noexec,nosuid,nodev,mode=0750',
   '--env','B29_HOSTED_FIXTURE=1','--mount',f'type=bind,source={repo}/tests/fixtures/b29-root-receipt-publication.py,target=/fixture/publication.py,readonly',
   '--mount',f'type=bind,source={repo}/deploy/gcp/kernel-host-custody.py,target=/fixture/kernel-host-custody.py,readonly',
   image,'python3','-B','/fixture/publication.py')
@@ -78,6 +79,9 @@ try:
   # Switch only synthetic 'current'; API restarts in new independent cgroup,
   # exact kernel pinned path/PID/starttime/owner lock retained.
   short('switch');docker('kill',an);docker('wait',an);docker('rm',an);containers.remove(an)
+  physical=json.loads(m.issue_physical_kernel_owner(expected,expected_artifact))
+  assert physical['revision']=='b29-kernel-physical-owner.1' and physical['kernelPid']==kp['pid'] and 'scanMonoMs' not in physical
+  expect_reject(lambda:m.issue_paper_readiness(expected,expected_artifact,peer))
   an2=id+'-api2';start(an2,'api');ready(an2,'fixture-api-ready');ap2=policy(an2,2102,N);assert ap2['pid']!=ap['pid'] and ap2['cgroup']!=ap['cgroup'];expected['api']=ap2
   assert verify();expect_reject(lambda:m.prove_physical_exit(handle,kp));lock_status('held')
   # A suspended physical owner still owns the lock; elapsed time is no proof.
@@ -86,7 +90,7 @@ try:
    if m.process_snapshot(kp['pid'])['state']=='T':break
    time.sleep(.02)
   else:raise RuntimeError('fixture old owner not suspended')
-  lock_status('held');expect_reject(lambda:m.prove_physical_exit(handle,kp));expect_reject(lambda:m.issue_paper_readiness(expected,expected_artifact,peer))
+  lock_status('held');expect_reject(lambda:m.prove_physical_exit(handle,kp));expect_reject(lambda:m.issue_paper_readiness(expected,expected_artifact,peer));expect_reject(lambda:m.issue_physical_kernel_owner(expected,expected_artifact))
   # Physical predecessor exit, pidfd event, old isolated cgroup empty/gone,
   # only then test lock availability. No successor starts or trades.
   docker('kill','--signal','KILL',kn);docker('wait',kn);docker('rm',kn);containers.remove(kn)
