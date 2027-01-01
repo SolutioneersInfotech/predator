@@ -26,6 +26,8 @@ import {pendingInvitation,workspaceAccess} from "./workspaceAccess.js";
 import {brokerConnections} from "../brokers/upstox/router.js";
 import {marketRouter} from "./market.js";
 import {intelligenceRouter} from "./intelligence.js";
+import {astraRouter} from "./astra.js";
+import {createStagedAstraTestnetPort} from "./astraTestnetPort.js";
 import {deltaPublic,deltaPublicTransport} from "../marketData/delta/public.js";
 import type {MarketDataProvider} from "../marketData/public/provider.js";
 
@@ -113,8 +115,8 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
    if(!b)return res.sendStatus(403);
    bindSessionAccounts(s,b.accounts);next();
   });
-  const authorizeOutput=async(token:string,session:Parameters<typeof auth.withSession>[1])=>{
-   try{await auth.withSession(token,session,async()=>{});return !closed&&ready&&!checking;}catch{return false;}
+  const authorizeOutput=async(token:string,session:Parameters<typeof auth.withSession>[1],accountId?:string)=>{
+   try{await auth.withSession(token,session,async()=>{},accountId);return !closed&&ready&&!checking;}catch{return false;}
   };
   const scoped=await demoRouter(env,auth,{replay:data.replay(),stores:{PAPER:data.demo("PAPER"),BACKTEST:data.demo("BACKTEST")},authorizePortfolio:authorizeOutput});
   disposers.push(scoped.close);
@@ -148,8 +150,15 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   extension.use("/continuous",bots.router);
   extension.use("/expert-picks",picks.router);
   extension.use("/testnet",createStagedTestnetHttpRouter(clients,auth,origin,()=>ready&&!closed&&!checking));
-  // Other provider surfaces remain uncomposed. Tickets require explicit attachment.
-  extension.use(["/copilot","/snapshots"],noStoreUnavailable);
+  // Local read-only Ask Astra only. No model/research provider or ambient
+  // configuration is forwarded; the existing fixed private read port owns
+  // TESTNET projection authority and deadlines.
+  const astra=astraRouter({},auth,bots.committed,undefined,async()=>{throw unavailable();},Date.now,undefined,{
+   testnet:createStagedAstraTestnetPort(clients.read,auth,origin),authorizeOutput
+  });
+  disposers.push(()=>astra.close());extension.use("/copilot",astra.router);
+  // Risk snapshots need a separate atomic source. Tickets require attachment.
+  extension.use("/snapshots",noStoreUnavailable);
   extension.use("/ws-tickets",(req,res,next)=>attached&&ready&&!closed?next():noStoreUnavailable(req,res));
   extension.use(scoped.router);
   const ingress=(req:IncomingMessage)=>req.socket.remoteAddress==="127.0.0.1"&&req.headers["x-forwarded-proto"]==="https"&&

@@ -174,9 +174,24 @@ try{
   TA_MARKET_PICKS:"1",TA_INTELLIGENCE_PICKS:"1",TA_ONCHAIN_SPOT_PICKS:"1",TA_SYNTHETIC_PICKS:"1",TA_STRATEGY_SIMULATION:"1",
   TA_INTELLIGENCE_GRANTS:JSON.stringify([intelligenceGrant]),NEWS_API_KEY:pw(),TA_NEWS_DISCOVERY_PROVIDER:"newsapi",TA_NEWS_ANALYSIS_PROVIDER:"none",TA_INTELLIGENCE_AI_PER_HOUR:"0"};
  const health={fresh:false,state:"disconnected",lastVerifiedAt:null,failures:0,retryAt:null};
- const calls=[],watchCalls=[];let available=true,marker="a".repeat(64),peerBarrier,peerEntered,releaseHealthy;
+ const calls=[],watchCalls=[],astraCalls=[];let astraStamp,astraEntered,astraRelease,holdAstra=false;let available=true,marker="a".repeat(64),peerBarrier,peerEntered,releaseHealthy;
  const noMutation=async()=>{throw Error("Unexpected fixture mutation");};
- const clientsMock={read:async r=>{if(r.operation==="watch-watermark"){watchCalls.push(r);return {ok:true,value:marker};}calls.push(r);assert.equal(r.operation,"sync-health");return {ok:true,value:health};},
+ const clientsMock={read:async r=>{
+  if(r.operation==="watch-watermark"){watchCalls.push(r);return {ok:true,value:marker};}
+  if(["watermark","account-proof","broker"].includes(r.operation)){
+   astraCalls.push(r);
+   const current=await ports.auth.readPassive(r.token);
+   assert.equal(Object.hasOwn(r,"tenantId"),false);assert.equal(Object.hasOwn(r,"memberId"),false);
+   if(!current||current.tenantId!==a.tenantId||current.userId!==a.memberId)return {ok:false,code:"forbidden"};
+   if(r.operation==="watermark")return {ok:true,value:"d".repeat(64)};
+   if(r.operation==="account-proof")return {ok:true,value:{generation:"1",stamp:astraStamp}};
+   if(holdAstra){astraEntered();await new Promise(resolve=>astraRelease=resolve);}
+   return {ok:true,value:{provider:"delta-india",environment:"india-testnet",mode:"TESTNET",state:"connected",enrolled:true,accountHint:"fixture-opaque-not-for-display",
+    lastVerifiedAt:astraStamp,lastError:null,balances:[{asset:"USD",balance:"123.45",available:"4.33",blockedMargin:"0"}],positions:[],orders:[],fills:[],
+    instruments:[{id:"17",symbol:"BTCUSD",kind:"perpetual_futures",tick:"0.5",lot:"0.001",settlementCurrency:"USD",markPrice:"40000",maxLeverage:"10"}],
+    pnl:{unrealized:null,realized:null,currency:null}}};
+  }
+  calls.push(r);assert.equal(r.operation,"sync-health");return {ok:true,value:health};},
   command:noMutation,admission:noMutation,retirement:noMutation,refresh:noMutation,reveal:noMutation,enroll:noMutation,disconnect:noMutation};
  const issuerMock={clientId:"fixture-web",authorizationEndpoint:"https://auth.solutioneers.in/authorize",exchange:async()=>({issuer:a.issuer,subject:a.subject,tenantId:a.tenantId})};
  // Every provider request stays in this deterministic mock. No live
@@ -301,6 +316,42 @@ try{
   // risk.decision snapshots. Do not infer a snapshot from the watch digest.
   assert.equal((await post("/api/v1/snapshots",{subscription:{topic:"risk.decision",scope:{tenantId:a.tenantId,accountId:a.accounts.PAPER,mode:"PAPER"}}},csrf)).status,503);
   assert.equal((await get("/api/v1/snapshots/"+randomUUID())).status,503);
+  assert.equal(providerCalls.length,0);assert.equal(calls.length,0);
+  // Actual session/origin/CSRF HTTP and dedicated PAPER read path, plus
+  // fixed private TESTNET read mock. No provider is eligible in this stage.
+  const ask="/api/v1/copilot/ask",paperQuestion={mode:"paper",accountId:a.accounts.PAPER,provider:"synthetic-primary",question:"Show my bots"};
+  assert.equal((await post(ask,paperQuestion)).status,403);
+  assert.equal((await post(ask,{...paperQuestion,accountId:b.accounts.PAPER},csrf)).status,403);
+  assert.equal((await post(ask,{...paperQuestion,tenantId:b.tenantId},csrf)).status,422);
+  const paperAnswer=await post(ask,paperQuestion,csrf);assert.equal(paperAnswer.status,200);
+  const paperBody=await paperAnswer.json();assert.equal(paperBody.source,"paper");assert.match(paperBody.summary,/Synthetic PAPER/);
+  const forbidden=await post(ask,{mode:"testnet",question:"cancel all orders"},csrf);
+  assert.equal(forbidden.status,200);assert.equal((await forbidden.json()).topic,"blocked");
+  const noModel=await post(ask,{mode:"testnet",question:"cash tied",useAI:true},csrf);
+  assert.equal(noModel.status,200);assert.equal((await noModel.json()).routing,"unavailable");
+  const technical=await post(ask,{mode:"testnet",question:"Analyse BTCUSD on 5m",research:true},csrf);
+  assert.equal(technical.status,200);assert.equal((await technical.json()).rows.length,0);
+  assert.equal(astraCalls.length,0);assert.equal(providerCalls.length,0);
+  astraStamp=new Date().toISOString();
+  const margin={mode:"testnet",question:"How much margin is blocked?"};
+  const answer=await post(ask,margin,csrf);assert.equal(answer.status,200);
+  const detail=await answer.json();assert.equal(detail.source,"testnet");assert.equal(detail.routing,"local");assert.equal(detail.observedAt,astraStamp);
+  assert.equal(detail.rows.length,1);assert.match(detail.rows[0].value,/123.45/);
+  assert.ok(!JSON.stringify(detail).includes("fixture-opaque-not-for-display"));
+  assert.equal(answer.headers.get("cache-control"),"private, no-store");
+  assert.deepEqual(astraCalls.map(r=>r.operation),["watermark","account-proof","broker","account-proof","watermark"]);
+  assert.ok(astraCalls.every(r=>r.token===issued.token&&r.sessionRevision===session.sessionRevision));
+  const foreignAstra=await ports.auth.issue(b.issuer,b.subject,b.tenantId);
+  const otherAstra=await post(ask,margin,{Cookie:"__Host-ta_session="+foreignAstra.token,"X-CSRF-Token":foreignAstra.session.csrfToken});
+  assert.ok([401,403].includes(otherAstra.status));assert.equal(Object.hasOwn(await otherAstra.json(),"rows"),false);
+  const revokeAstra=await ports.auth.issue(a.issuer,a.subject,a.tenantId);
+  const pendingAstraEntered=new Promise(resolve=>astraEntered=resolve);holdAstra=true;astraStamp=new Date().toISOString();
+  const pendingAstra=post(ask,margin,{Cookie:"__Host-ta_session="+revokeAstra.token,"X-CSRF-Token":revokeAstra.session.csrfToken});
+  await Promise.race([pendingAstraEntered,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error("Astra checkpoint unavailable")),5000);t.unref();})]);
+  await ports.auth.revoke(revokeAstra.token,revokeAstra.session.csrfToken);
+  astraRelease();holdAstra=false;
+  const revokedAstra=await pendingAstra;assert.ok([401,403].includes(revokedAstra.status));
+  assert.equal(Object.hasOwn(await revokedAstra.json(),"rows"),false);
   assert.equal(providerCalls.length,0);assert.equal(calls.length,0);
   const access=await get("/api/v1/workspace-access");assert.equal(access.status,200);assert.equal((await access.json()).protectedStorage,true);
   assert.equal((await post("/api/v1/demo/paper/"+b.accounts.PAPER+"/advance",{},csrf)).status,404);
@@ -430,7 +481,7 @@ try{
   assert.equal((await get("/api/v1/testnet/sync-health")).status,401);assert.equal(calls.length,1);
   await composition.close();assert.equal(sourceClosed,true);assert.equal(await composition.verify(),false);
   assert.equal((await anonymous("/health")).status,503);
- }finally{releaseHealthy?.();marketRelease?.();intelligenceRelease?.();portfolioRelease?.();await composition.close();await new Promise(resolve=>composedServer.close(resolve));}
+ }finally{releaseHealthy?.();marketRelease?.();intelligenceRelease?.();portfolioRelease?.();astraRelease?.();await composition.close();await new Promise(resolve=>composedServer.close(resolve));}
  console.log("PASS composed staged API with actual isolated cookie session, scoped data routers, mock kernel IPC, readiness/closed/role drift, scoped vault and qualified mock market intelligence routes");
 
  console.log("PASS disposable PG16 dedicated API data roles, read-only mixed-job wrappers, actual synthetic linear/PAPER stores and complete 735-event replay, routed resource list, no worker or TESTNET privilege");
