@@ -1,7 +1,7 @@
 import {setTimeout as delay} from "node:timers/promises";
 import {isAbsolute,join} from "node:path";
 import {researchPool} from "./store.js";
-import {available,datasets,namespace,utc,isoDay,validWindow,historyProvenance,sameHistoryProvenance,type Dataset,type Window} from "./history.js";
+import {available,datasets,namespace,historyTenantKey,utc,isoDay,validWindow,historyProvenance,sameHistoryProvenance,type Dataset,type Window} from "./history.js";
 import {day} from "./model.js";
 import {runResearch} from "./schedule.js";
 import {futuresValid} from "../derivatives/api/validation.js";
@@ -9,7 +9,7 @@ import {futuresValid} from "../derivatives/api/validation.js";
 export function historyStore(env:NodeJS.ProcessEnv){
  const pool=researchPool(env);
  async function call(op:string,d:Dataset,p:object={}){
-  const result=await pool.query("SELECT ta.strategy_history_job($1,$2,$3) AS value",[op,namespace(d),JSON.stringify(p)]);
+  const result=await pool.query("SELECT ta.strategy_history_job($1,$2,$3) AS value",[op,namespace(d),JSON.stringify({...p,tenantHash:historyTenantKey(d)})]);
   return result.rows[0].value;
  }
  return {request:async(d:Dataset,w:Window)=>{

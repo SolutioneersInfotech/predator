@@ -48,6 +48,8 @@ export const historyProvenance=(d:Dataset)=>({model:version,artifactKind,nodeVer
  datasetId:d.id,provider:d.provider,instrument:d.instrument,quote:d.quote,frame:d.frame,tick:d.tick,feeBps:d.feeBps,slippageBps:d.slippageBps,
  archive:{first:d.first,end:d.end,sha256:d.sha256},warmupBars,initialUnits:3,positionUnits:3});
 export const namespace=(d:Dataset)=>hash(canonicalHistory([version,d,historyProvenance(d)]));
+// Internal retained-row budget key; never included in public report provenance.
+export const historyTenantKey=(d:Dataset)=>hash("strategy-history-tenant.1:"+d.tenantId.toLowerCase());
 export const sameHistoryProvenance=(d:Dataset,value:unknown)=>canonicalHistory(value)===canonicalHistory(historyProvenance(d));
 export function coverage(d:Dataset){
  return {id:d.id,provider:d.provider,instrument:d.instrument,quote:d.quote,frame:d.frame,

@@ -46,7 +46,7 @@ test("daily LAB job fences concurrent workers, cut, retry, restart and actual au
  const prior=await evaluateSnapshot(new Date(Date.parse(cut)-day).toISOString());
  await db.query("update ta.strategy_lab_daily set last_cut=$1::date,last_success=clock_timestamp()-interval '1 day',model_hash=$2,periods=$3::jsonb,pending_cut=null,lease=null,lease_until=null,attempts=0,failed=false,due='-infinity'",[prior.cut.slice(0,10),prior.modelHash,JSON.stringify(prior.periods)]);
  const stale=await readStrategyBoard(a);assert.equal(stale.status,"stale");assert.equal(stale.cut,prior.cut);assert.deepEqual(stale.periods,prior.periods);
- const binding={issuer:"https://"+randomUUID()+".invalid",subject:randomUUID(),tenantId:randomUUID(),memberId:randomUUID(),accounts:{PAPER:randomUUID(),BACKTEST:randomUUID()},permissions:["research.read"]};
+ const binding={issuer:"https://"+randomUUID()+".invalid",subject:randomUUID(),tenantId:randomUUID(),memberId:randomUUID(),accounts:{PAPER:randomUUID(),BACKTEST:randomUUID()},permissions:["research.read","research.run"]};
  for(const [mode,conn] of [["PAPER",db],["BACKTEST",bdb]]){
   await conn.query("insert into ta.tenant values($1,'active')",[binding.tenantId]);
   await conn.query("insert into ta.member values($1,$2,$3,$4,'active')",[binding.tenantId,binding.memberId,binding.issuer,binding.subject]);

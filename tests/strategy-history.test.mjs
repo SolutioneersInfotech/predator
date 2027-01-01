@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {replay,hash,available,namespace,validWindow,datasets,historyProvenance,sameHistoryProvenance,canonicalHistory} from "../src/strategyDaily/history.ts";
+import {replay,hash,available,namespace,historyTenantKey,validWindow,datasets,historyProvenance,sameHistoryProvenance,canonicalHistory} from "../src/strategyDaily/history.ts";
 import {futuresValid} from "../src/derivatives/api/validation.ts";
 import {fixture} from "./strategy-history.fixture.mjs";
 test("market replay validates archive coverage, warmup, finality and licensing",()=>{
@@ -57,7 +57,7 @@ test("history catalogue remains readable but replay POST requires research.run b
  let permissions=["catalog.read","research.read"],tenantId=dataset.tenantId,checks=0,queries=0;
  t.mock.method(pg.Pool.prototype,"query",async(sql,params)=>{
   queries++;assert.match(sql,/strategy_history_job/);assert.equal(params[0],"request");
-  const body=JSON.parse(params[2]);assert.equal(body.id,window.id);assert.equal(body.sha256,window.sha256);
+  const body=JSON.parse(params[2]);assert.equal(body.id,window.id);assert.equal(body.sha256,window.sha256);assert.equal(body.tenantHash,historyTenantKey(dataset));
   return {rows:[{value:{status:"pending"}}]};
  });
  const auth={withSession:async(token,session,work)=>{checks++;assert.equal(token,"fixture");assert.equal(session.tenantId,tenantId);return work();}};
