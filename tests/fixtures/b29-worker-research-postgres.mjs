@@ -12,7 +12,7 @@ import {verifier} from "../../db/scripts/admin.mjs";
 import {createStagedPaperResearchPorts,stagedPaperResearchRoles} from "../../src/runtime/stagedPaperResearchPorts.ts";
 import {openStagedHistoryWorkerPort,stagedHistoryWorkerRole} from "../../src/runtime/stagedHistoryWorkerPort.ts";
 import {historyScheduler} from "../../src/strategyDaily/history-store.ts";
-import {fixture as historyFixture} from "../strategy-history.fixture.mjs";
+import {hash} from "../../src/strategyDaily/history.ts";
 import {futuresValid} from "../../src/derivatives/api/validation.ts";
 import {workerResearchProfile} from "./b29-worker-research-profile.mjs";
 const bin=realpathSync(process.argv[2]??"");assert.equal(process.argv.length,3);
@@ -81,8 +81,12 @@ try{
  const historyForeign=new Client({...config,database:"ta_backtest",user:hr.role,password:historyPassword});
  try{await assert.rejects(historyForeign.connect(),{code:"42501"});}finally{await historyForeign.end().catch(()=>{});}
  history=await openStagedHistoryWorkerPort(historyEnv);assert.equal(await history.verify(),true);
- const {dataset,window,bytes}=historyFixture();
- dataset.tenantId=scope.tenantId;
+ const first="2024-01-01",end="2024-04-01";
+ const rows=Array.from({length:91},(_,i)=>{const price=1000+(i%12)*7;return [Date.parse(first)/1000+i*86400,String(price),String(price+4),String(price-4),String(price+2)];});
+ const bytes=Buffer.from(JSON.stringify(rows)),sha256=hash(bytes);
+ const dataset={id:"fixture",tenantId:scope.tenantId,provider:"fixture",instrument:"TEST",frame:"1d",quote:"USD",tick:"0.01",sha256,
+  research:true,retain:true,display:true,feeBps:5,slippageBps:3,first,end,expiresAt:new Date(Date.now()+86400000).toISOString()};
+ const window={id:dataset.id,sha256,start:"2024-02-01",end};
  const archiveEnv={TA_STRATEGY_HISTORY:JSON.stringify([dataset]),TA_STRATEGY_HISTORY_DIR:tmp};
  writeFileSync(join(tmp,dataset.sha256+".json"),bytes,{mode:0o600});
  const stop=new AbortController();
