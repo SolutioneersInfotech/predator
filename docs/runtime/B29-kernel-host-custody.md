@@ -17,7 +17,9 @@ UID/GID values (real/effective/saved/fs), actual supplemental group state, no
 capabilities and NoNewPrivs, independent non-root UIDs/gid match. Exact separate
 cgroup-v2 paths must not overlap or be parent/child. Root owning lock inode
 (0:0 0600 nlink1), retained exact kernel descriptor/inode/device, exclusive FLOCK
-held by that exact PID; root-owned path and lock creation/transfer are separate
+held by that exact PID and open-file description, verified through both
+/proc/locks and the exact descriptor fdinfo lock record with starttime/inode
+rechecks. Root-owned path and lock creation/transfer are separate
 reviewed host setup. This is an OS owner lock, not a substitute for the existing
 canonical venue advisory lock, durable journal, authorization or reconciliation.
 
@@ -40,7 +42,8 @@ credential, namespace, cgroup writes or real host `/opt` changes. Fixture root
 setup creates two synthetic root-owned release trees, computes independent initial
 closure digest before processes start, then kernel opener retains exclusive root
 lock FD7 while dropping UID/GID/supplementary groups and execing exact pinned
-synthetic Node worker. API distinct UID/GID has no private key or writable release/
+synthetic Node worker. An independently opened unlocked FD8 on the identical
+inode must be rejected, while the actual retained FD7 passes. API distinct UID/GID has no private key or writable release/
 socket directory access; both use fixed cross-UID path helper and exact modes
 including no ACL. Actual host process snapshots are read-only, tied to trusted
 Docker IDs and exact separate actual cgroup-v2 paths. Kernel uses old fixed cwd

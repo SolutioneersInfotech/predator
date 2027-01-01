@@ -54,21 +54,31 @@ def process_snapshot(pid,proc=Path('/proc')):
             'cwd':cwd,'exe':exe}
     except Exception: raise Unverified() from None
 
+def exclusive_lock_records(lines,lock_pair):
+    found=[]
+    for line in lines:
+        words=line.split()
+        if len(words)!=8 or words[1:4]!=['FLOCK','ADVISORY','WRITE']:continue
+        try:
+            major,minor,ino=words[5].split(':');identity=(os.makedev(int(major,16),int(minor,16)),int(ino))
+            if identity==lock_pair:found.append((int(words[4]),words[6],words[7]))
+        except (ValueError,OverflowError):continue
+    return found
+
 def read_lock_owner(lock_pair,pid,fd,proc=Path('/proc')):
     """A retained exclusive flock on exact root-pinned device/inode and FD."""
     try:
         require(os.geteuid()==0 and integer(fd) and fd>=3 and integer(pid) and pid>1)
-        s=(proc/str(pid)/'fd'/str(fd)).stat();require(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_gid==0 and stat.S_IMODE(s.st_mode)==0o600 and s.st_nlink==1 and pair(s)==lock_pair)
-        found=[]
-        for line in (proc/'locks').read_text().splitlines():
-            words=line.split()
-            if len(words)!=8 or words[1:4]!=['FLOCK','ADVISORY','WRITE']:continue
-            try:
-                major,minor,ino=words[5].split(':');identity=(os.makedev(int(major,16),int(minor,16)),int(ino))
-            except (ValueError,OverflowError):continue
-            if identity==lock_pair:found.append((int(words[4]),words[6],words[7]))
-        require(found==[(pid,'0','EOF')])
-        return {'pid':pid,'fd':fd,'identity':pair(s),'exclusive':True}
+        p=proc/str(pid);start=read_starttime(pid,proc);descriptor=p/'fd'/str(fd)
+        def verify_fd():
+            s=descriptor.stat();require(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_gid==0 and stat.S_IMODE(s.st_mode)==0o600 and s.st_nlink==1 and pair(s)==lock_pair)
+        def verify_fd_lock():
+            records=[line.partition(':')[2] for line in (p/'fdinfo'/str(fd)).read_text().splitlines() if line.startswith('lock:')]
+            require(exclusive_lock_records(records,lock_pair)==[(pid,'0','EOF')])
+        verify_fd();verify_fd_lock()
+        require(exclusive_lock_records((proc/'locks').read_text().splitlines(),lock_pair)==[(pid,'0','EOF')])
+        verify_fd();verify_fd_lock();require(read_starttime(pid,proc)==start)
+        return {'pid':pid,'starttime':start,'fd':fd,'identity':lock_pair,'exclusive':True}
     except Exception: raise Unverified() from None
 
 def verify_process(expected,observed,uid,gid):
@@ -87,7 +97,7 @@ def verify_custody(expected,measured,lock,kernel,api):
         verify_process(expected['kernel'],kernel,uid,gid);verify_process(expected['api'],api,aid,gid)
         # Distinct non-overlapping cgroups. No parent/child nesting permission.
         kc,ac=kernel['cgroup'],api['cgroup'];require(kc!=ac and not kc.startswith(ac+'/') and not ac.startswith(kc+'/'))
-        require(lock=={'pid':kernel['pid'],'fd':expected['lockFd'],'identity':expected['lockIdentity'],'exclusive':True})
+        require(lock=={'pid':kernel['pid'],'starttime':kernel['starttime'],'fd':expected['lockFd'],'identity':expected['lockIdentity'],'exclusive':True})
         require(expected['lockFd']>=3 and kernel['pid']!=api['pid'])
         return True
     except Exception: raise Unverified() from None

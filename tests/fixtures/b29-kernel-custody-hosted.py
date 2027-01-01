@@ -41,12 +41,14 @@ def policy(name,expected_uid,release):
 try:
  for v in [rv,sv]:docker('volume','create',v);volumes.append(v)
  initial=json.loads(short('init'));expected_artifact=initial['release'];assert expected_artifact['release']==R;li=tuple(initial['lockIdentity'])
- assert short('probe-lock')=='available'
+ def lock_status(status):
+  receipt=json.loads(short('probe-lock'));assert receipt=={'status':status,'lockIdentity':list(li)}
+ lock_status('available')
  start(kn,'kernel');ready(kn,'fixture-kernel-ready');assert short('socket-acl')=='socket-ok';lock_status('held')
  start(an,'api');ready(an,'fixture-api-ready');kp,ap=policy(kn,2101,R),policy(an,2102,R)
  expected={'release':R,'closureDigest':expected_artifact['digest'],'kernelUid':2101,'apiUid':2102,'socketGid':2103,'kernel':kp,'api':ap,'lockFd':7,'lockIdentity':li}
  def verify():return m.verify_custody(expected,json.loads(short('measure')),m.read_lock_owner(li,kp['pid'],7),m.process_snapshot(kp['pid']),m.process_snapshot(expected['api']['pid']))
- assert verify();handle=m.open_pinned_pidfd(kp)
+ assert verify();assert m.pair((Path('/proc')/str(kp['pid'])/'fd/8').stat())==li;expect_reject(lambda:m.read_lock_owner(li,kp['pid'],8));handle=m.open_pinned_pidfd(kp)
  try:
   # Switch only synthetic 'current'; API restarts in new independent cgroup,
   # exact kernel pinned path/PID/starttime/owner lock retained.
