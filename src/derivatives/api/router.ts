@@ -74,9 +74,9 @@ function display(p:Portfolio) {
         protection:p.protection?{...p.protection,side:p.protection.side===1?"long":"short"}:null};
 }
 
-export function futuresRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>) {
+export function futuresRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,storeFactory=(mode:FuturesMode)=>createFuturesStore(mode,env)) {
     const router=express.Router(), cursors=demoCursors();
-    const stores={PAPER:createFuturesStore("PAPER",env),BACKTEST:createFuturesStore("BACKTEST",env)};
+    const stores={PAPER:storeFactory("PAPER"),BACKTEST:storeFactory("BACKTEST")};
     async function context(res:Response,m:FuturesMode,permission:string) {
         const session=res.locals.session as Session, token=res.locals.token as string;
         if(!session.permissions.includes(permission)||!session.permissions.includes("research.read")) fail(403);

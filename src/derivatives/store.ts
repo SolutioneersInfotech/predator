@@ -103,11 +103,19 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
         connectionTimeoutMillis: 4000, idleTimeoutMillis: 15000,
         options: "-c search_path=pg_catalog -c statement_timeout=10s -c idle_in_transaction_session_timeout=15s" });
     pool.on("error", () => console.error("Idle futures database connection lost"));
+    return createFuturesStoreFromPool(mode,pool,user);
+}
 
+// Trusted fixed pool injection for staged split composition. The optional
+// exact statement map is supplied by the dedicated role adapter, never
+// request data. Legacy construction retains the original statements.
+export function createFuturesStoreFromPool(mode:FuturesMode,pool:pg.Pool,user:string,statements?:Readonly<Record<string,string>>,verify?:()=>Promise<unknown>){
+    const database="ta_"+mode.toLowerCase();
     async function attempt<T>(scope: AccountScope, cut: number, work: (client: PoolClient) => Promise<T>,continuous=false): Promise<T> {
         const context = [scope.tenantId, scope.accountId, scope.memberId];
         if (!context.every(value => UUID.test(value)) || !Number.isSafeInteger(cut) || cut < 1)
             throw Error("Invalid futures scope or clock");
+        await verify?.();
         const client = await pool.connect();
         let discard = false;
         try {
@@ -143,7 +151,9 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
         }
     }
     async function query<T>(client: PoolClient, statement: string, bind: readonly unknown[]): Promise<T> {
-        return (await client.query<{ value: T }>(statement, [...bind])).rows[0]!.value;
+        const approved=statements?Object.hasOwn(statements,statement)?statements[statement]:undefined:statement;
+        if(!approved)throw Object.assign(Error("API operation unavailable"),{code:"42501"});
+        return (await client.query<{ value: T }>(approved, [...bind])).rows[0]!.value;
     }
 
     function execute<T>(scope: AccountScope, cut: number, [statement, bind]: Query) {
@@ -157,7 +167,10 @@ export function createFuturesStore(mode: FuturesMode, env: NodeJS.ProcessEnv, co
             work: (start: RunStart<S, M>, gate: RunGate) => Promise<{ next: S; decision: D | null; result: R }>,lease?:{worker:string;epoch:string}): Promise<R> {
             if (!UUID.test(id) || !Number.isSafeInteger(expected) || expected < 0) throw Error("Invalid strategy event identity");
             return transact(scope, event.at, async client => {
-                if(lease)await client.query("select ta.continuous_fence($1,$2)",[lease.worker,lease.epoch]);
+                if(lease){
+                    if(statements)throw Object.assign(Error("API worker lease unavailable"),{code:"42501"});
+                    await client.query("select ta.continuous_fence($1,$2)",[lease.worker,lease.epoch]);
+                }
                 const start = await query<RunStart<S, M> | { duplicate: true; result: R }>(client,
                     "select ta.linear_run_start($1,$2,$3) as value", [id, JSON.stringify(event), expected]);
                 if (start.duplicate === true) return start.result;
