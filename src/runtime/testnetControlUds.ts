@@ -11,6 +11,7 @@ import {retirementProtocol,retirementMaxAge,encodeRetirement,decodeRetirementRep
 import {refreshProtocol,refreshMaxAge,encodeRefresh,decodeRefreshReply,type RefreshRequest,type RefreshReply,type createRefreshDispatcher} from "./testnetControlRefresh.js";
 
 import {admissionProtocol,admissionMaxAge,encodeAdmission,decodeAdmissionReply,type AdmissionRequest,type AdmissionReply,type createAdmissionDispatcher} from "./testnetControlAdmission.js";
+import {disconnectProtocol,disconnectMaxAge,encodeDisconnect,decodeDisconnectReply,type DisconnectRequest,type DisconnectReply,type createDisconnectDispatcher} from "./testnetControlDisconnect.js";
 import {enrollProtocol,enrollMaxAge,encodeEnroll,decodeEnrollReply,type EnrollRequest,type EnrollReply,type createEnrollDispatcher} from "./testnetControlEnroll.js";
 import {revealProtocol,revealMaxAge,encodeReveal,decodeRevealReply,type RevealRequest,type RevealReply,type createRevealDispatcher} from "./testnetControlReveal.js";
 
@@ -168,7 +169,7 @@ async function startPrivateServer(config:LocalPeer,dispatch:Dispatch,lifetime=re
 // Fixed protocol admission at the socket boundary, independent of the
 // structurally similar injected dispatcher. A mispaired dispatcher cannot see
 // a frame for the other capability; no client-selected protocol negotiation.
-function bindPrivateProtocol(expected:typeof readProtocol|typeof commandProtocol|typeof retirementProtocol|typeof refreshProtocol|typeof admissionProtocol|typeof revealProtocol|typeof enrollProtocol,dispatch:Dispatch){
+function bindPrivateProtocol(expected:typeof readProtocol|typeof commandProtocol|typeof retirementProtocol|typeof refreshProtocol|typeof admissionProtocol|typeof revealProtocol|typeof enrollProtocol|typeof disconnectProtocol,dispatch:Dispatch){
     return async(frame:Buffer,signal?:AbortSignal)=>{
         try{
             if(!Buffer.isBuffer(frame)||frame.length<2||frame.length>readMaxRequest)throw unavailable();
@@ -176,7 +177,7 @@ function bindPrivateProtocol(expected:typeof readProtocol|typeof commandProtocol
             if(!v||typeof v!=="object"||Array.isArray(v)||JSON.stringify(v)!==text||
                (v as {protocol?:unknown}).protocol!==expected)throw unavailable();
         }catch{
-            return Buffer.from(JSON.stringify({protocol:expected,...(expected===commandProtocol?{operation:"bot-lifecycle"}:expected===retirementProtocol?{operation:"retirement",action:null}:expected===refreshProtocol?{operation:"broker-refresh"}:expected===admissionProtocol?{operation:"bot-admission"}:expected===revealProtocol?{operation:"broker-reveal"}:expected===enrollProtocol?{operation:"broker-enroll"}:{}),
+            return Buffer.from(JSON.stringify({protocol:expected,...(expected===commandProtocol?{operation:"bot-lifecycle"}:expected===retirementProtocol?{operation:"retirement",action:null}:expected===refreshProtocol?{operation:"broker-refresh"}:expected===admissionProtocol?{operation:"bot-admission"}:expected===revealProtocol?{operation:"broker-reveal"}:expected===enrollProtocol?{operation:"broker-enroll"}:expected===disconnectProtocol?{operation:"broker-disconnect"}:{}),
                 requestId:null,ok:false,code:"invalid_request"}),"utf8");
         }
         return dispatch(frame,signal);
@@ -186,7 +187,7 @@ export function bindPrivateReadProtocol(dispatch:(frame:Buffer)=>Promise<Buffer>
 export function bindPrivateCommandProtocol(dispatch:ReturnType<typeof createCommandDispatcher>){return bindPrivateProtocol(commandProtocol,dispatch);}
 export function bindPrivateRetirementProtocol(dispatch:ReturnType<typeof createRetirementDispatcher>){return bindPrivateProtocol(retirementProtocol,dispatch);}
 export function startPrivateReadServer(config:LocalPeer,dispatch:(frame:Buffer)=>Promise<Buffer>){
-    if(["command.sock","retirement.sock","refresh.sock","admission.sock","reveal.sock","enroll.sock"].includes(basename(config.path)))return Promise.reject(unavailable());
+    if(["command.sock","retirement.sock","refresh.sock","admission.sock","reveal.sock","enroll.sock","disconnect.sock"].includes(basename(config.path)))return Promise.reject(unavailable());
     return startPrivateServer(config,bindPrivateReadProtocol(dispatch));
 }
 export function startPrivateCommandServer(config:LocalPeer,dispatch:ReturnType<typeof createCommandDispatcher>){
@@ -231,7 +232,7 @@ function privateClient(config:LocalPeer,lifetime=readMaxAge){
 }
 
 export function createPrivateReadClient(config:LocalPeer){
-    if(["command.sock","retirement.sock","refresh.sock","admission.sock","reveal.sock","enroll.sock"].includes(basename(config.path)))throw unavailable();
+    if(["command.sock","retirement.sock","refresh.sock","admission.sock","reveal.sock","enroll.sock","disconnect.sock"].includes(basename(config.path)))throw unavailable();
     const call=privateClient(config);
     return <O extends ReadRequest["operation"]>(request:ReadRequest&{operation:O})=>
       call(request,(input:typeof request)=>encodeControlRead(input),(reply,expected)=>decodeControlRead<O>(reply,expected));
@@ -290,4 +291,15 @@ export function createPrivateEnrollClient(config:LocalPeer){
     if(basename(config.path)!=="enroll.sock")throw unavailable();
     const call=privateClient(config,enrollMaxAge);
     return (request:EnrollRequest):Promise<EnrollReply>=>call(request,encodeEnroll,decodeEnrollReply,true);
+}
+
+export function bindPrivateDisconnectProtocol(dispatch:ReturnType<typeof createDisconnectDispatcher>){return bindPrivateProtocol(disconnectProtocol,dispatch);}
+export function startPrivateDisconnectServer(config:LocalPeer,dispatch:ReturnType<typeof createDisconnectDispatcher>){
+    if(basename(config.path)!=="disconnect.sock")return Promise.reject(unavailable());
+    return startPrivateServer(config,bindPrivateDisconnectProtocol(dispatch),disconnectMaxAge,4);
+}
+export function createPrivateDisconnectClient(config:LocalPeer){
+    if(basename(config.path)!=="disconnect.sock")throw unavailable();
+    const call=privateClient(config,disconnectMaxAge);
+    return (request:DisconnectRequest):Promise<DisconnectReply>=>call(request,encodeDisconnect,decodeDisconnectReply,true);
 }
