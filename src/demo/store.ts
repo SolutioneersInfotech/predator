@@ -11,8 +11,10 @@ export function demoStore(env:NodeJS.ProcessEnv,mode:Mode) {
     const port=Number(env.B03_PORT);
     if(env.B03_HOST!=="127.0.0.1"||!Number.isInteger(port)||port<1||port>65535||!password||password.length<32)
         throw Error("Offline database binding required");
-    const {transaction,close}=syntheticTransaction(env.B03_HOST,port,password,mode,
-        mode==="BACKTEST"?"ta_backtest_replay":"ta_paper_operator");
+    return demoStoreFromTransaction(syntheticTransaction(env.B03_HOST,port,password,mode,
+        mode==="BACKTEST"?"ta_backtest_replay":"ta_paper_operator"));
+}
+export function demoStoreFromTransaction({transaction,close}:ReturnType<typeof syntheticTransaction>){
     return {
         close,
         enrollment(anchor:string,experiment:unknown,digest:string):ReplayStore["create"]{
