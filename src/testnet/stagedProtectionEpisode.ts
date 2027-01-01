@@ -17,10 +17,11 @@ export const protectionEpisodeRevision="staged-testnet-protection.1" as const;
 type Phase="latched"|"cancel_claimed"|"entry_terminal"|"close_claimed"|"complete"|"residual_requires_review";
 type Direction="buy"|"sell";
 type Close={clientId:string;side:Direction;lots:string};
+type Receipt={id:string;digest:string};
 export type ProtectionEpisode={revision:typeof protectionEpisodeRevision;id:string;scope:OrderScope;botId:string;
   botRevision:number;product:string;symbol:string;entryClientId:string;entryVenueId:string;
   entrySide:Direction;entryLots:string;breachAt:string;breachLots:string;breachEntry:string;breachMark:string;stopLossPct:string;breachDigest:string;
-  phase:Phase;version:number;close:Close|null};
+  phase:Phase;version:number;close:Close|null;lastObservedAt:string;entryReceipts:Receipt[];closeReceipts:Receipt[];entryTerminalDigest:string|null};
 export type StageCut={scope:OrderScope;authenticatedScope:OrderScope;bot:StoredBotRecord;
   snapshot:TestnetBrokerStatus;accountStamp:string;accountConnected:boolean;accountError:boolean;
   journal:Journal;index:{tenantId:string;memberId:string;botId:string;product:string;clientId:string;state:string}[];
@@ -39,6 +40,20 @@ const validFill=(v:string)=>/^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-
 type Classified=Extract<ReturnType<typeof classifyOrderEvidence>,{kind:"classified"}>["orders"][number];
 type Qualified={orders:readonly Classified[];lots:bigint;position:TestnetBrokerStatus["positions"][number]|undefined};
 function need(v:unknown):asserts v{if(!v)throw Error("unverified");}
+const hash=(v:unknown)=>createHash("sha256").update(canonical(v)).digest("hex");
+function receipts(journal:Journal,id:string):Receipt[]{
+  return journal.fills.filter(f=>f.clientId===id).map(f=>({id:f.venueId,digest:hash(f.facts)})).sort((a,b)=>a.id.localeCompare(b.id));
+}
+function preserves(before:Receipt[],after:Receipt[]){
+  return Array.isArray(before)&&new Set(before.map(f=>f.id)).size===before.length&&
+    before.every(f=>after.some(x=>x.id===f.id&&x.digest===f.digest));
+}
+function terminalDigest(c:StageCut,o:Classified){
+  const i=c.journal.intents.find(i=>i.clientId===o.clientId)!;
+  const last=i.observed as {rawState?:unknown;remaining?:unknown;venueId?:unknown};
+  return hash({clientId:o.clientId,venueOrderId:o.venueOrderId,state:i.state,terms:i.terms,
+    rawState:last.rawState,remaining:last.remaining,receipts:receipts(c.journal,o.clientId)});
+}
 function qualify(c:StageCut):Qualified{
   const {scope,bot,snapshot,journal,now}=c,asOf=Date.parse(c.accountStamp);
   need(sameOrderScope(scope,c.authenticatedScope)&&c.accountConnected===true&&c.accountError===false&&
@@ -117,13 +132,15 @@ export function latchStagedProtection(c:StageCut,episodeId:string):ProtectionEpi
       product:c.bot.instrumentId,symbol:c.bot.symbol,entryClientId:order.clientId,entryVenueId:order.venueOrderId,
       entrySide:order.side,entryLots:order.size,breachAt:c.accountStamp,breachLots:String(q.lots),
       breachEntry:position.entryPrice,breachMark:position.markPrice,stopLossPct:c.bot.stopLossPct,
-      breachDigest:createHash("sha256").update(canonical({scope:c.scope,botId:c.bot.id,botRevision:c.bot.revision,
-        stopLossPct:c.bot.stopLossPct,stamp:c.accountStamp,snapshot:c.snapshot,journal:c.journal,index:c.index})).digest("hex"),
-      phase:"latched",version:1,close:null};
+      breachDigest:hash({scope:c.scope,botId:c.bot.id,botRevision:c.bot.revision,
+        stopLossPct:c.bot.stopLossPct,stamp:c.accountStamp,snapshot:c.snapshot,journal:c.journal,index:c.index}),
+      phase:"latched",version:1,close:null,lastObservedAt:c.accountStamp,entryReceipts:receipts(c.journal,order.clientId),
+      closeReceipts:[],entryTerminalDigest:null};
   }catch{return null;}
 }
-function advance(e:ProtectionEpisode,phase:Phase,effect:Extract<Decision,{kind:"advance"}>["simulatedEffect"],close=e.close):Decision{
-  return {kind:"advance",episode:{...structuredClone(e),phase,version:e.version+1,close},simulatedEffect:effect};
+function advance(e:ProtectionEpisode,phase:Phase,effect:Extract<Decision,{kind:"advance"}>["simulatedEffect"],
+  observed:Pick<ProtectionEpisode,"entryReceipts"|"closeReceipts"|"entryTerminalDigest"|"lastObservedAt">,close=e.close):Decision{
+  return {kind:"advance",episode:{...structuredClone(e),...structuredClone(observed),phase,version:e.version+1,close},simulatedEffect:effect};
 }
 // Pure transition. The disposable ledger CAS must durably commit each claim
 // before its fake transport sees the effect. On lost acknowledgement or
@@ -136,39 +153,47 @@ export function decideStagedProtection(e:ProtectionEpisode,c:StageCut,closeClien
     need(e.revision===protectionEpisodeRevision&&uuid.test(e.id)&&/^[a-f0-9]{64}$/.test(e.breachDigest)&&sameOrderScope(e.scope,c.scope)&&
       e.botId===c.bot.id&&e.botRevision===c.bot.revision&&e.product===c.bot.instrumentId&&e.symbol===c.bot.symbol&&
       e.stopLossPct===c.bot.stopLossPct&&positive(e.stopLossPct)&&Number.isSafeInteger(e.version)&&e.version>0&&e.version<Number.MAX_SAFE_INTEGER&&
-      Date.parse(c.accountStamp)>=Date.parse(e.breachAt)&&positive(e.breachEntry)&&positive(e.breachMark)&&
+      Date.parse(c.accountStamp)>=Date.parse(e.lastObservedAt)&&Date.parse(e.lastObservedAt)>=Date.parse(e.breachAt)&&positive(e.breachEntry)&&positive(e.breachMark)&&
       integer.test(e.breachLots)&&BigInt(e.breachLots)!==0n&&/^[1-9]\d{0,14}$/.test(e.entryLots)&&
       (e.entrySide==="buy"?BigInt(e.breachLots)>0n&&BigInt(e.breachLots)<BigInt(e.entryLots):e.entrySide==="sell"&&BigInt(e.breachLots)<0n&&-BigInt(e.breachLots)<BigInt(e.entryLots))&&
       protectionMove(Number(e.breachEntry),Number(e.breachMark),Number(e.breachLots))<=-Number(e.stopLossPct));
     if(e.phase==="complete"||e.phase==="residual_requires_review")return wait("residual");
     const q=qualify(c),entry=q.orders[0]!;
     need(entry.clientId===e.entryClientId&&entry.venueOrderId===e.entryVenueId&&entry.side===e.entrySide&&entry.size===e.entryLots);
+    const entryReceipts=receipts(c.journal,entry.clientId),closeReceipts=e.close?receipts(c.journal,e.close.clientId):[];
+    need(preserves(e.entryReceipts,entryReceipts)&&preserves(e.closeReceipts,closeReceipts));
+    const entryTerminalDigest=entry.kind==="terminal"?terminalDigest(c,entry):null;
+    need(e.entryTerminalDigest===null||e.entryTerminalDigest===entryTerminalDigest);
+    if(e.phase==="entry_terminal"||e.phase==="close_claimed")need(e.entryTerminalDigest!==null);
+    const observed={entryReceipts,closeReceipts,entryTerminalDigest,lastObservedAt:c.accountStamp};
+    const newReceipts=entryReceipts.length>e.entryReceipts.length||closeReceipts.length>e.closeReceipts.length;
+    const observeOrWait=():Decision=>newReceipts?advance(e,e.phase,null,observed):wait("already_claimed");
     // Latch stays in force even if the mark has subsequently recovered.
     if(e.phase==="latched"){
       need(q.orders.length===1&&e.close===null);
-      if(entry.kind==="terminal")return advance(e,"entry_terminal",null);
+      if(entry.kind==="terminal")return advance(e,"entry_terminal",null,observed);
       if(c.quotaAdmitted!==true)return wait("quota");
-      return advance(e,"cancel_claimed",{kind:"cancel",venueOrderId:e.entryVenueId});
+      return advance(e,"cancel_claimed",{kind:"cancel",venueOrderId:e.entryVenueId},observed);
     }
     if(e.phase==="cancel_claimed"){
       need(q.orders.length===1&&e.close===null);
-      if(entry.kind!=="terminal")return wait("already_claimed");
-      return advance(e,"entry_terminal",null);
+      if(entry.kind!=="terminal")return observeOrWait();
+      return advance(e,"entry_terminal",null,observed);
     }
     if(e.phase==="entry_terminal"){
       need(q.orders.length===1&&entry.kind==="terminal"&&e.close===null);
-      if(q.lots===0n)return advance(e,"complete",null);
+      if(q.lots===0n)return advance(e,"complete",null,observed);
       if(c.quotaAdmitted!==true)return wait("quota");
       need(client.test(closeClientId)&&closeClientId!==e.entryClientId);
       const close:Close={clientId:closeClientId,side:q.lots>0n?"sell":"buy",lots:String(q.lots>0n?q.lots:-q.lots)};
-      return advance(e,"close_claimed",{kind:"reduce_only",...close},close);
+      return advance(e,"close_claimed",{kind:"reduce_only",...close},observed,close);
     }
     need(e.phase==="close_claimed"&&e.close&&client.test(e.close.clientId)&&entry.kind==="terminal");
     // No exact receipt (including lost ACK) cannot establish absence.
-    if(q.orders.length===1)return wait("already_claimed");
+    if(q.orders.length===1)return observeOrWait();
     const exit=q.orders[1]!;
     need(exit.clientId===e.close.clientId&&exit.reduceOnly&&exit.side===e.close.side&&exit.size===e.close.lots);
-    if(exit.kind!=="terminal")return wait("already_claimed");
-    return advance(e,q.lots===0n?"complete":"residual_requires_review",null);
+    if(exit.kind!=="terminal")return observeOrWait();
+    return advance(e,q.lots===0n?"complete":"residual_requires_review",null,observed);
   }catch{return wait("unverified");}
 }

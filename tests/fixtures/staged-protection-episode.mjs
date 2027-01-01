@@ -22,12 +22,13 @@ export function scenario(){
    close2=makeFill(fillIds[3],closeVenueId,"sell","1",base+7000,"98");
  function cut(stage,overrides={}){
    const {step=stage==="partial"?2000:stage==="recovered"?3000:stage==="entry-terminal"?5000:stage==="close-working"?6500:8000,
-     mark=stage==="partial"?"98":"101",...changes}=overrides;
+     mark=stage==="partial"?"98":"101",firstPrice="100",secondPrice="100",firstClosePrice="98",...changes}=overrides;
    const asOf=base+step,stamp=iso(asOf),entryTerminal=!["partial","recovered"].includes(stage);
-   const entryFills=entryTerminal?[entry1,entry2]:[entry1];
+   const first={...entry1,price:firstPrice},second={...entry2,price:secondPrice};
+   const entryFills=stage==="entry-canceled-zero"?[]:stage==="entry-canceled-partial"?[first]:entryTerminal?[first,second]:[first];
    const order=(id,client,side,size,remaining,state,reduceOnly)=>({id,client_order_id:client,product_id:"84",product_symbol:"BTCUSD",
      side,size,unfilled_size:remaining,state,reduce_only:reduceOnly,order_type:"market_order",user_id:scope.venueUserId});
-   const entryOrder=order(entryVenueId,entryClientId,"buy","2",entryTerminal?"0":"1",entryTerminal?"filled":"open",false);
+   const entryOrder=order(entryVenueId,entryClientId,"buy","2",String(2-entryFills.length),stage.startsWith("entry-canceled")?"canceled":entryTerminal?"filled":"open",false);
    const intent=(raw,fills,admittedAt,flatGenesis)=>{
      const identity={...scope,botId:bot.id,product:bot.instrumentId,clientId:raw.client_order_id};
      const terms={action:raw.reduce_only?"close":"open",product:"84",side:raw.side,size:Number(raw.size),limit:null,
@@ -40,10 +41,10 @@ export function scenario(){
    const intents=[intent(entryOrder,entryFills,base,true)],rawOrders=entryTerminal?[]:[entryOrder];
    let remaining=entryFills.length;
    const journalFills=entryFills.map(f=>({venueId:f.id,clientId:entryClientId,facts:f}));
-   if(["close-working","close-terminal","close-partial-terminal"].includes(stage)){
-     const full=stage==="close-terminal",part=stage==="close-partial-terminal";
-     const closeOrder=order(closeVenueId,closeClientId,"sell","2",full?"0":"1",full?"filled":part?"canceled":"open",true);
-     const fs=full?[close1,close2]:[close1];intents.push(intent(closeOrder,fs,base+5001,false));
+   if(["close-working","close-terminal","close-partial-terminal","close-terminal-zero"].includes(stage)){
+     const full=stage==="close-terminal",part=stage==="close-partial-terminal"||stage==="close-terminal-zero",zero=stage==="close-terminal-zero";
+     const closeOrder=order(closeVenueId,closeClientId,"sell","2",full?"0":zero?"2":"1",full?"filled":part?"canceled":"open",true);
+     const firstClose={...close1,price:firstClosePrice};const fs=full?[firstClose,close2]:zero?[]:[firstClose];intents.push(intent(closeOrder,fs,base+5001,false));
      if(!full&&!part)rawOrders.push(closeOrder);
      journalFills.push(...fs.map(f=>({venueId:f.id,clientId:closeClientId,facts:f})));remaining-=fs.length;
    }
