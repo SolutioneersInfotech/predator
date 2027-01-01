@@ -12,9 +12,10 @@ import {verifier} from "../../db/scripts/admin.mjs";
 import {createStagedApiIdentityPorts,stagedApiIdentityRoles} from "../../src/runtime/stagedApiIdentity.ts";
 import {createStagedApiDataPorts,stagedApiDataRoles,apiDataReadWrappers,apiDataWrapperOwner} from "../../src/runtime/stagedApiDataPorts.ts";
 import {futuresRouter} from "../../src/derivatives/api/router.ts";
-import {bindSessionAccounts,experiment} from "../../src/demo/profile.ts";
+import {bindSessionAccounts,experiment,draftTerms} from "../../src/demo/profile.ts";
 import {syntheticExperiment} from "../../src/backtest/synthetic.ts";
 import {createBacktest} from "../../src/backtest/engine.ts";
+import {configHash,strategy as paperStrategy,policy as paperPolicy} from "../../src/paper/config.ts";
 import {hash} from "../../src/backtest/manifest.ts";
 import express from "express";
 const bin=realpathSync(process.argv[2]??"");assert.equal(process.argv.length,3);
@@ -109,9 +110,11 @@ try{
  // TESTNET operator. Confirm requires additional valid draft; not needed
  // for this fixture's bounded read/command role proof.
  const demoPaper=dataPorts.demo("PAPER"),demoBack=dataPorts.demo("BACKTEST"),replay=dataPorts.replay();
- const previewId=randomUUID(),draft={name:"synthetic staged preview"},fingerprint=hash(draft);
+ const previewId=randomUUID(),draft={name:"synthetic staged preview",...draftTerms},fingerprint=hash(draft);
  const saved=await demoPaper.command(actor("PAPER"),"previewBot",previewId,fingerprint,draft);
  assert.equal(saved.command_id,previewId);assert.deepEqual(await demoPaper.command(actor("PAPER"),"previewBot",previewId,fingerprint,draft),saved);
+ const confirmId=randomUUID(),confirm={previewId,draftHash:fingerprint,revision:String(saved.version),configHash,params:paperStrategy.params,policy:paperPolicy};
+ assert.equal((await demoPaper.command(actor("PAPER"),"confirmBot",confirmId,hash(confirm),confirm)).resource_id,confirmId);
  await assert.rejects(demoBack.command(actor("BACKTEST"),"previewBot",previewId,fingerprint,draft),{code:"42501"});
  // Actual B11 scoped synthetic replay enrollment through the existing engine
  // fixture and existing replay gate; no provider network or real order.
@@ -121,6 +124,17 @@ try{
  const holder=randomUUID(),epoch=await replay.claim(principal,runId,holder);assert.ok(epoch);
  const advanced=await engine.advance(holder,epoch);assert.equal(advanced.done,false);assert.equal(advanced.cursor,1);
  assert.equal((await demoBack.read(principal,"run",runId)).cursor,1);
+ let completed;for(let cursor=1;cursor<=fixture.events.length;cursor++){completed=await engine.advance(holder,epoch);if(completed.done)break;}
+ assert.equal(completed?.done,true);assert.ok(completed.result.history.length>0);
+ const replayRaw=clients.find(c=>c.user===stagedApiDataRoles.backtestReplay.role);
+ const bind=async scope=>replayRaw.query("select set_config('ta.tenant_id',$1,false),set_config('ta.account_id',$2,false),set_config('ta.member_id',$3,false)",[scope.tenantId,scope.accountId,scope.memberId]);
+ await bind(principal);assert.ok((await replayRaw.query("select * from ta.fill")).rows.length>0);
+ await bind({...principal,memberId:b.memberId});assert.deepEqual((await replayRaw.query("select * from ta.fill")).rows,[]);
+ await bind({...principal,tenantId:b.tenantId});assert.deepEqual((await replayRaw.query("select * from ta.fill")).rows,[]);
+ await denied(replayRaw,"select tx_id from ta.posting");
+ await denied(replayRaw,"update ta.fill set lots=1");
+ await back.query("create policy fixture_drift on ta.fill for select to public using(true)");
+ try{await assert.rejects(dataPorts.verify(),/unavailable/);}finally{await back.query("drop policy fixture_drift on ta.fill");}
  // Real route through injected store and dedicated token authority; original
  // runtime does not mount it. Authentication is a synthetic current session.
  const app=express();app.use(async(req,res,next)=>{const s=await ports.auth.readPassive(issued.token);bindSessionAccounts(s,a.accounts);res.locals.session=s;res.locals.token=issued.token;next();});
