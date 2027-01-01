@@ -75,7 +75,8 @@ assert not list(control.iterdir())
 # PID namespace. The parent publishes synthetic fixed-file bytes matching
 # that child only; no claim of actual GCP or scan-qualified owner issuance.
 import fcntl,select,signal,uuid
-lock=Path('/tmp')/('fixture-retained-'+uuid.uuid4().hex)
+# Use the already isolated writable tmpfs; the container root is deliberately read-only.
+lock=control/('fixture-retained-'+uuid.uuid4().hex)
 fd=os.open(lock,os.O_CREAT|os.O_EXCL|os.O_RDONLY,0o600);os.close(fd)
 root_r,child_w=os.pipe();child_r,root_w=os.pipe()
 pid=os.fork()
