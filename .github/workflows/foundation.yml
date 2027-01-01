@@ -21,13 +21,16 @@ jobs:
       - run: python3 scripts/scan-secrets.py dist
       - run: python3 -B tests/gcp_deploy.py
       - name: Disposable Linux cross-UID mTLS custody fixture (no network)
+        timeout-minutes: 8
         shell: bash
         run: |
           set -eu
-          docker build -t b29-cross-uid-fixture:local - < tests/fixtures/Dockerfile.cross-uid
-          docker run --rm --network none --read-only --pids-limit 64 --memory 512m \
+          timeout --kill-after=10s 180s docker build -t b29-cross-uid-fixture:local - < tests/fixtures/Dockerfile.cross-uid
+          fixture="b29-cross-uid-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'timeout 20s docker rm -f "$fixture" >/dev/null 2>&1 || true' EXIT
+          timeout --kill-after=10s 90s docker run --rm --name "$fixture" --network none --read-only --pids-limit 64 --memory 512m \
             --security-opt no-new-privileges --cap-drop ALL \
-            --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add FOWNER \
+            --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add KILL \
             --tmpfs /run:rw,noexec,nosuid,nodev,mode=0755 --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 \
             --mount "type=bind,source=$PWD/src,target=/repo/src,readonly" \
             --mount "type=bind,source=$PWD/contracts,target=/repo/contracts,readonly" \
@@ -35,5 +38,5 @@ jobs:
             --mount "type=bind,source=$PWD/node_modules,target=/repo/node_modules,readonly" \
             --mount "type=bind,source=$PWD/package.json,target=/repo/package.json,readonly" \
             --mount "type=bind,source=$PWD/tsconfig.json,target=/repo/tsconfig.json,readonly" \
-            --workdir /repo --env B29_CROSS_UID_DISPOSABLE=1 \
-            b29-cross-uid-fixture:local node --import tsx --test tests/fixtures/b29-cross-uid-hosted.test.mjs
+            --workdir /repo --env B29_CROSS_UID_DISPOSABLE=1 --env UV_THREADPOOL_SIZE=2 \
+            b29-cross-uid-fixture:local node --v8-pool-size=2 --import tsx --test tests/fixtures/b29-cross-uid-hosted.test.mjs
