@@ -8,10 +8,11 @@ export {scopeA,scopeB,tokenA,tokenB,origin,csrf};
 export const keyA="fixture-key-A-1234",secret="fixture-signing-secret-never-disclosed";
 export const enrollRequest=(extra={})=>({protocol:enrollProtocol,operation:"broker-enroll",requestId:randomUUID(),sentAt:Date.now(),token:tokenA,sessionRevision:"1",origin,csrf,fetchSite:"same-origin",input:{provider:"delta-india",environment:"india-testnet",apiKey:keyA,apiSecret:secret},...extra});
 export function mockEnroll(){
- let mode="normal",held=false,settled=0,commits=0;const calls=[];
+ let mode="normal",held=false,settled=0,commits=0,phase=0;const calls=[];
  const session=t=>{const scope=t===tokenA?scopeA:t===tokenB?scopeB:null;return scope?{tenantId:scope.tenantId,userId:scope.memberId,sessionRevision:"1",expiresAt:new Date(Date.now()+60000).toISOString(),csrfToken:csrf,permissions:[ "bot.manage","audit.read","account.read"]}:null;};
  const auth={readPassive:async t=>session(t),withSession:async(t,s,work)=>{
-  if(mode==="revoked"||session(t)?.tenantId!==s.tenantId||mode==="revoke-after"&&calls.length||mode==="revoke-disclose"&&commits)throw Error("unauthorized");
+  phase++;
+  if(mode==="revoked"||session(t)?.tenantId!==s.tenantId||mode==="revoke-after"&&phase===2||mode==="revoke-disclose"&&phase===3)throw Error("unauthorized");
   held=true;try{return await work();}finally{held=false;}
  }};
  const service={enroll:async(scope,input,fence)=>{
@@ -28,7 +29,7 @@ export function mockEnroll(){
   return mode==="substitute"?{...result,accountHint:"different"}:result;
  }};
  const dispatch=createEnrollDispatcher(service,auth,origin,()=>mode!=="disabled");
- return {dispatch:async(...args)=>{try{return await dispatch(...args);}finally{settled++;}},calls:()=>calls,settled:()=>settled,commits:()=>commits,mode:v=>{mode=v;}};
+ return {dispatch:async(...args)=>{try{return await dispatch(...args);}finally{settled++;}},calls:()=>calls,settled:()=>settled,commits:()=>commits,mode:v=>{mode=v;phase=0;}};
 }
 const peer=(dir,own,remote)=>({...config(dir,own,remote),path:dir+"/enroll.sock"});
 if(process.argv[2]==="enroll-kernel"){

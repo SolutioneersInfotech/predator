@@ -21,7 +21,7 @@ test("staged credential enrollment exact ABI, token scope, capability and saniti
  assert.equal(JSON.parse(await f.dispatch(encodeEnroll(enrollRequest({sentAt:Date.now()-16000})))).code,"expired");
  f.mode("disabled");assert.deepEqual(await call(enrollRequest()),{ok:false,code:"unavailable"});
  f.mode("revoked");assert.deepEqual(await call(enrollRequest()),{ok:false,code:"forbidden"});
- for(const mode of ["bad","error","unfenced","substitute","flag-after","revoke-after","revoke-disclose"]){f.mode(mode);const result=await call(enrollRequest());assert.ok(!result.ok);assert.ok(["forbidden","outcome_unknown"].includes(result.code));}
+ for(const mode of ["bad","error","unfenced","substitute","flag-after","revoke-after","revoke-disclose"]){f.mode(mode);const before=f.commits(),result=await call(enrollRequest());assert.deepEqual(result,{ok:false,code:"outcome_unknown"});if(mode==="revoke-after")assert.equal(f.commits(),before);if(mode==="revoke-disclose")assert.equal(f.commits(),before+1);}
  assert.equal(JSON.parse(await bindPrivateEnrollProtocol(f.dispatch)(encodeControlRead(request("board")))).code,"invalid_request");
  assert.equal(JSON.parse(await bindPrivateReadProtocol(f.dispatch)(encodeEnroll(a))).code,"invalid_request");
  for(const value of [{...broker,lastError:secret},{...broker,accountHint:keyA},{...broker,apiSecret:secret}]) {
