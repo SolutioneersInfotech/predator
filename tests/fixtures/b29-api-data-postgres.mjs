@@ -163,7 +163,7 @@ try{
  // explicitly mocked; real split-UID mTLS is a separate hosted rehearsal.
  await dataPorts.close();await ports.close();
  ports=await createStagedApiIdentityPorts(env);dataPorts=await createStagedApiDataPorts(env);
- const stagedEnv={...env,TA_ORIGIN:"https://tradeastra.solutioneers.in",TA_OIDC_ISSUER:"https://auth.solutioneers.in",TA_OIDC_CLIENT_ID:"fixture-web",
+ const stagedEnv={...env,TA_ORIGIN:"https://tradeastra.solutioneers.in",TA_OIDC_ISSUER:"https://auth.solutioneers.in",TA_OIDC_CLIENT_ID:"fixture-web",TA_WORKSPACE_SECRET_KEY:pw(),
   TA_MARKET_PICKS:"1",TA_INTELLIGENCE_PICKS:"1",TA_ONCHAIN_SPOT_PICKS:"1",TA_SYNTHETIC_PICKS:"1",TA_STRATEGY_SIMULATION:"1"};
  const health={fresh:false,state:"disconnected",lastVerifiedAt:null,failures:0,retryAt:null};
  const calls=[],watchCalls=[];let available=true,marker="a".repeat(64),peerBarrier,peerEntered,releaseHealthy;
@@ -171,7 +171,33 @@ try{
  const clientsMock={read:async r=>{if(r.operation==="watch-watermark"){watchCalls.push(r);return {ok:true,value:marker};}calls.push(r);assert.equal(r.operation,"sync-health");return {ok:true,value:health};},
   command:noMutation,admission:noMutation,retirement:noMutation,refresh:noMutation,reveal:noMutation,enroll:noMutation,disconnect:noMutation};
  const issuerMock={clientId:"fixture-web",authorizationEndpoint:"https://auth.solutioneers.in/authorize",exchange:async()=>({issuer:a.issuer,subject:a.subject,tenantId:a.tenantId})};
- composition=await assembleStagedApi(stagedEnv,ports,dataPorts,clientsMock,issuerMock,async()=>{if(peerBarrier){peerEntered?.();await peerBarrier;}if(!available)throw Error("fixture unavailable");});
+ // Every provider request stays in this deterministic mock. No live
+ // credentials, browser exchange, WebSocket, quote or order reaches a venue.
+ const providerCalls=[],fixtureSecret=pw(),fixtureToken=pw(),fixtureAccount="U1";
+ let marketEntered,marketRelease,holdMarket=false;
+ const providerMock=async(input,init)=>{
+  const url=new URL(input),method=init?.method??"GET";providerCalls.push([url.origin,url.pathname,method]);
+  assert.equal(init?.redirect,"error");
+  if(url.origin==="https://api.upstox.com"){
+   if(url.pathname==="/v2/login/authorization/token"){
+    assert.equal(method,"POST");assert.equal(init.body.get("client_secret"),fixtureSecret);
+    return Response.json({user_id:fixtureAccount,access_token:fixtureToken});
+   }
+   assert.equal(method,"GET");assert.equal(init.headers.Authorization,"Bearer "+fixtureToken);
+   if(url.pathname==="/v2/user/profile")return Response.json({status:"success",data:{broker:"UPSTOX",user_id:fixtureAccount,is_active:true}});
+   if(url.pathname==="/v2/instruments/search")return Response.json({status:"success",data:[{instrument_key:"NSE_EQ|INE002A01018",exchange:"NSE",segment:"NSE_EQ",isin:"INE002A01018",trading_symbol:"RELIANCE",instrument_type:"EQ",tick_size:"5",lot_size:"1"}],meta_data:{page:{page_number:1,total_pages:1}}});
+  }
+  if(url.origin==="https://cdn-ind.testnet.deltaex.org"){
+   assert.equal(method,"GET");assert.equal(init.headers,undefined);
+   if(url.pathname==="/v2/tickers")return Response.json({success:true,result:[{symbol:"BTCUSD",contract_type:"perpetual_futures",underlying_asset_symbol:"BTC",close:"100",timestamp:String(Date.now()*1000)}]});
+   if(url.pathname==="/v2/history/candles"){
+    if(holdMarket){marketEntered();await new Promise(resolve=>marketRelease=resolve);}
+    return Response.json({success:true,result:[{time:Number(url.searchParams.get("start")),open:"100",high:"102",low:"99",close:"101",volume:"1"}]});
+   }
+  }
+  throw Error("Unexpected fixture provider request");
+ };
+ composition=await assembleStagedApi(stagedEnv,ports,dataPorts,clientsMock,issuerMock,async()=>{if(peerBarrier){peerEntered?.();await peerBarrier;}if(!available)throw Error("fixture unavailable");},providerMock);
  let composedServer=await new Promise(resolve=>{const s=composition.app.listen(0,"127.0.0.1",()=>resolve(s));});
  try{
   let base="http://127.0.0.1:"+composedServer.address().port;
@@ -216,11 +242,61 @@ try{
    const response=await get(path,csrf);assert.equal(response.status,200,path);
    assert.equal(response.headers.get("cache-control")?.includes("no-store"),true);
   }
-  const access=await get("/api/v1/workspace-access");assert.equal(access.status,200);assert.equal((await access.json()).protectedStorage,false);
+  const access=await get("/api/v1/workspace-access");assert.equal(access.status,200);assert.equal((await access.json()).protectedStorage,true);
   assert.equal((await post("/api/v1/demo/paper/"+b.accounts.PAPER+"/advance",{},csrf)).status,404);
   assert.equal((await post("/api/v1/demo/paper/"+a.accounts.PAPER+"/advance",{},csrf)).status,503);
-  assert.equal((await post("/api/v1/workspace-access",{action:"save"},csrf)).status,503);
-  assert.equal((await get("/api/v1/market")).status,503);
+  const vault="/api/v1/workspace-access",brokers="/api/v1/broker-connections";
+  const save={action:"save",previous:null,environment:"upstox-read",accountId:fixtureAccount,expires:Date.now()+3600000,consent:true,clientId:"fixture-app",secret:fixtureSecret};
+  assert.equal((await anonymous(vault)).status,401);
+  assert.equal((await post(vault,save)).status,403);
+  assert.equal((await post(vault,{...save,environment:"india-production"},csrf)).status,403);
+  assert.equal((await post(vault,save,csrf)).status,200);
+  assert.equal((await post(vault,save,csrf)).status,409);
+  const saved=(await (await get(vault)).json()).saved;
+  assert.equal(saved.length,1);assert.equal(saved[0].environment,"upstox-read");
+  const record=(await paper.query("select sealed,fingerprint,tenant_id,member_id from ta.workspace_broker where tenant_id=$1 and member_id=$2",[a.tenantId,a.memberId])).rows[0];
+  assert.equal(record.tenant_id,a.tenantId);assert.equal(record.member_id,a.memberId);
+  assert.ok(!record.sealed.includes(fixtureSecret)&&!record.fingerprint.includes(fixtureSecret));
+  const bSession=await ports.auth.issue(b.issuer,b.subject,b.tenantId),other={Cookie:"__Host-ta_session="+bSession.token};
+  assert.deepEqual((await (await get(vault,other)).json()).saved,[]);
+  assert.equal((await post(vault,{action:"forget",environment:"upstox-read",previous:saved[0].revision},{...other,"X-CSRF-Token":bSession.session.csrfToken})).status,409);
+  const directory=await (await get(brokers)).json();
+  assert.ok(directory.items.every(i=>i.execution===false));
+  assert.ok(!directory.items.some(i=>["india-production","groww-read","breeze-read"].includes(i.environment)));
+  assert.ok(!JSON.stringify(directory).includes(fixtureSecret));assert.equal(providerCalls.length,0);
+  assert.equal((await get(brokers+"/upstox/read?resource=search&query=RELIANCE")).status,403);
+  const connect=await post(brokers+"/upstox/connect",{environment:"upstox-read"},csrf);
+  assert.equal(connect.status,200);const authorize=new URL((await connect.json()).authorizationUrl);
+  assert.equal(authorize.origin,"https://api.upstox.com");assert.equal(providerCalls.length,0);
+  const brokerCallback=brokers+"/upstox/callback?code=fixture&state="+encodeURIComponent(authorize.searchParams.get("state"));
+  assert.equal((await get(brokerCallback,other)).status,403);assert.equal(providerCalls.length,0);
+  assert.equal((await get(brokerCallback)).status,303);assert.equal((await get(brokerCallback)).status,403);
+  const path=brokers+"/upstox/read?resource=search&query=RELIANCE";
+  const observation=await get(path);assert.equal(observation.status,200);
+  assert.ok(!JSON.stringify(await observation.json()).includes(fixtureToken));
+  assert.equal((await get(path,other)).status,403);
+  assert.equal((await post(brokers+"/upstox/disconnect",{environment:"upstox-read"},csrf)).status,204);
+  assert.equal((await get(path)).status,403);
+  assert.equal((await post(vault,{action:"forget",environment:"upstox-read",previous:saved[0].revision},csrf)).status,200);
+  assert.deepEqual((await (await get(vault)).json()).saved,[]);
+  assert.equal((await paper.query("select count(*)::int as n from ta.workspace_broker where tenant_id=$1 and member_id=$2",[a.tenantId,a.memberId])).rows[0].n,0);
+  assert.equal((await anonymous("/api/v1/market")).status,401);
+  const market=await get("/api/v1/market?classification=v1");assert.equal(market.status,200);
+  assert.equal((await market.json()).quotes[0].symbol,"BTCUSD");
+  assert.equal((await get("/api/v1/market/intelligence")).status,503);
+  // Revoke another member while an authorized public market request waits.
+  // No session DB transaction is retained during provider I/O; final fence
+  // denies disclosure even though the bounded provider mock returned.
+  let enterMarket;const marketWaiting=new Promise(resolve=>enterMarket=resolve);marketEntered=enterMarket;holdMarket=true;
+  const pendingMarket=get("/api/v1/market?symbol=BTCUSD&frame=5m",other);
+  await Promise.race([marketWaiting,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error("market checkpoint unavailable")),5000);t.unref();})]);
+  await ports.auth.revoke(bSession.token,bSession.session.csrfToken);marketRelease();
+  assert.equal((await pendingMarket).status,403);holdMarket=false;
+  assert.deepEqual(providerCalls.slice(0,3).map(x=>x.slice(1)),[["/v2/login/authorization/token","POST"],["/v2/user/profile","GET"],["/v2/instruments/search","GET"]]);
+  const marketCalls=providerCalls.slice(3);
+  assert.ok(marketCalls.every(x=>x[0]==="https://cdn-ind.testnet.deltaex.org"&&x[2]==="GET"));
+  assert.equal(marketCalls.filter(x=>x[1]==="/v2/history/candles").length,1);
+  assert.ok(marketCalls.filter(x=>x[1]==="/v2/tickers").length>=1&&marketCalls.filter(x=>x[1]==="/v2/tickers").length<=2);
   assert.equal((await post("/api/v1/ws-tickets",{},csrf)).status,503);
   const monitoring=await get("/api/v1/testnet/sync-health");
   assert.equal(monitoring.status,200);assert.deepEqual(await monitoring.json(),health);

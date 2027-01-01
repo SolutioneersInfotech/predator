@@ -23,6 +23,8 @@ import {validateSplitApiProfile,type SplitConfigAttestation} from "./splitConfig
 import {mergeBindings} from "./config.js";
 import {selfProfile} from "./selfProfile.js";
 import {pendingInvitation,workspaceAccess} from "./workspaceAccess.js";
+import {brokerConnections} from "../brokers/upstox/router.js";
+import {marketRouter} from "./market.js";
 
 type Identity=Awaited<ReturnType<typeof createStagedApiIdentityPorts>>;
 type Data=Awaited<ReturnType<typeof createStagedApiDataPorts>>;
@@ -65,10 +67,10 @@ function validate(options:StagedOptions){
 // Trusted already-constructed internal component assembly. Local synthetic PG
 // fixture supplies mocked kernel replies here, never alternate role credentials.
 // Only the explicit public factory below builds actual private mTLS clients.
-export function assembleStagedApi(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>){
- return assemble(env,identity,data,clients,issuer,peerReady,"fixture_unverified");
+export function assembleStagedApi(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,request:typeof fetch=async()=>{throw unavailable();}){
+ return assemble(env,identity,data,clients,issuer,peerReady,"fixture_unverified",request,()=>{throw unavailable();});
 }
-async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned"){
+async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned",request:typeof fetch,connect?:Parameters<typeof brokerConnections>[5]){
  const origin=env.TA_ORIGIN;
  let closed=false,ready=false,attached=false,checking:Promise<boolean>|undefined,closing:Promise<void>|undefined;
  let closeStreams=()=>{};
@@ -92,7 +94,10 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
  })();};
  try{
   if(Object.keys(env).some(k=>/^TA_TESTNET_|^B(?:04|09|10|12|15)_/.test(k))||!origin||origin!=="https://tradeastra.solutioneers.in"||
-    env.TA_OIDC_CLIENT_ID!==issuer.clientId||new URL(issuer.authorizationEndpoint).origin!==env.TA_OIDC_ISSUER)throw unavailable();
+    env.TA_OIDC_CLIENT_ID!==issuer.clientId||new URL(issuer.authorizationEndpoint).origin!==env.TA_OIDC_ISSUER||
+    !env.TA_WORKSPACE_SECRET_KEY||env.TA_WORKSPACE_SECRET_KEY.length<32||
+    Object.entries(env).some(([k,v])=>k!=="TA_WORKSPACE_SECRET_KEY"&&v===env.TA_WORKSPACE_SECRET_KEY)||
+    [env.TA_DELTA_INDIA_PRODUCTION_READ,env.TA_GROWW_PRODUCTION_READ,env.TA_BREEZE_PRODUCTION_READ].some(v=>v==="1"))throw unavailable();
   if(!await verify())throw unavailable();
   const scope=async(s:{tenantId:string;userId:string})=>{
    const rows=mergeBindings([],await directory.list(undefined,undefined,s.tenantId,s.userId),
@@ -111,13 +116,21 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   const bots=botRouter(env,auth,()=>data.futures("PAPER",4));disposers.push(bots.close);
   const picks=picksRouter(env,auth,directory,{store:data.futures("PAPER"),spot:data.spot(),intelligence:data.intelligence()});disposers.push(picks.close);
   const strategy=strategyDailyRouter(env,auth,data.strategy());disposers.push(strategy.close);
-  // Keep workspace identity operations, but no credential save/delete or
-  // provider connection route (no local execution vault or retail call).
-  const access=workspaceAccess(directory,auth,undefined);
-  extension.use("/workspace-access",(req,res,next)=>{
-   if(req.method==="GET"||req.method==="POST"&&["rename","invite","dismiss","join","cancel","remove","role"].includes(req.body?.action))return next();
-   return noStoreUnavailable(req,res);
-  },access.router);
+  // Use only the expressly separate workspace credential key; the dedicated
+  // directory lane already fences scoped workspace_control operations. No
+  // TESTNET key or store is present in this API process.
+  const access=workspaceAccess(directory,auth,env.TA_WORKSPACE_SECRET_KEY,false,{},true);
+  const connections=brokerConnections(env,origin,auth,request,Date.now,connect,access,undefined,true);
+  disposers.push(()=>connections.close());
+  extension.use("/workspace-access",access.router);
+  extension.use("/broker-connections",connections.router);
+  // Public REST only. A final current session fence runs after the bounded
+  // provider read, never while waiting for that read. Intelligence licensed
+  // grants, news and public/private socket parity remain separate work.
+  extension.use("/market/intelligence",noStoreUnavailable);
+  extension.use("/market",marketRouter(request,Date.now,undefined,async(token,session)=>{
+   try{await auth.withSession(token,session,async()=>{});return !closed&&ready&&!checking;}catch{return false;}
+  }));
   extension.use("/profile",selfProfile(directory,auth));
   extension.use("/notifications",picks.notifications.router);
   extension.use("/strategy-backtests",strategy.router);
@@ -126,7 +139,7 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   extension.use("/expert-picks",picks.router);
   extension.use("/testnet",createStagedTestnetHttpRouter(clients,auth,origin,()=>ready&&!closed&&!checking));
   // Other provider surfaces remain uncomposed. Tickets require explicit attachment.
-  extension.use(["/market","/broker-connections","/copilot","/snapshots"],noStoreUnavailable);
+  extension.use(["/copilot","/snapshots"],noStoreUnavailable);
   extension.use("/ws-tickets",(req,res,next)=>attached&&ready&&!closed?next():noStoreUnavailable(req,res));
   extension.use(scoped.router);
   const ingress=(req:IncomingMessage)=>req.socket.remoteAddress==="127.0.0.1"&&req.headers["x-forwarded-proto"]==="https"&&
@@ -166,6 +179,11 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
     privateTransport:available?transportStatus:"unavailable",live:false,productionActivated:false,executionHealth:"unverified"});
   });
   app.post("/api/v1/workspace-invitation",...pendingInvitation(origin));
+  // Existing exact cross-site callbacks bind to current cookie, one-use state
+  // and protected workspace record; they never issue an app session.
+  app.get(connections.callback,connections.finish);
+  app.get("/api/v1/broker-connections/kite/callback",connections.kiteFinish);
+  app.get("/api/v1/broker-connections/fyers/callback",connections.fyersFinish);
   app.use("/api/v1",sessionRouter(origin,auth,streams,issuer,extension));
   app.use(noStoreUnavailable);
   app.use((_err:unknown,req:express.Request,res:express.Response,_next:express.NextFunction)=>noStoreUnavailable(req,res));
@@ -195,7 +213,7 @@ export async function createStagedApiComposition(options:StagedOptions){
    const row=(await directory.list(iss,sub))[0];if(row?.state==="revoked")throw unavailable();
    return row??await directory.enroll(iss,sub);
   });
-  return await assemble(env,identity,data,clients,issuer,ready,"peer_tls_pinned");
+  return await assemble(env,identity,data,clients,issuer,ready,"peer_tls_pinned",fetch);
  }catch{
   await Promise.allSettled([identity?.close(),data?.close()]);throw unavailable();
  }
