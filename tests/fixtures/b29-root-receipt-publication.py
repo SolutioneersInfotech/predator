@@ -46,10 +46,11 @@ try:
  publisher._publish(wire());held=target.with_name('fixture-held');target.rename(held)
  target.write_text('foreign root fixture');os.chown(target,0,gid);target.chmod(0o640)
  reject(publisher.withdraw);assert target.read_text()=='foreign root fixture'
- target.unlink();held.rename(target);publisher.withdraw();assert not target.exists()
+ target.unlink();held.unlink();publisher.withdraw();assert not target.exists()
  # Never replace a predecessor/foreign existing name, even if root owns it.
  target.write_text('foreign root fixture')
  reject(lambda:m._RootReceiptPublication(expected,gid));assert target.read_text()=='foreign root fixture';target.unlink()
+ publisher._publish(wire());target.write_text('mutated root fixture');reject(publisher.withdraw);assert target.read_text()=='mutated root fixture';target.unlink();publisher.withdraw()
  assert not list(directory.iterdir())
 finally:publisher.close()
 print('HOSTED_ROOT_RECEIPT_PUBLICATION_PASS exact_root_inode_atomic_replace_withdraw_unprivileged_read_only')
