@@ -2525,3 +2525,39 @@ test("disconnect proves each zero bot and one account-wide receipt set for seque
     }finally{await svc.close();}
   }
 });
+
+test("account closure history includes manual trades and counts cumulative realized only once",async t=>{
+ const store=createMemoryStore(),scope={tenantId:randomUUID(),memberId:randomUUID()};
+ const clock=1700000000000;
+ const fill=(id,side,size,after,pnl)=>({id:String(id),product_id:27,product_symbol:"BTCUSD",user_id:42,
+   side,size,price:"101",settling_asset_symbol:"USD",created_at:(clock-5000+id)*1000,
+   meta_data:{new_position:{size:after,realized_pnl:pnl}}});
+ const fills=[fill(3,"sell",1,0,"-0.300000000000000001"),fill(2,"sell",1,1,"-0.2"),fill(1,"buy",2,2,"0")];
+ const mock=mockDeltaTransport({position:()=>[],fills:()=>fills});
+ const svc=createTestnetService(SECRET_ENV,store,mock.fn,()=>clock);t.after(()=>svc.close());
+ await svc.enroll(scope,{apiKey:"testkey1234",apiSecret:"testsecret1234"});
+ const result=await svc.performance(scope,true);
+ assert.deepEqual(result.closedPositions?.byCurrency,[{currency:"USD",value:"-0.300000000000000001",closes:1}]);
+ assert.ok(futuresValid("TestnetPerformance",result));
+ assert.equal((await svc.performance(scope)).closedPositions,undefined);
+});
+
+test("incremental account closures preserve exact zeros and reject incomplete or conflicting receipts",async()=>{
+ const {closureHistory}=await import("../src/testnet/performance.ts");
+ const {performanceResponse}=await import("../src/testnet/performanceResponse.ts");
+ const fills=[1,2,3,4].map(id=>({id:String(id),createdAt:id,productId:"27",side:id%2?"buy":"sell",size:"1"}));
+ const raw=fills.map(f=>({id:f.id,product_id:27,settling_asset_symbol:"USD",
+   meta_data:{new_position:{size:Number(f.id)%2,realized_pnl:f.id==="2"?"0.1":"-0.1"}}}));
+ const read=(page,prior,n=4)=>closureHistory(page,prior,fills.slice(0,n),[],[],new Date(10).toISOString(),"42",x=>x*1000);
+ const prior=read(raw.slice(0,2),undefined,2);
+ const result=read(raw.slice(2),prior);
+ assert.deepEqual(result.summary.byCurrency,[{currency:"USD",value:"0",closes:2}]);
+ const response={closedPositions:result.summary};
+ assert.deepEqual(performanceResponse(response),{});
+ assert.equal(performanceResponse(response,"application/json; history=closed-positions-v1"),response);
+ assert.equal(read(raw.slice(1)),undefined);
+ raw[1].meta_data.new_position.realized_pnl="10";
+ assert.equal(read(raw,prior),undefined);
+ delete raw[3].meta_data.new_position.realized_pnl;
+ assert.equal(read(raw),undefined);
+});

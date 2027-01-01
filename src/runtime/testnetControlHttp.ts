@@ -1,3 +1,4 @@
+import {performanceResponse} from "../testnet/performanceResponse.js";
 // Staged standalone HTTP router. No registration in production runtime.
 // Uses the existing authorized middleware's token/session; never instantiates
 // a local TESTNET service, store, signing key, or fallback provider path.
@@ -57,7 +58,7 @@ export function createStagedTestnetHttpRouter(clients:Clients,auth:Authority,ori
     const keys=Object.keys(req.query);
     try{
       if(keys.length&&(keys.length!==1||req.query.accountPnlEvidence!=="v1"))throw rejected("Invalid performance request.");
-      return sendChecked(res,"TestnetPerformance",await context(req,res).performance(keys.length===1));
+      return sendChecked(res,"TestnetPerformance",performanceResponse(await context(req,res).performance(keys.length===1),req.get("Accept")));
     }catch(e){return sendError(res,e);}
   });
   router.get("/broker",async(req,res)=>{
