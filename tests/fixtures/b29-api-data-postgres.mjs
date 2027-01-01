@@ -270,7 +270,7 @@ try{
   assert.equal(authorize.origin,"https://api.upstox.com");assert.equal(providerCalls.length,0);
   const brokerCallback=brokers+"/upstox/callback?code=fixture&state="+encodeURIComponent(authorize.searchParams.get("state"));
   assert.equal((await get(brokerCallback,other)).status,403);assert.equal(providerCalls.length,0);
-  assert.equal((await get(brokerCallback)).status,303);assert.equal((await get(callback)).status,403);
+  assert.equal((await get(brokerCallback)).status,303);assert.equal((await get(brokerCallback)).status,403);
   const path=brokers+"/upstox/read?resource=search&query=RELIANCE";
   const observation=await get(path);assert.equal(observation.status,200);
   assert.ok(!JSON.stringify(await observation.json()).includes(fixtureToken));
