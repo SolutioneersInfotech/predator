@@ -364,12 +364,12 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
 
     // Only a verified flat account may lose its credentials. The caller
     // holds the exact canonical venue lock; no exchange I/O occurs here.
-    async deleteBrokerVerified(scope:TestnetScope,expected:{venueUserId:string;generation:string;lastVerifiedAt:string;snapshot:TestnetBrokerStatus},
+    async deleteBrokerVerified(scope:TestnetScope,expected:{venueUserId:string;generation:string;lastVerifiedAt:string;readStartedAt:number;snapshot:TestnetBrokerStatus},
       verifyJournal:(ids:readonly string[])=>Promise<boolean>):Promise<boolean>{
       const held=lockedConnection.getStore(),lock=executionLock.getStore();
       if(!held||!lock?.active||lock.pending||transaction.getStore()||lock.venue!==expected.venueUserId||
          lock.tenantId!==scope.tenantId||lock.memberId!==scope.memberId)throw new TestnetBusyError();
-      const args=[scope.tenantId,scope.memberId,expected.generation,expected.venueUserId,expected.lastVerifiedAt,JSON.stringify(expected.snapshot)];
+      const args=[scope.tenantId,scope.memberId,expected.generation,expected.venueUserId,expected.lastVerifiedAt,JSON.stringify(expected.snapshot),expected.readStartedAt];
       const apply=async()=>{
         let committed=false;
         try{
@@ -414,6 +414,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
             where tenant_id=$1 and member_id=$2 and generation=$3 and verified_venue_id=$4
               and last_verified_at=$5 and state='connected' and last_error is null and snapshot=$6::jsonb
               and last_verified_at between clock_timestamp()-interval '15 seconds' and clock_timestamp()
+              and to_timestamp($7::double precision/1000) between clock_timestamp()-interval '15 seconds' and last_verified_at
               and snapshot->>'state'='connected' and snapshot->'orders'='[]'
               and jsonb_typeof(snapshot->'positions')='array'
               and not exists(select from jsonb_array_elements(snapshot->'positions') p where coalesce(p->>'size','') !~ '^0([.]0+)?$')
@@ -432,6 +433,7 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
             where tenant_id=$1 and member_id=$2 and generation=$3 and verified_venue_id=$4
               and last_verified_at=$5 and snapshot=$6::jsonb and state='connected' and last_error is null
               and last_verified_at between clock_timestamp()-interval '15 seconds' and clock_timestamp()
+              and to_timestamp($7::double precision/1000) between clock_timestamp()-interval '15 seconds' and last_verified_at
               and not exists(select from ta_testnet.bot b where (b.tenant_id,b.member_id)=(a.tenant_id,a.member_id) and b.stop_pending)
               and not exists(select from ta_testnet.intent i where (i.tenant_id,i.member_id)=(a.tenant_id,a.member_id)
                 and i.state not in ('observed_filled','observed_canceled','observed_rejected','not_dispatched'))`,args);

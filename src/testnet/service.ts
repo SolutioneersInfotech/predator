@@ -1650,14 +1650,15 @@ function buildTestnetService(
           return !!capture&&capture.interval.started>=started&&capture.orders.length===0;
         }catch{return false;}
       };
-      if(!observedAt||!qualified())throw reject();
+      const readStartedAt=snapshot.sync?.orderEvidence?.interval.started;
+      if(!observedAt||typeof readStartedAt!=="number"||!qualified())throw reject();
       try{
         const response=await fence(()=>store.withLock(scope,"disconnect",async()=>{
           const current=await store.getBroker(scope);
           if(!current||current.state!=="connected"||current.lastError||current.generation!==binding.generation||
               current.venueUserId!==binding.venueUserId||current.tenantId!==scope.tenantId||current.memberId!==scope.memberId||
               current.lastVerifiedAt!==observedAt||canonical(current.snapshot)!==canonical(snapshot)||!qualified())throw reject();
-          const saved=await store.deleteBrokerVerified(scope,{...binding,lastVerifiedAt:observedAt,snapshot},async ids=>{
+          const saved=await store.deleteBrokerVerified(scope,{...binding,lastVerifiedAt:observedAt,readStartedAt,snapshot},async ids=>{
             try{
               if(ids.length>64)return false;
               const bots=await store.listBots(scope,"all");
