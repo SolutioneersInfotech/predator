@@ -215,6 +215,7 @@ try{
    assert.equal(response.headers.get("cache-control")?.includes("no-store"),true);
   }
   const access=await get("/api/v1/workspace-access");assert.equal(access.status,200);assert.equal((await access.json()).protectedStorage,false);
+  assert.equal((await post("/api/v1/demo/paper/"+b.accounts.PAPER+"/advance",{},csrf)).status,404);
   assert.equal((await post("/api/v1/demo/paper/"+a.accounts.PAPER+"/advance",{},csrf)).status,503);
   assert.equal((await post("/api/v1/workspace-access",{action:"save"},csrf)).status,503);
   assert.equal((await get("/api/v1/market")).status,503);

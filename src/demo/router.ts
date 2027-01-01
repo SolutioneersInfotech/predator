@@ -298,8 +298,8 @@ export async function demoRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof cr
     router.post("/demo/paper/:accountId/advance",async(req,res)=>{
         const ctx=await authorize(res,"bot.manage","PAPER",id(req.params.accountId));
         if(ctx.scope.accountId!==anchor(res.locals.session,"PAPER")) fail(404);
-        await capability(ctx);
         if(!worker||!operator)return fail(503); // staged API never owns the forward worker
+        await capability(ctx);
         const result=await bounded(ctx,req,async(count,ack,deadline)=>{
             let data=await projection(ctx);
             if(!data) return fail(404);
