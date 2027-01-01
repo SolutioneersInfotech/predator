@@ -47,19 +47,23 @@ function runtimeReadAllowed(env:NodeJS.ProcessEnv){
 }
 
 export function brokerConnections(env:NodeJS.ProcessEnv,origin:string,auth:ReturnType<typeof createSessionAuthority>,
-    request:typeof fetch=fetch,now=Date.now,connect?:Parameters<typeof hints>[0],access?:WorkspaceAccess,sendBreeze=breezeGet){
+    request:typeof fetch=fetch,now=Date.now,connect?:Parameters<typeof hints>[0],access?:WorkspaceAccess,sendBreeze=breezeGet,fenceDirectory=false){
     const router=express.Router(),runtimeAllowed=runtimeReadAllowed(env);
     let cache:ReturnType<typeof scopedCache>|undefined;
     const seenTokens=new Set<string>();
     const adapters:ReturnType<typeof mount>[]=[];
     try{for(const profile of [profiles[0]!,...additional,...cryptoProfiles,deltaIndia,...retailProfiles])adapters.push(
-        mount(profile,env,origin,auth,request,now,connect,router,seenTokens,()=>cache??=scopedCache(env,"broker-read",now),access,sendBreeze));}
+        mount(profile,env,origin,auth,request,now,connect,router,seenTokens,()=>cache??=scopedCache(env,"broker-read",now),access,sendBreeze,fenceDirectory));}
     catch(error){for(const a of adapters)a.close();cache?.close();throw error;}
     router.get("/",async(_req,res)=>{
         if(!res.locals.session.permissions.includes("catalog.read"))return res.status(403).json({code:"broker_grant_required"});
-        const personal=await access?.load(res.locals.session,runtimeAllowed);
-        const items=adapters.flatMap(a=>a.directory(res.locals.session,res.locals.token,personal));
-        valid(futuresValid("BrokerDirectory",{items}));res.json({items});
+        const read=async()=>{
+            const personal=await access?.load(res.locals.session,runtimeAllowed);
+            const items=adapters.flatMap(a=>a.directory(res.locals.session,res.locals.token,personal));
+            valid(futuresValid("BrokerDirectory",{items}));return {items};
+        };
+        try{res.json(fenceDirectory?await auth.withSession(res.locals.token,res.locals.session,read):await read());}
+        catch(error){if(fenceDirectory&&error instanceof Error&&error.message==="unauthorized")return res.status(403).json({code:"broker_grant_required"});throw error;}
     });
     const finishFor=(provider:string)=>adapters.find(a=>a.provider===provider)!.finish;
     return {router,callback,finish:finishFor("upstox"),kiteFinish:finishFor("kite"),fyersFinish:finishFor("fyers"),
@@ -68,7 +72,7 @@ export function brokerConnections(env:NodeJS.ProcessEnv,origin:string,auth:Retur
 
 function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:ReturnType<typeof createSessionAuthority>,
     request:typeof fetch,now:()=>number,connect:Parameters<typeof hints>[0],router:express.Router,seenTokens:Set<string>,
-    sharedCache:()=>ReturnType<typeof scopedCache>,access?:WorkspaceAccess,sendBreeze=breezeGet){
+    sharedCache:()=>ReturnType<typeof scopedCache>,access?:WorkspaceAccess,sendBreeze=breezeGet,fenceDirectory=false){
     const {provider,environment}=profile,upstox=provider==="upstox",dhan=provider==="dhan",sandbox=environment==="dhan-sandbox";
     const angel=provider==="angel",fyers=provider==="fyers";
     const crypto=Object.hasOwn(venues,environment)?environment as CryptoVenue:undefined;
@@ -227,6 +231,7 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
     const handler=(fn:(req:express.Request,res:express.Response)=>Promise<void>):express.RequestHandler=>async(req,res)=>{
         try{if(dormant)throw new Unavailable(403,"broker_profile_unavailable");await fn(req,res);}catch(e){
             if(e instanceof Unavailable)res.status(e.status).json({code:e.reason});
+            else if(fenceDirectory&&e instanceof Error&&e.message==="unauthorized")res.status(403).json({code:"broker_grant_required"});
             else res.status(503).json({code:"broker_unavailable"});
         }
     };
@@ -303,7 +308,9 @@ function mount(profile:BrokerOffering,env:NodeJS.ProcessEnv,origin:string,auth:R
     router.post("/"+route+"/disconnect",handler(async(req,res)=>{
         const ctx=context(res.locals.session,res.locals.token,await load(res.locals.session))??deny();
         if(!req.is("application/json")||!futuresValid(schema+"Connect",req.body))throw new Unavailable(422,"unsupported_profile");
-        drop(ctx.id);res.sendStatus(204);
+        if(fenceDirectory)await auth.withSession(res.locals.token,res.locals.session,async()=>{drop(ctx.id);});
+        else drop(ctx.id);
+        res.sendStatus(204);
     }));
     // This exact cross-site OAuth return checks the original TradeAstra session and
     // a one-use state. It never issues a TradeAstra session or follows a supplied URL.
