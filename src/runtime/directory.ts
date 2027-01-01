@@ -5,14 +5,22 @@ import type {StoredBinding} from './config.js';
 type Row={issuer:string;subject:string;tenant_id:string;member_id:string;paper_id:string;backtest_id:string;permissions:string[];state:string};
 const binding=(r:Row):StoredBinding=>({issuer:r.issuer,subject:r.subject,tenantId:r.tenant_id,memberId:r.member_id,accounts:{PAPER:r.paper_id,BACKTEST:r.backtest_id},permissions:r.permissions,state:r.state as StoredBinding['state']});
 export function identityDirectory(env:NodeJS.ProcessEnv){
- const pools=new Map<string,Pool>();
- function pool(mode:'PAPER'|'BACKTEST',enroll=false,lane='default'){
-  const key=mode+enroll+lane;let p=pools.get(key);if(p)return p;
-  if(env.B03_HOST!=='127.0.0.1')throw Error('Identity database denied');
-  const name=enroll?'B15_'+mode+'_ONBOARDING_PASSWORD':'B04_'+mode+'_PASSWORD';
+ return identityDirectoryFromPools((mode,enroll)=>{
+  if(env.B03_HOST!=="127.0.0.1")throw Error("Identity database denied");
+  const name=enroll?"B15_"+mode+"_ONBOARDING_PASSWORD":"B04_"+mode+"_PASSWORD";
   const password=env[name];
-  if(!password||password.length<32)throw new RuntimeDiagnosticError('CONFIGURATION_MISSING','Configure '+name+' in the protected runtime environment.');
-  p=new Pool({host:env.B03_HOST,port:Number(env.B03_PORT),database:'ta_'+mode.toLowerCase(),user:'ta_'+mode.toLowerCase()+(enroll?'_onboarding':'_identity'),password,max:2,connectionTimeoutMillis:3000,options:'-c statement_timeout=5s -c search_path=pg_catalog'});p.on('error',()=>{});pools.set(key,p);return p;
+  if(!password||password.length<32)throw new RuntimeDiagnosticError("CONFIGURATION_MISSING","Configure "+name+" in the protected runtime environment.");
+  const p=new Pool({host:env.B03_HOST,port:Number(env.B03_PORT),database:"ta_"+mode.toLowerCase(),user:"ta_"+mode.toLowerCase()+(enroll?"_onboarding":"_identity"),password,max:2,connectionTimeoutMillis:3000,options:"-c statement_timeout=5s -c search_path=pg_catalog"});
+  p.on("error",()=>{});return p;
+ });
+}
+// Trusted fixed pool factory; each existing directory lane stays separate
+// from the session transaction pool and other mutation lanes.
+export function identityDirectoryFromPools(open:(mode:"PAPER"|"BACKTEST",enroll:boolean)=>Pool){
+ const pools=new Map<string,Pool>();
+ function pool(mode:"PAPER"|"BACKTEST",enroll=false,lane="default"){
+  const key=mode+enroll+lane;let p=pools.get(key);if(p)return p;
+  p=open(mode,enroll);pools.set(key,p);return p;
  }
  async function list(issuer?:string,subject?:string,tenantId?:string,memberId?:string){const r=await pool('PAPER').query<Row>('select * from ta.runtime_bindings($1,$2,$3,$4)',[issuer??null,subject??null,tenantId??null,memberId??null]);return r.rows.map(binding);}
  return {list,

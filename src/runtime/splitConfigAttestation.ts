@@ -1,11 +1,12 @@
 // Staged configuration validation only. No runtime composition, credential
 // loading, network, database, service, ownership election, or activation.
-export const splitConfigRevision="b29-split-config.1" as const;
+export const splitConfigRevision="b29-split-config.2" as const;
 const roles={
  kernel:{
   TA_TESTNET_KERNEL_PASSWORD:"ta_paper_testnet_kernel",
   TA_TESTNET_AUTHORITY_PASSWORD:"ta_paper_testnet_authority",
-  TA_TESTNET_ATTESTATION_PASSWORD:"ta_paper_testnet_attestation"
+  TA_TESTNET_ATTESTATION_PASSWORD:"ta_paper_testnet_attestation",
+  TA_TESTNET_SESSION_PASSWORD:"ta_paper_testnet_session"
  },
  api:{
   TA_API_PAPER_IDENTITY_PASSWORD:"ta_paper_api_identity",
@@ -123,7 +124,7 @@ function inspectProfile(service:SplitService,input:unknown,secrets:Set<string>,e
     else if(Object.hasOwn(env,key))return fail("invalid_configuration");
    }
   }
-  for(const key of Object.keys(roleMap))secret(key,Object.hasOwn(conditionalPaperRoles,key));
+  for(const key of Object.keys(roleMap))secret(key,Object.hasOwn(conditionalPaperRoles,key)||key==="TA_TESTNET_SESSION_PASSWORD"||/^TA_API_(?:PAPER|BACKTEST)_(?:IDENTITY|ONBOARDING)_PASSWORD$/.test(key));
   const summary=Object.freeze({service,configuredUid:uid,databaseRoles:Object.freeze(Object.values(roleMap))});
   const paired=service==="kernel"?undefined:Object.freeze(Object.fromEntries(splitPaperFlags.map(k=>[k,env[k]]))) as SplitPaperFlags;
   return {summary,dbPort:p,paired,armed:env.TA_TESTNET_ARMED==="1",env:Object.freeze(env as NodeJS.ProcessEnv)};
