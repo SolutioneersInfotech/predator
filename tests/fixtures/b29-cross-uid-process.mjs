@@ -8,6 +8,7 @@ import {createPrivateReadClient,startPrivateReadServer,createReadFrameDecoder} f
 import {crossUidPath,crossUidRoot,crossUidSocketNames} from "../../src/runtime/testnetCrossUidPath.ts";
 import {fixture,request} from "./b29-read-uds-process.mjs";
 import {bindDedicatedKernelListener} from "../../src/runtime/dedicatedTestnetProcess.ts";
+import {createKernelOwnerReceiptReader} from "../../src/runtime/kernelOwnerReceipt.ts";
 const role=process.argv[2],root=crossUidRoot,uid=role.startsWith("cross-kernel")?2101:2102;
 const protocols={"control.sock":"testnet-control-read.2","command.sock":"testnet-control-command.1","retirement.sock":"testnet-control-retirement.1","refresh.sock":"testnet-control-refresh.1","admission.sock":"testnet-control-admission.1","reveal.sock":"testnet-control-reveal.1","enroll.sock":"testnet-control-enroll.1","disconnect.sock":"testnet-control-disconnect.1"};
 const cfg={version:"testnet-cross-uid-path.1",kernelUid:2101,apiUid:2102,socketGid:2103};
@@ -28,6 +29,7 @@ if(server||client||all.length===8){
   let m;try{m=JSON.parse(line);}catch{send({error:"fixture_invalid"});continue;}
   try{
    if(m.action==="close"){if(server)await server.close();for(const h of all.reverse())await h.close();await new Promise(resolve=>process.stdout.write(JSON.stringify({closed:true})+"\n",resolve));process.exit(0);}
+   if(m.action==="receipt"&&client){send({verified:createKernelOwnerReceiptReader(m.pin).verified()});continue;}
    if(m.action==="all-count"&&all.length===8){send({calls:[...allCalls]});continue;}
    if(m.action==="raw-all"&&client){
     const name=m.name;if(!crossUidSocketNames.includes(name))throw Error("fixture invalid");

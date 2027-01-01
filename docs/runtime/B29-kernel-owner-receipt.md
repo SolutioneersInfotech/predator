@@ -48,3 +48,6 @@ fixture-vs-actual reader distinction, and PAPER withdrawal. The separate
 mandatory isolated hosted custody fixture uses an actual root-local connected
 peer and verified physical lock plus a synthetic challenge responder; this
 does not constitute full deployed kernel-supervisor/PAPER publication proof.
+The isolated hosted cross-UID transport fixture also exercises the actual
+reader under an unprivileged UID with synthetic root-owned receipt data,
+wrong mode/owner, stale, symlink and explicit withdrawal.

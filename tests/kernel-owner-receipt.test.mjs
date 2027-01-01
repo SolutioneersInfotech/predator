@@ -8,6 +8,10 @@ const wire=(patch={})=>{const o={...base,...patch};return Buffer.from(JSON.strin
 test("exact root receipt data and finite monotonic expiry, no owner promotion",()=>{
  assert.equal(matchesKernelOwnerReceipt(wire(),pin,bootId,2000),true);
  assert.equal(matchesKernelOwnerReceipt(wire(),pin,bootId,3499),true);
+ const nearlyStale={scanMonoMs:1000,issuedMonoMs:15999,expiresMonoMs:16000};
+ assert.equal(matchesKernelOwnerReceipt(wire(nearlyStale),pin,bootId,15999),true);
+ assert.equal(matchesKernelOwnerReceipt(wire(nearlyStale),pin,bootId,16000),false);
+ assert.equal(matchesKernelOwnerReceipt(wire({...nearlyStale,expiresMonoMs:16001}),pin,bootId,15999),false);
  for(const now of [1999,3500,NaN,-1])assert.equal(matchesKernelOwnerReceipt(wire(),pin,bootId,now),false);
  for(const patch of [{kernelPid:28},{kernelStartTime:"112"},{lockInode:"14"},{lockDev:"6"},{release:"d".repeat(40)},{closureDigest:"d".repeat(64)},{bootId:"b1b2c3d4-0123-4567-89ab-0123456789ab"},{issuedMonoMs:2500},{expiresMonoMs:3501},{scanMonoMs:2001},{scanMonoMs:0,issuedMonoMs:14999,expiresMonoMs:16499},{nonce:"bad"},{owner:"verified"}])assert.equal(matchesKernelOwnerReceipt(wire(patch),pin,bootId,2000),false,JSON.stringify(patch));
  assert.equal(matchesKernelOwnerReceipt(Buffer.from(wire().toString().replace("{",'{"kernelPid":27,')),pin,bootId,2000),false);

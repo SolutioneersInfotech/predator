@@ -87,6 +87,25 @@ test("isolated distinct kernel/API effective UIDs: exact socket custody, pinned 
   const accepted=await allApi.ask({action:"raw-all",name});assert.deepEqual(accepted,{responses:[{fixture:name,accepted:true}]});
  }
  assert.deepEqual(await all.ask({action:"all-count"}),{calls:crossUidSocketNames});
+ // Actual unprivileged root-file reader on this disposable /run tmpfs.
+ // Root data is a synthetic format/custody test, not a physical owner proof.
+ const readinessDir="/run/tradeastra-kernel-readiness",file=readinessDir+"/paper.json";
+ assert.equal(existsSync(readinessDir),false);mkdirSync(readinessDir,{mode:0o750});chownSync(readinessDir,0,2103);chmodSync(readinessDir,0o750);
+ try{
+  const pin={release:"a".repeat(40),closureDigest:"b".repeat(64),kernelPid:all.c.pid,kernelStartTime:"1",lockDev:"1",lockInode:"2",paperUid:2102,paperGid:2103};
+  const publish=(patch={})=>{
+   const now=Number(process.hrtime.bigint()/1000000n),r={revision:"b29-kernel-owner-receipt.1",release:pin.release,closureDigest:pin.closureDigest,kernelPid:pin.kernelPid,kernelStartTime:pin.kernelStartTime,lockDev:pin.lockDev,lockInode:pin.lockInode,bootId:readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim(),scanMonoMs:now,issuedMonoMs:now,expiresMonoMs:now+1500,nonce:"c".repeat(64),...patch};
+   writeFileSync(file,JSON.stringify(Object.fromEntries(Object.keys(r).sort().map(k=>[k,r[k]]))));chownSync(file,0,2103);chmodSync(file,0o640);
+  };
+  const read=()=>allApi.ask({action:"receipt",pin});
+  publish();assert.deepEqual(await read(),{verified:true});
+  chmodSync(file,0o660);assert.deepEqual(await read(),{verified:false});
+  publish();chownSync(file,2102,2103);assert.deepEqual(await read(),{verified:false});
+  publish({scanMonoMs:1,issuedMonoMs:1,expiresMonoMs:2});assert.deepEqual(await read(),{verified:false});
+  unlinkSync(file);symlinkSync(root+"/kernel.crt",file);assert.deepEqual(await read(),{verified:false});
+  unlinkSync(file);publish();assert.deepEqual(await read(),{verified:true});unlinkSync(file);assert.deepEqual(await read(),{verified:false});
+ }finally{rmSync(readinessDir,{recursive:true,force:true});}
+
  const allExit=once(all.c,"exit");assert.deepEqual(await all.ask({action:"close"}),{closed:true});assert.deepEqual(await bounded(allExit,"all-kernel graceful exit"),[0,null]);
  const allApiExit=once(allApi.c,"exit");assert.deepEqual(await allApi.ask({action:"close"}),{closed:true});assert.deepEqual(await bounded(allApiExit,"all-API graceful exit"),[0,null]);
  for(const name of crossUidSocketNames)assert.equal(existsSync(crossUidPath(name)),false);
