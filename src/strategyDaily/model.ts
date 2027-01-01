@@ -11,7 +11,7 @@ export const periodIds=["15d","1m","3m","6m","1y","3y","5y"] as const;
 export type PeriodId=typeof periodIds[number];
 const months:Record<Exclude<PeriodId,"15d">,number>={"1m":1,"3m":3,"6m":6,"1y":12,"3y":36,"5y":60};
 const epoch=Date.UTC(2020,0,1);
-const testnet=[...variants,...candleStrategies.map(s=>s.id)] as const;
+export const testnet=[...variants,...candleStrategies.map(s=>s.id)] as const;
 export type Mode="PAPER"|"TESTNET";
 type Reason="insufficient_history"|"invalid_simulation"|"unsupported_strategy_mode";
 type Result={mode:Mode;strategyId:string;status:"ready"|"unavailable";netPct:string|null;drawdownPct:string|null;fills:number|null;reason:Reason|null};
@@ -53,7 +53,7 @@ export function syntheticBars(start:number,end:number):Bar[]{
  }
  return bars;
 }
-type Price=Bar&{o:bigint;c:bigint;h:bigint;l:bigint};
+export type Price=Bar&{o:bigint;c:bigint;h:bigint;l:bigint};
 function validateBars(bars:Bar[],start:number,end:number):Price[]|null{
  if(bars.length!==(end-start)/day+warmupBars)return null;
  return bars.map((b,i)=>{
@@ -66,18 +66,21 @@ const missing=(mode:Mode,strategyId:string,reason:Reason):Result=>({mode,strateg
 // Exact decimal arithmetic with final percentage rounded ties-to-even to 2dp;
 // no binary floating-point accounting or unproven zero on missing data.
 const percent=(n:bigint,d:bigint)=>format(round(n*10000n,d)*SCALE/100n);
-function simulate(prices:Price[],strategyId:string):Result{
+export type Replay={step:number;tick:string;costBps:number;equity:bigint[];trades:bigint[]};
+export function simulate(prices:Price[],strategyId:string,replay?:Replay):Result{
  const initial=3n*prices[warmupBars]!.o;
  let cash=initial,peak=initial,draw=0n,drawDenom=1n,held=0,basis=0n,fills=0;
+ let flatCash=initial;
  const fill=(delta:number,price:bigint)=>{
   const quantity=BigInt(delta);
-  cash-=quantity*price+round(abs(quantity)*price*BigInt(source.feeBpsPerSide),10000n);
+  cash-=quantity*price+round(abs(quantity)*price*BigInt(replay?.costBps??source.feeBpsPerSide),10000n);
   if(!held||delta*held>0)basis=round(abs(BigInt(held))*basis+abs(quantity)*price,abs(BigInt(held+delta)));
-  held+=delta;if(!held)basis=0n;fills++;
+  held+=delta;if(!held){basis=0n;replay?.trades.push(cash-flatCash);flatCash=cash;}fills++;
  };
  const mark=(price:bigint)=>{
   const nav=cash+BigInt(held)*price;
   if(nav<=0n)throw Error("Screen cannot model insolvency");
+  replay?.equity.push(nav);
   if(nav>peak)peak=nav;
   const loss=peak-nav;
   if(loss*drawDenom>draw*peak){draw=loss;drawDenom=peak;}
@@ -93,7 +96,7 @@ function simulate(prices:Price[],strategyId:string):Result{
    case "TA-002.futures@1":{const channel=prior.slice(-5,-1);action=channel.every(b=>last.c>b.h)?"buy":channel.every(b=>last.c<b.l)?"sell":"hold";break;}
    case "TA-003.futures@1":if((last.h-last.l)*100n<3n*last.c)action=5n*last.c>sum?"buy":5n*last.c<sum?"sell":"hold";break;
    case "TA-004.futures@1":action=1000n*5n*last.c<995n*sum?"buy":1000n*5n*last.c>1005n*sum?"sell":"hold";break;
-   default:action=candleSignal(strategyId,prior,86400,current.time,held,1,held?format(basis):null,"0.01").action;
+   default:action=candleSignal(strategyId,prior,replay?.step??86400,current.time,held,1,held?format(basis):null,replay?.tick??"0.01").action;
   }
   const delta=action==="exit"?-held:action==="buy"?1:action==="sell"?-1:0;
   if(delta&&Math.abs(held+delta)<=source.positionUnits)fill(delta,current.o);
@@ -102,6 +105,7 @@ function simulate(prices:Price[],strategyId:string):Result{
  // Predetermined window end liquidation after the final complete bar; not a
  // signal acting on a future price. Explicit sampled reference-price model.
  if(held)fill(-held,prices.at(-1)!.c);
+ replay?.equity.pop(); // Replace the last close with its exit-cost-adjusted NAV.
  mark(0n);
  return {mode:"TESTNET",strategyId,status:"ready",netPct:percent(cash-initial,initial),drawdownPct:percent(draw,drawDenom),fills,reason:null};
 }
