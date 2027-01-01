@@ -18,12 +18,15 @@ type Phase="latched"|"cancel_claimed"|"entry_terminal"|"close_claimed"|"complete
 type Direction="buy"|"sell";
 type Close={clientId:string;side:Direction;lots:string;claimedAt:string};
 type Receipt={id:string;digest:string};
+export type StagedProductPositionProof={revision:"staged-product-position.1";scope:OrderScope;product:string;
+  interval:{started:number;ended:number};size:string;entryPrice:string|null;digest:string};
 export type ProtectionEpisode={revision:typeof protectionEpisodeRevision;id:string;scope:OrderScope;botId:string;
   botRevision:number;product:string;symbol:string;entryClientId:string;entryVenueId:string;
   entrySide:Direction;entryLots:string;breachAt:string;breachLots:string;breachEntry:string;breachMark:string;stopLossPct:string;breachDigest:string;
   phase:Phase;version:number;close:Close|null;lastObservedAt:string;entryReceipts:Receipt[];closeReceipts:Receipt[];entryTerminalDigest:string|null};
 export type StageCut={scope:OrderScope;authenticatedScope:OrderScope;bot:StoredBotRecord;
   snapshot:TestnetBrokerStatus;accountStamp:string;accountConnected:boolean;accountError:boolean;
+  productPosition?:StagedProductPositionProof;
   journal:Journal;index:{tenantId:string;memberId:string;botId:string;product:string;clientId:string;state:string}[];
   // Independent fixture-owned canonical authority, policy and peer fences.
   // These facts do not grant an actual trading capability.
@@ -41,6 +44,40 @@ type Classified=Extract<ReturnType<typeof classifyOrderEvidence>,{kind:"classifi
 type Qualified={orders:readonly Classified[];lots:bigint;position:TestnetBrokerStatus["positions"][number]|undefined};
 function need(v:unknown):asserts v{if(!v)throw Error("unverified");}
 const hash=(v:unknown)=>createHash("sha256").update(canonical(v)).digest("hex");
+// Pure mock of an independently authenticated exact-product GET response.
+// The response schema need not echo owner/product; the trusted fixture
+// binds the exact signed request's scope and product. Explicit contradictory
+// identifiers are never ignored. No network or signing capability here.
+export function captureStagedProductPosition(scope:OrderScope,product:string,interval:{started:number;ended:number},raw:unknown):StagedProductPositionProof|null{
+  try{
+    need(sameOrderScope(scope,scope)&&/^[1-9]\d{0,14}$/.test(product)&&
+      Number.isSafeInteger(interval.started)&&Number.isSafeInteger(interval.ended)&&
+      interval.started>0&&interval.ended>=interval.started&&interval.ended-interval.started<15000&&
+      raw&&typeof raw==="object"&&!Array.isArray(raw));
+    const r=raw as Record<string,unknown>;
+    need(typeof r.size==="string"&&integer.test(r.size)&&r.size!=="-0"&&
+      (!Object.hasOwn(r,"user_id")||r.user_id===scope.venueUserId)&&
+      (!Object.hasOwn(r,"product_id")||r.product_id===product));
+    const lots=BigInt(r.size);
+    need(lots===0n?(r.entry_price===null||r.entry_price==="0"):positive(r.entry_price));
+    const body={revision:"staged-product-position.1" as const,scope:{tenantId:scope.tenantId,memberId:scope.memberId,venueUserId:scope.venueUserId,generation:scope.generation},product,
+      interval:{started:interval.started,ended:interval.ended},size:r.size,entryPrice:r.entry_price as string|null};
+    return {...body,digest:hash(body)};
+  }catch{return null;}
+}
+function corroboratesProductPosition(c:StageCut,q:Qualified){
+  try{
+    const p=c.productPosition;
+    need(p&&sameOrderScope(p.scope,c.scope)&&p.product===c.bot.instrumentId&&
+      p.interval.started>Date.parse(c.accountStamp)&&p.interval.ended<=c.now&&
+      c.now-p.interval.started<15000);
+    const confirmed=captureStagedProductPosition(p.scope,p.product,p.interval,{size:p.size,entry_price:p.entryPrice});
+    need(confirmed&&canonical(confirmed)===canonical(p)&&BigInt(p.size)===q.lots&&
+      (q.lots===0n||!!q.position&&positive(q.position.entryPrice)&&positive(p.entryPrice)&&
+        decimal(p.entryPrice)===decimal(q.position.entryPrice)));
+    return true;
+  }catch{return false;}
+}
 function receipts(journal:Journal,id:string):Receipt[]{
   return journal.fills.filter(f=>f.clientId===id).map(f=>({id:f.venueId,digest:hash(f.facts)})).sort((a,b)=>a.id.localeCompare(b.id));
 }
@@ -187,7 +224,8 @@ export function decideStagedProtection(e:ProtectionEpisode,c:StageCut,closeClien
       // the start of its independent capture) to corroborate the terminal
       // fill-derived residual before a simulated close or flat conclusion.
       if(Date.parse(c.accountStamp)<=Date.parse(e.lastObservedAt)||
-        !c.snapshot.sync?.orderEvidence||c.snapshot.sync.orderEvidence.interval.started<=Date.parse(e.lastObservedAt))return wait("unverified");
+        !c.snapshot.sync?.orderEvidence||c.snapshot.sync.orderEvidence.interval.started<=Date.parse(e.lastObservedAt)||
+        !corroboratesProductPosition(c,q))return wait("unverified");
       if(q.lots===0n)return advance(e,"complete",null,observed);
       if(c.quotaAdmitted!==true)return wait("quota");
       need(client.test(closeClientId)&&closeClientId!==e.entryClientId);
@@ -201,6 +239,7 @@ export function decideStagedProtection(e:ProtectionEpisode,c:StageCut,closeClien
     need(exit.clientId===e.close.clientId&&exit.reduceOnly&&exit.side===e.close.side&&exit.size===e.close.lots&&
       Number((c.journal.intents[1]!.submitting as {riskBasis?:{admittedAt?:number}})?.riskBasis?.admittedAt)>=Date.parse(e.close.claimedAt));
     if(exit.kind!=="terminal")return observeOrWait();
+    if(!corroboratesProductPosition(c,q))return wait("unverified");
     return advance(e,q.lots===0n?"complete":"residual_requires_review",null,observed);
   }catch{return wait("unverified");}
 }

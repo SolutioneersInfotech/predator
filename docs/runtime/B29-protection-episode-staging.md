@@ -43,7 +43,7 @@ one exact reduce-only suggestion before the fake venue can observe it.
 |---|---|
 | latched | No effect until current owner/authority, policy, gate and quota plus exact working entry proof. Claim exact remainder cancellation once; if entry is already proven terminal, advance without cancellation. |
 | cancel_claimed | No replay, even after a crash before external admission or lost response. Only terminal order with complete matching raw and projected receipts can advance. |
-| entry_terminal | Re-read complete fresh exact inventory and absence of working/unowned orders. If flat, complete. Otherwise claim one simulated reduce-only of the confirmed residual. |
+| entry_terminal | Require a genuinely newer coherent account cut after accepting the terminal entry, and separately captured exact-product position evidence after that cut. Its identity, size and entry basis must agree with immutable fill-derived residual and current account projection. If independently confirmed flat, complete. Otherwise claim one simulated reduce-only of the confirmed residual. |
 | close_claimed | No second send. Exact same close client/side/size receipt, terminal disposition and complete fresh matched fills can prove completion. |
 | complete | Verified flat terminal episode, no further side effect. |
 | residual_requires_review | Terminal partial close left confirmed exposure, no automatic second close leg in this stage. |
@@ -69,16 +69,20 @@ exercised, but its simulated venue admission is **not** a real exchange
 idempotency or physical owner guarantee. Crash-after-claim uncertainty remains
 held; absence of a response does not prove no send.
 
-The representative scenario starts with two opening lots, one confirmed and
-one outstanding, and a breached mark. A mock cancellation acknowledgement is
-lost; owner replacement recovers by observation, not replay. A late second fill
-changes the terminal residual to two lots. Recovered mark still respects the
-latch. A single simulated reduce-only close of exactly two lots is claimed;
+The representative scenario starts with an entry of ten lots, three confirmed
+and seven outstanding when the mark breaches the stop. A mock cancellation
+acknowledgement is lost; owner replacement recovers by observation, not replay.
+Two late one-lot fills change the terminal canceled order's residual position
+to five, while a newly sealed but lagging account position still reports three.
+No protection claim is admitted until the full receipt set and independently
+newer account and exact-product position captures corroborate five lots.
+Recovered mark still respects the latch. A single simulated reduce-only close
+of exactly five lots is claimed;
 lost ACK and working partial close cause observation only. Terminal complete
 receipts and flat inventory conclude the episode. The fixture additionally
 rejects duplicate active episode ownership, old owner after a committed claim,
 revoked/changed evidence before mock admission, stale/ambiguous cuts, actual
-release gate and quota denial, and a crash before mock effect. The scoped
+release gate and quota denial, and a crash before mock effect. A separate cancellation race fills all ten lots and only later confirmed ten lots can be protected. The scoped
 negative terminal-partial case leaves exposure explicitly unresolved.
 
 Before any activation, a separate reviewed additive database migration and
@@ -90,6 +94,18 @@ In particular, this staged fixture obtains fresh terminal observations for
 each order in the coherent cut. Existing normal recovery does not necessarily
 re-poll old terminal intents; actual integration must establish a bounded
 provider-supported proof without silently broadening requests.
+
+The official India [margined-position reference](https://docs.delta.exchange/#get-margined-positions)
+documents that position changes can take up to ten seconds to appear and refers
+to the separate [real-time product position endpoint](https://docs.delta.exchange/#get-position).
+This stage uses only synthetic capture of an independently authenticated
+exact-product result (scope from the signed request context; explicit
+contradictory owner/product never accepted). It checks canonical lot size and
+entry basis, fresh capture ordering, and agreement with the later coherent
+account projection and complete fills. It does not fetch either endpoint or
+establish atomic provider observations; actual TESTNET behavior and
+authorized bounded request budgeting remain prerequisites. A successful HTTP
+refresh alone is not evidence of current position size.
 
 Official India [order types](https://guides.delta.exchange/delta-exchange-india-user-guide/trading-guide/order-types)
 and [REST order reference](https://docs.delta.exchange/#orders) describe

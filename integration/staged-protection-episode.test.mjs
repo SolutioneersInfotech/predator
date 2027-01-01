@@ -27,8 +27,8 @@ test("disposable PG durable episode and child-process lost ACK/owner replacement
    (episode->'scope'->>'venueUserId'),(episode->'scope'->>'generation'),(episode->>'product')) where episode->>'phase'<>'complete';
  create table ${schema}.effect(id uuid references ${schema}.episode(id),kind text not null,payload jsonb not null,
    owner uuid not null,claim_version integer not null,primary key(id,kind))`);
- const make=async()=>{
-   const f=scenario(),episode=latchStagedProtection(f.cut("partial"),f.episodeId),owner=randomUUID();
+ const make=async options=>{
+   const f=scenario(options),episode=latchStagedProtection(f.cut("partial"),f.episodeId),owner=randomUUID();
    assert.ok(episode);await db.query(`insert into ${schema}.episode values($1,$2,$3,$4,$4)`,[episode.id,owner,episode,f.cut("partial")]);
    return {...f,owner};
  };
@@ -50,7 +50,7 @@ test("disposable PG durable episode and child-process lost ACK/owner replacement
  const run=async(f,at=f.owner,mode="normal")=>(await launch(f,at,mode).done);
  const expectWait=async(f,reason,at=f.owner)=>assert.deepEqual((await run(f,at)).message,{kind:"wait",reason});
 
- const f=await make();
+ const f=await make({totalLots:10,initialLots:3,lateLots:[1,1],closePartialLots:2});
  // A second episode for the same exact entry/product cannot acquire a
  // second simulated claim, even with a different process owner.
  const duplicate=latchStagedProtection(f.cut("partial"),randomUUID());
@@ -70,20 +70,28 @@ test("disposable PG durable episode and child-process lost ACK/owner replacement
  assert.equal((await row(f)).phase,"cancel_claimed");assert.deepEqual(await effects(f),[{kind:"cancel",payload:{kind:"cancel",venueOrderId:f.entryVenueId}}]);
  const replacement=randomUUID();await owner(f,replacement);
  await expectWait(f,"owner");await expectWait(f,"already_claimed",replacement);
- // Late entry fill before terminal status means exact residual two lots,
- // not the original one. Recovered mark does not erase the latch.
+ // Two late entry fills before terminal cancellation mean exact residual five lots,
+ // not the original three. Recovered mark does not erase the latch.
  await cut(f,f.cut("entry-canceled-zero"));await expectWait(f,"unverified",replacement);
- await cut(f,f.cut("entry-terminal",{firstPrice:"99",secondPrice:"101"}));await expectWait(f,"unverified",replacement);
+ await cut(f,f.cut("entry-terminal",{firstPrice:"99",secondPrice:"103"}));await expectWait(f,"unverified",replacement);
+ await cut(f,f.cut("entry-terminal",{positionLots:3}));await expectWait(f,"unverified",replacement);
+ assert.equal((await row(f)).phase,"cancel_claimed");assert.equal((await effects(f)).length,1);
  await cut(f,f.cut("entry-terminal"));assert.equal((await run(f,replacement)).message.phase,"entry_terminal");
+ await expectWait(f,"unverified",replacement); // same cut not independent corroboration
+ await cut(f,f.cut("entry-terminal",{step:5100,foreignPosition:true}));await expectWait(f,"unverified",replacement);
+ await cut(f,f.cut("entry-terminal",{step:5100,positionLots:3}));await expectWait(f,"unverified",replacement);
+ await cut(f,f.cut("entry-terminal",{step:5100,productPositionLots:3}));await expectWait(f,"unverified",replacement);
+ await cut(f,f.cut("entry-terminal",{step:5100}));
  assert.equal((await run(f,replacement,"lost-ack")).code,24);
  assert.equal((await row(f)).phase,"close_claimed");
  assert.deepEqual(await effects(f),[{kind:"cancel",payload:{kind:"cancel",venueOrderId:f.entryVenueId}},
-   {kind:"reduce_only",payload:{kind:"reduce_only",clientId:f.closeClientId,side:"sell",lots:"2"}}]);
+   {kind:"reduce_only",payload:{kind:"reduce_only",clientId:f.closeClientId,side:"sell",lots:"5"}}]);
  const third=randomUUID();await owner(f,third);await expectWait(f,"owner",replacement);
  await expectWait(f,"already_claimed",third); // no exact close lookup yet
  await cut(f,f.cut("close-working"));assert.equal((await run(f,third)).message.phase,"close_claimed");
  assert.equal((await row(f)).closeReceipts.length,1);assert.equal((await effects(f)).length,2);
  await cut(f,f.cut("close-terminal-zero"));await expectWait(f,"unverified",third);
+ await cut(f,f.cut("close-terminal",{productPositionLots:1}));await expectWait(f,"unverified",third);
  await cut(f,f.cut("close-terminal"));assert.equal((await run(f,third)).message.phase,"complete");
  assert.equal((await effects(f)).length,2);
 
@@ -124,4 +132,12 @@ test("disposable PG durable episode and child-process lost ACK/owner replacement
  await owner(k,rivalOwner);
  await expectWait(k,"already_claimed",rivalOwner);
  assert.equal((await effects(k)).length,1);
+ // A different isolated entry is entirely filled in the cancellation race;
+ // no canceled assumption, protect only the independently confirmed 10.
+ const race=await make({totalLots:10,initialLots:3,lateLots:[2,5],closePartialLots:2});
+ assert.equal((await run(race,race.owner,"lost-ack")).code,24);
+ await cut(race,race.cut("entry-terminal",{positionLots:3}));await expectWait(race,"unverified");
+ await cut(race,race.cut("entry-terminal"));assert.equal((await run(race)).message.phase,"entry_terminal");
+ await cut(race,race.cut("entry-terminal",{step:5100}));assert.equal((await run(race)).message.phase,"close_claimed");
+ assert.equal((await effects(race))[1].payload.lots,"10");await expectWait(race,"already_claimed");
 });
