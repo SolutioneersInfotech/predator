@@ -1,3 +1,4 @@
+import {legacyErrorField,validLegacyErrorFields} from "./testnetControlError.js";
 // Staged retirement protocol only; existing authorized GET-only prepare and
 // durable retirement fence retained. No provider write or runtime wiring.
 import {timingSafeEqual} from "node:crypto";
@@ -31,7 +32,7 @@ const reasons=["account_changed","revision_or_state","evidence_changed","refresh
   "account_busy","invalid_disposition","pending_execution","quarantined","manual_close","incomplete_inventory","inventory_mismatch","flat"] as const;
 const failures=["invalid_request","forbidden","expired","busy","unavailable","idempotency_conflict","not_found","retirement_rejected","outcome_unknown",...reasons] as const;
 type Failure=typeof failures[number];
-export type RetirementReply={ok:true;value:Result}|{ok:false;code:Failure};
+export type RetirementReply={ok:true;value:Result}|{ok:false;code:Failure;legacyError?:string};
 const keys=["protocol","operation","action","requestId","sentAt","token","sessionRevision","origin","csrf","fetchSite","idempotencyKey","input"];
 const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
 const text=(v:unknown):v is string=>typeof v==="string";
@@ -86,8 +87,8 @@ function validResult(r:RetirementRequest,v:unknown){
     }
   }
 }
-function errorReply(key:string|null,action:Action|null,code:Failure){
-  return encode({protocol:retirementProtocol,operation:"retirement",action,requestId:key,ok:false,code},readMaxReply);
+function errorReply(key:string|null,action:Action|null,code:Failure,error?:unknown){
+  return encode({protocol:retirementProtocol,operation:"retirement",action,requestId:key,ok:false,code,...legacyErrorField("retirement",code,error)},readMaxReply);
 }
 class Expired extends Error{}
 function failure(error:unknown,started:boolean):Failure{
@@ -111,7 +112,7 @@ export function decodeRetirementReply(wire:Uint8Array,r:RetirementRequest,now=Da
   let v:unknown;
   try{v=parse(wire,readMaxReply);}catch{throw Error("testnet_command_outcome_unknown");}
   if(!record(v)||v.protocol!==retirementProtocol||v.operation!==r.operation||v.action!==r.action||v.requestId!==r.requestId)throw Error("testnet_command_outcome_unknown");
-  if(v.ok===false&&exact(v,["protocol","operation","action","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure};
+  if(v.ok===false&&validLegacyErrorFields("retirement",v,["protocol","operation","action","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure,...(typeof v.legacyError==="string"?{legacyError:v.legacyError}:{})};
   if(v.ok!==true||!exact(v,["protocol","operation","action","requestId","ok","value"])||!validResult(r,v.value))throw Error("testnet_command_outcome_unknown");
   return {ok:true,value:v.value as Result};
 }
@@ -121,7 +122,7 @@ export function createRetirementDispatcher(service:Service,auth:Authority,origin
     let r:RetirementRequest;
     try{const v=parse(wire,readMaxRequest);if(!valid(v))return errorReply(null,null,"invalid_request");r=v;}
     catch{return errorReply(null,null,"invalid_request");}
-    const key=r.requestId,reply=(code:Failure)=>errorReply(key,r.action,code);
+    const key=r.requestId,reply=(code:Failure,error?:unknown)=>errorReply(key,r.action,code,error);
     const within=(bound:number)=>!signal?.aborted&&fresh(r.sentAt,now(),bound);
     if(!within(readMaxAge))return reply("expired");
     if(r.origin!==origin||!origin.startsWith("https://")||r.fetchSite==="cross-site")return reply("forbidden");
@@ -151,7 +152,7 @@ export function createRetirementDispatcher(service:Service,auth:Authority,origin
       return encode({protocol:retirementProtocol,operation:r.operation,action:r.action,requestId:key,ok:true,value:result},readMaxReply);
     }catch(error){
       if(!within(retirementMaxAge))return reply(started?"outcome_unknown":"expired");
-      return reply(failure(error,started));
+      return reply(failure(error,started),error);
     }finally{inFlight--;}
   };
 }

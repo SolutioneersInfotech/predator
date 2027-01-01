@@ -1,3 +1,4 @@
+import {legacyErrorField,validLegacyErrorFields} from "./testnetControlError.js";
 // Staged identifier-only reveal. No runtime wiring, caching or command receipt.
 import {timingSafeEqual} from "node:crypto";
 import type {Session,createSessionAuthority} from "../session/authority.js";
@@ -17,7 +18,7 @@ export type RevealRequest={protocol:typeof revealProtocol;operation:"broker-reve
 type Result=Awaited<ReturnType<Service["revealApiKey"]>>;
 const failures=["invalid_request","forbidden","expired","busy","unavailable"] as const;
 type Failure=typeof failures[number];
-export type RevealReply={ok:true;value:Result}|{ok:false;code:Failure};
+export type RevealReply={ok:true;value:Result}|{ok:false;code:Failure;legacyError?:string};
 const keys=["protocol","operation","requestId","sentAt","token","sessionRevision","origin","csrf","fetchSite","input"];
 const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
 const text=(v:unknown):v is string=>typeof v==="string";
@@ -58,8 +59,8 @@ function authorized(r:RevealRequest,s:Session,origin:string,now:number){
 function validResult(v:unknown){
   return futuresValid("TestnetKeyIdentifier",v)&&record(v)&&exact(v,["apiKey"]);
 }
-function errorReply(key:string|null,code:Failure){
-  return encode({protocol:revealProtocol,operation:"broker-reveal",requestId:key,ok:false,code},readMaxReply);
+function errorReply(key:string|null,code:Failure,error?:unknown){
+  return encode({protocol:revealProtocol,operation:"broker-reveal",requestId:key,ok:false,code,...legacyErrorField("reveal",code,error)},readMaxReply);
 }
 class Expired extends Error{}
 export function decodeRevealReply(wire:Uint8Array,r:RevealRequest,now=Date.now):RevealReply{
@@ -67,7 +68,7 @@ export function decodeRevealReply(wire:Uint8Array,r:RevealRequest,now=Date.now):
   let v:unknown;
   try{v=parse(wire,readMaxReply);}catch{throw Error("testnet_control_unavailable");}
   if(!record(v)||v.protocol!==revealProtocol||v.operation!==r.operation||v.requestId!==r.requestId)throw Error("testnet_control_unavailable");
-  if(v.ok===false&&exact(v,["protocol","operation","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure};
+  if(v.ok===false&&validLegacyErrorFields("reveal",v,["protocol","operation","requestId","ok","code"])&&failures.includes(v.code as Failure))return {ok:false,code:v.code as Failure,...(typeof v.legacyError==="string"?{legacyError:v.legacyError}:{})};
   if(v.ok!==true||!exact(v,["protocol","operation","requestId","ok","value"])||!validResult(v.value))throw Error("testnet_control_unavailable");
   return {ok:true,value:v.value as Result};
 }
@@ -78,7 +79,7 @@ export function createRevealDispatcher(service:Service,auth:Authority,origin:str
     let r:RevealRequest;
     try{const v=parse(wire,readMaxRequest);if(!valid(v))return errorReply(null,"invalid_request");r=v;}
     catch{return errorReply(null,"invalid_request");}
-    const reply=(code:Failure)=>errorReply(r.requestId,code),within=()=>!signal?.aborted&&fresh(r.sentAt,now(),revealMaxAge);
+    const reply=(code:Failure,error?:unknown)=>errorReply(r.requestId,code,error),within=()=>!signal?.aborted&&fresh(r.sentAt,now(),revealMaxAge);
     if(!within())return reply("expired");
     if(!available())return reply("unavailable");
     if(r.origin!==origin||!origin.startsWith("https://")||r.fetchSite==="cross-site")return reply("forbidden");
@@ -109,9 +110,9 @@ export function createRevealDispatcher(service:Service,auth:Authority,origin:str
       return encode({protocol:revealProtocol,operation:r.operation,requestId:r.requestId,ok:true,value:result},readMaxReply);
     }catch(error){
       if(error instanceof Expired||!within())return reply("expired");
-      if(error instanceof Error&&error.message==="unauthorized"||error instanceof TestnetError&&error.status===403)return reply("forbidden");
+      if(error instanceof Error&&error.message==="unauthorized"||error instanceof TestnetError&&error.status===403)return reply("forbidden",error);
       if(error instanceof TestnetBusyError)return reply("busy");
-      return reply("unavailable");
+      return reply("unavailable",error);
     }finally{inFlight=false;}
   };
 }

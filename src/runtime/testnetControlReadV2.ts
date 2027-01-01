@@ -1,3 +1,4 @@
+import {legacyErrorField,validLegacyErrorFields} from "./testnetControlError.js";
 // Staged full read protocol. Unwired from production; no command, credential,
 // engine, maintenance, owner or admission operations.
 import {createHash,timingSafeEqual} from "node:crypto";
@@ -59,7 +60,7 @@ const schemas:Partial<Record<Operation,string>>={
   lifecycle:"TestnetLifecycle","resume-preview":"TestnetResumePreview"
 };
 type Failure="invalid_request"|"forbidden"|"expired"|"busy"|"unavailable";
-type Reply<O extends Operation>={ok:true;value:Results[O]}|{ok:false;code:Failure};
+type Reply<O extends Operation>={ok:true;value:Results[O]}|{ok:false;code:Failure;legacyError?:string};
 const base=["protocol","requestId","sentAt","token","sessionRevision","origin","csrf","fetchSite","operation"];
 const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
 const text=(value:unknown):value is string=>typeof value==="string";
@@ -141,16 +142,16 @@ function validReply(input:Request,value:unknown){
     default:return false;
   }
 }
-function failure(requestId:string|null,code:Failure){
-  return encode({protocol,requestId,ok:false,code},maxReply);
+function failure(requestId:string|null,code:Failure,error?:unknown){
+  return encode({protocol,requestId,ok:false,code,...legacyErrorField("read",code,error)},maxReply);
 }
 export function decodeControlRead<O extends Operation>(frame:Uint8Array,expected:Request&{operation:O},now:()=>number=Date.now):Reply<O>{
   if(!request(expected)||!fresh(expected.sentAt,now()))throw Error("expired request");
   const value=parse(frame,maxReply);
   if(!record(value)||value.protocol!==protocol||value.requestId!==expected.requestId)throw Error("unmatched response");
-  if(value.ok===false&&exact(value,["protocol","requestId","ok","code"])&&
+  if(value.ok===false&&validLegacyErrorFields("read",value,["protocol","requestId","ok","code"])&&
       ["invalid_request","forbidden","expired","busy","unavailable"].includes(value.code as string))
-    return {ok:false,code:value.code as Failure};
+    return {ok:false,code:value.code as Failure,...(typeof value.legacyError==="string"?{legacyError:value.legacyError}:{})};
   if(value.ok!==true||!exact(value,["protocol","requestId","ok","operation","value"])||
       value.operation!==expected.operation||!validReply(expected,value.value))
     throw Error("invalid response");
@@ -223,7 +224,7 @@ export function createControlReadDispatcher(service:Service,store:ReadStore,auth
       return encode({protocol,requestId:key,ok:true,operation:input.operation,value:data.value},maxReply);
     }catch(error){
       // Never forward provider, database, validation or identity error text.
-      return failure(key,error instanceof Error&&error.message==="unauthorized"?"forbidden":"unavailable");
+      return failure(key,error instanceof Error&&error.message==="unauthorized"?"forbidden":"unavailable",error);
     }finally{inFlight--;}
   };
 }

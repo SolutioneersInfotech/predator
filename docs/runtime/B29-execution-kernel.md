@@ -337,3 +337,41 @@ The frozen operation copy is used both to choose CSRF/stream proof requirements
 and construct the request; the trusted token/revision/headers are applied
 last. Caller mutation while an identity lookup is pending cannot switch the
 authorized operation or scope.
+
+### Staged HTTP parity and safe known failure details
+
+`testnetControlHttp.ts` is a standalone, disabled-by-default HTTP router
+constructed only from the request-bound private clients and passive current
+session authority. It is **not** registered by the production API. No local
+TESTNET service/store, broker signing key, provider fallback or API identity
+transaction across IPC is introduced. It mirrors existing route method,
+request and response validators, same query opt-ins, idempotency keys,
+correlation envelope and cache behavior (including identifier-only reveal
+without ETag/conditional response). It also fails closed for absent,
+revoked or mismatched session, incorrect origin/CSRF, cross-site, disabled
+capability and unavailable peer. The additional current-session/origin
+checks are intentional security boundaries, not a silent legacy bypass.
+
+Private failure frames can carry a finite allowlisted `legacyError` identifier
+for exact known typed service errors. This identifier resolves to a fixed
+status/code/message/retryable tuple; the raw error text never crosses the
+socket. Unknown IDs, capability or coarse-code mismatch, extra fields, and
+attempts to attach a rejection to an unknown outcome fail closed. The
+adapter rechecks current session before disclosing a known scoped error.
+Known 409/422 business reasons, not-found, reveal errors, service lock and
+idempotency conflicts retain the legacy detail. In particular, enrollment
+and disconnect emit a qualified rejection only for the known typed 409
+business guard before a successful fenced result; revoked, lost commit,
+transport loss and arbitrary errors stay unknown. An ambiguous older peer
+reply without a known identifier remains coarse; never fabricate exact
+legacy details, and never auto-retry an unknown mutation. This additive
+staged error format requires exact producer/consumer deployment together;
+older strict decoders fail closed rather than accepting new fields.
+
+The local loopback HTTP parity test compares existing router and staged
+router response DTOs, status, safe error text/retryability and cache headers
+for all public TESTNET routes on synthetic fixtures. Additional actual
+disposable PostgreSQL tests distinguish typed rejected actions from
+post-commit/transport-unknown behavior. Existing native UDS/mTLS hosted
+checks remain mandatory. No production route substitution, migration,
+real provider/account operation or deployment is authorized by this stage.

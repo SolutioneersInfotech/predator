@@ -1,3 +1,4 @@
+import {legacyErrorDetail,type ErrorCapability} from "./testnetControlError.js";
 // Staged API-side request adapter only. No route registration, local service,
 // store, credential vault, provider or retry fallback.
 import {randomUUID,timingSafeEqual} from "node:crypto";
@@ -78,7 +79,7 @@ export function capturePrivateReadInput(input:ReadInput):Readonly<ReadInput>{
   }
   return Object.freeze(result);
 }
-type Result<R>={ok:true;value:R}|{ok:false;code:string};
+type Result<R>={ok:true;value:R}|{ok:false;code:string;legacyError?:string};
 
 // Future HTTP wiring must use these fields rather than treating every 503 as
 // retryable; in particular, a lost mutation response is never auto-retried.
@@ -136,7 +137,7 @@ export function createStagedPrivateTestnetApi(clients:Clients,auth:Authority,ori
       if(!available())throw unavailable();
       return {token,sessionRevision:session.sessionRevision,origin:requestOrigin,csrf,fetchSite:site,requestId:randomUUID(),sentAt:now()} as Envelope;
     };
-    const invoke=async<T,R>(mutation:boolean,construct:(e:Envelope)=>T,check:InputCheck<T>,call:(r:T)=>Promise<Result<R>>,needsProof=mutation,watch=false,write=mutation):Promise<R>=>{
+    const invoke=async<T extends {protocol:string},R>(mutation:boolean,construct:(e:Envelope)=>T,check:InputCheck<T>,call:(r:T)=>Promise<Result<R>>,needsProof=mutation,watch=false,write=mutation):Promise<R>=>{
       const e=await authorization(mutation,needsProof,watch),request=construct(e);
       // Encode only to enforce the fixed request schema before a client call;
       // actual transport revalidates and performs its one bounded frame send.
@@ -147,7 +148,18 @@ export function createStagedPrivateTestnetApi(clients:Clients,auth:Authority,ori
         if(error instanceof Error&&error.message==="testnet_control_unavailable")throw unavailable();
         throw write?unknown():unavailable();
       }
-      if(reply.ok===false)throw failure(reply.code,write);
+      if(reply.ok===false){
+        if(reply.legacyError!==undefined){
+          const caps:Record<string,ErrorCapability>={[readProtocol]:"read",[commandProtocol]:"command",[admissionProtocol]:"admission",
+            [retirementProtocol]:"retirement",[refreshProtocol]:"refresh",[revealProtocol]:"reveal",[enrollProtocol]:"enroll",[disconnectProtocol]:"disconnect"};
+          const detail=legacyErrorDetail(caps[request.protocol],reply.code,reply.legacyError);
+          if(!detail)throw write?unknown():unavailable();
+          // Current authority before disclosing even a scoped error detail.
+          try{await authorization(mutation,needsProof,watch);}catch(error){throw write?unknown():error;}
+          throw new PrivateTestnetApiError(detail.status,detail.code,detail.message,detail.retryable);
+        }
+        throw failure(reply.code,write);
+      }
       // Do not disclose even a valid kernel reply to a revoked/switched
       // caller. No API identity transaction was held during IPC.
       try{await authorization(mutation,needsProof,watch);}catch(error){throw write?unknown():error;}
@@ -158,7 +170,7 @@ export function createStagedPrivateTestnetApi(clients:Clients,auth:Authority,ori
       return invoke(false,e=>({...payload,...e,protocol:readProtocol}) as ReadRequest&{operation:O},encodeControlRead,
         r=>clients.read(r),payload.operation==="resume-preview",payload.operation==="watch-watermark");
     };
-    const mutation=<T,R>(construct:(e:MutationEnvelope)=>T,check:InputCheck<T>,call:(r:T)=>Promise<Result<R>>)=>
+    const mutation=<T extends {protocol:string},R>(construct:(e:MutationEnvelope)=>T,check:InputCheck<T>,call:(r:T)=>Promise<Result<R>>)=>
       invoke(true,e=>construct(e as MutationEnvelope),check,call);
     return {
       board:()=>read({operation:"board"}),

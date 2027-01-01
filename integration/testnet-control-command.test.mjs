@@ -6,6 +6,7 @@ import {createSessionAuthority} from "../src/session/authority.ts";
 import {createPostgresTestnetStore,createTestnetPool} from "../src/testnet/store.ts";
 import {createTestnetControlService} from "../src/testnet/service.ts";
 import {sealResumeSnapshot} from "../src/testnet/resume.ts";
+import {legacyErrorDetail} from "../src/runtime/testnetControlError.ts";
 import {createCommandDispatcher,encodeCommand,decodeCommandReply,commandProtocol} from "../src/runtime/testnetControlCommand.ts";
 
 test("actual disposable PG lifecycle command authority, scoped receipt concurrency, resume identity and lost commit receipt",async t=>{
@@ -46,7 +47,8 @@ test("actual disposable PG lifecycle command authority, scoped receipt concurren
  assert.equal((await store.listActivity(bot.id,20)).filter(x=>x.event==="pause").length,1);
  assert.deepEqual(await call(normal,req(issued,{action:"stop",id:bot.id,revision:"2"},{idempotencyKey:p.idempotencyKey})),{ok:false,code:"idempotency_conflict"});
  assert.equal((await call(normal,req(foreign,{action:"pause",id:other.id,revision:"1"},{idempotencyKey:p.idempotencyKey}))).ok,true);
- assert.deepEqual(await call(normal,req(foreign,{action:"pause",id:bot.id,revision:"2"})),{ok:false,code:"not_found"});
+ const notFound=r=>{assert.equal(r.ok,false);assert.equal(r.code,"not_found");assert.deepEqual(legacyErrorDetail("command",r.code,r.legacyError),{status:404,code:"testnet_request_rejected",message:"Bot not found.",retryable:false});};
+ notFound(await call(normal,req(foreign,{action:"pause",id:bot.id,revision:"2"})));
  assert.throws(()=>encodeCommand(req(issued,{action:"pause",id:bot.id,revision:"2"},{tenantId:b.tenantId})));
  const lostGrant=createCommandDispatcher(service,{readPassive:auth.readPassive,withSession:restricted.withSession},origin);
  assert.deepEqual(await call(lostGrant,p),{ok:false,code:"forbidden"});
@@ -83,7 +85,7 @@ test("actual disposable PG lifecycle command authority, scoped receipt concurren
  await db.query("insert into ta_testnet.retirement(bot_id,tenant_id,member_id,generation,venue,instrument,kind,revision,evidence) values($1,$2,$3,1,$4,$5,'archive',1,'{}')",
    [archived.id,a.tenantId,a.memberId,venueUserId,archived.instrumentId]);
  const archivedStop=req(otherSession,{action:"emergency_stop",id:archived.id.toUpperCase()});
- assert.deepEqual(await call(normal,archivedStop),{ok:false,code:"not_found"});
+ notFound(await call(normal,archivedStop));
  assert.equal((await db.query("select revision,stop_pending from ta_testnet.bot where id=$1",[archived.id])).rows[0].revision,1);
  assert.equal((await db.query("select 1 from ta_testnet.command_receipt where tenant_id=$1 and member_id=$2 and request_key=$3",[a.tenantId,a.memberId,archivedStop.idempotencyKey])).rowCount,0);
  const emergency=req(otherSession,{action:"emergency_stop"});
