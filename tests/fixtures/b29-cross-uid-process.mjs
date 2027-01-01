@@ -17,7 +17,7 @@ const send=v=>process.stdout.write(JSON.stringify(v)+"\n");
 const identity=()=>{const status=Object.fromEntries(readFileSync("/proc/self/status","utf8").split("\n").map(line=>{const [key,value]=line.split(":");return [key,value?.trim()];}));return {uid:process.getuid(),euid:process.geteuid(),gid:process.getgid(),egid:process.getegid(),groups:process.getgroups(),pid:process.pid,capabilitiesClear:["CapInh","CapPrm","CapEff","CapAmb"].every(key=>/^0+$/.test(status[key])),noNewPrivs:status.NoNewPrivs==="1"};};
 let f,server,client;
 try{if(role==="cross-kernel"){f=fixture();server=await startPrivateReadServer(config("kernel","api"),f.dispatch);}else if(role==="cross-api")client=createPrivateReadClient(config("api","kernel"));else throw Error("unknown fixture role");send({ready:true,identity:identity()});}
-catch{send({ready:false,error:"testnet_control_unavailable",identity:identity()});process.exitCode=1;}
+catch{await new Promise(resolve=>process.stdout.write(JSON.stringify({ready:false,error:"testnet_control_unavailable",identity:identity()})+"\n",resolve));process.exit(1);}
 if(server||client){
  for await(const line of readline.createInterface({input:process.stdin,crlfDelay:Infinity})){
   let m;try{m=JSON.parse(line);}catch{send({error:"fixture_invalid"});continue;}

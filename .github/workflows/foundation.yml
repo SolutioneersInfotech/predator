@@ -38,5 +38,5 @@ jobs:
             --mount "type=bind,source=$PWD/node_modules,target=/repo/node_modules,readonly" \
             --mount "type=bind,source=$PWD/package.json,target=/repo/package.json,readonly" \
             --mount "type=bind,source=$PWD/tsconfig.json,target=/repo/tsconfig.json,readonly" \
-            --workdir /repo --env B29_CROSS_UID_DISPOSABLE=1 \
-            b29-cross-uid-fixture:local node --import tsx --test tests/fixtures/b29-cross-uid-hosted.test.mjs
+            --workdir /repo --env B29_CROSS_UID_DISPOSABLE=1 --env UV_THREADPOOL_SIZE=2 \
+            b29-cross-uid-fixture:local node --v8-pool-size=2 --import tsx --test tests/fixtures/b29-cross-uid-hosted.test.mjs

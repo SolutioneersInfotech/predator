@@ -44,9 +44,10 @@ test("isolated distinct kernel/API effective UIDs: exact socket custody, pinned 
  }
  for(const p of [root,dir,root+"/keys-kernel",root+"/keys-api"]){const acl=execFileSync("getfacl",["-c","-p",p],{encoding:"utf8",timeout:5000});assert.ok(!acl.split("\n").some(x=>/^default:|^(user|group):[^:]+:|^mask:/.test(x)));}
  const spawnChild=async(role,uid,gid=2103)=>{
-  const c=spawn("setpriv",["--reuid",String(uid),"--regid",String(gid),"--clear-groups","--no-new-privs",process.execPath,"--import","tsx",childfile,role],{env:{PATH:process.env.PATH,B29_CROSS_UID_DISPOSABLE:"1"},stdio:["pipe","pipe","ignore"]});children.push(c);const rl=readline.createInterface({input:c.stdout}),it=rl[Symbol.asyncIterator]();
-  const next=async()=>{const r=await bounded(it.next(),"synthetic child reply");assert.equal(r.done,false);return JSON.parse(r.value);};const ready=await next();
+  const c=spawn("setpriv",["--reuid",String(uid),"--regid",String(gid),"--clear-groups","--no-new-privs",process.execPath,"--v8-pool-size=2","--import","tsx",childfile,role],{env:{PATH:process.env.PATH,UV_THREADPOOL_SIZE:"2",B29_CROSS_UID_DISPOSABLE:"1"},stdio:["pipe","pipe","ignore"]});children.push(c);const closed=once(c,"close");const failedSpawn=new Promise((_,reject)=>c.once("error",reject));closed.catch(()=>{});failedSpawn.catch(()=>{});const rl=readline.createInterface({input:c.stdout}),it=rl[Symbol.asyncIterator]();
+  const next=async()=>{const r=await bounded(Promise.race([it.next(),failedSpawn]),"synthetic child reply");assert.equal(r.done,false);return JSON.parse(r.value);};const ready=await next();
   assert.equal(ready.identity.uid,uid);assert.equal(ready.identity.euid,uid);assert.equal(ready.identity.gid,gid);assert.equal(ready.identity.egid,gid);assert.deepEqual(ready.identity.groups,[gid]);assert.equal(ready.identity.capabilitiesClear,true);assert.equal(ready.identity.noNewPrivs,true);
+  if(ready.ready===false){c.stdin.end();assert.deepEqual(await bounded(closed,"negative fixture child exit"),[1,null]);rl.close();}
   return {c,ready,ask:async m=>{c.stdin.write(JSON.stringify(m)+"\n");const response=await next();if(m.action==="close")c.stdin.end();return response;}};
  };
  // Preexisting regular and symlink reject without chmod/unlink.
@@ -57,7 +58,7 @@ test("isolated distinct kernel/API effective UIDs: exact socket custody, pinned 
  const stale=await spawnChild("cross-kernel",2101);assert.equal(stale.ready.ready,false);pathMode(socket,2101,2103,0o660);
  let api=await spawnChild("cross-api",2102);assert.equal(api.ready.ready,true);assert.deepEqual(await api.ask({action:"permissions"}),{denied:[true,true,true,true]});
  assert.deepEqual(await api.ask({request:request("bot-count")}),{result:{ok:true,value:2}});assert.deepEqual(await api.ask({request:request("bot-count",{token:tokenB})}),{result:{ok:true,value:3}});
- const exit=once(api.c,"exit");assert.deepEqual(await api.ask({action:"close"}),{closed:true});await bounded(exit,"API graceful exit");
+ const exit=once(api.c,"exit");assert.deepEqual(await api.ask({action:"close"}),{closed:true});assert.deepEqual(await bounded(exit,"API graceful exit"),[0,null]);
  api=await spawnChild("cross-api",2102);assert.equal(api.ready.ready,true);assert.equal(kernel.c.pid,pid);assert.equal(kernel.c.exitCode,null);assert.deepEqual(await api.ask({request:request("board")}),{result:{ok:true,value:board}});
  const before=(await kernel.ask({action:"calls"})).count;for(const action of ["rogue","wrong-pin"])assert.deepEqual(await api.ask({action}),{error:"testnet_control_unavailable"});
  assert.deepEqual(await api.ask({action:"raw",kind:"oversize"}),{responses:[]});assert.deepEqual(await api.ask({action:"raw",kind:"wrong-abi"}),{responses:[{protocol:"testnet-control-read.2",requestId:null,ok:false,code:"invalid_request"}]});assert.equal((await kernel.ask({action:"calls"})).count,before);
@@ -72,5 +73,5 @@ test("isolated distinct kernel/API effective UIDs: exact socket custody, pinned 
  chownSync(socket,2101,2104);assert.deepEqual(await api.ask({request:request("board")}),{error:"testnet_control_unavailable"});chownSync(socket,2101,2103);
  const wrong=await spawnChild("cross-api",2102,2104);assert.equal(wrong.ready.ready,false);const wrongUid=await spawnChild("cross-api",2104);assert.equal(wrongUid.ready.ready,false);
  assert.deepEqual(await api.ask({request:request("board")}),{result:{ok:true,value:board}});assert.equal(kernel.c.pid,pid);
- const end=once(kernel.c,"exit");assert.deepEqual(await kernel.ask({action:"close"}),{closed:true});await bounded(end,"kernel graceful exit");assert.equal(existsSync(socket),false);
+ const end=once(kernel.c,"exit");assert.deepEqual(await kernel.ask({action:"close"}),{closed:true});assert.deepEqual(await bounded(end,"kernel graceful exit"),[0,null]);assert.equal(existsSync(socket),false);
 });
