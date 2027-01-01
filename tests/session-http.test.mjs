@@ -262,3 +262,49 @@ test('verified identity enrollment failure gives actionable browser feedback wit
  assert.match(fallback,/Let's try signing in again/);assert.doesNotMatch(fallback,/We verified your sign-in/);
  assert.deepEqual([exchanges,issued],[2,0]);
 });
+
+for(const phase of ["pending","exchange","issue"])test("explicit logout cancels exact earlier callback during "+phase,async t=>{
+ const origin="https://workspace.invalid",tenantId=randomUUID(),userId=randomUUID();
+ const sessions=new Map();let issues=0,exchanges=0;
+ const mint=()=>{
+  const token=randomBytes(32).toString("base64url");
+  const session={tenantId,userId,expiresAt:new Date(Date.now()+60000).toISOString(),csrfToken:randomUUID(),sessionRevision:"1",permissions:["catalog.read","account.read"]};
+  sessions.set(token,session);return {token,session};
+ };
+ const old=mint(), revocations=[];let held=false;
+ let enter,release;const entered=new Promise(r=>enter=r),resume=new Promise(r=>release=r);
+ async function checkpoint(where){if(phase===where&&!held){held=true;enter();await resume;}}
+ const authority={
+  read:async token=>sessions.get(token)??null,
+  issue:async()=>{issues++;const result=mint();await checkpoint("issue");return result;},
+  revoke:async(token,csrf)=>{assert.equal(sessions.get(token)?.csrfToken,csrf);revocations.push(token);sessions.delete(token);}
+ };
+ const issuer={authorizationEndpoint:"https://issuer.invalid/authorize",clientId:"fixture",async exchange(){
+  exchanges++;await checkpoint("exchange");return {issuer:"fixture",subject:"member",tenantId};
+ }};
+ const app=express();app.use("/api/v1",sessionRouter(origin,authority,{revoke(){}},issuer));
+ const server=await new Promise(resolve=>{const srv=app.listen(0,"127.0.0.1",()=>resolve(srv));});
+ t.after(()=>{release();server.closeAllConnections();return new Promise(resolve=>server.close(resolve));});
+ const call=(path,init={})=>fetch("http://127.0.0.1:"+server.address().port+"/api/v1"+path,{redirect:"manual",signal:AbortSignal.timeout(8000),...init});
+ const begin=async()=>{const r=await call("/auth/login");assert.equal(r.status,303);
+  return {cookie:r.headers.getSetCookie()[0].split(";")[0],path:"/auth/callback?code=fixture&state="+new URL(r.headers.get("location")).searchParams.get("state")};
+ };
+ const attempt=await begin(), unrelated=await begin();
+ let waiting;
+ if(phase!=="pending"){
+  waiting=call(attempt.path,{headers:{cookie:attempt.cookie}});
+  await Promise.race([entered,new Promise((_,reject)=>{const timer=setTimeout(()=>reject(Error("callback did not reach checkpoint")),4000);timer.unref();})]);
+ }
+ const signedOut=await call("/session/revoke",{method:"POST",headers:{cookie:"__Host-ta_session="+old.token+"; "+attempt.cookie,origin,"content-type":"application/json","x-csrf-token":old.session.csrfToken},body:"{}"});
+ assert.equal(signedOut.status,204);assert.ok(signedOut.headers.getSetCookie().some(c=>c.startsWith("__Host-ta_login=;")));
+ release();
+ const canceled=await (waiting??call(attempt.path,{headers:{cookie:attempt.cookie}}));
+ assert.equal(canceled.status,400);assert.ok(!canceled.headers.getSetCookie().some(c=>c.startsWith("__Host-ta_session=")));
+ assert.equal((await call(attempt.path,{headers:{cookie:attempt.cookie}})).status,400);
+ assert.equal((await call("/session",{headers:{cookie:"__Host-ta_session="+old.token}})).status,401);
+ assert.equal(sessions.size,0);assert.equal(revocations.length,phase==="issue"?2:1);
+ assert.equal(issues,phase==="issue"?1:0);assert.equal(exchanges,phase==="pending"?0:1);
+ const fresh=await call(unrelated.path,{headers:{cookie:unrelated.cookie}});
+ assert.equal(fresh.status,303);assert.ok(fresh.headers.getSetCookie().some(c=>c.startsWith("__Host-ta_session=")));
+ assert.equal(sessions.size,1);
+});
