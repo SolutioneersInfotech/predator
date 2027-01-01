@@ -46,3 +46,44 @@ test("synthetic mixed-version replacement retains one stable owner process and c
  owner.child.send("step");const third=await owner.next();assert.equal(third.kind,"tick");assert.equal(third.pid,original);assert.equal(third.ticks,3);
  owner.child.send("stop");const stopped=await owner.next();assert.deepEqual(stopped,{kind:"stopped",pid:original,ticks:3,failures:0});
 });
+
+test("shared current execution scope authority preserves primary binding and revocation policy",async()=>{
+ const {executionScopeAuthority}=await import("../src/runtime/executionKernel.ts");
+ const binding={issuer:"https://fixture.invalid",subject:"fixture",tenantId:"tenant",memberId:"member",
+   accounts:{PAPER:"paper",BACKTEST:"backtest"},permissions:["bot.manage","audit.read"]};
+ let current=[{...binding,state:"ready"}],error=false,reads=0;
+ const directory={list:async(...args)=>{
+   assert.deepEqual(args,[undefined,undefined,"tenant","member"]);reads++;
+   if(error)throw Error("directory unavailable");
+   return current;
+ }};
+ const scope={tenantId:"tenant",memberId:"member"};
+ const authorize=executionScopeAuthority([],directory);
+ assert.equal(await authorize(scope),true);
+ current=[{...binding,state:"ready",permissions:["bot.manage","picks.read"]}];
+ assert.equal(await authorize(scope),false);
+ current=[{...binding,state:"revoked"}];
+ assert.equal(await executionScopeAuthority([binding],directory)(scope),false);
+ current=[];assert.equal(await authorize(scope),false);
+ error=true;await assert.rejects(authorize(scope),/directory unavailable/);
+ assert.equal(reads,5);
+ assert.equal(await executionScopeAuthority([binding])(scope),true);
+ assert.equal(await executionScopeAuthority([binding])({...scope,memberId:"other"}),false);
+});
+
+test("staged composition cannot start closed or owner-lost, fails configuration without transport and cannot restart",async()=>{
+ const {createStableTestnetKernel}=await import("../src/runtime/stableTestnetKernel.ts");
+ const owner=new AbortController(),shutdown=new AbortController();
+ let calls=0;const transport=async()=>{calls++;throw Error("unexpected transport")};
+ const closed=createStableTestnetKernel({env:{},ownerLost:owner.signal,shutdown:shutdown.signal,transport});
+ await closed.close();assert.equal(closed.state,"closed");
+ await assert.rejects(closed.start(),/already started or closed/);
+ const unavailable=createStableTestnetKernel({env:{},ownerLost:owner.signal,shutdown:shutdown.signal,transport});
+ await assert.rejects(unavailable.start(),/unavailable/);
+ assert.equal(unavailable.state,"closed");assert.equal(unavailable.scanned,false);
+ await assert.rejects(unavailable.start(),/already started or closed/);
+ const lost=createStableTestnetKernel({env:{},ownerLost:owner.signal,shutdown:shutdown.signal,transport});
+ owner.abort();await lost.close();assert.equal(lost.state,"closed");
+ await assert.rejects(lost.start(),/already started or closed/);
+ assert.equal(calls,0);
+});

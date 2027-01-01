@@ -20,6 +20,9 @@ type Options={
     listen?:Listen;
     now?:()=>number;
     wait?:Wait;
+    // Dependency seam for an isolated synthetic fixture using the real store
+    // with only its own scope enumerated. Readiness remains mandatory.
+    makeStore?:(env:NodeJS.ProcessEnv)=>ReturnType<typeof createPostgresTestnetStore>;
 };
 function validateConfiguration(env:NodeJS.ProcessEnv){
     const port=env.B03_PORT;
@@ -34,7 +37,7 @@ function validateConfiguration(env:NodeJS.ProcessEnv){
 }
 
 export function createStableTestnetKernel(options:Options){
-    const {ownerLost,shutdown,transport,listen,now=Date.now,wait}=options;
+    const {ownerLost,shutdown,transport,listen,now=Date.now,wait,makeStore}=options;
     // Snapshot configuration so a caller cannot mutate roles, key, or armed
     // state after validation. No PAPER/research services are constructed.
     const env={...options.env};
@@ -70,7 +73,7 @@ export function createStableTestnetKernel(options:Options){
         requireOwner();
         await validateTestnetStorage(env);
         requireOwner();
-        store=createPostgresTestnetStore(createTestnetPool(env));
+        store=makeStore?makeStore(env):createPostgresTestnetStore(createTestnetPool(env));
         service=createTestnetExecutionService(env,store,guardedTransport,now,guardedListen);
         const current=executionScopeAuthority([],directory);
         const authorize:AuthorizeScopeFn=async scope=>{
