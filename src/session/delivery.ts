@@ -3,17 +3,20 @@ import {validateContract} from "../contracts/validation.js";
 import {symbolPattern} from "../marketData/public/catalogue.js";
 import type {botRouter} from "../derivatives/api/bots.js";
 import type {marketRouter} from "../runtime/market.js";
+import type {Session} from "./authority.js";
 
 type Scope={tenantId:string;accountId:string;mode:"PAPER"};
 type Request={type:"watch.v1";requestId:string;scope:Scope};
 export type Watch=Request & ({topic:"notifications.changed"}|{topic:"testnet.changed"}|{topic:"paper.account"}|{topic:"market.tickers";symbols:string[]});
+export type ScopedWatchProof={token:string;session:Session;origin:string;fetchSite:string|null};
 export type DeliverySource={
     notifications?:(scope:Scope & {memberId:string},permissions:readonly string[])=>Promise<string>;
     watermark?:(scope:{tenantId:string;memberId:string})=>Promise<string>;
+    scopedWatermark?:(scope:Scope,proof:ScopedWatchProof)=>Promise<string>;
     committed:ReturnType<typeof botRouter>["committed"];
-    select:ReturnType<typeof marketRouter>["select"];
+    select?:ReturnType<typeof marketRouter>["select"];
 };
-type Selection=Awaited<ReturnType<DeliverySource["select"]>>;
+type Selection=Awaited<ReturnType<NonNullable<DeliverySource["select"]>>>;
 export type DeliveryFrame={
     type:"snapshot.v1"|"update.v1";subscriptionId:string;requestId:string;
     eventId:string;scope:Scope;sequence:number;observedAt:string;
@@ -35,20 +38,27 @@ export function validWatch(value:unknown):value is Watch {
 // A new subscription always starts at sequence 1, including after reconnect.
 export async function openWatch(w:Watch,source:DeliverySource,memberId:string){
     if(w.topic==="notifications.changed"&&!source.notifications)throw Error("unsupported_combination");
-    const watermark=source.watermark;
-    const changes=async()=>{
+    const watermark=source.watermark,scopedWatermark=source.scopedWatermark;
+    if(w.topic==="testnet.changed"&&!watermark&&!scopedWatermark||w.topic==="market.tickers"&&!source.select)throw Error("unsupported_combination");
+    const changes=async(proof?:ScopedWatchProof)=>{
+        if(scopedWatermark){
+            if(!proof||proof.session.tenantId!==w.scope.tenantId||proof.session.userId!==memberId)throw Error("permission_denied");
+            const result=await scopedWatermark({...w.scope},proof);
+            if(typeof result!=="string"||!/^[a-f0-9]{64}$/.test(result))throw Error("invalid_projection");
+            return result;
+        }
         if(!watermark)throw Error("unsupported_combination");
         return watermark({tenantId:w.scope.tenantId,memberId});
     };
-    const selection=w.topic==="market.tickers"?await source.select(w.symbols):undefined;
+    const selection=w.topic==="market.tickers"?await source.select!(w.symbols):undefined;
     const subscriptionId=randomUUID();
     let sequence=0,last="";
     return {
         subscriptionId,request:w,release:()=>selection?.release(),
-        async next(permissions:readonly string[]=[]):Promise<DeliveryFrame|undefined>{
+        async next(permissions:readonly string[]=[],proof?:ScopedWatchProof):Promise<DeliveryFrame|undefined>{
             const payload=w.topic==="notifications.changed"?
                 {topic:w.topic,data:await source.notifications!({...w.scope,memberId},permissions)}:w.topic==="testnet.changed"?
-                {topic:w.topic,data:await changes()}:selection?
+                {topic:w.topic,data:await changes(proof)}:selection?
                 {topic:"market.tickers" as const,data:await selection.read()}:
                 {topic:"paper.account" as const,data:await source.committed({...w.scope,memberId})};
             const hash=createHash("sha256").update(JSON.stringify(payload)).digest("hex");
