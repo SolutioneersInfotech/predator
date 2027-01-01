@@ -18,7 +18,7 @@ type Authority=Pick<ReturnType<typeof createSessionAuthority>,"readPassive"|"wit
 // PAPER anchor from verified identity bindings.
 export type WatchWatermarkAuthority={
   authorize:(token:string,scope:SessionScope)=>Promise<boolean>;
-  canonicalPaperAnchor:(session:Pick<Session,"tenantId"|"userId">)=>Promise<string|null>;
+  canonicalPaperAnchor:(session:Pick<Session,"tenantId"|"userId">,token:string)=>Promise<string|null>;
 };
 type Service=Pick<TestnetControlService,"board"|"performance"|"resumePreview"|"monitoring"|"executionArmed"|"getStatus">&{
   retirement:Pick<TestnetControlService["retirement"],"list">;
@@ -159,7 +159,7 @@ export function decodeControlRead<O extends Operation>(frame:Uint8Array,expected
   return {ok:true,value:value.value as Results[O]};
 }
 async function watchAllowed(input:Extract<Request,{operation:"watch-watermark"}>,session:Session,watch:WatchWatermarkAuthority){
-  const anchor=await watch.canonicalPaperAnchor({tenantId:session.tenantId,userId:session.userId});
+  const anchor=await watch.canonicalPaperAnchor({tenantId:session.tenantId,userId:session.userId},input.token);
   return anchor===input.paperAccountId&&await watch.authorize(input.token,{
     tenantId:session.tenantId,accountId:input.paperAccountId,mode:"PAPER"
   });

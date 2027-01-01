@@ -386,3 +386,49 @@ older peers without `legacyError`, including not-flat, outstanding orders,
 ambiguous close, preview requirements and receipt conflicts. Only generic
 unavailable/unknown results carry no scoped facts. Lost authority before
 disclosure of a mutation result or scoped failure becomes outcome unknown.
+
+### Staged private kernel current session authority
+
+The independent `stagedKernelSessionAuthority.ts` is a fixed, dedicated
+`ta_paper_testnet_session` LOGIN and `ta_paper_testnet_session_definer` NOLOGIN
+contract. The **only** application execution grant is the exact
+`ta_testnet.kernel_session_current(bytea,boolean)` function, with a digest
+of the current token and explicit passive/fence mode. It validates idle
+and absolute expiry, exact stored issuer/subject and active member/tenant,
+ready primary runtime binding, required bot/audit grants, canonical PAPER
+account, exact account grant and controller anchor. It does not surface
+issuer, subject, token hash, directory, credentials, broad account lists or
+unrelated profile permissions. Guest, environment-only legacy and fixture
+issuer are denied; primary DB-backed imports are a prerequisite. Passive
+lookup neither touches idle expiry nor locks authority rows.
+
+The dedicated definer has only explicit column SELECT and minimal
+single-column UPDATE rights required for PostgreSQL FOR SHARE locking,
+plus exact read/lock RLS policies with false write checks. It owns no
+tables or additional functions and cannot log in. The fixed SQL contains
+no data mutation, no dynamic SQL and returns only session/member IDs,
+revision, expiry and canonical PAPER anchor. The login has no table/schema
+`ta` access, no role membership/alias, no foreign database access. Startup
+and live readiness verify separate login/definer, exact function
+body/signature/search path/language/ACL, column rights, RLS policies and
+absence of extra privileges. Drift/unavailable is not verified revocation.
+
+Current local fence holds all seven exact session/identity/binding/account/
+grant/anchor row locks through trusted local callback and final current
+cut, then commits. No API IPC, provider GET preparation or nested
+authority pool query may run under the fence. It deliberately never
+releases authority early on a timer while an independent local transaction
+could still commit; transport/connection failure or expiry after work
+must produce unknown rather than claim rollback. Connection acquisition,
+statement and lock waits are bounded; the trusted caller owns the finite
+local transaction work. The minimal session projection adds only the
+existing account.read/stream.read, bot.manage/audit.read rights, not
+profile grants. The watch resolver now takes the same current token as
+well as the expected member: no arbitrary scope-only anchor lookup.
+
+The standalone native disposable PG16 fixture is the only provisioning
+DDL in this stage. It checks actual role denials, current scope/grant and
+revision, passive no-touch, guest/legacy/foreign/expired/fixture denial,
+all seven concurrent revocation locks, live ACL drift, watch dispatcher
+composition and post-work idle expiry. No production principal, migration,
+runtime config, provider call or deployment is changed.
