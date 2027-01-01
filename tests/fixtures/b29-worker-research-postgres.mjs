@@ -1,0 +1,73 @@
+// Exact existing SQL and self-owned disposable PG16; no production DDL, broker,
+// provider, external data, user credentials or orders.
+import assert from "node:assert/strict";
+import {randomBytes,randomUUID} from "node:crypto";
+import {mkdtempSync,realpathSync,readFileSync,writeFileSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {spawnSync} from "node:child_process";
+import {createServer} from "node:net";
+import {Client} from "pg";
+import {verifier} from "../../db/scripts/admin.mjs";
+import {createStagedPaperResearchPorts,stagedPaperResearchRoles} from "../../src/runtime/stagedPaperResearchPorts.ts";
+import {workerResearchProfile} from "./b29-worker-research-profile.mjs";
+const bin=realpathSync(process.argv[2]??"");assert.equal(process.argv.length,3);
+const root=realpathSync(new URL("../../",import.meta.url)),tmp=realpathSync(mkdtempSync(join(tmpdir(),"b29-worker-research-"))),data=join(tmp,"data");
+const password=randomBytes(32).toString("hex"),shellEnv={PATH:process.env.PATH??"/usr/bin:/bin",HOME:tmp,LANG:"C",
+ ...(process.env.LD_LIBRARY_PATH?{LD_LIBRARY_PATH:process.env.LD_LIBRARY_PATH}:{})};
+function execute(program,args,env=shellEnv){const r=spawnSync(program,args,{cwd:root,env,stdio:"ignore",timeout:120000});if(r.status!==0)throw Error("Disposable fixture subprocess failed: "+program.split("/").pop());}
+const port=await new Promise((done,reject)=>{const s=createServer();s.once("error",reject);s.listen(0,"127.0.0.1",()=>{const p=s.address().port;s.close(()=>done(p));});});
+const config={host:"127.0.0.1",port,user:"postgres",password,ssl:false};
+const {profile,expected,flags}=workerResearchProfile(port),roles=stagedPaperResearchRoles(flags);
+let db,ports,started=false;const clients=[];
+const denied=(c,q)=>assert.rejects(c.query(q),{code:"42501"});
+try{
+ writeFileSync(join(tmp,"pw"),password+"\n",{mode:0o600});
+ execute(join(bin,"initdb"),["-D",data,"--auth=scram-sha-256","--username=postgres","--pwfile="+join(tmp,"pw"),"--no-locale"]);
+ execute(join(bin,"pg_ctl"),["-D",data,"-l",join(tmp,"server.log"),"-o",`-h 127.0.0.1 -p ${port} -c unix_socket_directories='' -c shared_buffers=16MB -c max_connections=32`,"-w","start"]);started=true;
+ const check=new Client({...config,database:"postgres"});await check.connect();try{assert.equal((await check.query("show data_directory")).rows[0].data_directory,data);}finally{await check.end();}
+ execute(process.execPath,["--input-type=module","-e",'import {bootstrap} from "./deploy/gcp/bootstrap.mjs"; await bootstrap(process.argv[1]);',join(tmp,"roles")],{...shellEnv,B03_HOST:"127.0.0.1",B03_PORT:String(port),B03_ADMIN_USER:"postgres",B03_ADMIN_PASSWORD:password,TA_BOOTSTRAP:"fresh-dedicated-pg16"});
+ db=new Client({...config,database:"ta_paper"});await db.connect();assert.equal((await db.query("show data_directory")).rows[0].data_directory,data);
+ await assert.rejects(createStagedPaperResearchPorts(profile,expected),/unavailable/);
+ for(const s of Object.values(roles)){
+  await db.query(`create role ${s.role} login noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication password '${verifier(profile.env[s.key])}';
+   grant connect on database ta_paper to ${s.role};grant usage on schema ta to ${s.role};grant execute on function ${s.functions.join(",")} to ${s.role}`);
+  for(const t of s.tables)await db.query(`grant select on ta.${t} to ${s.role}`);
+  const raw=new Client({...config,database:"ta_paper",user:s.role,password:profile.env[s.key]});await raw.connect();clients.push(raw);
+  for(const q of ["select * from ta.web_session","select * from ta.member","select * from ta.account","select * from ta.runtime_binding","select * from ta_testnet.broker_account","select * from ta_testnet.request_budget","select ta.continuous_control('claim',null,null,'{}')","select ta.market_scan_settings('list','{}')","set role ta_paper_operator","set role ta_paper_linear","set role ta_paper_identity"])await denied(raw,q);
+  const foreign=new Client({...config,database:"ta_backtest",user:s.role,password:profile.env[s.key]});
+  try{await assert.rejects(foreign.connect(),{code:"42501"});}finally{await foreign.end().catch(()=>{});}
+ }
+ ports=await createStagedPaperResearchPorts(profile,expected);assert.equal(ports.status,"research_ports_only");assert.equal(await ports.verifyResearchPorts(),true);
+ await db.query(readFileSync(join(root,"integration/seed.sql"),"utf8"));
+ const scope={tenantId:randomUUID(),memberId:randomUUID(),accountId:randomUUID()},subject=randomUUID();
+ await db.query("insert into ta.tenant values($1,'active')",[scope.tenantId]);
+ await db.query("insert into ta.member values($1,$2,'https://fixture.invalid',$3,'active')",[scope.tenantId,scope.memberId,subject]);
+ await db.query("insert into ta.account(tenant_id,account_id,mode,provider_id,identity_fingerprint,position_mode,base_ccy,state) values($1,$2,'PAPER','fixture',$3,'netted','USD','ready')",[scope.tenantId,scope.accountId,randomBytes(32).toString("hex")]);
+ await db.query("insert into ta.account_grant values($1,$2,$3)",[scope.tenantId,scope.accountId,scope.memberId]);await db.query("insert into ta.b11_anchor values($1,$2,$3)",[scope.tenantId,scope.accountId,scope.memberId]);
+ await db.query("insert into ta.runtime_binding(issuer,subject,tenant_id,member_id,paper_id,backtest_id,permissions,state) values('https://fixture.invalid',$1,$2,$3,$4,$5,array['bot.manage','audit.read','picks.read'],'ready')",[subject,scope.tenantId,scope.memberId,scope.accountId,randomUUID()]);
+ const list=await ports.directory.list(undefined,undefined,scope.tenantId,scope.memberId);assert.equal(list.length,1);assert.equal(list[0].accounts.PAPER,scope.accountId);assert.deepEqual(await ports.directory.profileGrants(scope.tenantId,scope.memberId),[]);
+ await ports.notices.projectNotices(scope,["paper","picks"]);assert.equal((await db.query("select count(*)::int n from ta.notice_setting where tenant_id=$1 and account_id=$2 and member_id=$3",[scope.tenantId,scope.accountId,scope.memberId])).rows[0].n,1);
+ assert.deepEqual(await ports.market.marketPicks(scope,"claim"),{});
+ const lab=await ports.lab.labReplay(scope,"read");assert.equal(lab.cut,0);// Initial claim creates the row after its statement's stamp; the next
+ // ordinary bounded pass can acquire the newly due row, without bypassing lease.
+ let claim=await ports.lab.labReplay(scope,"claim");
+ if(!claim.lease){assert.deepEqual(claim,{});claim=await ports.lab.labReplay(scope,"claim");}
+ assert.ok(claim.lease);await ports.lab.labReplay(scope,"fail",{lease:claim.lease});
+ assert.deepEqual(await ports.intelligence.claim(),{});assert.deepEqual(await ports.spot.claim(),{});assert.deepEqual(await ports.spotEvaluation.claim(),{});
+ assert.equal((await ports.spot.status()).sourceCount,0);
+ const strategy=await ports.strategy.claim();assert.ok(strategy.lease);assert.equal(await ports.strategy.fail(strategy.lease),true);
+ // Scope removal denies subsequent scoped producer even when worker LOGIN
+ // inventory is still exact. No external data/source onboarding.
+ await db.query("delete from ta.account_grant where tenant_id=$1 and account_id=$2 and user_id=$3",[scope.tenantId,scope.accountId,scope.memberId]);
+ await assert.rejects(ports.notices.projectNotices(scope,["paper"]),{code:"42501"});
+ for(const [role,grant,revoke,operation] of [
+  [roles.identity.role,"grant select on ta.member to ","revoke select on ta.member from ",()=>ports.directory.list()],
+  [roles.linear.role,"grant execute on function ta.continuous_control(text,uuid,uuid,jsonb) to ","revoke execute on function ta.continuous_control(text,uuid,uuid,jsonb) from ",()=>ports.strategy.read()]
+ ]){await db.query(grant+role);try{await assert.rejects(operation(),/unavailable/);await assert.rejects(ports.verifyResearchPorts(),/unavailable/);}finally{await db.query(revoke+role);}}
+ assert.equal(await ports.verifyResearchPorts(),true);
+ console.log("PASS disposable PG16 staged worker directory, notices, fenced research claims, no broad lifecycle/API/TESTNET privileges or fallback");
+}finally{
+ await ports?.close().catch(()=>{});await Promise.allSettled(clients.map(c=>c.end()));await db?.end().catch(()=>{});
+ if(started)execute(join(bin,"pg_ctl"),["-D",data,"-m","immediate","-w","stop"]);rmSync(tmp,{recursive:true,force:true});
+}
