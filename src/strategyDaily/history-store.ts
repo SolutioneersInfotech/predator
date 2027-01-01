@@ -1,7 +1,7 @@
 import {setTimeout as delay} from "node:timers/promises";
 import {isAbsolute,join} from "node:path";
 import {researchPool} from "./store.js";
-import {available,datasets,namespace,utc,isoDay,validWindow,type Dataset,type Window} from "./history.js";
+import {available,datasets,namespace,utc,isoDay,validWindow,historyProvenance,sameHistoryProvenance,type Dataset,type Window} from "./history.js";
 import {day} from "./model.js";
 import {runResearch} from "./schedule.js";
 import {futuresValid} from "../derivatives/api/validation.js";
@@ -12,8 +12,13 @@ export function historyStore(env:NodeJS.ProcessEnv){
   const result=await pool.query("SELECT ta.strategy_history_job($1,$2,$3) AS value",[op,namespace(d),JSON.stringify(p)]);
   return result.rows[0].value;
  }
- return {request:(d:Dataset,w:Window)=>call("request",d,{...w,expiresAt:d.expiresAt}),
-  claim:(d:Dataset)=>call("claim",d),commit:(d:Dataset,lease:string,report:unknown)=>call("commit",d,{lease,report}),
+ return {request:async(d:Dataset,w:Window)=>{
+   const result=await call("request",d,{...w,expiresAt:d.expiresAt,provenance:historyProvenance(d)});
+   if(result?.status==="ready"&&(!futuresValid("HistoryReport",result.report)||!sameHistoryProvenance(d,result.report.provenance)))throw Error("Invalid history provenance");
+   return result;
+  },
+  claim:async(d:Dataset)=>{const job=await call("claim",d);if(job&&!sameHistoryProvenance(d,job.provenance))throw Error("Invalid history provenance");return job;},
+  commit:(d:Dataset,lease:string,report:unknown)=>{if(!futuresValid("HistoryReport",report)||!sameHistoryProvenance(d,(report as {provenance?:unknown}).provenance))return Promise.resolve(false);return call("commit",d,{lease,report});},
   close:()=>pool.end()};
 }
 
@@ -45,7 +50,7 @@ export function historyScheduler(env:NodeJS.ProcessEnv,signal:AbortSignal){
   if(!job||signal.aborted)return;
   const window={id:d.id,sha256:d.sha256,start:job.start,end:job.end};
   const report=await runResearch({dataset:d,window,path:join(dir,d.sha256+".json")},signal);
-  if(!futuresValid("HistoryReport",report))throw Error("Invalid history result");
+  if(!futuresValid("HistoryReport",report)||!sameHistoryProvenance(d,(report as {provenance?:unknown}).provenance))throw Error("Invalid history result");
   if(!signal.aborted&&available(d,Date.now()))await store.commit(d,job.lease,report);
  }
  return {poll,async run(){

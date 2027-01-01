@@ -15960,7 +15960,8 @@
           "evidence": {
             "type": "string",
             "enum": [
-              "finalized-hour-range-sampled-hashes","finalized-hour-range-all-events",
+              "finalized-hour-range-sampled-hashes",
+              "finalized-hour-range-all-events",
               "finalized-per-swap-block-headers"
             ],
             "description": "Actual source verification mode; sampled hour-range evidence has no per-swap timestamps and does not independently verify every log."
@@ -16488,6 +16489,7 @@
           "end",
           "sha256",
           "model",
+          "provenance",
           "generatedAt",
           "bars",
           "benchmark",
@@ -16513,7 +16515,7 @@
           "model": {
             "type": "string",
             "enum": [
-              "close-replay.1"
+              "close-replay.2"
             ]
           },
           "generatedAt": {
@@ -16558,6 +16560,159 @@
             },
             "minItems": 7,
             "maxItems": 7
+          },
+          "provenance": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "model",
+              "artifactKind",
+              "nodeVersion",
+              "simulatorHash",
+              "codeHash",
+              "files",
+              "datasetId",
+              "provider",
+              "instrument",
+              "quote",
+              "frame",
+              "tick",
+              "feeBps",
+              "slippageBps",
+              "archive",
+              "warmupBars",
+              "initialUnits",
+              "positionUnits"
+            ],
+            "properties": {
+              "model": {
+                "type": "string",
+                "enum": [
+                  "close-replay.2"
+                ]
+              },
+              "artifactKind": {
+                "type": "string",
+                "enum": [
+                  "typescript-source",
+                  "compiled-js"
+                ]
+              },
+              "nodeVersion": {
+                "type": "string",
+                "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+              },
+              "simulatorHash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "codeHash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "files": {
+                "type": "array",
+                "minItems": 9,
+                "maxItems": 9,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "path",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "pattern": "^(strategyDaily/(model|history|compute|schedule)|strategy/candleSignals|quantitative/(decimal|trendFeatures)|derivatives/futuresProfiles|strategy/research/features)\\.(ts|js)$"
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  }
+                }
+              },
+              "datasetId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+              },
+              "provider": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+              },
+              "instrument": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+              },
+              "quote": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_.:-]{1,60}$"
+              },
+              "frame": {
+                "type": "string",
+                "enum": [
+                  "1d",
+                  "4h",
+                  "1h"
+                ]
+              },
+              "tick": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,19})(\\.[0-9]{1,18})?$"
+              },
+              "feeBps": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 500
+              },
+              "slippageBps": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 500
+              },
+              "archive": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "first",
+                  "end",
+                  "sha256"
+                ],
+                "properties": {
+                  "first": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "end": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              },
+              "warmupBars": {
+                "type": "integer",
+                "enum": [
+                  22
+                ]
+              },
+              "initialUnits": {
+                "type": "integer",
+                "enum": [
+                  3
+                ]
+              },
+              "positionUnits": {
+                "type": "integer",
+                "enum": [
+                  3
+                ]
+              }
+            }
           }
         }
       },

@@ -6,6 +6,7 @@ CREATE TABLE strategy_history (
  PRIMARY KEY(scope_hash,starts,ends), created timestamptz NOT NULL DEFAULT clock_timestamp(),
  expires timestamptz NOT NULL, due timestamptz NOT NULL DEFAULT '-infinity',
  lease uuid, attempts int NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 3),
+ provenance jsonb NOT NULL CHECK(jsonb_typeof(provenance)='object' AND pg_column_size(provenance)<=32768),
  result jsonb CHECK(jsonb_typeof(result)='object' AND pg_column_size(result)<=262144)
 );
 CREATE FUNCTION strategy_history_job(op text,k text,p jsonb) RETURNS jsonb
@@ -20,13 +21,18 @@ BEGIN
   IF NOT FOUND THEN RETURN NULL; END IF;
   UPDATE strategy_history SET lease=gen_random_uuid(),attempts=attempts+1,due=stamp+interval '60 seconds'
    WHERE scope_hash=k AND starts=j.starts AND ends=j.ends RETURNING * INTO j;
-  RETURN jsonb_build_object('start',j.starts,'end',j.ends,'lease',j.lease);
+  RETURN jsonb_build_object('start',j.starts,'end',j.ends,'lease',j.lease,'provenance',j.provenance);
  ELSIF op='commit' THEN
   UPDATE strategy_history SET result=p->'report',lease=NULL
    WHERE scope_hash=k AND lease=(p->>'lease')::uuid AND expires>stamp AND due>stamp
-    AND starts=(p->'report'->>'start')::date AND ends=(p->'report'->>'end')::date;
+    AND starts=(p->'report'->>'start')::date AND ends=(p->'report'->>'end')::date
+    AND p->'report'->'provenance'=provenance AND p->'report'->>'id'=provenance->>'datasetId'
+    AND p->'report'->>'sha256'=provenance#>>'{archive,sha256}';
   RETURN to_jsonb(FOUND);
  ELSIF op='request' THEN
+  IF jsonb_typeof(p->'provenance') IS DISTINCT FROM 'object' OR pg_column_size(p->'provenance')>32768
+    OR p->>'id' IS DISTINCT FROM p->'provenance'->>'datasetId' OR p->>'sha256' IS DISTINCT FROM p->'provenance'#>>'{archive,sha256}'
+    THEN RAISE insufficient_privilege; END IF;
   SELECT * INTO j FROM strategy_history WHERE scope_hash=k AND starts=(p->>'start')::date AND ends=(p->>'end')::date AND expires>stamp;
   IF NOT FOUND THEN
    PERFORM pg_advisory_xact_lock(510051);
@@ -34,11 +40,12 @@ BEGIN
    IF (SELECT count(*) FROM strategy_history)>=1024 OR
       (SELECT count(*) FROM strategy_history WHERE scope_hash=k AND created>stamp-interval '1 day')>=32
       THEN RETURN '{"status":"busy"}'; END IF;
-   INSERT INTO strategy_history(scope_hash,starts,ends,expires)
-    VALUES(k,(p->>'start')::date,(p->>'end')::date,least((p->>'expiresAt')::timestamptz,stamp+interval '30 days'))
+   INSERT INTO strategy_history(scope_hash,starts,ends,expires,provenance)
+    VALUES(k,(p->>'start')::date,(p->>'end')::date,least((p->>'expiresAt')::timestamptz,stamp+interval '30 days'),p->'provenance')
     ON CONFLICT DO NOTHING;
    RETURN '{"status":"pending"}';
   END IF;
+  IF j.provenance IS DISTINCT FROM p->'provenance' THEN RAISE insufficient_privilege; END IF;
   IF j.result IS NOT NULL THEN RETURN jsonb_build_object('status','ready','report',j.result); END IF;
   IF j.attempts>=3 AND j.due<=stamp THEN RETURN '{"status":"failed"}'; END IF;
   RETURN '{"status":"pending"}';

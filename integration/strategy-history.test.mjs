@@ -10,6 +10,7 @@ import {historyScheduler,historyStore} from "../src/strategyDaily/history-store.
 import {strategyDailyRouter} from "../src/strategyDaily/router.ts";
 import {researchPool} from "../src/strategyDaily/store.ts";
 import {futuresValid} from "../src/derivatives/api/validation.ts";
+import {historyProvenance,namespace,replay} from "../src/strategyDaily/history.ts";
 
 test("licensed account, worker, cache reuse, stale lease, restricted grants and tenant isolation",async t=>{
  const {bytes,dataset:d,window:w}=fixture();
@@ -31,9 +32,19 @@ test("licensed account, worker, cache reuse, stale lease, restricted grants and 
  const result=await (await post()).json();
  assert.equal(result.status,"ready");assert(futuresValid("HistoryResponse",result));
  assert.deepEqual(await store.request(d,w),result);
+ assert.deepEqual(result.report.provenance,historyProvenance(d));
+ assert.equal((await store.request({...d,feeBps:d.feeBps+1},w)).status,"pending");
  const [a,b]=await Promise.all([store.claim(d),store.claim(d)]);
  assert.notEqual(a?.lease,b?.lease);
  assert.equal(await store.commit(d,a.lease,result.report),false);
+ const otherWindow={id:d.id,sha256:d.sha256,start:a.start,end:a.end};
+ const otherReport=replay(d,otherWindow,bytes,Date.now());
+ const mismatch={...otherReport,provenance:{...otherReport.provenance,feeBps:d.feeBps+1}};
+ assert.equal(await store.commit(d,a.lease,mismatch),false);
+ const raw=await pool.query("SELECT ta.strategy_history_job($1,$2,$3) AS value",["commit",namespace(d),JSON.stringify({lease:a.lease,report:mismatch})]);
+ assert.equal(raw.rows[0].value,false);
+ assert.equal(await store.commit(d,a.lease,otherReport),true);
+ assert.deepEqual((await store.request(d,otherWindow)).report,otherReport);
  session.tenantId="other";
  assert.equal((await post()).status,403);
  assert.deepEqual(await (await fetch(url)).json(),{datasets:[]});

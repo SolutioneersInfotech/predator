@@ -52,3 +52,15 @@ The seven TESTNET catalogue rules use the LAB comparison model with the supplied
 - Annualized Sharpe uses sample deviation and Sortino uses downside RMS with zero target, 365 days and at least 30 intervals. Undefined ratios stay null.
 - Holdout replays the last quarter from flat using earlier warm-up and unchanged parameters, with at least seven evaluation bars. No optimization or claim of independent performance. Bull and bear require preceding 20-bar returns above 2% or below −2%. Other bars are sideways. Contributions use starting capital.
 - Forward performance comes from separate existing PAPER and TESTNET records. Historical runs do not manage bots, affect entitlement to configure a strategy, or submit orders.
+
+
+B31 historical reports persist `close-replay.2` provenance: the exact archive
+digest and coverage, provider/instrument/quote/frame/tick, fees and slippage,
+fixed warm-up/capital units, Node version, and SHA-256 digests of the actual
+executing simulator and replay worker artifact bytes. TypeScript development
+and compiled JavaScript use distinct provenance. Preserve the pinned artifact
+files with the report if exact replay is required. A new code or configuration
+namespace cannot reuse old cached results. The queue binds provenance at request
+and refuses a mismatched commit under the lease; no raw archives, tenant IDs,
+credentials or live broker actions are included in the report. Observations
+remain research only and require explicit valid data rights.

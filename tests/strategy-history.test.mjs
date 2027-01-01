@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {replay,hash,available,namespace,validWindow,datasets} from "../src/strategyDaily/history.ts";
+import {readFileSync} from "node:fs";
+import {replay,hash,available,namespace,validWindow,datasets,historyProvenance,sameHistoryProvenance,canonicalHistory} from "../src/strategyDaily/history.ts";
 import {futuresValid} from "../src/derivatives/api/validation.ts";
 import {fixture} from "./strategy-history.fixture.mjs";
 test("market replay validates archive coverage, warmup, finality and licensing",()=>{
@@ -21,6 +22,18 @@ test("all seven comparisons, realized round trips, net benchmark and chronologic
  const {dataset:d,window:w,bytes,rows}=fixture();
  const a=replay(d,w,bytes,Date.now());
  assert.ok(futuresValid("HistoryReport",a));assert.equal(a.bars,60);
+ const provenance=historyProvenance(d);assert.deepEqual(a.provenance,provenance);
+ assert.equal(provenance.artifactKind,"typescript-source");assert.equal(provenance.files.length,9);
+ for(const file of provenance.files)assert.equal(file.sha256,hash(readFileSync(new URL("../src/"+file.path,import.meta.url))));
+ assert.equal(provenance.codeHash,hash(canonicalHistory(provenance.files)));
+ assert.equal(provenance.simulatorHash,hash(canonicalHistory(provenance.files.slice(0,6))));
+ assert.equal(provenance.tick,d.tick);assert.equal(provenance.frame,d.frame);assert.equal(provenance.archive.sha256,d.sha256);
+ assert.ok(!Object.hasOwn(provenance,"tenantId"));assert.ok(!Object.hasOwn(provenance,"raw"));
+ assert.notEqual(namespace(d),namespace({...d,feeBps:d.feeBps+1}));
+ assert.notEqual(namespace(d),namespace({...d,tick:"0.02"}));
+ assert.notEqual(namespace(d),namespace({...d,frame:"4h"}));
+ assert.equal(sameHistoryProvenance(d,{...provenance,codeHash:"0".repeat(64)}),false);
+ assert.equal(futuresValid("HistoryReport",{...a,provenance:{...provenance,tenantId:d.tenantId}}),false);
  assert.equal(a.results.length,7);assert.equal(new Set(a.results.map(x=>x.strategyId)).size,7);
  for(const {metrics:m} of a.results){
   assert.equal(m.curve.at(-1).netPct,m.netPct);assert.equal(m.regimes.reduce((s,x)=>s+x.bars,0),60);

@@ -1,10 +1,11 @@
 // Price-only, continuous UTC research. No brokerage, order or credential access.
 import {createHash} from "node:crypto";
+import {readFileSync} from "node:fs";
 import {decimal,format,round,SCALE} from "../quantitative/decimal.js";
 import {day,simulate,testnet,warmupBars,type Price,type Replay} from "./model.js";
 
 export const hash=(s:string|Buffer)=>createHash("sha256").update(s).digest("hex");
-export const version="close-replay.1";
+export const version="close-replay.2";
 export type Dataset={id:string;tenantId:string;provider:string;instrument:string;quote:string;frame:"1d"|"4h"|"1h";
  tick:string;sha256:string;first:string;end:string;expiresAt:string;feeBps:number;slippageBps:number;
  research:boolean;retain:boolean;display:boolean};
@@ -33,7 +34,21 @@ export function datasets(env:NodeJS.ProcessEnv):Dataset[]{
  }
  return rows;
 }
-export const namespace=(d:Dataset)=>hash(JSON.stringify([version,Object.entries(d).sort(([a],[b])=>a<b?-1:a>b?1:0)]));
+// Fixed running-artifact closure, not Git metadata, mtime, an environment
+// claim, or a hash of a source path unrelated to the executed build.
+const simulatorFiles=["strategyDaily/model","strategy/candleSignals","quantitative/decimal","derivatives/futuresProfiles","strategy/research/features","quantitative/trendFeatures"] as const;
+const replayFiles=[...simulatorFiles,"strategyDaily/history","strategyDaily/compute","strategyDaily/schedule"] as const;
+const artifactKind=import.meta.url.endsWith(".ts")?"typescript-source":"compiled-js";
+const ext=artifactKind==="typescript-source"?".ts":".js";
+export const canonicalHistory=(value:unknown)=>JSON.stringify(value,(_key,item)=>item&&typeof item==="object"&&!Array.isArray(item)?Object.fromEntries(Object.keys(item).sort().map(k=>[k,item[k]])):item);
+const manifest=Object.freeze(replayFiles.map(path=>Object.freeze({path:path+ext,sha256:hash(readFileSync(new URL("../"+path+ext,import.meta.url)))})));
+const simulatorHash=hash(canonicalHistory(manifest.slice(0,simulatorFiles.length)));
+const codeHash=hash(canonicalHistory(manifest));
+export const historyProvenance=(d:Dataset)=>({model:version,artifactKind,nodeVersion:process.version,simulatorHash,codeHash,files:manifest,
+ datasetId:d.id,provider:d.provider,instrument:d.instrument,quote:d.quote,frame:d.frame,tick:d.tick,feeBps:d.feeBps,slippageBps:d.slippageBps,
+ archive:{first:d.first,end:d.end,sha256:d.sha256},warmupBars,initialUnits:3,positionUnits:3});
+export const namespace=(d:Dataset)=>hash(canonicalHistory([version,d,historyProvenance(d)]));
+export const sameHistoryProvenance=(d:Dataset,value:unknown)=>canonicalHistory(value)===canonicalHistory(historyProvenance(d));
 export function coverage(d:Dataset){
  return {id:d.id,provider:d.provider,instrument:d.instrument,quote:d.quote,frame:d.frame,
   start:isoDay(utc(d.first)+Math.ceil(warmupBars*seconds[d.frame]/86400)*day),end:d.end,
@@ -103,6 +118,6 @@ export function replay(d:Dataset,w:Window,bytes:Buffer,now:number){
   try{return {strategyId,metrics:metrics(prices,strategyId,d)};}
   catch{return {strategyId,metrics:null};}
  });
- return {...w,model:version,generatedAt:new Date(now).toISOString(),bars:prices.length-warmupBars,
+ return {...w,model:version,provenance:historyProvenance(d),generatedAt:new Date(now).toISOString(),bars:prices.length-warmupBars,
   benchmark:pct(exit-entry-fee(entry)-fee(exit),entry),results};
 }
