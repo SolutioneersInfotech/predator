@@ -72,6 +72,12 @@ select current_user=$1 and session_user=$1 and current_database()=$2 and
  and not exists(select from role r join pg_database d on d.datdba=r.oid)
  and not exists(select from role r join pg_type t on t.typowner=r.oid)
  and not exists(select from role r join pg_proc p on p.proowner=r.oid)
+ and not exists(select from (select oid from expected_columns union select oid from expected_tables where oid<>to_regclass('ta.environment')) e
+ join pg_class c on c.oid=e.oid where not c.relrowsecurity or not c.relforcerowsecurity or
+ (select count(*) from pg_policy p where p.polrelid=c.oid and p.polname='scoped' and p.polcmd='*' and p.polpermissive and p.polroles=array[0::oid]
+  and pg_get_expr(p.polqual,p.polrelid)='((tenant_id = ta.tenant_key()) AND (account_id = ta.account_key()) AND ta.authorized())'
+  and pg_get_expr(p.polwithcheck,p.polrelid)=pg_get_expr(p.polqual,p.polrelid))<>1
+ or exists(select from pg_policy p join role r on true where p.polrelid=c.oid and p.polname<>'scoped' and (0=any(p.polroles) or r.oid=any(p.polroles))))
  and not exists(select from expected_tables e where e.oid is null or not has_table_privilege($1,e.oid,'SELECT'))
  and not exists(select from expected_columns e where e.oid is null or e.attnum is null or not has_column_privilege($1,e.oid,e.attnum,'SELECT'))
  and not exists(select from role r cross join pg_class c join pg_namespace n on n.oid=c.relnamespace
