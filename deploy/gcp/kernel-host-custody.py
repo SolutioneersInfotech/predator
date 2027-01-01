@@ -247,6 +247,9 @@ class _PinnedRootDirectory:
 def _receipt_file(st,gid):
     return st is not None and stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_gid==gid and stat.S_IMODE(st.st_mode)==0o640 and st.st_nlink==1 and 2<=st.st_size<=2048
 
+def _receipt_stamp(st):
+    return (st.st_dev,st.st_ino,st.st_uid,st.st_gid,st.st_mode,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+
 def _socket_file(st,gid):
     return st is not None and stat.S_ISSOCK(st.st_mode) and st.st_uid==0 and st.st_gid==gid and stat.S_IMODE(st.st_mode)==0o660 and st.st_nlink==1
 
@@ -274,7 +277,7 @@ class _RootReceiptPublication:
         except Exception:self.directory.close();raise Unverified() from None
     def _same_target(self):
         d=self.directory;d.check();st=d.entry(READINESS_FILE)
-        require(st is None if self.current is None else _receipt_file(st,d.gid) and pair(st)==self.current)
+        require(st is None if self.current is None else _receipt_file(st,d.gid) and _receipt_stamp(st)==self.current)
     def _publish(self,wire):
         import secrets
         d=self.directory;tmp='.'+READINESS_FILE+'-'+secrets.token_hex(16);fd=None;temp_id=None
@@ -290,7 +293,8 @@ class _RootReceiptPublication:
             # concurrent nonroot writers. Uncoordinated root mutation is out
             # of the trust boundary; never intentionally replace foreign data.
             os.replace(tmp,READINESS_FILE,src_dir_fd=d.fd,dst_dir_fd=d.fd)
-            self.current=temp_id;temp_id=None
+            after=os.fstat(fd);require(_receipt_file(after,d.gid) and pair(after)==temp_id)
+            self.current=_receipt_stamp(after);temp_id=None
             os.fsync(d.fd);self._same_target();_verify_receipt_bytes(wire,self.expected)
         except Exception:
             try:self.withdraw()
@@ -306,7 +310,7 @@ class _RootReceiptPublication:
         if self.current is None:return
         st=d.entry(READINESS_FILE)
         if st is None:self.current=None;return
-        require(_receipt_file(st,d.gid) and pair(st)==self.current)
+        require(_receipt_file(st,d.gid) and _receipt_stamp(st)==self.current)
         os.unlink(READINESS_FILE,dir_fd=d.fd);self.current=None;os.fsync(d.fd);d.check()
     def close(self):
         try:self.withdraw()

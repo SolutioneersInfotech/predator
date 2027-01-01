@@ -74,7 +74,7 @@ with exact SO_PEERCRED kernel identity, and publishes only the issuer-verified
 short-lived canonical record. A same-directory random O_EXCL temporary
 root file is written, moved to exact 0640 PAPER group, fsynced, and atomically
 replaces only an absent target or this supervisor's exact previously
-published inode. The directory and file identity and receipt expiry are
+published inode and unchanged metadata stamp. The directory and file identity and receipt expiry are
 rechecked before/after publication, and actual physical owner is checked
 again after publication. On refusal/timeout or explicit serial close,
 withdraw only this object's own exact inode; never delete a foreign or
