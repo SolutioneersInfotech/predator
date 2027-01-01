@@ -57,6 +57,16 @@ export const kernelSessionColumns={
 const columnFacts=Object.entries(kernelSessionColumns).flatMap(([table,spec])=>[
  ...spec.select.map(c=>table+"."+c+".SELECT"),table+"."+spec.lock+".UPDATE"
 ]);
+// Exact PUBLIC scoped policies on these five FORCE-RLS tables at the
+// reviewed schema. Any added/changed PUBLIC policy fails readiness as well
+// as the role-specific restrictive UPDATE guard denying real writes.
+const publicPolicies=[
+ {table:"account",qual:"((tenant_id = ta.tenant_key()) AND (account_id = ta.account_key()) AND ta.authorized())",check:"((tenant_id = ta.tenant_key()) AND (account_id = ta.account_key()) AND ta.authorized())"},
+ {table:"account_grant",qual:"((tenant_id = ta.tenant_key()) AND (account_id = ta.account_key()) AND (user_id = ta.member_key()))",check:"((tenant_id = ta.tenant_key()) AND (account_id = ta.account_key()) AND (user_id = ta.member_key()))"},
+ {table:"b11_anchor",qual:"((tenant_id = ta.tenant_key()) AND (account_id = ta.account_key()) AND ta.authorized())",check:null},
+ {table:"member",qual:"((tenant_id = ta.tenant_key()) AND (user_id = ta.member_key()))",check:"((tenant_id = ta.tenant_key()) AND (user_id = ta.member_key()))"},
+ {table:"tenant",qual:"(tenant_id = ta.tenant_key())",check:"(tenant_id = ta.tenant_key())"}
+];
 const readySql=`
 with roles as (select oid,rolname from pg_roles where rolname in ($1,$2)),
 proc as (select p.* from pg_proc p where p.oid=to_regprocedure('ta_testnet.'||$3)),
@@ -112,12 +122,21 @@ select current_database()='ta_paper' and current_user=$1 and session_user=$1
  and not exists(select from roles r cross join pg_default_acl d cross join lateral aclexplode(d.defaclacl) a where (a.grantee=r.oid and d.defaclrole<>r.oid) or (d.defaclrole=r.oid and a.grantee<>r.oid))
  and (select count(*) from pg_policy p join pg_class c on c.oid=p.polrelid join pg_namespace n on n.oid=c.relnamespace
  where n.nspname='ta' and c.relname=any($8::text[]) and p.polroles=array[(select oid from roles where rolname=$2)]::oid[]
- and p.polpermissive and ((p.polname='b29_session_read' and p.polcmd='r' and pg_get_expr(p.polqual,p.polrelid)='true' and p.polwithcheck is null)
- or (p.polname='b29_session_lock' and p.polcmd='w' and pg_get_expr(p.polqual,p.polrelid)='true' and pg_get_expr(p.polwithcheck,p.polrelid)='false')))=2*cardinality($8::text[])
+ and ((p.polpermissive and p.polname='b29_session_read' and p.polcmd='r' and pg_get_expr(p.polqual,p.polrelid)='true' and p.polwithcheck is null)
+ or (p.polpermissive and p.polname='b29_session_lock' and p.polcmd='w' and pg_get_expr(p.polqual,p.polrelid)='true' and pg_get_expr(p.polwithcheck,p.polrelid)='false')
+ or (not p.polpermissive and p.polname='b29_session_no_write' and p.polcmd='w' and pg_get_expr(p.polqual,p.polrelid)='true' and pg_get_expr(p.polwithcheck,p.polrelid)='false')))=3*cardinality($8::text[])
  and not exists(select from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='ta' and c.relname=any($8::text[]) and (not c.relrowsecurity or not c.relforcerowsecurity))
+ and (select count(*) from pg_policy p join pg_class c on c.oid=p.polrelid join pg_namespace n on n.oid=c.relnamespace
+ where n.nspname='ta' and c.relname=any($8::text[]) and 0=any(p.polroles))=cardinality($8::text[])
+ and (select count(*) from pg_policy p join pg_class c on c.oid=p.polrelid join pg_namespace n on n.oid=c.relnamespace
+ join jsonb_to_recordset($9::jsonb) e("table" text,qual text,"check" text) on e."table"=c.relname
+ where n.nspname='ta' and p.polroles=array[0]::oid[] and p.polname='scoped' and p.polpermissive and p.polcmd='*'
+ and pg_get_expr(p.polqual,p.polrelid)=e.qual and pg_get_expr(p.polwithcheck,p.polrelid) is not distinct from e."check")=cardinality($8::text[])
+ and not exists(select from pg_class c join pg_namespace n on n.oid=c.relnamespace
+ where n.nspname='ta' and c.relname in ('web_session','runtime_binding') and (c.relrowsecurity or c.relforcerowsecurity))
  and not exists(select from pg_policy p join pg_class c on c.oid=p.polrelid join pg_namespace n on n.oid=c.relnamespace
  where (select oid from roles where rolname=$2)=any(p.polroles) and
- (n.nspname<>'ta' or not(c.relname=any($8::text[])) or p.polname not in ('b29_session_read','b29_session_lock')))
+ (n.nspname<>'ta' or not(c.relname=any($8::text[])) or p.polname not in ('b29_session_read','b29_session_lock','b29_session_no_write')))
  as ready`;
 
 type ConfigFactory=(config:PoolConfig)=>Pool;
@@ -148,9 +167,9 @@ export async function createKernelSessionAuthority(env:NodeJS.ProcessEnv,make:Co
    connectionTimeoutMillis:3000,query_timeout:5000,options:"-c search_path=pg_catalog -c statement_timeout=3s -c lock_timeout=1s -c idle_in_transaction_session_timeout=0"});}
  catch{throw unavailable();}
  const args=[kernelSessionRole,kernelSessionDefiner,kernelSessionFunction,"v",["token_digest","hold_rows"],kernelSessionBody,columnFacts,
-   Object.entries(kernelSessionColumns).filter(([,s])=>s.rls).map(([table])=>table)];
+   Object.entries(kernelSessionColumns).filter(([,s])=>s.rls).map(([table])=>table),JSON.stringify(publicPolicies)];
  let closed=false,closing:Promise<void>|undefined;
- const ready=async(client:Pool|PoolClient)=>{const r=await client.query<{ready:boolean}>(readySql,args);if(r.rows.length!==1||!r.rows[0]?.ready)throw unavailable();};
+ const ready=async(client:Pool|PoolClient)=>{const r=await client.query<{ready:boolean}>(readySql,args);if(r.rows.length!==1||r.rows[0]?.ready!==true)throw unavailable();};
  try{pool.on("error",()=>{});await ready(pool);}catch{await pool.end().catch(()=>{});throw unavailable();}
  const query=async(client:PoolClient,token:string,hold:boolean)=>{
    if(closed)throw unavailable();

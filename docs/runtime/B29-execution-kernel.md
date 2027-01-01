@@ -432,3 +432,17 @@ revision, passive no-touch, guest/legacy/foreign/expired/fixture denial,
 all seven concurrent revocation locks, live ACL drift, watch dispatcher
 composition and post-work idle expiry. No production principal, migration,
 runtime config, provider call or deployment is changed.
+
+The definer-specific UPDATE lock policy has a separate **RESTRICTIVE**
+`WITH CHECK(false)` guard. Its check cannot be OR-bypassed by a permissive
+PUBLIC UPDATE policy. Readiness verifies the exact three role-specific
+policies and all existing PUBLIC scoped policies on the five FORCE-RLS
+tables; no additional/changed PUBLIC policy or missing/altered restrictive
+guard is accepted. The disposable fixture proves actual definer UPDATE
+denial even under injected permissive PUBLIC drift and confirms readiness
+fails closed; ordinary fixed reads and FOR SHARE locks remain functional.
+Readiness requires literal Boolean true, never a truthy malformed value.
+A rollback-only positive control in the disposable cluster removes the
+restrictive guard under injected PUBLIC drift and verifies that the old
+permissive-only policy would allow the same no-op UPDATE. Rolling back
+restores the guard, and actual UPDATE is denied again.
