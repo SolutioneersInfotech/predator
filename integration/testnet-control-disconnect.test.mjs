@@ -5,6 +5,7 @@ import {admin} from "../db/scripts/admin.mjs";
 import {createSessionAuthority} from "../src/session/authority.ts";
 import {createPostgresTestnetStore,createTestnetPool} from "../src/testnet/store.ts";
 import {createTestnetControlService} from "../src/testnet/service.ts";
+import {createStagedPrivateTestnetApi,PrivateTestnetApiError} from "../src/runtime/testnetControlApi.ts";
 import {createDisconnectDispatcher,encodeDisconnect,decodeDisconnectReply,disconnectProtocol} from "../src/runtime/testnetControlDisconnect.ts";
 
 test("Staged disconnect ABI real authority, fresh verified flat and journal fences, explicit repeat after unknown",{timeout:90000},async t=>{
@@ -115,5 +116,15 @@ test("Staged disconnect ABI real authority, fresh verified flat and journal fenc
  try{assert.deepEqual(await request(f),unknown);}finally{store.withLock=lockMethod;}
  assert.equal((await current()).state,"disconnected");n=calls.length;phase=0;
  assert.equal((await request(f)).value.state,"disconnected");assert.equal(calls.length,n);assert.equal((await current()).generation,String(BigInt(initial)+1n));
+ // Compose real identity authority, the staged API adapter and the
+ // actual kernel dispatcher/codec on the already disconnected scope.
+ // No synthetic permission bypass and no authority transaction across IPC.
+ let adapterCalls=0;
+ const bind=createStagedPrivateTestnetApi({disconnect:async r=>{adapterCalls++;return decodeDisconnectReply(await dispatch(encodeDisconnect(r)),r);}},auth,origin,()=>true);
+ const ctx={token:f.issued.token,session:f.issued.session,origin,csrf:f.issued.session.csrfToken,fetchSite:"same-origin"};
+ phase=0;assert.equal((await bind(ctx).disconnect()).state,"disconnected");assert.equal(adapterCalls,1);assert.equal(calls.length,n);
+ assert.equal((await current()).generation,String(BigInt(initial)+1n));
+ await assert.rejects(bind({...ctx,token:(await foreign.issue()).token}).disconnect(),
+   e=>e instanceof PrivateTestnetApiError&&e.status===403);assert.equal(adapterCalls,1);
  assert.equal((await db.query("select count(*)::int n from ta_testnet.command_receipt where tenant_id=$1 and member_id=$2",[f.scope.tenantId,f.scope.memberId])).rows[0].n,0);
 });

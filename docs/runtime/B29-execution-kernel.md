@@ -254,3 +254,10 @@ dependencies. Mock round-trip codec tests cover all current TESTNET HTTP
 operations, internal read ports, distinct command/admission dispatch,
 explicit idempotency keys and pre/post current authority. Existing isolated
 real PostgreSQL and native hosted UDS gates remain mandatory.
+
+The staged protocol's coarse `command_rejected` and `retirement_rejected`
+cannot distinguish every legacy 409/422 detail; the adapter maps them to
+an explicit generic conflict, not a fabricated exact legacy reason.
+Maintaining exact original HTTP status/details for those cases requires a
+reviewed additive protocol/error-code design before production route
+substitution. Unknown mutation outcomes are separate, nonretryable 503s.
