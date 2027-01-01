@@ -120,3 +120,26 @@ authorize entries, protective orders, promotion, service startup or deployment.
 The dedicated runtime still needs reviewed distinct admission versus existing
 protection wiring and a real disposable cross-UID/retained-FD acceptance test
 before any production use. No operator host resource is installed by this code.
+
+### Exact staged role inventory and remaining port gaps
+
+`buildSplitRoleProvisioningPlan` produces a **non-executable, offline-only**
+inventory derived directly from existing API identity/data and PAPER
+research/continuous readiness specifications, the dedicated TESTNET kernel
+manifest, and narrow identity/definer source digests. It accepts only the
+five reviewed explicit boolean feature flags (no credentials, environment,
+arbitrary roles or targets). It distinguishes effective PUBLIC kernel
+function facts from direct grants, identifies fixed NOLOGIN definer roles,
+and deliberately leaves four declared worker lanes with no invented ACLs:
+BACKTEST linear, BACKTEST replay, PAPER operator, and PAPER forward. The
+current proved role inventory is not complete worker feature parity. This
+plan cannot create login credentials, execute SQL, install grants, make
+network calls, or activate a service. All roles are initially unqualified
+and actual effective privileges remain unverified.
+
+The existing disposable role fixtures cover the listed narrow contracts.
+A future protected installation must use the reviewed exact SQL for
+definer ownership, column/lock/RLS policy and default ACLs, then validate
+effective privileges as each actual current role. Separately qualify the
+four missing worker ports before treating the full split profile as
+operational. Do not infer missing grants from a legacy broad role.
