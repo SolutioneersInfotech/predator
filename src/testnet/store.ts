@@ -119,6 +119,7 @@ export class TestnetFillScopeError extends Error {
 export class TestnetEventScopeError extends Error { constructor(){super("testnet_event_scope_mismatch");} }
 export class TestnetEventStaleError extends Error { constructor(){super("testnet_event_stale");} }
 export type ScopedEventState="unknown"|"discrepancy"|"acknowledged"|"observed_working"|"observed_filled"|"observed_canceled";
+export class TestnetStopDisconnectedError extends Error {}
 export class TestnetDeploymentDrainError extends Error {
   constructor(){super("TESTNET entry admission is paused for deployment.");}
 }
@@ -361,22 +362,78 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
       return result.rowCount === 1;
     },
 
-    async deleteBroker(scope: TestnetScope): Promise<void> {
-      const {rows:[row]}=await db().query<{allowed:boolean}>(`with disconnected as (
-        insert into ta_testnet.broker_account
-          (tenant_id,member_id,provider,environment,encrypted_credentials,account_hint,state)
-        select $1::uuid,$2::uuid,'delta-india','india-testnet',''::bytea,'','disconnected'
-        where ta_testnet.release_entry_allowed()
-        on conflict (tenant_id,member_id) do update
-          set state='disconnected',updated_at=clock_timestamp(),generation=ta_testnet.broker_account.generation+1,
-            encrypted_credentials=''::bytea,snapshot=null,last_verified_at=null,last_error=null
-        returning tenant_id,member_id
-      ), stopped as (
-        update ta_testnet.bot b set state='stopped',updated_at=clock_timestamp(),revision=revision+1
-        from disconnected a where (b.tenant_id,b.member_id)=(a.tenant_id,a.member_id)
-          and b.state in ('running','paused') returning b.id
-      ) select exists(select 1 from disconnected) as allowed`, [scope.tenantId,scope.memberId]);
-      if(row?.allowed!==true)throw new TestnetDeploymentDrainError();
+    // Only a verified flat account may lose its credentials. The caller
+    // holds the exact canonical venue lock; no exchange I/O occurs here.
+    async deleteBrokerVerified(scope:TestnetScope,expected:{venueUserId:string;generation:string;lastVerifiedAt:string;snapshot:TestnetBrokerStatus},
+      verifyJournal:(ids:readonly string[])=>Promise<boolean>):Promise<boolean>{
+      const held=lockedConnection.getStore(),lock=executionLock.getStore();
+      if(!held||!lock?.active||lock.pending||transaction.getStore()||lock.venue!==expected.venueUserId||
+         lock.tenantId!==scope.tenantId||lock.memberId!==scope.memberId)throw new TestnetBusyError();
+      const args=[scope.tenantId,scope.memberId,expected.generation,expected.venueUserId,expected.lastVerifiedAt,JSON.stringify(expected.snapshot)];
+      const apply=async()=>{
+        let committed=false;
+        try{
+          await held.query("begin");
+          if(!lock.active)throw new TestnetBusyError();
+          if(!(await held.query("select ta_testnet.release_entry_allowed() as allowed")).rows[0]?.allowed)
+            throw new TestnetDeploymentDrainError();
+          const account=await held.query(`select 1 from ta_testnet.broker_account
+            where tenant_id=$1 and member_id=$2 and generation=$3 and verified_venue_id=$4
+              and last_verified_at=$5 and state='connected' and last_error is null and snapshot=$6::jsonb
+              and last_verified_at between clock_timestamp()-interval '15 seconds' and clock_timestamp()
+              and snapshot->>'state'='connected' and snapshot->'orders'='[]'
+              and jsonb_typeof(snapshot->'positions')='array'
+              and not exists(select from jsonb_array_elements(snapshot->'positions') p where coalesce(p->>'size','') !~ '^0([.]0+)?$')
+            for update`,args);
+          if(account.rowCount!==1)return false;
+          // Broker-before-bot matches retirement and emergency requestStop.
+          // All scoped bots, including tombstones, participate.
+          const {rows:bots}=await held.query<{id:string;stop_pending:boolean;disposed:boolean}>(`select b.id::text,b.stop_pending,
+            exists(select from ta_testnet.retirement r where r.bot_id=b.id) as disposed
+            from ta_testnet.bot b where (b.tenant_id,b.member_id)=($1,$2) order by b.id
+            limit 65 for update of b`,args.slice(0,2));
+          if(bots.length>64||bots.some(b=>b.stop_pending))return false;
+          const {rows:[proof]}=await held.query(`select not exists(
+            select from ta_testnet.intent i join ta_testnet.bot b on b.id=i.bot_id
+              where ((i.tenant_id,i.member_id)=($1,$2) or (b.tenant_id,b.member_id)=($1,$2))
+                and ((i.tenant_id,i.member_id,i.instrument_id) is distinct from (b.tenant_id,b.member_id,b.instrument_id)
+                  or i.state not in ('observed_filled','observed_canceled','observed_rejected','not_dispatched'))
+            union all select from ta_testnet.fill f join ta_testnet.intent i using(client_id)
+              join ta_testnet.bot b on b.id=f.bot_id
+              where ((i.tenant_id,i.member_id)=($1,$2) or (b.tenant_id,b.member_id)=($1,$2))
+                and f.bot_id<>i.bot_id
+            union all select from ta_testnet.retirement r join ta_testnet.bot b on b.id=r.bot_id
+              where ((r.tenant_id,r.member_id)=($1,$2) or (b.tenant_id,b.member_id)=($1,$2))
+                and ((r.tenant_id,r.member_id,r.instrument) is distinct from (b.tenant_id,b.member_id,b.instrument_id)
+                  or r.venue<>$3)
+            ) as clean`,[scope.tenantId,scope.memberId,expected.venueUserId]);
+          if(proof?.clean!==true||!await transaction.run(held,()=>verifyJournal(bots.filter(b=>!b.disposed).map(b=>b.id))))return false;
+          // Repeat exact broker binding/freshness and pending state at the
+          // credential write. The shared release fence lasts until commit.
+          if(!lock.active)throw new TestnetBusyError();
+          const result=await held.query(`update ta_testnet.broker_account a
+            set state='disconnected',updated_at=clock_timestamp(),generation=generation+1,
+              encrypted_credentials=''::bytea,account_hint='',snapshot=null,last_verified_at=null,last_error=null
+            where tenant_id=$1 and member_id=$2 and generation=$3 and verified_venue_id=$4
+              and last_verified_at=$5 and snapshot=$6::jsonb and state='connected' and last_error is null
+              and last_verified_at between clock_timestamp()-interval '15 seconds' and clock_timestamp()
+              and not exists(select from ta_testnet.bot b where (b.tenant_id,b.member_id)=(a.tenant_id,a.member_id) and b.stop_pending)
+              and not exists(select from ta_testnet.intent i where (i.tenant_id,i.member_id)=(a.tenant_id,a.member_id)
+                and i.state not in ('observed_filled','observed_canceled','observed_rejected','not_dispatched'))`,args);
+          if(result.rowCount!==1)return false;
+          await held.query(`update ta_testnet.bot set state='stopped',updated_at=clock_timestamp(),revision=revision+1
+            where tenant_id=$1 and member_id=$2 and state in ('running','paused')`,args.slice(0,2));
+          if(!lock.active)throw new TestnetBusyError();
+          await held.query("commit");committed=true;
+          return true;
+        }finally{
+          if(!committed)await held.query("rollback").catch(()=>{});
+        }
+      };
+      const pending=apply();
+      // Same lock lifetime protection as intent admission.
+      lock.pending=pending.then(()=>{},()=>{});
+      try{return await pending;}finally{lock.pending=null;}
     },
 
     async listAllConnectedScopes(): Promise<StoredBrokerRecord[]> {
@@ -387,10 +444,17 @@ export function createPostgresTestnetStore(pool: Pool,apiEnv?:NodeJS.ProcessEnv)
     },
 
     async requestStop(scope: TestnetScope, id?: string): Promise<number> {
-      const result = await db().query(`update ta_testnet.bot set state='emergency_stopped',stop_pending=true,updated_at=clock_timestamp(),
-        revision=revision+1,last_error='Emergency stop pending exchange reconciliation.'
-        where tenant_id=$1 and member_id=$2 and ($3::uuid is null or id=$3)`, [scope.tenantId,scope.memberId,id??null]);
-      return result.rowCount ?? 0;
+      const {rows:[result]} = await db().query<{disconnected:boolean;count:number}>(`with account as materialized (
+        select state from ta_testnet.broker_account where tenant_id=$1 and member_id=$2 for share
+      ), stopped as (
+        update ta_testnet.bot set state='emergency_stopped',stop_pending=true,updated_at=clock_timestamp(),
+          revision=revision+1,last_error='Emergency stop pending exchange reconciliation.'
+          where tenant_id=$1 and member_id=$2 and ($3::uuid is null or id=$3)
+            and not exists(select from account where state='disconnected') returning id
+      ) select exists(select from account where state='disconnected') as disconnected,
+          (select count(*)::int from stopped) as count`, [scope.tenantId,scope.memberId,id??null]);
+      if(result?.disconnected)throw new TestnetStopDisconnectedError();
+      return result?.count??0;
     },
 
     async finishStop(bot: StoredBotRecord, note: string, pending = false): Promise<void> {
