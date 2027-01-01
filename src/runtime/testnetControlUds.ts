@@ -3,6 +3,7 @@
 import tls,{type TLSSocket} from "node:tls";
 import {lstatSync,realpathSync,chmodSync,type Stats} from "node:fs";
 import {basename,dirname,isAbsolute,resolve} from "node:path";
+import {observeCrossUidCustody,sameCrossUidAncestors,sameCrossUidSocket,type CrossUidCustody,type CrossUidSocketName,type CustodySnapshot} from "./testnetCrossUidPath.js";
 import {readMaxRequest,readMaxReply,readMaxAge,readProtocol,encodeControlRead,decodeControlRead,type ReadRequest} from "./testnetControlReadV2.js";
 
 import {commandProtocol,encodeCommand,decodeCommandReply,type CommandRequest,type CommandReply,type createCommandDispatcher} from "./testnetControlCommand.js";
@@ -15,7 +16,7 @@ import {disconnectProtocol,disconnectMaxAge,encodeDisconnect,decodeDisconnectRep
 import {enrollProtocol,enrollMaxAge,encodeEnroll,decodeEnrollReply,type EnrollRequest,type EnrollReply,type createEnrollDispatcher} from "./testnetControlEnroll.js";
 import {revealProtocol,revealMaxAge,encodeReveal,decodeRevealReply,type RevealRequest,type RevealReply,type createRevealDispatcher} from "./testnetControlReveal.js";
 
-type LocalPeer={path:string;ownerUid:number;ca:Buffer;cert:Buffer;key:Buffer;peerFingerprint256:string};
+type LocalPeer={path:string;ownerUid:number;ca:Buffer;cert:Buffer;key:Buffer;peerFingerprint256:string;crossUidCustody?:CrossUidCustody};
 const pins=/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/;
 const unavailable=()=>Error("testnet_control_unavailable");
 const maxConnections=8,handshakeMs=3000;
@@ -101,16 +102,28 @@ function receiveFrame(socket:TLSSocket,limit:number):Promise<Buffer>{
     });
 }
 type Dispatch=(frame:Buffer,signal?:AbortSignal)=>Promise<Buffer>;
-async function startPrivateServer(config:LocalPeer,dispatch:Dispatch,lifetime=readMaxAge,connectionsLimit=maxConnections){
+function crossPath(config:LocalPeer,role:"kernel"|"api",name:CrossUidSocketName,phase:PathPhase):CustodySnapshot{
+    if(!config.crossUidCustody||config.ownerUid!==config.crossUidCustody.kernelUid)throw unavailable();
+    return observeCrossUidCustody(config.crossUidCustody,role,config.path,name,config.peerFingerprint256,phase);
+}
+function endpointCopy(config:LocalPeer):LocalPeer{
+    return {...config,...(Object.hasOwn(config,"crossUidCustody")?{crossUidCustody:structuredClone(config.crossUidCustody)}:{}),ca:Buffer.from(config.ca),cert:Buffer.from(config.cert),key:Buffer.from(config.key)};
+}
+// Explicit split property presence, including malformed values, never falls back.
+const split=(config:LocalPeer)=>Object.hasOwn(config,"crossUidCustody");
+async function startPrivateServer(config:LocalPeer,dispatch:Dispatch,name:CrossUidSocketName,lifetime=readMaxAge,connectionsLimit=maxConnections){
     // Reject stale/existing sockets; never unlink an unverified target.
-    try{validatePrivateReadPath(config,"directory");try{lstatSync(config.path);throw unavailable();}catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")throw unavailable();}}
-    catch{throw unavailable();}
-    const endpoint={...config,ca:Buffer.from(config.ca),cert:Buffer.from(config.cert),key:Buffer.from(config.key)};
+    let crossDirectory:CustodySnapshot|undefined,crossBound:CustodySnapshot|undefined,endpoint:LocalPeer;
+    try{endpoint=endpointCopy(config);
+        if(split(endpoint))crossDirectory=crossPath(endpoint,"kernel",name,"directory");
+        else{validatePrivateReadPath(endpoint,"directory");try{lstatSync(endpoint.path);throw unavailable();}catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")throw unavailable();}}
+    }catch{throw unavailable();}
+    const requireBound=()=>{if(split(endpoint)&&(!crossBound||!sameCrossUidSocket(crossBound,crossPath(endpoint,"kernel",name,"ready"))))throw unavailable();};
     const connections=new Set<import("node:net").Socket>();
     let server:tls.Server;
     try{server=tls.createServer({...options(endpoint),requestCert:true,handshakeTimeout:handshakeMs},socket=>{
         socket.on("error",()=>{});
-        if(!verified(socket,endpoint)){socket.destroy();return;}
+        try{if(!verified(socket,endpoint))throw unavailable();requireBound();}catch{socket.destroy();return;}
         const disconnected=new AbortController();
         socket.once("close",()=>disconnected.abort());
         socket.once("end",()=>disconnected.abort());
@@ -118,7 +131,9 @@ async function startPrivateServer(config:LocalPeer,dispatch:Dispatch,lifetime=re
         void (async()=>{
             try{
                 const frame=await receiveFrame(socket,readMaxRequest);
+                requireBound();
                 const response=await dispatch(frame,disconnected.signal);
+                requireBound();
                 if(!socket.destroyed)socket.end(framed(response,readMaxReply));
             }catch{socket.destroy();}
         })();
@@ -141,9 +156,13 @@ async function startPrivateServer(config:LocalPeer,dispatch:Dispatch,lifetime=re
                 try{
                     // Check exact type/owner/ancestry before touching mode.
                     // The trusted same-UID directory excludes other UIDs.
-                    bound=validatePrivateReadPath(endpoint,"bound");
-                    chmodSync(endpoint.path,0o600);
-                    if(!sameSocket(bound,validatePrivateReadPath(endpoint,"ready")))throw unavailable();
+                    if(split(endpoint)){
+                        const observed=crossPath(endpoint,"kernel",name,"bound");
+                        if(!crossDirectory||!sameCrossUidAncestors(crossDirectory,observed))throw unavailable();
+                        chmodSync(endpoint.path,0o660);
+                        const ready=crossPath(endpoint,"kernel",name,"ready");
+                        if(!sameCrossUidSocket(observed,ready))throw unavailable();crossBound=ready;
+                    }else{bound=validatePrivateReadPath(endpoint,"bound");chmodSync(endpoint.path,0o600);if(!sameSocket(bound,validatePrivateReadPath(endpoint,"ready")))throw unavailable();}
                     accept();
                 }catch{reject(unavailable());}
             });
@@ -157,7 +176,7 @@ async function startPrivateServer(config:LocalPeer,dispatch:Dispatch,lifetime=re
     let closing:Promise<void>|undefined;
     return {close:()=>closing??=(async()=>{
         let certain=false;
-        try{certain=sameSocket(bound,validatePrivateReadPath(endpoint,"ready"));}catch{/* refuse uncertainty */}
+        try{if(split(endpoint)){requireBound();certain=true;}else certain=sameSocket(bound,validatePrivateReadPath(endpoint,"ready"));}catch{/* refuse uncertainty */}
         for(const socket of connections)socket.destroy();
         // Never chmod or manually unlink a discovered/replacement path.
         // Node owns cleanup of the bound listener; same-UID/root path
@@ -188,22 +207,21 @@ export function bindPrivateCommandProtocol(dispatch:ReturnType<typeof createComm
 export function bindPrivateRetirementProtocol(dispatch:ReturnType<typeof createRetirementDispatcher>){return bindPrivateProtocol(retirementProtocol,dispatch);}
 export function startPrivateReadServer(config:LocalPeer,dispatch:(frame:Buffer)=>Promise<Buffer>){
     if(["command.sock","retirement.sock","refresh.sock","admission.sock","reveal.sock","enroll.sock","disconnect.sock"].includes(basename(config.path)))return Promise.reject(unavailable());
-    return startPrivateServer(config,bindPrivateReadProtocol(dispatch));
+    return startPrivateServer(config,bindPrivateReadProtocol(dispatch),"control.sock");
 }
 export function startPrivateCommandServer(config:LocalPeer,dispatch:ReturnType<typeof createCommandDispatcher>){
     if(basename(config.path)!=="command.sock")return Promise.reject(unavailable());
-    return startPrivateServer(config,bindPrivateCommandProtocol(dispatch));
+    return startPrivateServer(config,bindPrivateCommandProtocol(dispatch),"command.sock");
 }
 export function startPrivateRetirementServer(config:LocalPeer,dispatch:ReturnType<typeof createRetirementDispatcher>){
     if(basename(config.path)!=="retirement.sock")return Promise.reject(unavailable());
-    return startPrivateServer(config,bindPrivateRetirementProtocol(dispatch),retirementMaxAge,4);
+    return startPrivateServer(config,bindPrivateRetirementProtocol(dispatch),"retirement.sock",retirementMaxAge,4);
 }
-function privateClient(config:LocalPeer,lifetime=readMaxAge){
-    try{validatePrivateReadPath(config,"ready");}catch{throw unavailable();}
-    const endpoint={...config,ca:Buffer.from(config.ca),cert:Buffer.from(config.cert),key:Buffer.from(config.key)};
+function privateClient(config:LocalPeer,name:CrossUidSocketName,lifetime=readMaxAge){
+    let endpoint:LocalPeer;try{endpoint=endpointCopy(config);if(split(endpoint))crossPath(endpoint,"api",name,"ready");else validatePrivateReadPath(endpoint,"ready");}catch{throw unavailable();}
     return async<R extends {sentAt:number},T>(request:R,encode:(request:R)=>Buffer,decode:(frame:Buffer,request:R)=>T,command=false):Promise<T>=>{
-        let accepted:R,wire:Buffer;
-        try{accepted=structuredClone(request);validatePrivateReadPath(endpoint,"ready");wire=framed(encode(accepted),readMaxRequest);}
+        let accepted:R,wire:Buffer,before:CustodySnapshot|undefined;
+        try{accepted=structuredClone(request);if(split(endpoint))before=crossPath(endpoint,"api",name,"ready");else validatePrivateReadPath(endpoint,"ready");wire=framed(encode(accepted),readMaxRequest);}
         catch{throw unavailable();}
         const deadline=accepted.sentAt+lifetime,remaining=deadline-Date.now();
         if(remaining<=0||remaining>lifetime)throw unavailable();
@@ -221,11 +239,13 @@ function privateClient(config:LocalPeer,lifetime=readMaxAge){
                 socket.once("secureConnect",()=>verified(socket,endpoint)?accept():reject(unavailable()));
                 socket.once("error",reject);socket.once("close",()=>reject(unavailable()));
             });
-            if(Date.now()>=deadline)throw unavailable();
+            if(Date.now()>=deadline||split(endpoint)&&(!before||!sameCrossUidSocket(before,crossPath(endpoint,"api",name,"ready"))))throw unavailable();
             const result=receiveFrame(socket,readMaxReply);
             sent=true;
             socket.write(wire);
-            return decode(await result,accepted);
+            const reply=await result;
+            if(split(endpoint)&&(!before||!sameCrossUidSocket(before,crossPath(endpoint,"api",name,"ready"))))throw unavailable();
+            return decode(reply,accepted);
         }catch{throw command&&sent?Error("testnet_command_outcome_unknown"):unavailable();}
         finally{clearTimeout(timer);socket.destroy();}
     };
@@ -233,73 +253,73 @@ function privateClient(config:LocalPeer,lifetime=readMaxAge){
 
 export function createPrivateReadClient(config:LocalPeer){
     if(["command.sock","retirement.sock","refresh.sock","admission.sock","reveal.sock","enroll.sock","disconnect.sock"].includes(basename(config.path)))throw unavailable();
-    const call=privateClient(config);
+    const call=privateClient(config,"control.sock");
     return <O extends ReadRequest["operation"]>(request:ReadRequest&{operation:O})=>
       call(request,(input:typeof request)=>encodeControlRead(input),(reply,expected)=>decodeControlRead<O>(reply,expected));
 }
 export function createPrivateCommandClient(config:LocalPeer){
     if(basename(config.path)!=="command.sock")throw unavailable();
-    const call=privateClient(config);
+    const call=privateClient(config,"command.sock");
     return (request:CommandRequest):Promise<CommandReply>=>call(request,encodeCommand,decodeCommandReply,true);
 }
 
 export function createPrivateRetirementClient(config:LocalPeer){
     if(basename(config.path)!=="retirement.sock")throw unavailable();
-    const call=privateClient(config,retirementMaxAge);
+    const call=privateClient(config,"retirement.sock",retirementMaxAge);
     return (request:RetirementRequest):Promise<RetirementReply>=>call(request,encodeRetirement,decodeRetirementReply,true);
 }
 
 export function bindPrivateRefreshProtocol(dispatch:ReturnType<typeof createRefreshDispatcher>){return bindPrivateProtocol(refreshProtocol,dispatch);}
 export function startPrivateRefreshServer(config:LocalPeer,dispatch:ReturnType<typeof createRefreshDispatcher>){
     if(basename(config.path)!=="refresh.sock")return Promise.reject(unavailable());
-    return startPrivateServer(config,bindPrivateRefreshProtocol(dispatch),refreshMaxAge,4);
+    return startPrivateServer(config,bindPrivateRefreshProtocol(dispatch),"refresh.sock",refreshMaxAge,4);
 }
 export function createPrivateRefreshClient(config:LocalPeer){
     if(basename(config.path)!=="refresh.sock")throw unavailable();
-    const call=privateClient(config,refreshMaxAge);
+    const call=privateClient(config,"refresh.sock",refreshMaxAge);
     return (request:RefreshRequest):Promise<RefreshReply>=>call(request,encodeRefresh,decodeRefreshReply,true);
 }
 
 export function bindPrivateAdmissionProtocol(dispatch:ReturnType<typeof createAdmissionDispatcher>){return bindPrivateProtocol(admissionProtocol,dispatch);}
 export function startPrivateAdmissionServer(config:LocalPeer,dispatch:ReturnType<typeof createAdmissionDispatcher>){
     if(basename(config.path)!=="admission.sock")return Promise.reject(unavailable());
-    return startPrivateServer(config,bindPrivateAdmissionProtocol(dispatch),admissionMaxAge,4);
+    return startPrivateServer(config,bindPrivateAdmissionProtocol(dispatch),"admission.sock",admissionMaxAge,4);
 }
 export function createPrivateAdmissionClient(config:LocalPeer){
     if(basename(config.path)!=="admission.sock")throw unavailable();
-    const call=privateClient(config,admissionMaxAge);
+    const call=privateClient(config,"admission.sock",admissionMaxAge);
     return (request:AdmissionRequest):Promise<AdmissionReply>=>call(request,encodeAdmission,decodeAdmissionReply,true);
 }
 
 export function bindPrivateRevealProtocol(dispatch:ReturnType<typeof createRevealDispatcher>){return bindPrivateProtocol(revealProtocol,dispatch);}
 export function startPrivateRevealServer(config:LocalPeer,dispatch:ReturnType<typeof createRevealDispatcher>){
     if(basename(config.path)!=="reveal.sock")return Promise.reject(unavailable());
-    return startPrivateServer(config,bindPrivateRevealProtocol(dispatch),revealMaxAge,4);
+    return startPrivateServer(config,bindPrivateRevealProtocol(dispatch),"reveal.sock",revealMaxAge,4);
 }
 export function createPrivateRevealClient(config:LocalPeer){
     if(basename(config.path)!=="reveal.sock")throw unavailable();
-    const call=privateClient(config,revealMaxAge);
+    const call=privateClient(config,"reveal.sock",revealMaxAge);
     return (request:RevealRequest):Promise<RevealReply>=>call(request,encodeReveal,decodeRevealReply);
 }
 
 export function bindPrivateEnrollProtocol(dispatch:ReturnType<typeof createEnrollDispatcher>){return bindPrivateProtocol(enrollProtocol,dispatch);}
 export function startPrivateEnrollServer(config:LocalPeer,dispatch:ReturnType<typeof createEnrollDispatcher>){
     if(basename(config.path)!=="enroll.sock")return Promise.reject(unavailable());
-    return startPrivateServer(config,bindPrivateEnrollProtocol(dispatch),enrollMaxAge,4);
+    return startPrivateServer(config,bindPrivateEnrollProtocol(dispatch),"enroll.sock",enrollMaxAge,4);
 }
 export function createPrivateEnrollClient(config:LocalPeer){
     if(basename(config.path)!=="enroll.sock")throw unavailable();
-    const call=privateClient(config,enrollMaxAge);
+    const call=privateClient(config,"enroll.sock",enrollMaxAge);
     return (request:EnrollRequest):Promise<EnrollReply>=>call(request,encodeEnroll,decodeEnrollReply,true);
 }
 
 export function bindPrivateDisconnectProtocol(dispatch:ReturnType<typeof createDisconnectDispatcher>){return bindPrivateProtocol(disconnectProtocol,dispatch);}
 export function startPrivateDisconnectServer(config:LocalPeer,dispatch:ReturnType<typeof createDisconnectDispatcher>){
     if(basename(config.path)!=="disconnect.sock")return Promise.reject(unavailable());
-    return startPrivateServer(config,bindPrivateDisconnectProtocol(dispatch),disconnectMaxAge,4);
+    return startPrivateServer(config,bindPrivateDisconnectProtocol(dispatch),"disconnect.sock",disconnectMaxAge,4);
 }
 export function createPrivateDisconnectClient(config:LocalPeer){
     if(basename(config.path)!=="disconnect.sock")throw unavailable();
-    const call=privateClient(config,disconnectMaxAge);
+    const call=privateClient(config,"disconnect.sock",disconnectMaxAge);
     return (request:DisconnectRequest):Promise<DisconnectReply>=>call(request,encodeDisconnect,decodeDisconnectReply,true);
 }
