@@ -219,3 +219,38 @@ is outcome unknown, never a claim that no deletion occurred. There is no
 automatic retry or command receipt. An explicit subsequent authorized request
 may observe already disconnected without any additional mutation or GET.
 No provider access, runtime wire-up or migration is introduced here.
+
+Enrollment additionally retains at most 256 opaque digests of admitted request
+IDs for the 30-second hard bound in the kernel process. It rejects repeated
+IDs as outcome unknown and fails closed when full or the admission clock
+regresses. This is not a result cache, credential store or durable exactly-once
+guarantee across process restart. A deliberate new request still requires current
+authorization and new ID; do not retry an unknown enrollment automatically.
+
+### Staged API request adapter
+
+`testnetControlApi.ts` is a disabled-by-default, unwired API-side client
+factory. It checks current server-authenticated session/token, exact HTTPS
+origin and CSRF for POST-shaped operations, existing permissions, and
+session revision/expiry, both before one fixed IPC call and before any reply
+disclosure. Read GETs retain nullable Origin/CSRF, except resume preview
+requires CSRF; watch additionally requires stream.read and its existing
+kernel canonical PAPER-anchor fence. No API identity transaction is held
+over the IPC call. Client transport pins the eight separate socket names
+and uses the existing codecs/DTOs. No generic caller-provided scope, local
+service/key/store fallback, provider connection, receipt reconstruction or
+automatic retry is admitted.
+
+Future HTTP integration must supply only the trusted token/session from
+existing auth middleware and exact request headers (normalize absent header
+to null), keep existing HTTP method, body/query and schema validation,
+Cache-Control and reveal no-ETag behavior, and map `PrivateTestnetApiError`
+fields without treating unknown outcomes as retryable. It must not wrap
+adapter calls in the old local `withSession` transaction. It must retain
+protected same-session structural query validation and all existing
+HTTP response shape/authorization behavior. This stage deliberately does
+not register new routes or replace existing production router/service
+dependencies. Mock round-trip codec tests cover all current TESTNET HTTP
+operations, internal read ports, distinct command/admission dispatch,
+explicit idempotency keys and pre/post current authority. Existing isolated
+real PostgreSQL and native hosted UDS gates remain mandatory.
