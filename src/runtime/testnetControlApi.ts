@@ -44,6 +44,40 @@ type Envelope=Pick<ReadRequest,"token"|"sessionRevision"|"origin"|"csrf"|"fetchS
 type MutationEnvelope=Omit<Envelope,"origin"|"csrf">&{origin:string;csrf:string};
 type ReadOperation=ReadRequest["operation"];
 type ReadInput<T=ReadRequest>=T extends ReadRequest?Omit<T,keyof Envelope|"protocol">:never;
+// Only pure operation DTO capture; never a generic dispatch API. Reject
+// reserved envelope keys, symbols, accessors and non-primitive arguments
+// before any asynchronous identity lookup. Build a fresh operation object
+// rather than copying a caller object into an authorization envelope.
+export function capturePrivateReadInput(input:ReadInput):Readonly<ReadInput>{
+  if(!input||typeof input!=="object"||Array.isArray(input)||
+     (Object.getPrototypeOf(input)!==Object.prototype&&Object.getPrototypeOf(input)!==null))throw invalid();
+  const descriptors=Object.getOwnPropertyDescriptors(input),keys=Reflect.ownKeys(descriptors);
+  const operation=descriptors.operation?.value;
+  const exact=(expected:string[])=>keys.length===expected.length&&expected.every(k=>Object.hasOwn(descriptors,k)&&Object.hasOwn(descriptors[k],"value"));
+  let result:ReadInput;
+  switch(operation){
+    case "board":case "sync-health":case "execution":case "watermark":case "bot-count":case "account-proof":
+      if(!exact(["operation"]))throw invalid();
+      result={operation};break;
+    case "performance":
+      if(!exact(["operation","accountPnlEvidence"])||typeof descriptors.accountPnlEvidence.value!=="boolean")throw invalid();
+      result={operation,accountPnlEvidence:descriptors.accountPnlEvidence.value};break;
+    case "broker":
+      if(!exact(["operation","positionPnlEvidence"])||typeof descriptors.positionPnlEvidence.value!=="boolean")throw invalid();
+      result={operation,positionPnlEvidence:descriptors.positionPnlEvidence.value};break;
+    case "lifecycle":
+      if(!exact(["operation","filter"])||!["active","archived","all"].includes(descriptors.filter.value))throw invalid();
+      result={operation,filter:descriptors.filter.value};break;
+    case "resume-preview":
+      if(!exact(["operation","id"])||typeof descriptors.id.value!=="string"||!validateContract("Id",descriptors.id.value))throw invalid();
+      result={operation,id:descriptors.id.value};break;
+    case "watch-watermark":
+      if(!exact(["operation","paperAccountId"])||typeof descriptors.paperAccountId.value!=="string"||!validateContract("Id",descriptors.paperAccountId.value))throw invalid();
+      result={operation,paperAccountId:descriptors.paperAccountId.value};break;
+    default:throw invalid();
+  }
+  return Object.freeze(result);
+}
 type Result<R>={ok:true;value:R}|{ok:false;code:string};
 
 // Future HTTP wiring must use these fields rather than treating every 503 as
@@ -119,9 +153,11 @@ export function createStagedPrivateTestnetApi(clients:Clients,auth:Authority,ori
       try{await authorization(mutation,needsProof,watch);}catch(error){throw write?unknown():error;}
       return reply.value;
     };
-    const read=<O extends ReadOperation>(input:ReadInput&{operation:O})=>
-      invoke(false,e=>({...e,...input,protocol:readProtocol}) as ReadRequest&{operation:O},encodeControlRead,
-        r=>clients.read(r),input.operation==="resume-preview",input.operation==="watch-watermark");
+    const read=<O extends ReadOperation>(input:ReadInput&{operation:O})=>{
+      const payload=capturePrivateReadInput(input);
+      return invoke(false,e=>({...payload,...e,protocol:readProtocol}) as ReadRequest&{operation:O},encodeControlRead,
+        r=>clients.read(r),payload.operation==="resume-preview",payload.operation==="watch-watermark");
+    };
     const mutation=<T,R>(construct:(e:MutationEnvelope)=>T,check:InputCheck<T>,call:(r:T)=>Promise<Result<R>>)=>
       invoke(true,e=>construct(e as MutationEnvelope),check,call);
     return {
