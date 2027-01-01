@@ -1570,7 +1570,12 @@ function buildTestnetService(
     ): Promise<TestnetBrokerStatus> {
       if(!await store.entryAdmissionOpen().catch(()=>false))
         throw new TestnetError(409,"Deployment maintenance is holding TESTNET broker changes. Retry after the release.");
+      // Enrollment prepares new credentials without monopolizing the venue
+      // lock or the identity transaction. Fence both time and any committed
+      // account/bot/intent/activity/fill change across that preparation.
+      const preparationWatermark=await store.watermark(scope);
       const previous = await store.getBroker(scope);
+      const preparedStarted=now();
       const failed=async(failure:TestnetBrokerStatus)=>{
         // Failed GET preparation is not an exemption from final authority.
         // Do not disclose even the current masked broker view after revocation.
@@ -1610,6 +1615,14 @@ function buildTestnetService(
             if (current && !current.venueUserId && await store.hasOrders(scope)) {
               throw new TestnetError(409,"Legacy TESTNET orders lack verified venue ownership. Owner reconciliation is required.");
             }
+            // A same-generation refresh or bot movement during GET
+            // preparation must not be replaced by the optimistic snapshot.
+            // All venue-side mutation paths share this canonical lock.
+            if(await store.watermark(scope)!==preparationWatermark)
+              throw new TestnetError(409,"TESTNET enrollment evidence changed. Refresh before retrying.");
+            const elapsed=now()-preparedStarted;
+            if(!Number.isFinite(elapsed)||elapsed<0||elapsed>=15000||!snapshotFresh(status))
+              throw new TestnetError(409,"TESTNET enrollment evidence expired. Refresh before retrying.");
             const saved = await store.upsertBroker({
               ...scope, encryptedCredentials:seal(scope,input), accountHint:hint,
               venueUserId:venueId, generation:previous?.generation??"0",state:"connected",
