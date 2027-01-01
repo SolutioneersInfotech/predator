@@ -32,3 +32,31 @@ Success here demonstrates real PostgreSQL behavior in isolated rehearsal,
 not any actual production role/DDL, GCP adoption, external feed, account,
 exchange action, or release authorization. No production settings are
 modified.
+
+## Bounded resource and owner continuity evidence
+
+Each hosted role fixture has a two-vCPU container CPU quota and a 1 GiB
+container memory limit, not a promise of capacity on a 2 GiB GCP VM. The
+session/retirement fixture runs 12 real catalog checks, 16 real passive
+session-plus-anchor checks, eight scoped board reads, and one ordinary
+snapshot refresh through the existing GET-only **synthetic** transport.
+The first three workstreams each use at most two concurrent tasks, with
+unchanged production role pool limits. Assertions ensure no false session
+revocation, no idle/revision mutation, no bot state/revision or intent-count
+change, and a nonzero mocked GET request count.
+
+The dedicated kernel fixture measures real startup/reconciliation, storage
+and identity ACL drift denial without false revocation, genuine scoped
+revocation, and owner-loss join after a held mock GET. The latter must remain
+unacknowledged for the deliberately held 100 ms and admit no further GET;
+after release it joins the current request and preserves the existing durable
+intent receipts. No external orders or requests are made.
+
+Both fixtures emit aggregate sample count/median/p95/max durations, overall
+wall time, Node CPU/RSS and actual isolated cgroup CPU/memory. Cgroup memory
+peak is labeled since container start (including PG/bootstrapping), not
+per-operation peak. Cache state and synthetic small data volumes differ
+from actual staging. These measurements do not include a separate API,
+legacy PAPER worker, other scanner jobs, operating system overhead, or real
+network latency; production headroom and protection acceptance remain
+separate requirements. No performance threshold or cloud tuning is implied.

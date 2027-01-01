@@ -1,6 +1,7 @@
 // Self-owned disposable native PG16 only. Creates fixture-only roles and
 // function; never applies production migration or uses supplied credentials.
 import assert from "node:assert/strict";
+import {measured,repeated,resourceStart,resourceFinish} from "./b29-role-resource.mjs";
 import {randomBytes,randomUUID,createHash} from "node:crypto";
 import {mkdtempSync,realpathSync,readFileSync,writeFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -237,6 +238,29 @@ try{
  await resetBudget();assert.equal((await service.enroll(retirementScope,{apiKey:randomUUID(),apiSecret:randomUUID()})).state,"connected");
  const make=async()=> (await service.command(retirementScope,{action:"create",instrumentId:"91",strategyId:"TA-001.futures@1",frame:"5m",positionSize:"1",maxPositionSize:"2",maxDailyLoss:"10",stopLossPct:"1",takeProfitPct:"2"})).bot;
  const unused=await make(),revokedBot=await make(),driftBot=await make(),lostBot=await make();
+ // Concurrent actual catalog and narrow-session checks alongside one ordinary
+ // mocked GET-only refresh and scoped read board, before any retirement.
+ const beforeRead=await authority.readPassive(retirementIssued.token);assert.ok(beforeRead);
+ const beforeReadIdle=async()=>String((await db.query("select idle_until from ta.web_session where token_hash=$1",[digest(retirementIssued.token)])).rows[0].idle_until);
+ const initialIdle=await beforeReadIdle();
+ const initialBots=(await store.listBots(retirementScope)).map(b=>[b.id,b.state,b.revision]).sort();
+ const countIntents=async()=>Number((await db.query("select count(*) from ta_testnet.intent")).rows[0].count);
+ const initialIntents=await countIntents(),initialRequests=requests;
+ const samples={kernelCatalog:[],sessionPassivePlusAnchor:[],scopedBoard:[],mockGetRefresh:[]};
+ await resetBudget();const resources=resourceStart();
+ const loaded=await Promise.allSettled([
+   repeated(12,2,()=>validateDedicatedTestnetKernelPool(kernelPool),samples.kernelCatalog),
+   repeated(16,2,async()=>{const got=await authority.readPassive(retirementIssued.token);assert.deepEqual(got,beforeRead);
+     assert.equal(await authority.canonicalPaperAnchor(got,retirementIssued.token),other.paperId);},samples.sessionPassivePlusAnchor),
+   repeated(8,2,async()=>{const board=await service.board(retirementScope);assert.equal(board.mode,"TESTNET");assert.equal(board.brokerState,"connected");assert.equal(board.items.length,initialBots.length);},samples.scopedBoard),
+   measured(async()=>{assert.equal((await service.refresh(retirementScope)).state,"connected");},samples.mockGetRefresh)
+ ]);
+ for(const item of loaded)if(item.status==="rejected")throw item.reason;
+ assert.deepEqual(await authority.readPassive(retirementIssued.token),beforeRead);assert.equal(await beforeReadIdle(),initialIdle);
+ assert.deepEqual((await store.listBots(retirementScope)).map(b=>[b.id,b.state,b.revision]).sort(),initialBots);
+ assert.equal(await countIntents(),initialIntents);assert.ok(requests>initialRequests);
+ console.log("B29_RESOURCE_SESSION "+JSON.stringify(resourceFinish(resources,samples,{mockGetRequests:requests-initialRequests,noFalseRevocation:true})));
+
  const origin="https://workspace.invalid";
  const withSession=(token,session,work)=>authority.withSession(token,session,async()=>{assert.equal(held,false);held=true;fences++;try{return await work();}finally{held=false;}});
  const portAuth={readPassive:authority.readPassive,withSession};

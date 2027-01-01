@@ -1,6 +1,7 @@
 // Offline only: a self-owned ephemeral PG16 cluster, no external endpoint,
 // credentials, role names, migrations or activation input accepted.
 import assert from "node:assert/strict";
+import {measured,resourceStart,resourceFinish} from "./b29-role-resource.mjs";
 import {randomBytes,randomUUID} from "node:crypto";
 import {mkdtempSync,realpathSync,readFileSync,writeFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -271,31 +272,40 @@ try{
  assert.equal(kernelGets,0);
  await reset();
  kernel=createDedicatedStableTestnetKernel({env,ownerLost:noOwner.signal,shutdown:shutdown.signal,transport:mock,now:()=>clock,wait});
- await kernel.start();await waitFor(1);
+ const resources=resourceStart(),samples={startupReconciliation:[],storageDriftDenial:[],authorityDriftDenial:[],genuineScopeRevocation:[],heldOwnerLossDrain:[]};
+ await measured(async()=>{await kernel.start();await waitFor(1);},samples.startupReconciliation);
  assert.equal(kernel.state,"running");assert.equal(kernel.scanned,true);assert.equal(lookups,1);
  assert.equal((await store.listUnresolvedIntents(bot.id)).length,0);
  const receipt=async()=> (await db.query("select state,venue_order_id from ta_testnet.intent where client_id=$1",[pendingId])).rows[0];
  assert.deepEqual(await receipt(),{state:"observed_canceled",venue_order_id:"811"});
  const beforeDrift=kernelGets;
  await db.query("grant select on ta_testnet.request_budget to "+caller);
- try{await advance();assert.equal(kernelGets,beforeDrift);assert.equal((await store.getBot(scope,bot.id)).state,"running");}
+ try{await measured(advance,samples.storageDriftDenial);assert.equal(kernelGets,beforeDrift);assert.equal((await store.getBot(scope,bot.id)).state,"running");}
  finally{await db.query("revoke select on ta_testnet.request_budget from "+caller);}
  await db.query("grant usage on schema ta to "+authorityRole);
- try{await advance();assert.equal(kernelGets,beforeDrift);assert.equal((await store.getBot(scope,bot.id)).state,"running");}
+ try{await measured(advance,samples.authorityDriftDenial);assert.equal(kernelGets,beforeDrift);assert.equal((await store.getBot(scope,bot.id)).state,"running");}
  finally{await db.query("revoke usage on schema ta from "+authorityRole);}
  // Genuine scoped authority removal is distinguished from unavailable ACL.
  await db.query("update ta.runtime_binding set permissions=array['audit.read'] where tenant_id=$1 and member_id=$2",[scope.tenantId,scope.memberId]);
- await advance();assert.equal(kernelGets,beforeDrift);assert.equal((await store.getBot(scope,bot.id)).state,"paused");
+ await measured(advance,samples.genuineScopeRevocation);assert.equal(kernelGets,beforeDrift);assert.equal((await store.getBot(scope,bot.id)).state,"paused");
  await db.query("update ta.runtime_binding set permissions=array['bot.manage','audit.read'] where tenant_id=$1 and member_id=$2",[scope.tenantId,scope.memberId]);
  clock+=20000;await reset();releaseHeld=null;arrived=Promise.withResolvers();step();
  // Bounded wait for the actual first admitted GET. Do not abandon it on
  // owner loss; stop all further admissions after its result settles.
  for(let i=0;i<100&&releaseHeld===null;i++)await new Promise(resolve=>setTimeout(resolve,20));
- assert.equal(typeof releaseHeld,"function");const heldGets=kernelGets;noOwner.abort();
- releaseHeld();await kernel.close();assert.equal(kernel.state,"closed");assert.equal(kernelGets,heldGets);
+ assert.equal(typeof releaseHeld,"function");const heldGets=kernelGets;
+ await measured(async()=>{
+   noOwner.abort();let joined=false;const closing=kernel.close().then(()=>{joined=true;});
+   // A genuinely admitted synthetic GET is held. Loss of ownership must not
+   // acknowledge drain while it remains in-flight, or admit new requests.
+   await new Promise(resolve=>setTimeout(resolve,100));assert.equal(joined,false);assert.equal(kernelGets,heldGets);
+   releaseHeld();await closing;assert.equal(joined,true);
+ },samples.heldOwnerLossDrain);
+ assert.equal(kernel.state,"closed");assert.equal(kernelGets,heldGets);
  assert.equal((await store.getBot(scope,bot.id)).state,"paused");assert.equal(lookups,1);
  assert.deepEqual(await receipt(),{state:"observed_canceled",venue_order_id:"811"});
  assert.equal(await store.countIntents(bot.id),2);
+ console.log("B29_RESOURCE_KERNEL "+JSON.stringify(resourceFinish(resources,samples,{mockGetRequests:kernelGets,heldDelayMs:100,noFalseRevocation:true,noPostOwnerLossAdmission:true})));
  console.log("PASS staged dedicated kernel pool + narrow authority composition on schema050; actual GET-only recovery, storage/authority drift denial and owner-loss join");
  console.log("PASS disposable PG16 kernel exact ACL; stripped PAPER inventory; poll/spot isolation; actual enrollment/reveal/create/start/receipt/intent-abort/disconnect mock GET; independent identity attestation remains blocked");
 }finally{

@@ -106,7 +106,7 @@ jobs:
           trap 'timeout 20s docker rm -f "$fixture" >/dev/null 2>&1 || true' EXIT
           timeout --kill-after=10s 180s docker build -t "$image" - < tests/fixtures/Dockerfile.b29-role-postgres
           timeout --kill-after=10s 360s docker run --rm --name "$fixture" --network none --read-only \
-            --user postgres:postgres --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 1g \
+            --user postgres:postgres --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 1g --cpus 2 \
             --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 \
             --tmpfs /var/lib/postgresql/data:ro,noexec,nosuid,nodev,mode=0555 \
             --mount "type=bind,source=$PWD/src,target=/repo/src,readonly" \
