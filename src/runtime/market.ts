@@ -133,7 +133,7 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:P
      return {time,open,high,low,close,volume};
     }).sort((a,b)=>a.time-b.time);
    });
-   return res.json({source:"DELTA_INDIA_TESTNET",symbol,frame,bars});
+   return await respond({source:"DELTA_INDIA_TESTNET",symbol,frame,bars});
   }catch{return res.status(503).json({code:"market_unavailable"});}
  });
  return Object.assign(router,{select});
