@@ -6,7 +6,7 @@ import {execFileSync,spawn} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import readline from "node:readline";
 import {once} from "node:events";
-import {crossUidRoot,crossUidDirectory,crossUidPath} from "../../src/runtime/testnetCrossUidPath.ts";
+import {crossUidRoot,crossUidDirectory,crossUidPath,crossUidSocketNames} from "../../src/runtime/testnetCrossUidPath.ts";
 import {request,tokenB,board} from "./b29-read-uds-process.mjs";
 const root=crossUidRoot,dir=crossUidDirectory,socket=crossUidPath("control.sock");
 function disposable(){
@@ -74,4 +74,21 @@ test("isolated distinct kernel/API effective UIDs: exact socket custody, pinned 
  const wrong=await spawnChild("cross-api",2102,2104);assert.equal(wrong.ready.ready,false);const wrongUid=await spawnChild("cross-api",2104);assert.equal(wrongUid.ready.ready,false);
  assert.deepEqual(await api.ask({request:request("board")}),{result:{ok:true,value:board}});assert.equal(kernel.c.pid,pid);
  const end=once(kernel.c,"exit");assert.deepEqual(await kernel.ask({action:"close"}),{closed:true});assert.deepEqual(await bounded(end,"kernel graceful exit"),[0,null]);assert.equal(existsSync(socket),false);
+ const apiEnd=once(api.c,"exit");assert.deepEqual(await api.ask({action:"close"}),{closed:true});assert.deepEqual(await bounded(apiEnd,"API graceful exit"),[0,null]);
+ // All eight actual fixed endpoint binders coexist under one distinct-UID
+ // child. The dispatcher is deliberately a synthetic transport probe; the
+ // separate disposable PG fixture tests the actual typed service handlers.
+ const all=await spawnChild("cross-kernel-all",2101);assert.equal(all.ready.ready,true);
+ const allApi=await spawnChild("cross-api",2102);assert.equal(allApi.ready.ready,true);
+ for(const name of crossUidSocketNames){
+  pathMode(crossUidPath(name),2101,2103,0o660);
+  const rejected=await allApi.ask({action:"raw-all",name,wrong:true});
+  assert.equal(rejected.responses.length,1);assert.equal(rejected.responses[0].code,"invalid_request");
+  const accepted=await allApi.ask({action:"raw-all",name});assert.deepEqual(accepted,{responses:[{fixture:name,accepted:true}]});
+ }
+ assert.deepEqual(await all.ask({action:"all-count"}),{calls:crossUidSocketNames});
+ const allExit=once(all.c,"exit");assert.deepEqual(await all.ask({action:"close"}),{closed:true});assert.deepEqual(await bounded(allExit,"all-kernel graceful exit"),[0,null]);
+ const allApiExit=once(allApi.c,"exit");assert.deepEqual(await allApi.ask({action:"close"}),{closed:true});assert.deepEqual(await bounded(allApiExit,"all-API graceful exit"),[0,null]);
+ for(const name of crossUidSocketNames)assert.equal(existsSync(crossUidPath(name)),false);
+
 });

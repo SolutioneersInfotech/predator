@@ -19,6 +19,9 @@ import {createTestnetRetirementAttester,retirementAttestationBody} from "../../s
 import {createPostgresTestnetStore} from "../../src/testnet/store.ts";
 import {createTestnetControlService} from "../../src/testnet/service.ts";
 import {retirementProtocol,createRetirementDispatcher,encodeRetirement,decodeRetirementReply} from "../../src/runtime/testnetControlRetirement.ts";
+import {createDedicatedTestnetProcessFixture,projectDedicatedProcessEnvironment} from "../../src/runtime/dedicatedTestnetProcess.ts";
+import {crossUidSocketNames} from "../../src/runtime/testnetCrossUidPath.ts";
+import {executionAuthorityBody} from "../../src/testnet/narrowIdentityPorts.ts";
 const bin=realpathSync(process.argv[2]??"");assert.equal(process.argv.length,3);
 const root=realpathSync(new URL("../../",import.meta.url)),tmp=realpathSync(mkdtempSync(join(tmpdir(),"b29-kernel-session-"))),data=join(tmp,"data");
 const pw=()=>randomBytes(32).toString("hex"),adminPassword=pw(),password=pw();
@@ -27,7 +30,7 @@ function execute(program,args,env=shellEnv){const r=spawnSync(program,args,{cwd:
 const port=await new Promise((done,reject)=>{const s=createServer();s.once("error",reject);s.listen(0,"127.0.0.1",()=>{const n=s.address().port;s.close(()=>done(n));});});
 const config={host:"127.0.0.1",port,database:"ta_paper",user:"postgres",password:adminPassword,ssl:false};
 const env={B03_HOST:"127.0.0.1",B03_PORT:String(port),[kernelSessionPassword]:password};
-let db,raw,authority,auth,store,service,attester,kernelPool,started=false;
+let db,raw,authority,auth,store,service,attester,kernelPool,processFixture,started=false;
 const role=kernelSessionRole,owner=kernelSessionDefiner;
 const digest=t=>createHash("sha256").update(t).digest();
 const scope=()=>({tenantId:randomUUID(),memberId:randomUUID(),paperId:randomUUID(),subject:randomUUID()});
@@ -298,9 +301,59 @@ try{
  await resetBudget();assert.deepEqual(await call(rev,revokedDispatcher),{ok:false,code:"forbidden"});assert.equal(ticks,2);assert.equal(await count(revokedBot),0);
  assert.equal((await db.query("select count(*)::int n from ta_testnet.command_receipt where tenant_id=$1 and member_id=$2 and request_key=$3",[retirementScope.tenantId,retirementScope.memberId,rev.idempotencyKey])).rows[0].n,0);
  console.log("PASS actual restricted kernel + session + narrow retirement attester command transaction: first commit, replay, no fallback, rate/GET-only, ACL and between-fence revocation");
+ // Complete staged composition (direct fixture frames, no local cross-UID
+ // OS privileges) with four actual restricted roles and one shared store.
+ const execRole="ta_paper_testnet_authority",execOwner=execRole+"_definer";
+ await db.query(`create role ${execRole} login noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication password '${verifier(kernelEnv.TA_TESTNET_AUTHORITY_PASSWORD)}';
+ create role ${execOwner} nologin noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication;
+ grant connect on database ta_paper to ${execRole};grant usage on schema ta_testnet to ${execRole},${execOwner};grant usage on schema ta to ${execOwner};
+ grant execute on function ta.runtime_bindings(text,text,uuid,uuid) to ${execOwner};
+ alter default privileges for role ${execOwner} revoke execute on functions from public;
+ grant create on schema ta_testnet to ${execOwner};
+ create function ta_testnet.execution_scope_allowed(t uuid,u uuid) returns boolean language sql stable security definer set search_path=pg_catalog,pg_temp as $body$${executionAuthorityBody}$body$;
+ revoke all on function ta_testnet.execution_scope_allowed(uuid,uuid) from public;alter function ta_testnet.execution_scope_allowed(uuid,uuid) owner to ${execOwner};
+ revoke create on schema ta_testnet from ${execOwner};grant execute on function ta_testnet.execution_scope_allowed(uuid,uuid) to ${execRole}`);
+ await Promise.resolve(service.close());service=undefined;await store.close();store=undefined;kernelPool=undefined;
+ const full={...kernelEnv,TA_TESTNET_SESSION_PASSWORD:password,TA_TESTNET_ATTESTATION_PASSWORD:attestationPassword};
+ assert.deepEqual(Object.keys(projectDedicatedProcessEnvironment(full).session).sort(),["B03_HOST","B03_PORT","TA_TESTNET_SESSION_PASSWORD"]);
+ assert.throws(()=>projectDedicatedProcessEnvironment({...full,B04_PAPER_PASSWORD:pw()}));assert.throws(()=>projectDedicatedProcessEnvironment({...full,TA_TESTNET_SESSION_PASSWORD:attestationPassword}));
+ const ownerLost=new AbortController(),shutdown=new AbortController(),listeners=new Map(),closed=[];
+ let heldAdmission=false,releaseTransport,transportEntered;
+ const initOptions={env:full,origin,ownerLost:ownerLost.signal,shutdown:shutdown.signal,verifyExternalOwner:async()=>true,
+  custody:{version:"testnet-cross-uid-path.1",kernelUid:2101,apiUid:2102,socketGid:2103},
+  peer:{ca:Buffer.from("fixture"),cert:Buffer.from("fixture"),key:Buffer.from("fixture"),peerFingerprint256:"AA:".repeat(31)+"AA"},
+  transport:async(url,init)=>{if(heldAdmission){heldAdmission=false;await new Promise(r=>{releaseTransport=r;transportEntered();});}return transport(url,init);},controls:{enroll:true,reveal:true,disconnect:true},wait:s=>new Promise(r=>{if(s.aborted)r();else s.addEventListener("abort",r,{once:true});})};
+ processFixture=createDedicatedTestnetProcessFixture(initOptions,async(name,dispatch)=>{
+  listeners.set(name,dispatch);return {close:async()=>{closed.push(name);},check:()=>{}};
+ });
+ await resetBudget();await processFixture.start();assert.deepEqual([...listeners.keys()],crossUidSocketNames);
+ let status;for(let i=0;i<80;i++){status=await processFixture.observeLocalReadiness();if(status.firstScan==="completed")break;await new Promise(r=>setTimeout(r,50));}
+ assert.deepEqual(status,{stage:"running",firstScan:"completed",listeners:"fixture",physicalOwner:"unverified"});
+ const who=await issue(other),base=(protocol,operation,more={})=>({protocol,operation,requestId:randomUUID(),sentAt:Date.now(),token:who.token,sessionRevision:who.session.sessionRevision,origin,csrf:who.session.csrfToken,fetchSite:"same-origin",...more});
+ const send=async(name,r)=>JSON.parse((await listeners.get(name)(Buffer.from(JSON.stringify(r)))).toString());
+ const boardRead=await send("control.sock",base("testnet-control-read.2","bot-count"));assert.equal(boardRead.ok,true);
+ const created=await send("admission.sock",base("testnet-control-admission.1","bot-admission",{idempotencyKey:randomUUID(),command:{action:"create",instrumentId:"91",strategyId:"TA-001.futures@1",frame:"5m",positionSize:"1",maxPositionSize:"2",maxDailyLoss:"10",stopLossPct:"1",takeProfitPct:"2"}}));
+ assert.equal(created.ok,true,JSON.stringify(created));const newBot=created.value.bot;
+ const cmd=await send("command.sock",base("testnet-control-command.1","bot-lifecycle",{idempotencyKey:randomUUID(),command:{action:"stop",id:newBot.id,revision:String(newBot.revision)}}));
+ assert.equal(cmd.ok,true,JSON.stringify(cmd));assert.equal(cmd.value.bot.state,"stopped");
+ await resetBudget();const refresh=await send("refresh.sock",base("testnet-control-refresh.1","broker-refresh",{input:{},positionPnlEvidence:false}));assert.equal(refresh.ok,true,JSON.stringify(refresh));
+ const reveal=await send("reveal.sock",base("testnet-control-reveal.1","broker-reveal",{input:{}}));assert.equal(reveal.ok,true,JSON.stringify({ok:reveal.ok,code:reveal.code}));
+ await resetBudget();const retirement=await send("retirement.sock",base("testnet-control-retirement.1","retirement",{action:"delete",idempotencyKey:randomUUID(),input:{id:driftBot.id,revision:"1",generation:"1",confirmation:"delete"}}));assert.equal(retirement.ok,true,JSON.stringify(retirement));
+ await resetBudget();const disconnect=await send("disconnect.sock",base("testnet-control-disconnect.1","broker-disconnect",{input:{}}));assert.equal(disconnect.ok,true,JSON.stringify(disconnect));
+ const wrong=await send("refresh.sock",base("testnet-control-read.2","bot-count"));assert.equal(wrong.code,"invalid_request");
+ await resetBudget();const enrollment=await send("enroll.sock",base("testnet-control-enroll.1","broker-enroll",{input:{provider:"delta-india",environment:"india-testnet",apiKey:pw(),apiSecret:pw()}}));assert.equal(enrollment.ok,true,JSON.stringify({ok:enrollment.ok,code:enrollment.code}));
+ await new Promise(r=>setTimeout(r,2100));await resetBudget();heldAdmission=true;const enteredTransport=new Promise(r=>transportEntered=r);
+ const during=send("refresh.sock",base("testnet-control-refresh.1","broker-refresh",{input:{},positionPnlEvidence:false}));void during.catch(()=>{});
+ await Promise.race([enteredTransport,new Promise((_,reject)=>setTimeout(()=>reject(Error("held GET missing")),5000))]);
+ const beforeWithdrawal=requests;ownerLost.abort();let drained=false;const closing=processFixture.close().then(()=>{drained=true;});
+ await new Promise(r=>setTimeout(r,50));assert.equal(drained,false,"must join admitted dispatcher before closing its pool");
+ releaseTransport();await assert.rejects(during,/unavailable/);await closing;assert.equal(requests,beforeWithdrawal+1);assert.deepEqual(closed,[...crossUidSocketNames].reverse());
+ const after=await processFixture.observeLocalReadiness();assert.equal(after.firstScan,"pending");assert.equal(after.physicalOwner,"unverified");
+ await assert.rejects(send("control.sock",base("testnet-control-read.2","bot-count")),/unavailable/);
+ console.log("PASS all eight fixed staged dispatchers on real isolated PG16, single pool, actual narrow roles, owner withdrawal and reverse close; no OS readiness claim for direct fixture");
  console.log("PASS disposable PG16 token-bound primary session, exact canonical PAPER grant, passive no-touch, seven-row revocation lock, ACL drift denied");
 }finally{
- await Promise.resolve(service?.close()).catch(()=>{});await store?.close().catch(()=>{});if(!store)await kernelPool?.end().catch(()=>{});await attester?.close().catch(()=>{});
+ await processFixture?.close().catch(()=>{});await Promise.resolve(service?.close()).catch(()=>{});await store?.close().catch(()=>{});if(!store)await kernelPool?.end().catch(()=>{});await attester?.close().catch(()=>{});
  await authority?.close().catch(()=>{});await auth?.close().catch(()=>{});await raw?.end().catch(()=>{});await db?.end().catch(()=>{});
  if(started)execute(join(bin,"pg_ctl"),["-D",data,"-m","immediate","-w","stop"]);rmSync(tmp,{recursive:true,force:true});
 }
