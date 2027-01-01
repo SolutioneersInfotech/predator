@@ -18,7 +18,7 @@ import {startPrivateReadServer,startPrivateCommandServer,startPrivateRetirementS
 import {crossUidPath,crossUidSocketNames,type CrossUidCustody,type CrossUidSocketName,observeCrossUidCustody,sameCrossUidSocket,type CustodySnapshot} from "./testnetCrossUidPath.js";
 import type {Pool} from "pg";
 import {AsyncLocalStorage} from "node:async_hooks";
-import {createStagedKernelCustodyPolicy} from "./kernelCustodyPolicy.js";
+import {createStagedKernelCustodyPolicy,awaitStagedInitialPhysicalCustody} from "./kernelCustodyPolicy.js";
 import type {RetainedKernelOwnerPin} from "./retainedKernelOwner.js";
 import {answerSupervisorOnce,runSupervisorReadinessHeartbeat} from "./kernelSupervisorChannel.js";
 import {validKernelScanChallenge,monotonicMs,challengeMaxAge,scanMaxAge,type KernelScanAnswer} from "./kernelOwnerReceipt.js";
@@ -255,14 +255,16 @@ export function createDedicatedTestnetProcessFixture(options:Options,fixtureBind
 export function createStagedDedicatedTestnetWithHeartbeat(options:Options){
  return withHeartbeat(options,(o)=>createDedicatedTestnetProcess(o));
 }
-function withHeartbeat(options:Options,construct:(o:Options)=>ReturnType<typeof createDedicatedTestnetProcess>,initial?:()=>boolean){
+function withHeartbeat(options:Options,construct:(o:Options)=>ReturnType<typeof createDedicatedTestnetProcess>,initial?:(signal:AbortSignal)=>Promise<boolean>){
  const stop=new AbortController(),signal=AbortSignal.any([options.shutdown,options.ownerLost,stop.signal]);
  const kernel=construct({...options,shutdown:signal});
  let heartbeat:Promise<void>|undefined;
  let started=false;
  return Object.freeze({
   async start(){
-   if(started||signal.aborted||initial&&!initial())throw unavailable();started=true;
+   if(started||signal.aborted)throw unavailable();started=true;
+   if(initial&&!(await initial(signal)))throw unavailable();
+   if(signal.aborted)throw unavailable();
    await kernel.start();
    if(!signal.aborted)heartbeat=runSupervisorReadinessHeartbeat(signal,()=>kernel.answerRootSupervisorOnce());
   },
@@ -284,5 +286,5 @@ export function createStagedPhysicalDedicatedTestnet(options:Omit<Options,"verif
    if(!policy.observe().retainExistingOwner)throw unavailable();
    return true;
  };
- return withHeartbeat({...options,verifyExternalOwner:owner},o=>compose(o,undefined,policy),()=>policy.observe().freshAdmissionEvidence);
+ return withHeartbeat({...options,verifyExternalOwner:owner},o=>compose(o,undefined,policy),signal=>awaitStagedInitialPhysicalCustody(policy,signal));
 }
