@@ -37,11 +37,11 @@ const common={TA_PROFILE:"gcp-loopback",TA_RUNTIME:"postgres",B03_HOST:"127.0.0.
 // These nonsecret flags control both PAPER/research production and API
 // read/display availability. Divergent values could hide published results or
 // advertise a disabled worker feature; validate the paired configuration.
-const pairedFlags=["TA_MARKET_PICKS","TA_INTELLIGENCE_PICKS","TA_ONCHAIN_SPOT_PICKS","TA_SYNTHETIC_PICKS","TA_STRATEGY_SIMULATION"] as const;
+export const splitPaperFlags=["TA_MARKET_PICKS","TA_INTELLIGENCE_PICKS","TA_ONCHAIN_SPOT_PICKS","TA_SYNTHETIC_PICKS","TA_STRATEGY_SIMULATION"] as const;
 const flags={
  kernel:["TA_TESTNET_ARMED"],
- api:["TA_DELTA_INDIA_PRODUCTION_READ","TA_GROWW_PRODUCTION_READ","TA_BREEZE_PRODUCTION_READ",...pairedFlags],
- paper:pairedFlags
+ api:["TA_DELTA_INDIA_PRODUCTION_READ","TA_GROWW_PRODUCTION_READ","TA_BREEZE_PRODUCTION_READ",...splitPaperFlags],
+ paper:splitPaperFlags
 } as const;
 const extra={
  kernel:["TA_TESTNET_SECRET_KEY"],
@@ -68,10 +68,13 @@ function field(env:Record<string,unknown>,name:string):string{
  return value;
 }
 const port=(v:string,min=1)=>/^[1-9]\d{0,4}$/.test(v)&&Number(v)>=min&&Number(v)<=65535;
+export type SplitPaperFlags=Readonly<Record<(typeof splitPaperFlags)[number],"0"|"1">>;
+type ServiceAttestation=Readonly<{service:SplitService;configuredUid:number;databaseRoles:readonly string[]}>;
 export type SplitConfigAttestation=Readonly<{
  revision:typeof splitConfigRevision;
  status:"configuration_only";
- services:readonly Readonly<{service:SplitService;configuredUid:number;databaseRoles:readonly string[]}>[];
+ services:readonly ServiceAttestation[];
+ paper:Readonly<{dbPort:string;flags:SplitPaperFlags}>;
  testnet:Readonly<{configured:true;requestedArmed:boolean;runtimeHealth:"unverified";physicalOwner:"unverified"}>;
  actualPrivileges:"unverified";
 }>;
@@ -83,35 +86,26 @@ export type SplitConfigAttestation=Readonly<{
  * The result is a sanitized configuration shape, not health or proof that
  * those roles/UIDs/keys exist or that the caller owns the host.
  */
-export function attestSplitConfiguration(input:unknown):SplitConfigAttestation{
- const root=plain(input);
- if(Object.keys(root).length!==services.length||services.some(s=>!Object.hasOwn(root,s)))return fail("invalid_shape");
- const uids=new Set<number>(),secrets=new Set<string>();
- let dbPort="",armed=false;
- const apiFlags=new Map<string,string>();
- const attestations:Readonly<{service:SplitService;configuredUid:number;databaseRoles:readonly string[]}>[]=[];
- for(const service of services){
-  const profile=plain(root[service]);
+function inspectProfile(service:SplitService,input:unknown,secrets:Set<string>,expectedFlags?:SplitPaperFlags){
+  const profile=plain(input);
   if(Object.keys(profile).length!==2||!Object.hasOwn(profile,"uid")||!Object.hasOwn(profile,"env"))return fail("invalid_shape");
   const uid=profile.uid;
   if(typeof uid!=="number"||!Number.isSafeInteger(uid)||uid<1000||uid>2147483647)return fail("invalid_configuration");
-  if(uids.has(uid))return fail("duplicate_identity");uids.add(uid);
   const env=plain(profile.env);
   const roleMap:Record<string,string>={...roles[service]};
   const allowed=new Set([...Object.keys(common),"B03_PORT",...Object.keys(roleMap),...flags[service],...extra[service]]);
   if(Object.keys(env).some(k=>!allowed.has(k)))return fail("unknown_field");
   for(const [key,value] of Object.entries(common))if(field(env,key)!==value)return fail("invalid_configuration");
-  const p=field(env,"B03_PORT");if(!port(p)||dbPort&&p!==dbPort)return fail("invalid_configuration");dbPort=p;
+  const p=field(env,"B03_PORT");if(!port(p))return fail("invalid_configuration");
   for(const key of flags[service])if(!["0","1"].includes(field(env,key)))return fail("invalid_configuration");
-  if(service==="api")for(const key of pairedFlags)apiFlags.set(key,field(env,key));
-  if(service==="paper")for(const key of pairedFlags)if(apiFlags.get(key)!==field(env,key))return fail("invalid_configuration");
+  if(expectedFlags)for(const key of splitPaperFlags)if(expectedFlags[key]!==field(env,key))return fail("invalid_configuration");
   const secret=(name:string,tokenOnly=false)=>{
    const value=field(env,name);
    if(value.length<32||tokenOnly&&!/^[A-Za-z0-9_-]{32,256}$/.test(value))return fail("invalid_configuration");
    if(secrets.has(value))return fail("shared_secret");secrets.add(value);
   };
   if(service==="kernel"){
-   secret("TA_TESTNET_SECRET_KEY");armed=env.TA_TESTNET_ARMED==="1";
+   secret("TA_TESTNET_SECRET_KEY");
   }else if(service==="api"){
    secret("TA_WORKSPACE_SECRET_KEY");
    if(!port(field(env,"PORT"),1024)||field(env,"TA_ORIGIN")!=="https://tradeastra.solutioneers.in"||
@@ -130,8 +124,27 @@ export function attestSplitConfiguration(input:unknown):SplitConfigAttestation{
    }
   }
   for(const key of Object.keys(roleMap))secret(key,Object.hasOwn(conditionalPaperRoles,key));
-  attestations.push(Object.freeze({service,configuredUid:uid,databaseRoles:Object.freeze(Object.values(roleMap))}));
- }
- return Object.freeze({revision:splitConfigRevision,status:"configuration_only",services:Object.freeze(attestations),
-  testnet:Object.freeze({configured:true,requestedArmed:armed,runtimeHealth:"unverified",physicalOwner:"unverified"}),actualPrivileges:"unverified"});
+  const summary=Object.freeze({service,configuredUid:uid,databaseRoles:Object.freeze(Object.values(roleMap))});
+  const paired=service==="kernel"?undefined:Object.freeze(Object.fromEntries(splitPaperFlags.map(k=>[k,env[k]]))) as SplitPaperFlags;
+  return {summary,dbPort:p,paired,armed:env.TA_TESTNET_ARMED==="1",env:Object.freeze(env as NodeJS.ProcessEnv)};
+}
+export function attestSplitConfiguration(input:unknown):SplitConfigAttestation{
+ const root=plain(input);
+ if(Object.keys(root).length!==services.length||services.some(s=>!Object.hasOwn(root,s)))return fail("invalid_shape");
+ const secrets=new Set<string>();
+ const kernel=inspectProfile("kernel",root.kernel,secrets),api=inspectProfile("api",root.api,secrets),paper=inspectProfile("paper",root.paper,secrets,api.paired);
+ const summaries=[kernel.summary,api.summary,paper.summary];
+ if(new Set(summaries.map(s=>s.configuredUid)).size!==3)return fail("duplicate_identity");
+ if(kernel.dbPort!==api.dbPort||api.dbPort!==paper.dbPort||!paper.paired)return fail("invalid_configuration");
+ return Object.freeze({revision:splitConfigRevision,status:"configuration_only",services:Object.freeze(summaries),
+  paper:Object.freeze({dbPort:paper.dbPort,flags:paper.paired}),
+  testnet:Object.freeze({configured:true,requestedArmed:kernel.armed,runtimeHealth:"unverified",physicalOwner:"unverified"}),actualPrivileges:"unverified"});
+}
+export function validateSplitPaperProfile(input:unknown,expected:SplitConfigAttestation){
+ if(expected.revision!==splitConfigRevision||expected.status!=="configuration_only"||expected.actualPrivileges!=="unverified"||
+ expected.testnet.configured!==true||expected.testnet.runtimeHealth!=="unverified"||expected.testnet.physicalOwner!=="unverified")return fail("invalid_configuration");
+ const p=inspectProfile("paper",input,new Set<string>(),expected.paper.flags);
+ const prior=expected.services.find(x=>x.service==="paper");
+ if(!prior||prior.configuredUid!==p.summary.configuredUid||JSON.stringify(prior.databaseRoles)!==JSON.stringify(p.summary.databaseRoles)||p.dbPort!==expected.paper.dbPort||!p.paired)return fail("invalid_configuration");
+ return Object.freeze({env:p.env,flags:p.paired});
 }
