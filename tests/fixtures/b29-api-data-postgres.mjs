@@ -11,7 +11,7 @@ import {Client} from "pg";
 import {verifier} from "../../db/scripts/admin.mjs";
 import {createStagedApiIdentityPorts,stagedApiIdentityRoles} from "../../src/runtime/stagedApiIdentity.ts";
 import {createStagedApiDataPorts,stagedApiDataRoles,apiDataReadWrappers,apiDataWrapperOwner} from "../../src/runtime/stagedApiDataPorts.ts";
-import {assembleStagedApi} from "../../src/runtime/stagedApiComposition.ts";
+import {assembleStagedApiWithInstalledTickerFixture} from "../../src/runtime/stagedApiComposition.ts";
 import {futuresRouter} from "../../src/derivatives/api/router.ts";
 import {bindSessionAccounts,experiment,draftTerms} from "../../src/demo/profile.ts";
 import {syntheticExperiment} from "../../src/backtest/synthetic.ts";
@@ -230,7 +230,7 @@ try{
   }
   if(url.origin==="https://cdn-ind.testnet.deltaex.org"){
    assert.equal(method,"GET");assert.equal(init.headers,undefined);
-   if(url.pathname==="/v2/tickers")return Response.json({success:true,result:[{symbol:"BTCUSD",contract_type:"perpetual_futures",underlying_asset_symbol:"BTC",close:"100",timestamp:String(Date.now()*1000)}]});
+   if(url.pathname==="/v2/tickers")return Response.json({success:true,result:[{symbol:"BTCUSD",contract_type:"perpetual_futures",underlying_asset_symbol:"BTC",close:"100",timestamp:String((Date.now()-1000)*1000)}]});
    if(url.pathname==="/v2/history/candles"){
     if(holdMarket){marketEntered();await new Promise(resolve=>marketRelease=resolve);}
     return Response.json({success:true,result:[{time:Number(url.searchParams.get("start")),open:"100",high:"102",low:"99",close:"101",volume:"1"}]});
@@ -253,7 +253,11 @@ try{
    return result;
   }};
  }};
- composition=await assembleStagedApi(stagedEnv,ports,fixtureData,clientsMock,issuerMock,async()=>{if(peerBarrier){peerEntered?.();await peerBarrier;}if(!available)throw Error("fixture unavailable");},providerMock,intelligenceSource,()=>intelligenceNow);
+ let tickerClosed=false;const tickerWatches=[];
+ const tickerFixture={watch(symbols){assert.ok(symbols.length<=32&&symbols.every(s=>s==="BTCUSD"));tickerWatches.push([...symbols]);},
+  latest(symbol){assert.equal(symbol,"BTCUSD");const at=Date.now();return {symbol,price:"101",at,sourceMicros:String(at*1000)};},
+  status:()=>({connection:"connected",subscriptions:1,fresh:1}),close(){tickerClosed=true;}};
+ composition=await assembleStagedApiWithInstalledTickerFixture(stagedEnv,ports,fixtureData,clientsMock,issuerMock,async()=>{if(peerBarrier){peerEntered?.();await peerBarrier;}if(!available)throw Error("fixture unavailable");},providerMock,tickerFixture,intelligenceSource,()=>intelligenceNow);
  let composedServer=await new Promise(resolve=>{const s=composition.app.listen(0,"127.0.0.1",()=>resolve(s));});
  try{
   let base="http://127.0.0.1:"+composedServer.address().port;
@@ -316,8 +320,6 @@ try{
   assert.equal(Object.hasOwn(await revokedPortfolio.json(),"balances"),false);
   // Neither production nor stage currently has a RiskStreamSource for
   // risk.decision snapshots. Do not infer a snapshot from the watch digest.
-  assert.equal((await post("/api/v1/snapshots",{subscription:{topic:"risk.decision",scope:{tenantId:a.tenantId,accountId:a.accounts.PAPER,mode:"PAPER"}}},csrf)).status,503);
-  assert.equal((await get("/api/v1/snapshots/"+randomUUID())).status,503);
   assert.equal(providerCalls.length,0);assert.equal(calls.length,0);
   // Actual session/origin/CSRF HTTP and dedicated PAPER read path, plus
   // fixed private TESTNET read mock. No provider is eligible in this stage.
@@ -442,6 +444,9 @@ try{
   assert.throws(()=>composition.attach(composedServer),/Staged API unavailable/);
   composedServer.listen(0,"127.0.0.1");await once(composedServer,"listening");
   base="http://127.0.0.1:"+composedServer.address().port;
+  const unsupportedSnapshot=await post("/api/v1/snapshots",{subscription:{topic:"risk.decision",scope:{tenantId:a.tenantId,accountId:a.accounts.PAPER,mode:"PAPER"}}},csrf);
+  assert.equal(unsupportedSnapshot.status,403);assert.equal((await unsupportedSnapshot.json()).code,"unsupported_combination");
+  const missingSnapshot=await get("/api/v1/snapshots/"+randomUUID());assert.equal(missingSnapshot.status,410);assert.equal((await missingSnapshot.json()).code,"cursor_expired");
   const nextTicket=async()=>{const response=await post("/api/v1/ws-tickets",{},csrf);assert.equal(response.status,200);return (await response.json()).ticket;};
   const boundedOnce=(target,event)=>once(target,event,{signal:AbortSignal.timeout(8000)});
   const wsOpen=async ticket=>{
@@ -471,8 +476,28 @@ try{
   const foreignStream=await wsOpen(await nextTicket());await foreignStream.msg;
   const foreignClosed=boundedOnce(foreignStream.ws,"close");foreignStream.ws.send(JSON.stringify({...watch,scope:{...watch.scope,accountId:b.accounts.PAPER}}));await foreignClosed;
   assert.ok(watchCalls.every(r=>r.paperAccountId===a.accounts.PAPER));
+  // Exact existing display-only public market ticker selection, own scoped
+  // authenticated PAPER session and bounded symbols. All quote/WS sources
+  // in this fixture are synthetic mocks; no real Delta connection.
+  const tickerSocket=await wsOpen(await nextTicket());await tickerSocket.msg;
+  const tickerWatch={...watch,requestId:randomUUID(),topic:"market.tickers",symbols:["BTCUSD"]};
+  const tickerFirst=boundedOnce(tickerSocket.ws,"message");tickerSocket.ws.send(JSON.stringify(tickerWatch));
+  const tickerFrame=JSON.parse(String((await tickerFirst)[0]));
+  assert.equal(tickerFrame.type,"snapshot.v1");assert.equal(tickerFrame.topic,"market.tickers");
+  assert.equal(tickerFrame.data.source,"DELTA_INDIA_TESTNET");assert.equal(tickerFrame.data.displayOnly,true);
+  assert.deepEqual(tickerFrame.scope,tickerWatch.scope);assert.equal(tickerFrame.data.quotes.length,1);
+  assert.equal(tickerFrame.data.quotes[0].symbol,"BTCUSD");assert.equal(tickerFrame.data.quotes[0].price,"101");
+  assert.equal(tickerFrame.data.quotes[0].transport,"websocket");assert.equal(tickerFrame.data.quotes[0].fresh,true);
+  assert.ok(tickerWatches.some(rows=>rows.includes("BTCUSD")));
+  const tickerWrong=await wsOpen(await nextTicket());await tickerWrong.msg;
+  const tickerWrongClosed=boundedOnce(tickerWrong.ws,"close");tickerWrong.ws.send(JSON.stringify({...tickerWatch,requestId:randomUUID(),scope:{...tickerWatch.scope,accountId:b.accounts.PAPER}}));await tickerWrongClosed;
+  const unknownTicker=await wsOpen(await nextTicket());await unknownTicker.msg;
+  const unknownClosed=boundedOnce(unknownTicker.ws,"close");unknownTicker.ws.send(JSON.stringify({...tickerWatch,requestId:randomUUID(),symbols:["ETHUSD"]}));await unknownClosed;
+  assert.ok(tickerWatches.every(rows=>rows.every(symbol=>symbol==="BTCUSD")));
+  const tickerStopped=boundedOnce(tickerSocket.ws,"close");
+
   const stopped=boundedOnce(ws,"close");
-  available=false;assert.equal((await anonymous("/health")).status,503);await stopped;
+  available=false;assert.equal((await anonymous("/health")).status,503);await stopped;await tickerStopped;
   assert.equal((await get("/api/v1/session")).status,503);assert.equal(calls.length,1);
   available=true;assert.equal((await anonymous("/health")).status,200);
   await paper.query("grant select on ta.account to "+stagedApiDataRoles.paperLinear.role);
@@ -481,9 +506,10 @@ try{
   assert.equal((await anonymous("/health")).status,200);
   assert.equal((await post("/api/v1/session/revoke",{},csrf)).status,204);
   assert.equal((await get("/api/v1/testnet/sync-health")).status,401);assert.equal(calls.length,1);
-  await composition.close();assert.equal(sourceClosed,true);assert.equal(await composition.verify(),false);
+  await composition.close();assert.equal(sourceClosed,true);assert.equal(tickerClosed,true);assert.equal(await composition.verify(),false);
   assert.equal((await anonymous("/health")).status,503);
  }finally{releaseHealthy?.();marketRelease?.();intelligenceRelease?.();portfolioRelease?.();astraRelease?.();await composition.close();await new Promise(resolve=>composedServer.close(resolve));}
+ console.log("PASS installed API mock public ticker own-scope stream final reauth and exact unsupported snapshot contract (no real provider)");
  console.log("PASS composed staged API with actual isolated cookie session, scoped data routers, mock kernel IPC, readiness/closed/role drift, scoped vault and qualified mock market intelligence routes");
 
  console.log("PASS disposable PG16 dedicated API data roles, read-only mixed-job wrappers, actual synthetic linear/PAPER stores and complete 735-event replay, routed resource list, no worker or TESTNET privilege");

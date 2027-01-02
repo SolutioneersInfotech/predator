@@ -30,13 +30,15 @@ import {validateInstalledApiNewsProfile} from "./installedApiNewsProfile.js";
 import {astraRouter} from "./astra.js";
 import {createStagedAstraTestnetPort} from "./astraTestnetPort.js";
 import {deltaPublic,deltaPublicTransport} from "../marketData/delta/public.js";
-import type {MarketDataProvider} from "../marketData/public/provider.js";
+import {testnetTickers} from "../marketData/delta/tickers.js";
+import type {MarketDataProvider,PublicTickers} from "../marketData/public/provider.js";
 
 type Identity=Awaited<ReturnType<typeof createStagedApiIdentityPorts>>;
 type Data=Awaited<ReturnType<typeof createStagedApiDataPorts>>;
 type Clients=ReturnType<typeof createPrivateTestnetClients>;
 type APIProfile={uid:number;env:NodeJS.ProcessEnv};
 type StagedOptions={mode:"staged-api.1";profile:APIProfile;attestation:SplitConfigAttestation;peers:PrivateTestnetPeers};
+export type InstalledTickerMode="existing_delta_india_testnet_public"|"disabled";
 const endpointNames={read:"control.sock",command:"command.sock",admission:"admission.sock",retirement:"retirement.sock",
  refresh:"refresh.sock",reveal:"reveal.sock",enroll:"enroll.sock",disconnect:"disconnect.sock"} as const satisfies Record<keyof Clients,CrossUidSocketName>;
 const unavailable=()=>Error("Staged API unavailable");
@@ -76,7 +78,7 @@ function validate(options:StagedOptions){
 export function assembleStagedApi(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,request:typeof fetch=async()=>{throw unavailable();},source?:MarketDataProvider,clock=Date.now){
  return assemble(env,identity,data,clients,issuer,peerReady,"fixture_unverified",request,()=>{throw unavailable();},source,clock);
 }
-async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned",request:typeof fetch,connect?:Parameters<typeof brokerConnections>[5],fixtureSource?:MarketDataProvider,intelligenceNow=Date.now,approvedNewsEnv?:Readonly<NodeJS.ProcessEnv>){
+async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned",request:typeof fetch,connect?:Parameters<typeof brokerConnections>[5],fixtureSource?:MarketDataProvider,intelligenceNow=Date.now,approvedNewsEnv?:Readonly<NodeJS.ProcessEnv>,installedParity=false,tickers?:PublicTickers){
  const origin=env.TA_ORIGIN;
  let closed=false,ready=false,attached=false,checking:Promise<boolean>|undefined,closing:Promise<void>|undefined;
  let closeStreams=()=>{};
@@ -85,7 +87,7 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
  // return shape while retaining the real shared idempotent close.
  const closeIdentity=async():Promise<void[]>=>{await identity.close();return [];};
  const auth={...identity.auth,close:closeIdentity},directory={...identity.directory,close:closeIdentity};
- const disposers:Array<()=>unknown>=[identity.close,data.close];
+ const disposers:Array<()=>unknown>=[identity.close,data.close];if(tickers)disposers.push(()=>tickers.close());
  const verify=()=>checking??=(async()=>{
   if(closed)return false;
   try{
@@ -143,7 +145,7 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
    disposers.push(()=>intelligence.close());
    extension.use("/market",intelligence.router);
   }catch(error){source.close();throw error;}
-  extension.use("/market",marketRouter(request,Date.now,undefined,authorizeOutput));
+  const market=marketRouter(request,Date.now,tickers,authorizeOutput);extension.use("/market",market);
   extension.use("/profile",selfProfile(directory,auth));
   extension.use("/notifications",picks.notifications.router);
   extension.use("/strategy-backtests",strategy.router);
@@ -159,7 +161,10 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   });
   disposers.push(()=>astra.close());extension.use("/copilot",astra.router);
   // Risk snapshots need a separate atomic source. Tickets require attachment.
-  extension.use("/snapshots",noStoreUnavailable);
+  // Active legacy API also has no RiskStreamSource. Installed parity lets
+  // the existing scoped stream router return its exact 403/410 contract;
+  // neither path invents risk data from a watermark.
+  if(!installedParity)extension.use("/snapshots",noStoreUnavailable);
   extension.use("/ws-tickets",(req,res,next)=>attached&&ready&&!closed?next():noStoreUnavailable(req,res));
   extension.use(scoped.router);
   const ingress=(req:IncomingMessage)=>req.socket.remoteAddress==="127.0.0.1"&&req.headers["x-forwarded-proto"]==="https"&&
@@ -179,7 +184,7 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
     if(requested.mode!=="PAPER"||!await streamReady())return false;
     const s=await readCurrent(token);if(!s||s.tenantId!==requested.tenantId)return false;
     const b=await scope(s);return !!b&&b.accounts.PAPER===requested.accountId&&await auth.authorize(token,requested)&&await streamReady();
-   },delivery:{committed:bots.committed,notifications:picks.notifications.changes,
+   },delivery:{...(tickers?{select:market.select}:{}),committed:bots.committed,notifications:picks.notifications.changes,
     scopedWatermark:async(w,proof)=>{
      const result=await privateRead({token:proof.token,session:proof.session,origin:proof.origin,csrf:null,fetchSite:proof.fetchSite}).watchWatermark(w.accountId);
      if(typeof result!=="string")throw unavailable();return result;
@@ -218,11 +223,15 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
 // The deliberate staged entry uses exact API-only profile and sanitized
 // attestation. It never accepts ambient process.env or a legacy role alias.
 // No listener or production main() is registered by importing this module.
-async function createRealStagedApiComposition(options:StagedOptions,installedNews?:unknown){
- let identity:Identity|undefined,data:Data|undefined;
+async function createRealStagedApiComposition(options:StagedOptions,installedNews?:unknown,installedTicker?:InstalledTickerMode){
+ let identity:Identity|undefined,data:Data|undefined,tickers:PublicTickers|undefined;
  try{
   const {env,peers,keys}=validate(options);
   const approvedNewsEnv=installedNews===undefined?undefined:validateInstalledApiNewsProfile(installedNews,env);
+  if(installedTicker!==undefined&&installedTicker!=="existing_delta_india_testnet_public"&&installedTicker!=="disabled")throw unavailable();
+  // Same existing public Delta INDIA TESTNET ticker adapter: bounded
+  // display-only demand, current provider, no new account/key/market.
+  if(installedTicker==="existing_delta_india_testnet_public")tickers=testnetTickers();
   const ready=async()=>{
    const results=await Promise.allSettled(keys.map(k=>probeSplitPrivatePeer(peers[k],endpointNames[k])));
    if(results.some(r=>r.status==="rejected"))throw unavailable();
@@ -235,9 +244,9 @@ async function createRealStagedApiComposition(options:StagedOptions,installedNew
    const row=(await directory.list(iss,sub))[0];if(row?.state==="revoked")throw unavailable();
    return row??await directory.enroll(iss,sub);
   });
-  return await assemble(env,identity,data,clients,issuer,ready,"peer_tls_pinned",fetch,undefined,undefined,Date.now,approvedNewsEnv);
+  return await assemble(env,identity,data,clients,issuer,ready,"peer_tls_pinned",fetch,undefined,undefined,Date.now,approvedNewsEnv,installedTicker!==undefined,tickers);
  }catch{
-  await Promise.allSettled([identity?.close(),data?.close()]);throw unavailable();
+  tickers?.close();await Promise.allSettled([identity?.close(),data?.close()]);throw unavailable();
  }
 }
 
@@ -248,4 +257,15 @@ export function createStagedApiComposition(options:StagedOptions){return createR
 export function createStagedApiCompositionWithInstalledNews(options:StagedOptions,newsProfile:unknown){
  if(newsProfile===undefined||newsProfile===null)throw unavailable();
  return createRealStagedApiComposition(options,newsProfile);
+}
+
+// New installed-only role path, explicit current public-market capability.
+export function createInstalledApiComposition(options:StagedOptions,newsProfile:unknown,tickerMode:InstalledTickerMode){
+ if(tickerMode!=="existing_delta_india_testnet_public"&&tickerMode!=="disabled")throw unavailable();
+ return createRealStagedApiComposition(options,newsProfile===null?undefined:newsProfile,tickerMode);
+}
+// Owned synthetic fixture explicitly supplies mock public ticker/REST source.
+// Never constructs a network transport, no broader privilege or real issuer.
+export function assembleStagedApiWithInstalledTickerFixture(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,request:typeof fetch,ticker:PublicTickers,source?:MarketDataProvider,clock=Date.now){
+ return assemble(env,identity,data,clients,issuer,peerReady,"fixture_unverified",request,()=>{throw unavailable();},source,clock,undefined,true,ticker);
 }

@@ -16,7 +16,7 @@ type Role="kernel"|"paper"|"api";
 type Identity=Readonly<{role:Role;release:string;closureDigest:string;uid:number;gid:number}>;
 type Peer=Readonly<{ca:Buffer;cert:Buffer;key:Buffer;peerFingerprint256:string}>;
 type Profile={uid:number;env:NodeJS.ProcessEnv};
-type Decoded=Readonly<{slot:SlotRole;identity:Identity;profile:Profile;expected:SplitConfigAttestation;custody?:CrossUidCustody;peer?:Peer;kernelOwner?:KernelOwnerPin;newsProfile?:unknown}>;
+type Decoded=Readonly<{slot:SlotRole;identity:Identity;profile:Profile;expected:SplitConfigAttestation;custody?:CrossUidCustody;peer?:Peer;kernelOwner?:KernelOwnerPin;newsProfile?:unknown;tickerMode?:"existing_delta_india_testnet_public"|"disabled"}>;
 const unavailable=()=>Error("Installed split role unavailable");
 const require=(ok:unknown)=>{if(!ok)throw unavailable();};
 const roles=["kernel","paper","api-a","api-b"] as const;
@@ -62,7 +62,7 @@ export function decodeInstalledSplitProfile(text:string,slot:SlotRole):Decoded{
   require(roles.includes(slot)&&typeof text==="string"&&Buffer.byteLength(text,"utf8")<=262144);
   const parsed:unknown=JSON.parse(text),role=service(slot);
   require(JSON.stringify(canonical(parsed))===text);
-  const v=exact(parsed,["revision","slot","release","closureDigest","gid","socketGid","profile","expected",role==="paper"?"kernelOwner":"peer",...(role==="api"?["newsProfile"]:[])]);
+  const v=exact(parsed,["revision","slot","release","closureDigest","gid","socketGid","profile","expected",role==="paper"?"kernelOwner":"peer",...(role==="api"?["newsProfile","tickerMode"]:[])]);
   if(v.revision!=="b29-installed-role-envelope.1"||v.slot!==slot||!hex(v.release,40)||!hex(v.closureDigest,64)||!id(v.gid)||!id(v.socketGid))throw unavailable();
   const expected=exact(v.expected,["revision","status","services","paper","testnet","actualPrivileges"]) as unknown as SplitConfigAttestation;
   require(Array.isArray(expected.services)&&expected.services.length===3&&expected.services.map(x=>x.service).join(",")==="kernel,api,paper"&&
@@ -90,8 +90,9 @@ export function decodeInstalledSplitProfile(text:string,slot:SlotRole):Decoded{
   }
   require(v.gid===v.socketGid);
   const custody=Object.freeze({version:"testnet-cross-uid-path.1" as const,kernelUid:expected.services[0]!.configuredUid,apiUid:expected.services[1]!.configuredUid,socketGid:v.socketGid});
+  if(role==="api"&&v.tickerMode!=="existing_delta_india_testnet_public"&&v.tickerMode!=="disabled")throw unavailable();
   const newsProfile=role==="api"&&v.newsProfile!==null?Object.freeze({revision:"b29-api-news-profile.1",env:validateInstalledApiNewsProfile(v.newsProfile,env)}):undefined;
-  return Object.freeze({slot,identity,profile:Object.freeze({uid,env}),expected,custody,peer:material(v.peer),...(newsProfile?{newsProfile}:{})});
+  return Object.freeze({slot,identity,profile:Object.freeze({uid,env}),expected,custody,peer:material(v.peer),...(newsProfile?{newsProfile}:{}),...(role==="api"?{tickerMode:v.tickerMode as "existing_delta_india_testnet_public"|"disabled"}:{})});
  }catch{throw unavailable();}
 }
 const same=(a:BigIntStats,b:BigIntStats)=>a.dev===b.dev&&a.ino===b.ino&&a.uid===b.uid&&a.gid===b.gid&&a.mode===b.mode&&a.nlink===b.nlink&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
@@ -138,7 +139,7 @@ async function main(){
  // No real runtime/factory import until the explicit fixed protected FD,
  // path and process identity have all qualified. Unprotected invocation
  // refuses without starting transport/DB/issuer code or its dependencies.
- const {createIndependentKernelEntrypoint,prepareIndependentApiEntrypoint,prepareIndependentApiEntrypointWithInstalledNews,createIndependentPaperEntrypoint}=await import("./stagedSplitEntrypoint.js");
+ const {createIndependentKernelEntrypoint,prepareInstalledIndependentApiEntrypoint,createIndependentPaperEntrypoint}=await import("./stagedSplitEntrypoint.js");
  const stop=new AbortController(),signal=stop.signal,interrupt=()=>stop.abort();
  process.once("SIGTERM",interrupt);process.once("SIGINT",interrupt);
  try{
@@ -160,8 +161,8 @@ async function main(){
   }else if(identity.role==="api"){
    // Real verified OIDC factory; no fixture issuer, no broad kernel roles.
    // The listener still waits for exact separate root startup admission.
-   const options={identity,profile,attestation:expected,peers:peers(config),shutdown:signal};
-   const api=await (config.newsProfile===undefined?prepareIndependentApiEntrypoint(options):prepareIndependentApiEntrypointWithInstalledNews({...options,newsProfile:config.newsProfile}));
+   if(config.tickerMode===undefined)throw unavailable();
+   const api=await prepareInstalledIndependentApiEntrypoint({identity,profile,attestation:expected,peers:peers(config),shutdown:signal,newsProfile:config.newsProfile??null,tickerMode:config.tickerMode});
    try{await api.start();console.info("tradeastra_split_api_listener_local_ready");await waitAbort(signal);}
    finally{await api.close();}
   }else{
