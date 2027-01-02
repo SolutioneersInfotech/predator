@@ -161,7 +161,7 @@ class RootSlotApiAdmission:
             require(isinstance(window,replacement.StagedApiReplacement) and window._slot and window._state=='repinned' and window.verify_current_receipt_authority()==expected)
             reviewed=window._approval
             require((reviewed['toSlot'],reviewed['apiRelease'],reviewed['apiClosureDigest'],reviewed['apiFragmentDigest'],reviewed['apiUid'])==(approval['slot'],approval['release'],approval['closureDigest'],approval['fragmentDigest'],approval['apiUid']))
-            require(unit_policy.read_fixed_effective_role('api-'+approval['slot'],approval['release'],approval['timeoutStop'])['activation']=='FORBIDDEN']
+            require(unit_policy.read_fixed_effective_role('api-'+approval['slot'],approval['release'],approval['timeoutStop'])['activation']=='FORBIDDEN')
             slot,release,fragment_digest,port=(approval[k] for k in ('slot','release','fragmentDigest','port'))
             require(api_measured['format']=='tradeastra-kernel-full-artifact-v1' and api_measured['release']==release and api_measured['digest']==approval['closureDigest'] and
              re.fullmatch('[a-f0-9]{64}',api_measured['digest']) and custody.integer(api_measured['entries']) and api_measured['entries']>0 and custody.integer(api_measured['bytes']) and api_measured['bytes']>0)
