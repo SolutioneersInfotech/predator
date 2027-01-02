@@ -14,6 +14,10 @@ from dataclasses import dataclass
 class Unverified(RuntimeError):
     def __init__(self): super().__init__('kernel_host_custody_unverified')
 
+class KernelIOWait(Unverified):
+    """Exact retained physical identity observed in Linux D state; not readiness."""
+    pass
+
 def require(ok):
     if not ok: raise Unverified()
 
@@ -143,12 +147,26 @@ def prove_physical_exit(handle,expected,proc=Path('/proc'),cgroups=Path('/sys/fs
         return True
     except Exception:raise Unverified() from None
 
+def _responsive_kernel_state(expected,kernel):
+    # Linux D is retained physical ownership ONLY. Both samples must match
+    # exact uid/gid/cgroup/cwd/exe/start and lock proof already checked by
+    # caller. Stopped/traced/dead/unknown never enter the typed exception.
+    if kernel['state'] in ('R','S'):return
+    require(kernel['state']=='D')
+    again=process_snapshot(expected['kernel']['pid'])
+    verify_process(expected['kernel'],again,expected['kernelUid'],expected['socketGid'])
+    require(again['state'] in ('R','S','D'))
+    lock=read_lock_owner(expected['lockIdentity'],expected['kernel']['pid'],expected['lockFd'])
+    require(lock=={'pid':again['pid'],'starttime':again['starttime'],'fd':expected['lockFd'],'identity':expected['lockIdentity'],'exclusive':True})
+    raise KernelIOWait()
+
 def _verify_current_readiness_owner(expected,measured):
     require(os.geteuid()==0)
     kernel=process_snapshot(expected['kernel']['pid'])
     api=process_snapshot(expected['api']['pid'])
     lock=read_lock_owner(expected['lockIdentity'],expected['kernel']['pid'],expected['lockFd'])
-    require(kernel['state'] in ('R','S') and verify_custody(expected,measured,lock,kernel,api))
+    require(verify_custody(expected,measured,lock,kernel,api))
+    _responsive_kernel_state(expected,kernel)
 
 # Staged root supervisor challenge/receipt issuer. No listener, key, writer,
 # daemon or service is provisioned. The caller supplies a dedicated accepted
@@ -209,6 +227,7 @@ def _issue_paper_readiness_with_custody(expected,connection,custody):
             separators=(',',':'),sort_keys=True).encode('utf-8')
         require(len(wire)<=2048)
         return wire
+    except KernelIOWait: raise
     except Exception: raise Unverified() from None
 
 # Explicit staged root supervisor, never instantiated by production runtime.
@@ -282,9 +301,9 @@ def _verify_current_physical_kernel(expected,measured):
             measured['digest']==digest and integer(measured['entries']) and measured['entries']>0 and integer(measured['bytes']))
     kernel=process_snapshot(expected['kernel']['pid'])
     verify_process(expected['kernel'],kernel,uid,gid)
-    require(kernel['state'] in ('R','S'))
     lock=read_lock_owner(expected['lockIdentity'],expected['kernel']['pid'],expected['lockFd'])
     require(lock=={'pid':kernel['pid'],'starttime':kernel['starttime'],'fd':expected['lockFd'],'identity':expected['lockIdentity'],'exclusive':True})
+    _responsive_kernel_state(expected,kernel)
 
 def issue_physical_kernel_owner(expected,measured):
     import json,secrets,time

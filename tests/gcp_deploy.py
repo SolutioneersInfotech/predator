@@ -25,6 +25,77 @@ class HelperPins(unittest.TestCase):
             self.assertEqual(matches,[hashlib.sha256((root/'deploy/gcp'/name).read_bytes()).hexdigest()])
 
 
+class RetainedKernelIOWait(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        root=Path(__file__).resolve().parents[1]/'deploy/gcp'
+        spec=importlib.util.spec_from_file_location('owned_io_wait_dynamic',root/'staged-root-slot-supervisor.py')
+        self.dynamic=importlib.util.module_from_spec(spec);sys.modules[spec.name]=self.dynamic;spec.loader.exec_module(self.dynamic)
+        self.c=self.dynamic.custody
+        self.r=self.dynamic.replacement
+        self.k={'pid':123,'starttime':456,'cgroup':'/system.slice/kernel.service','cwd':(5,6),'exe':(7,8)}
+        self.a={'pid':124,'starttime':457,'cgroup':'/system.slice/api.service','cwd':(5,9),'exe':(7,8)}
+        self.expected={'release':'a'*40,'closureDigest':'b'*64,'kernelUid':2101,'socketGid':2103,'kernel':self.k,'lockFd':7,'lockIdentity':(1,2),'apiUid':2102,'api':self.a}
+        self.measured={'format':'tradeastra-kernel-full-artifact-v1','release':'a'*40,'digest':'b'*64,'entries':1,'bytes':1}
+        self.lock={'pid':123,'starttime':456,'fd':7,'identity':(1,2),'exclusive':True}
+        self.enterContext(patch('os.geteuid',return_value=0))
+    def snapshot(self,state,api=False,**changes):
+        uid=2102 if api else 2101
+        return {**(self.a if api else self.k),'uids':(uid,)*4,'gids':(2103,)*4,'groups':(),'capEff':0,'capPrm':0,'capInh':0,'noNewPrivs':1,'state':state,**changes}
+    def test_exact_d_is_not_responsive_and_only_exact_second_proof_qualifies(self):
+        for second in ('D','R','S'):
+            with patch.object(self.c,'process_snapshot',side_effect=[self.snapshot('D'),self.snapshot(second)]),patch.object(self.c,'read_lock_owner',return_value=self.lock):
+                with self.assertRaises(self.c.KernelIOWait):self.c._verify_current_physical_kernel(self.expected,self.measured)
+        for initial,second in [('T','R'),('t','R'),('Z','R'),('X','R'),('?','R'),('D','T'),('D','Z')]:
+            with patch.object(self.c,'process_snapshot',side_effect=[self.snapshot(initial),self.snapshot(second)]),patch.object(self.c,'read_lock_owner',return_value=self.lock):
+                with self.assertRaises(self.c.Unverified) as failure:self.c._verify_current_physical_kernel(self.expected,self.measured)
+                self.assertNotIsInstance(failure.exception,self.c.KernelIOWait)
+        with patch.object(self.c,'process_snapshot',side_effect=[self.snapshot('D'),self.snapshot('D',starttime=999)]),patch.object(self.c,'read_lock_owner',return_value=self.lock):
+            with self.assertRaises(self.c.Unverified) as failure:self.c._verify_current_physical_kernel(self.expected,self.measured)
+            self.assertNotIsInstance(failure.exception,self.c.KernelIOWait)
+        with patch.object(self.c,'process_snapshot',side_effect=[self.snapshot('D'),self.snapshot('D')]),patch.object(self.c,'read_lock_owner',side_effect=[self.lock,{**self.lock,'exclusive':False}]):
+            with self.assertRaises(self.c.Unverified) as failure:self.c._verify_current_physical_kernel(self.expected,self.measured)
+            self.assertNotIsInstance(failure.exception,self.c.KernelIOWait)
+        with patch.object(self.c,'process_snapshot',return_value=self.snapshot('R')),patch.object(self.c,'read_lock_owner',return_value=self.lock):
+            self.c._verify_current_physical_kernel(self.expected,self.measured)
+    def test_gap_stays_retained_on_typed_wait_but_unknown_closes(self):
+        window=self.r.StagedApiReplacement.__new__(self.r.StagedApiReplacement)
+        window._state='gap';window._expected=self.expected;window._measured=self.measured;window._old=self.a;window._handle=None;window._deadline=self.r.mono()+2000
+        with patch.object(self.r.custody,'prove_physical_exit'),patch.object(self.r.custody,'_verify_current_physical_kernel',side_effect=self.r.custody.KernelIOWait):
+            with self.assertRaises(self.r.ReplacementIOWait):window.verify_current_receipt_authority()
+            self.assertEqual(window._state,'gap');self.assertEqual(window.verify_retained_scan_authority(),self.expected)
+        with patch.object(self.r.custody,'prove_physical_exit'),patch.object(self.r.custody,'_verify_current_physical_kernel',side_effect=self.r.custody.Unverified):
+            with self.assertRaises(self.r.ReplacementRejected):window.verify_retained_scan_authority()
+            self.assertEqual(window._state,'closed')
+    def test_unchanged_original_receipt_only_and_expired_rejected(self):
+        now=20000;boot='00000000-0000-0000-0000-000000000001'
+        value={'revision':'b29-kernel-owner-receipt.1','release':'a'*40,'closureDigest':'b'*64,'kernelPid':123,'kernelStartTime':'456','lockDev':'1','lockInode':'2','bootId':boot,'scanMonoMs':19500,'issuedMonoMs':19700,'expiresMonoMs':20200,'nonce':'e'*64}
+        wire=json.dumps(value,sort_keys=True,separators=(',',':')).encode()
+        with patch('time.monotonic_ns',return_value=now*1000000),patch.object(Path,'read_text',return_value=boot),patch.object(self.c,'_verify_current_readiness_owner',side_effect=self.c.KernelIOWait):
+            self.assertEqual(self.dynamic.verify_retained_scan_receipt(self.expected,self.measured,None,wire),self.expected)
+        with patch('time.monotonic_ns',return_value=20200*1000000),patch.object(Path,'read_text',return_value=boot),patch.object(self.c,'_verify_current_readiness_owner',side_effect=self.c.KernelIOWait):
+            with self.assertRaises(self.c.Unverified):self.dynamic.verify_retained_scan_receipt(self.expected,self.measured,None,wire)
+    def test_dynamic_only_typed_prepublication_wait_may_retain(self):
+        import threading
+        from unittest.mock import Mock
+        for failure,retained in ((self.c.KernelIOWait,True),(self.c.Unverified,False)):
+            supervisor=self.dynamic.DynamicRootReadinessSupervisor.__new__(self.dynamic.DynamicRootReadinessSupervisor)
+            supervisor.closed=False;supervisor._busy=threading.Lock();supervisor.window=None;supervisor.expected=self.expected;supervisor.measured=self.measured
+            supervisor._authority=Mock();supervisor._check_listener=Mock();supervisor.listener=Mock();peer=Mock();supervisor.listener.accept.return_value=(peer,None)
+            supervisor._retain_after_no_peer=Mock(return_value='retained_existing');supervisor._withdraw=Mock(return_value='unavailable')
+            with patch.object(self.c,'issue_paper_readiness',side_effect=failure):
+                self.assertEqual(supervisor.refresh_once(),'retained_existing' if retained else 'unavailable')
+            self.assertEqual(supervisor._retain_after_no_peer.called,retained);self.assertEqual(supervisor._withdraw.called,not retained);peer.close.assert_called_once()
+        supervisor=self.dynamic.DynamicRootReadinessSupervisor.__new__(self.dynamic.DynamicRootReadinessSupervisor)
+        supervisor.closed=False;supervisor._busy=threading.Lock();supervisor.window=None;supervisor.expected=self.expected;supervisor.measured=self.measured
+        supervisor._authority=Mock(side_effect=[None,None,self.c.KernelIOWait()]);supervisor._check_listener=Mock()
+        supervisor.listener=Mock();supervisor.listener.accept.return_value=(Mock(),None);supervisor.publication=Mock()
+        supervisor._retain_after_no_peer=Mock(return_value='retained_existing');supervisor._withdraw=Mock(return_value='unavailable')
+        with patch.object(self.c,'issue_paper_readiness',return_value=b'fixture'):
+            self.assertEqual(supervisor.refresh_once(),'unavailable')
+        supervisor.publication._publish.assert_called_once_with(b'fixture');supervisor._retain_after_no_peer.assert_not_called();supervisor._withdraw.assert_called_once()
+
+
 class Approval(unittest.TestCase):
     def setUp(self):
         self.workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/gcp-release.yml').read_text()

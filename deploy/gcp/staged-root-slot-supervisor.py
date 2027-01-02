@@ -14,18 +14,22 @@ installed_bootstrap=module('b29_dynamic_installed_bootstrap','installed-split-bo
 def require(ok):custody.require(ok)
 def mono():return time.monotonic_ns()//1_000_000
 def verify_retained_scan_receipt(expected,measured,window,wire):
-    """Root proof for existing unexpired wire after a true no-peer accept miss.
-    Does not publish or mint a receipt. Caller separately checks exact owned
-    publication identity and that no peer connection was accepted.
+    """Root proof of unchanged unexpired wire after no peer or exact D.
+    D is not readiness; strict issuer/admission are separate. Caller verifies
+    exact published inode and only uses this for authenticated typed D or
+    a genuine no-peer accept miss. Never extend or mint a receipt.
     """
     require(os.geteuid()==0 and wire is not None)
     current=expected
-    if window is None:custody._verify_current_readiness_owner(expected,measured)
-    else:current=window.verify_current_receipt_authority()
+    def retained(candidate):
+        if window is not None:return window.verify_retained_scan_authority()
+        try:custody._verify_current_readiness_owner(candidate,measured)
+        except custody.KernelIOWait:pass
+        return candidate
+    current=retained(expected)
     require(all(current[k]==expected[k] for k in ('release','closureDigest','kernelUid','socketGid','kernel','lockFd','lockIdentity')))
     custody._verify_receipt_bytes(wire,current)
-    if window is None:custody._verify_current_readiness_owner(current,measured)
-    else:window.verify_current_receipt_authority()
+    second=retained(current);require(all(second[k]==current[k] for k in ('release','closureDigest','kernelUid','socketGid','kernel','lockFd','lockIdentity')))
     custody._verify_receipt_bytes(wire,current)
     return current
 
@@ -48,7 +52,8 @@ class DynamicRootReadinessSupervisor(custody.RootReadinessSupervisor):
         self.last_wire=None;self.publication.withdraw()
         return 'unavailable'
     def _retain_after_no_peer(self):
-        # Only used when accept timed out WITHOUT accepting a connection.
+        # Only on no-peer timeout or typed exact retained same-owner D at
+        # preaccept or after peer qualification. Never generic peer failure.
         # Original receipt stamp + expiry, no re-publication or relabeling.
         try:
             require(self.last_wire is not None);self._check_listener()
@@ -59,7 +64,7 @@ class DynamicRootReadinessSupervisor(custody.RootReadinessSupervisor):
         except Exception:return self._withdraw()
     def refresh_once(self):
         require(not self.closed and os.geteuid()==0 and self._busy.acquire(blocking=False))
-        peer=None
+        peer=None;publishing=False
         try:
             self._authority();self._check_listener();self.listener.settimeout(0.5)
             try:peer,_=self.listener.accept()
@@ -67,8 +72,10 @@ class DynamicRootReadinessSupervisor(custody.RootReadinessSupervisor):
             # Once a peer was accepted, any failure is unknown or contradictory
             # evidence (including timeout mid-challenge), not a harmless miss.
             wire=self.window.issue(peer) if self.window else custody.issue_paper_readiness(self.expected,self.measured,peer)
-            self._authority();self._check_listener();self.publication._publish(wire);self._authority()
+            self._authority();self._check_listener();publishing=True;self.publication._publish(wire);self._authority()
             self.last_wire=wire;return 'published'
+        except (custody.KernelIOWait,replacement.ReplacementIOWait):
+            return self._withdraw() if publishing else self._retain_after_no_peer()
         except Exception:return self._withdraw()
         finally:
             try:
@@ -86,6 +93,7 @@ class DynamicRootReadinessSupervisor(custody.RootReadinessSupervisor):
         require(not self.closed and os.geteuid()==0 and self._busy.acquire(blocking=False))
         try:
             require(self.window is not None);self.window.confirm_old_exit();self._authority()
+        except (custody.KernelIOWait,replacement.ReplacementIOWait):self._retain_after_no_peer();raise
         except Exception:self._withdraw();raise
         finally:self._busy.release()
     def cancel_before_exit(self):

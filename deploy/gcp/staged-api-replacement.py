@@ -13,6 +13,7 @@ custody=module('b29_gap_kernel_custody','kernel-host-custody.py')
 plan=module('b29_gap_split_plan','split-privilege-plan.py')
 MAX_WINDOW_MS=30000
 class ReplacementRejected(Exception): pass
+class ReplacementIOWait(ReplacementRejected): pass
 def require(ok):
     if not ok:raise ReplacementRejected()
 def mono():return time.monotonic_ns()//1_000_000
@@ -61,6 +62,13 @@ class StagedApiReplacement:
             self._window('before_exit');custody.prove_physical_exit(self._handle,self._old)
             custody._verify_current_physical_kernel(self._expected,self._measured)
             self._window('before_exit');self._state='gap'
+        except custody.KernelIOWait:
+            # Exact old physical exit was already proven, current retained
+            # kernel has the same lock but is not responsive. No new proof.
+            if self._state=='before_exit':self._window('before_exit');self._state='gap'
+            else:self._window('gap')
+            raise ReplacementIOWait() from None
+        except ReplacementIOWait:raise
         except Exception:raise ReplacementRejected() from None
     def _gap_custody(self):
         self._window('gap')
@@ -70,6 +78,8 @@ class StagedApiReplacement:
         try:
             custody.prove_physical_exit(self._handle,self._old)
             custody._verify_current_physical_kernel(self._expected,self._measured)
+        except custody.KernelIOWait:
+            self._window('gap');raise
         except Exception:
             self.close();raise ReplacementRejected() from None
         self._window('gap')
@@ -79,6 +89,7 @@ class StagedApiReplacement:
             if self._state=='before_exit':
                 self._window('before_exit')
                 try:custody._verify_current_readiness_owner(self._expected,self._measured)
+                except custody.KernelIOWait:raise ReplacementIOWait() from None
                 except Exception:
                     # Explicit target was preapproved and the old pidfd was
                     # opened before exit. Root may recognize actual exit now;
@@ -88,9 +99,23 @@ class StagedApiReplacement:
             elif self._state=='repinned':custody._verify_current_readiness_owner(self._expected,self._measured)
             else:require(self._state=='before_exit')
             return copy.deepcopy(self._expected)
+        except custody.KernelIOWait:raise ReplacementIOWait() from None
+        except ReplacementIOWait:raise
         except Exception:raise ReplacementRejected() from None
+    def verify_retained_scan_authority(self):
+        # Retention-only. The strict authority already rechecked all physical
+        # identity/lock and exact old API exit evidence before classifying D.
+        # This cannot mint, repin or admit; the caller verifies old receipt TTL.
+        try:return self.verify_current_receipt_authority()
+        except ReplacementIOWait:
+            if self._state!='repinned':self._window(self._state)
+            require(self._state in ('before_exit','gap','repinned'));return copy.deepcopy(self._expected)
     def issue(self,connection):
         try:
+            import socket,struct
+            require(isinstance(connection,socket.socket) and connection.family==socket.AF_UNIX and connection.type==socket.SOCK_STREAM)
+            peer=struct.unpack('3i',connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+            require(peer==(self._expected['kernel']['pid'],self._expected['kernelUid'],self._expected['socketGid']))
             self.verify_current_receipt_authority()
             if self._state=='gap':
                 # Same original peer UID/PID/GID, fresh actual scan challenge,
@@ -104,6 +129,8 @@ class StagedApiReplacement:
             require(self._state in ('before_exit','repinned'))
             if self._state=='before_exit':self._window('before_exit')
             return custody.issue_paper_readiness(self._expected,self._measured,connection)
+        except custody.KernelIOWait:raise ReplacementIOWait() from None
+        except ReplacementIOWait:raise
         except Exception:raise ReplacementRejected() from None
     def accept_repin(self,before,after):
         """Require normal exact measured independent repin; no API permission."""
@@ -120,6 +147,8 @@ class StagedApiReplacement:
             custody._verify_current_readiness_owner(new,self._measured)
             self._gap_custody();self._expected=new;self._state='repinned'
             return result
+        except custody.KernelIOWait:raise ReplacementIOWait() from None
+        except ReplacementIOWait:raise
         except Exception:raise ReplacementRejected() from None
     def close(self):
         self._state='closed'

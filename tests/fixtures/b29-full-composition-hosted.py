@@ -177,7 +177,8 @@ class Publisher:
    except Exception:return 'process_unreadable'
    try:m.verify_process(self.expected['kernel'],snapshot,self.expected['kernelUid'],self.expected['socketGid'])
    except Exception:return 'process_identity_mismatch'
-   if snapshot['state'] not in ('R','S'):return 'process_state_unverified'
+   if snapshot['state'] not in ('R','S'):
+    return {'D':'process_exact_io_wait','T':'process_stopped','t':'process_traced','Z':'process_zombie','X':'process_dead','x':'process_dead'}.get(snapshot['state'],'process_state_unverified')
    try:lock=m.read_lock_owner(self.expected['lockIdentity'],snapshot['pid'],self.expected['lockFd'])
    except Exception:return 'exclusive_lock_unverified'
    if lock!={'pid':snapshot['pid'],'starttime':snapshot['starttime'],'fd':self.expected['lockFd'],'identity':self.expected['lockIdentity'],'exclusive':True}:return 'exclusive_lock_mismatch'
@@ -226,11 +227,23 @@ class Publisher:
         self.scan_diagnostic("no_peer_retention",prior_wire,prior_publication)
       continue
      with connection:
-      phase="accepted_peer_issue"
+      phase="accepted_peer_issue";publishing=False
       try:
        with self.mu:
         wire=self.window.issue(connection) if self.window else m.issue_paper_readiness(self.expected,self.measured,connection)
-        phase="accepted_peer_publish";self.paper.put(self.translate(wire));self.check();self.last_scan_wire=wire
+        phase="accepted_peer_translate";translated=self.translate(wire);phase="accepted_peer_publish";publishing=True;self.paper.put(translated);self.check();self.last_scan_wire=wire
+      except (m.KernelIOWait,g.ReplacementIOWait) as error:
+       self.last_scan_rejection=type(error).__name__;prior_wire=self.last_scan_wire;prior_publication=self.paper.last is not None
+       try:
+        assert not publishing
+        with self.mu:
+         dynamic.verify_retained_scan_receipt(self.expected,self.measured,self.window,self.last_scan_wire)
+         assert self.paper.last is not None and self.paper.owned()
+         self.retained_count+=1
+       except Exception:
+        if prior_publication:self.withdraw_count+=1
+        self.paper.withdraw();self.last_scan_wire=None
+        self.scan_diagnostic("exact_io_wait_withdrawn",prior_wire,prior_publication)
       except Exception as error:
        self.last_scan_rejection=type(error).__name__;prior_wire=self.last_scan_wire;prior_publication=self.paper.last is not None
        # Accepted peer failure is contradictory/unknown proof, NOT just a
