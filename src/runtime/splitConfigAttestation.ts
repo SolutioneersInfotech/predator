@@ -1,6 +1,6 @@
 // Staged configuration validation only. No runtime composition, credential
 // loading, network, database, service, ownership election, or activation.
-export const splitConfigRevision="b29-split-config.2" as const;
+export const splitConfigRevision="b29-split-config.3" as const;
 const roles={
  kernel:{
   TA_TESTNET_KERNEL_PASSWORD:"ta_paper_testnet_kernel",
@@ -20,11 +20,7 @@ const roles={
  },
  paper:{
   TA_PAPER_AUTHORITY_PASSWORD:"ta_paper_worker_identity",
-  TA_PAPER_LINEAR_PASSWORD:"ta_paper_worker_linear",
-  TA_PAPER_BACKTEST_LINEAR_PASSWORD:"ta_backtest_worker_linear",
-  TA_PAPER_BACKTEST_REPLAY_PASSWORD:"ta_backtest_worker_replay",
-  TA_PAPER_OPERATOR_PASSWORD:"ta_paper_worker_operator",
-  TA_PAPER_FORWARD_PASSWORD:"ta_paper_worker_forward"
+  TA_PAPER_LINEAR_PASSWORD:"ta_paper_worker_linear"
  }
 } as const;
 const conditionalPaperRoles={
@@ -160,4 +156,15 @@ export function validateSplitApiProfile(input:unknown,expected:SplitConfigAttest
  const prior=expected.services.find(x=>x.service==="api");
  if(!prior||prior.configuredUid!==p.summary.configuredUid||JSON.stringify(prior.databaseRoles)!==JSON.stringify(p.summary.databaseRoles)||p.dbPort!==expected.paper.dbPort||!p.paired)return fail("invalid_configuration");
  return Object.freeze({env:p.env,flags:p.paired,uid:p.summary.configuredUid});
+}
+
+// Staged protected loader seam. No process or I/O; verifies only this explicit
+// kernel map against independently supplied sanitized configuration evidence.
+export function validateSplitKernelProfile(input:unknown,expected:SplitConfigAttestation){
+ if(expected.revision!==splitConfigRevision||expected.status!=="configuration_only"||expected.actualPrivileges!=="unverified"||
+ expected.testnet.configured!==true||expected.testnet.runtimeHealth!=="unverified"||expected.testnet.physicalOwner!=="unverified")return fail("invalid_configuration");
+ const p=inspectProfile("kernel",input,new Set<string>()),prior=expected.services.find(x=>x.service==="kernel");
+ if(!prior||prior.configuredUid!==p.summary.configuredUid||JSON.stringify(prior.databaseRoles)!==JSON.stringify(p.summary.databaseRoles)||
+  p.dbPort!==expected.paper.dbPort||p.armed!==expected.testnet.requestedArmed)return fail("invalid_configuration");
+ return Object.freeze({env:p.env,uid:p.summary.configuredUid});
 }

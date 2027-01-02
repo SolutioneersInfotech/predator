@@ -11,6 +11,8 @@ import type {Session,createSessionAuthority} from "../session/authority.js";
 import type {createTestnetService,TestnetScope,TestnetBotReport} from "../testnet/service.js";
 import type {TestnetStore} from "../testnet/store.js";
 import {gemini,routeQuestion,type Question,type Topic} from "./astra-intent.js";
+import type {createStagedAstraTestnetPort} from "./astraTestnetPort.js";
+import {readMaxAge} from "./testnetControlReadV2.js";
 
 type Row={label:string;value:string};
 type Destination="automation"|"integrations"|"risk"|"portfolio"|"none";
@@ -160,10 +162,16 @@ export async function testnetAnswer(reads:TestnetReads,scope:TestnetScope,q:Ques
         before===await store.watermark(scope)&&fresh()?result:unavailable();
 }
 
+// The staged router has local routing and a fixed private read port. The
+// distinct installed API may also reuse its exact already-authorized
+// technical-only research callback, never an AI/news provider or fallback.
+type StagedAstra={testnet:ReturnType<typeof createStagedAstraTestnetPort>;
+    technicalResearch?:Readonly<{read:Research;now:()=>number}>;
+    authorizeOutput:(token:string,session:Session,accountId?:string)=>Promise<boolean>};
 export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof createSessionAuthority>,"authorize"|"withSession">,
-    paper:Paper,testnet?:TestnetReads,request:typeof fetch=fetch,now=Date.now,research?:Research){
-    const router=Router(),limits=scopedCache(env,"astra",now);
-    const provider=env.CACHE_PROVIDER==="redis"?gemini(env,request):undefined;
+    paper:Paper,testnet?:TestnetReads,request:typeof fetch=fetch,now=Date.now,research?:Research,staged?:StagedAstra){
+    const router=Router(),limits=scopedCache(staged?{CACHE_PROVIDER:"memory"}:env,"astra",now);
+    const provider=!staged&&env.CACHE_PROVIDER==="redis"?gemini(env,request):undefined;
     const budgets=provider?scopedCache(env,"astra-ai",now):undefined;
     router.post("/ask",async(req,res)=>{
         res.set("Cache-Control","private, no-store");
@@ -186,7 +194,27 @@ export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof cr
             const selected=symbols(q);
             // Never hold a session transaction over a market provider call.
             const chart=topic==="technical"&&selected.length<=1?
-                await technicalAnswer(q,selected[0],s,token,research,now):undefined;
+                await technicalAnswer(q,selected[0],s,token,staged?staged.technicalResearch?.read:research,staged?.technicalResearch?.now??now):undefined;
+            // The fixed staged port performs current pre/post authorization
+            // itself. Await it outside the API identity transaction; never
+            // hold an API session lock across private IPC.
+            let privateProjection:Awaited<ReturnType<typeof testnetAnswer>>|undefined;
+            if(staged&&q.mode==="testnet"&&!chart&&selected.length<=1&&
+                !["blocked","connect","help","technical"].includes(topic)){
+                const site=req.get("Sec-Fetch-Site");
+                let fetchSite:"same-origin"|"same-site"|"none"|null;
+                // Explicit parser keeps the narrow literal type even with
+                // the repository non-strict null-checking configuration.
+                switch(site){
+                    case undefined:fetchSite=null;break;
+                    case "same-origin":fetchSite="same-origin";break;
+                    case "same-site":fetchSite="same-site";break;
+                    case "none":fetchSite="none";break;
+                    default:throw Error("forbidden");
+                }
+                privateProjection=await staged.testnet({token,session:s,origin:req.get("Origin")??null,
+                    csrf:req.get("X-CSRF-Token")??null,fetchSite},q,topic);
+            }
             const payload=await auth.withSession(token,s,async()=>{
                 let result:ReturnType<typeof answer>,source="guide";
                 if(topic==="blocked")result=answer("Ask Astra is read-only. Never paste credentials here. Review trading actions in the existing workspace.");
@@ -201,12 +229,14 @@ export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof cr
                     result=await paperAnswer(paper,s,q,topic,accountId);
                     source="paper";
                 }else{
-                    result=testnet?await testnetAnswer(testnet,scope,q,topic,now):unavailable();
+                    result=staged?(privateProjection??unavailable()):testnet?await testnetAnswer(testnet,scope,q,topic,now):unavailable();
                     source="testnet";
                 }
                 return {...route,mode:q.mode,source,...result,...(q.research&&selected.length===1?{subject:selected[0]}:{})};
             },accountId);
-            if(chart&&"validUntil" in chart&&typeof chart.validUntil==="number"&&chart.validUntil<=now())throw Error("expired");
+            if(staged&&!await staged.authorizeOutput(token,s,accountId))throw Error("forbidden");
+            if(privateProjection?.observedAt&&(now()<Date.parse(privateProjection.observedAt)||now()-Date.parse(privateProjection.observedAt)>=readMaxAge))throw Error("expired");
+            if(chart&&"validUntil" in chart&&typeof chart.validUntil==="number"&&chart.validUntil<=(staged?.technicalResearch?.now??now)())throw Error("expired");
             if(!futuresValid("AstraAnswer",payload))throw Error("invalid_projection");
             return payload;
         });

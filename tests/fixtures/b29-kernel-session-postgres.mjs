@@ -337,7 +337,7 @@ try{
  await resetBudget();await processFixture.start();assert.deepEqual([...listeners.keys()],crossUidSocketNames);
  let status;for(let i=0;i<80;i++){status=await processFixture.observeLocalReadiness();if(status.firstScan==="completed")break;await new Promise(r=>setTimeout(r,50));}
  assert.deepEqual(status,{stage:"running",firstScan:"completed",listeners:"fixture",physicalOwner:"unverified"});
- const challenge={revision:"b29-kernel-scan-challenge.1",nonce:"a".repeat(64),issuedMonoMs:Number(process.hrtime.bigint()/1000000n)};assert.equal(await processFixture.respondToSupervisorChallenge(challenge),null);
+ const challenge={revision:"b29-kernel-scan-challenge.1",nonce:"a".repeat(64),issuedMonoMs:Number(process.hrtime.bigint()/1000000n)};assert.equal(await processFixture.respondToSupervisorChallenge(challenge),null);assert.equal(await processFixture.answerRootSupervisorOnce(),false);
  const who=await issue(other),base=(protocol,operation,more={})=>({protocol,operation,requestId:randomUUID(),sentAt:Date.now(),token:who.token,sessionRevision:who.session.sessionRevision,origin,csrf:who.session.csrfToken,fetchSite:"same-origin",...more});
  const send=async(name,r)=>JSON.parse((await listeners.get(name)(Buffer.from(JSON.stringify(r)))).toString());
  const boardRead=await send("control.sock",base("testnet-control-read.2","bot-count"));assert.equal(boardRead.ok,true);
@@ -357,7 +357,7 @@ try{
  const beforeWithdrawal=requests;ownerLost.abort();let drained=false;const closing=processFixture.close().then(()=>{drained=true;});
  await new Promise(r=>setTimeout(r,50));assert.equal(drained,false,"must join admitted dispatcher before closing its pool");
  releaseTransport();await assert.rejects(during,/unavailable/);await closing;assert.equal(requests,beforeWithdrawal+1);assert.deepEqual(closed,[...crossUidSocketNames].reverse());
- const after=await processFixture.observeLocalReadiness();assert.equal(after.firstScan,"pending");assert.equal(after.physicalOwner,"unverified");assert.equal(await processFixture.respondToSupervisorChallenge(challenge),null);
+ const after=await processFixture.observeLocalReadiness();assert.equal(after.firstScan,"pending");assert.equal(after.physicalOwner,"unverified");assert.equal(await processFixture.respondToSupervisorChallenge(challenge),null);assert.equal(await processFixture.answerRootSupervisorOnce(),false);
  await assert.rejects(send("control.sock",base("testnet-control-read.2","bot-count")),/unavailable/);
  console.log("PASS all eight fixed staged dispatchers on real isolated PG16, single pool, actual narrow roles, owner withdrawal and reverse close; no OS readiness claim for direct fixture");
  console.log("PASS disposable PG16 token-bound primary session, exact canonical PAPER grant, passive no-touch, seven-row revocation lock, ACL drift denied");

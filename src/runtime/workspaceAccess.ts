@@ -64,7 +64,7 @@ function credentials(b:Record<string,unknown>,environment:string):Credentials{
  return data;
 }
 
-export function workspaceAccess(directory:Directory,auth:Auth,material:string|undefined,deltaProductionRead=false,retailFlags:RetailReadFlags={}){
+export function workspaceAccess(directory:Directory,auth:Auth,material:string|undefined,deltaProductionRead=false,retailFlags:RetailReadFlags={},fenceReads=false){
  const retailProductionRead=Object.freeze({groww:retailFlags.groww===true,breeze:retailFlags.breeze===true});
  // A missing or mismatched runtime adapter is an additional deny-only fence.
  // It cannot turn a flag on; enabling requires a new, consistently configured
@@ -90,9 +90,12 @@ export function workspaceAccess(directory:Directory,auth:Auth,material:string|un
  router.get("/",async(req,res)=>{
    const s:Session=res.locals.session;
    if(!canRead(s))return res.sendStatus(403);
-   const status=await call(s,"status");
-   const saved=(await records(s)).map(({environment,revision})=>({environment,revision}));
-   res.json({...status,saved,canRenameWorkspace:status.role==="owner",protectedStorage:ready,invited:invitePattern.test(cookie(req,inviteCookie))});
+   const read=async()=>{
+     const status=await call(s,"status");
+     const saved=(await records(s)).map(({environment,revision})=>({environment,revision}));
+     return {...status,saved,canRenameWorkspace:status.role==="owner",protectedStorage:ready,invited:invitePattern.test(cookie(req,inviteCookie))};
+   };
+   res.json(fenceReads?await auth.withSession(res.locals.token,s,read):await read());
  });
  router.post("/",async(req,res)=>{
    const s:Session=res.locals.session;
@@ -152,7 +155,7 @@ export function workspaceAccess(directory:Directory,auth:Auth,material:string|un
  });
  router.use((e:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{
    const code=(e as {code?:string})?.code;
-   const status=e instanceof Unavailable?e.status:code==="42501"||code==="P0002"?403:code==="40001"||code==="23505"||code==="55P03"?409:503;
+   const status=e instanceof Unavailable?e.status:code==="42501"||code==="P0002"||fenceReads&&e instanceof Error&&e.message==="unauthorized"?403:code==="40001"||code==="23505"||code==="55P03"?409:503;
    res.status(status).json({code:e instanceof Unavailable&&e.reason==="broker_profile_unavailable"?"broker_profile_unavailable":status===403?"workspace_access_denied":status===409?"workspace_conflict":status===422?"invalid_workspace_request":"workspace_unavailable"});
  });
  return {router,ready,deltaProductionRead,retailProductionRead,slots,conflicts,

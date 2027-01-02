@@ -77,3 +77,50 @@ export function deltaPrivateFeed(p:{connect:SocketTransport;url:string;clock:()=
         close(){receiver=undefined;reset();}
     };
 }
+
+// Installed kernel only: a denied/stale authority is terminal for this
+// demand. The existing feed reconnects only after a genuine transport gap.
+export type HintAuthority={current:()=>boolean;allow:()=>Promise<boolean>;denied:()=>void};
+export function guardedHintTransport(connect:SocketTransport,gate:HintAuthority):SocketTransport {
+    return (url,callbacks)=>{
+        let socket:ReturnType<SocketTransport>|undefined,closed=false,denied=false,queued=0;
+        let pending:Promise<boolean>|undefined;
+        let timer:ReturnType<typeof setInterval>|undefined;
+        const current=()=>{try{return !closed&&gate.current()===true;}catch{return false;}};
+        function close(){if(closed)return;closed=true;clearInterval(timer);const s=socket;socket=undefined;s?.close();}
+        function deny(){if(closed||denied)return;denied=true;try{close();}finally{gate.denied();}}
+        async function allowed(){
+            if(!current())return false;
+            // Never share a permission decision across separate network
+            // operations. Each must follow the most recent completed check.
+            const prior=pending;if(prior)await prior;
+            if(!current()||pending)return false;
+            let timeout:ReturnType<typeof setTimeout>|undefined;
+            const check=Promise.race([Promise.resolve().then(gate.allow),new Promise<boolean>(r=>{timeout=setTimeout(()=>r(false),1000);timeout.unref?.();})]).then(v=>v===true,()=>false);
+            pending=check;try{return await check&&current();}finally{clearTimeout(timeout);if(pending===check)pending=undefined;}
+        }
+        let chain=Promise.resolve();
+        const enqueue=(work:()=>Promise<void>)=>{
+            if(closed)return;
+            if(++queued>4){deny();return;}
+            chain=chain.then(async()=>{if(!closed)await work();}).catch(deny).finally(()=>{queued--;});
+        };
+        enqueue(async()=>{
+            if(!await allowed()){deny();return;}
+            socket=connect(url,{
+                open(){if(current())callbacks.open();else deny();},
+                message(text){if(current())callbacks.message(text);else deny();},
+                gap(){if(current())callbacks.gap();else deny();}
+            });
+        });
+        let ticks=0;
+        timer=setInterval(()=>{
+            if(!current()){deny();return;}
+            if(++ticks%5===0&&queued===0)enqueue(async()=>{if(!await allowed())deny();});
+        },1000);timer.unref?.();
+        return {
+            send(message){enqueue(async()=>{if(!await allowed()||!socket){deny();return;}socket.send(message);});},
+            close
+        };
+    };
+}

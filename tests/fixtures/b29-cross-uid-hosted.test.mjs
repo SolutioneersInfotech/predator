@@ -6,6 +6,12 @@ import {execFileSync,spawn} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import readline from "node:readline";
 import {once} from "node:events";
+import net from "node:net";
+import {X509Certificate} from "node:crypto";
+import {attestSplitConfiguration} from "../../src/runtime/splitConfigAttestation.ts";
+import {workerResearchFixtureBundle} from "./b29-worker-research-profile.mjs";
+import {selectSyntheticProtectedService} from "./b29-trusted-loader-fixture.mjs";
+import {monotonicMs} from "../../src/runtime/kernelOwnerReceipt.ts";
 import {crossUidRoot,crossUidDirectory,crossUidPath,crossUidSocketNames} from "../../src/runtime/testnetCrossUidPath.ts";
 import {request,tokenB,board} from "./b29-read-uds-process.mjs";
 const root=crossUidRoot,dir=crossUidDirectory,socket=crossUidPath("control.sock");
@@ -42,6 +48,57 @@ test("isolated distinct kernel/API effective UIDs: exact socket custody, pinned 
   execFileSync("openssl",["req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=fixture-"+name,"-keyout",key,"-out",crt],{stdio:"ignore",timeout:5000});
   chownSync(key,uid,2103);chmodSync(key,0o600);chownSync(crt,0,2103);chmodSync(crt,0o640);
  }
+ // Separate one-shot root-side synthetic loader. The only bytes supplied
+ // are disposable fixture certificates/keys created above. No actual service
+ // is launched from this selector; existing child tests still exercise
+ // OS custody and mTLS independently.
+ const profiles=workerResearchFixtureBundle(5432,false),attestation=attestSplitConfiguration(profiles);
+ const material=name=>({cert:readFileSync(root+"/"+name+".crt"),key:readFileSync(root+"/keys-"+(name==="kernel"?"kernel":"api")+"/"+name+".key")});
+ const kernelMaterial=material("kernel"),apiMaterial=material("api");
+ const kernelPin=new X509Certificate(kernelMaterial.cert).fingerprint256,apiPin=new X509Certificate(apiMaterial.cert).fingerprint256;
+ const bundle=()=>({mode:"disposable-synthetic-fixture-only",profiles:structuredClone(profiles),attestation:structuredClone(attestation),
+  peerReview:{kernelFingerprint256:kernelPin,apiFingerprint256:apiPin,socketGid:2103,paperGid:2104},
+  peerMaterial:{kernel:{cert:Buffer.from(kernelMaterial.cert),key:Buffer.from(kernelMaterial.key)},api:{cert:Buffer.from(apiMaterial.cert),key:Buffer.from(apiMaterial.key)}}});
+ const kernelLoad=selectSyntheticProtectedService(bundle(),"kernel"),apiLoad=selectSyntheticProtectedService(bundle(),"api"),paperLoad=selectSyntheticProtectedService(bundle(),"paper");
+ for(const item of [kernelLoad,apiLoad,paperLoad]){
+  assert.equal(item.productionActivation,false);assert.equal(item.physicalCustody,"unverified");assert.equal(item.actualEffectivePrivileges,"unverified");
+  assert.deepEqual(item.profile,profiles[item.service]);assert.deepEqual(item.attestation,attestation);assert.ok(Object.isFrozen(item.profile.env));
+  for(const other of Object.keys(profiles).filter(k=>k!==item.service)){
+   for(const [key,value] of Object.entries(profiles[other].env).filter(([k])=>/PASSWORD|SECRET/.test(k))){
+    assert.equal(Object.hasOwn(item.profile.env,key),false);assert.ok(!Object.values(item.profile.env).includes(value));
+   }
+  }
+ }
+ assert.ok(kernelLoad.peer.key.equals(kernelMaterial.key));assert.equal(kernelLoad.peer.peerFingerprint256,apiPin);
+ assert.ok(kernelLoad.peer.ca.includes(Buffer.from(kernelMaterial.cert.toString("utf8").trim())));assert.ok(kernelLoad.peer.ca.includes(Buffer.from(apiMaterial.cert.toString("utf8").trim())));
+ assert.ok(!kernelLoad.peer.ca.includes(apiMaterial.key));
+ const expectedPeers={read:"control.sock",command:"command.sock",retirement:"retirement.sock",refresh:"refresh.sock",admission:"admission.sock",
+  reveal:"reveal.sock",enroll:"enroll.sock",disconnect:"disconnect.sock"};
+ assert.deepEqual(Object.keys(apiLoad.apiPeers),Object.keys(expectedPeers));
+ for(const [op,name] of Object.entries(expectedPeers)){
+  const peer=apiLoad.apiPeers[op];assert.equal(peer.path,crossUidPath(name));assert.equal(peer.ownerUid,2101);
+  assert.equal(peer.peerFingerprint256,kernelPin);assert.ok(peer.key.equals(apiMaterial.key));assert.ok(!peer.ca.includes(kernelMaterial.key));
+ }
+ assert.equal(Object.hasOwn(paperLoad,"custody"),false);assert.equal(Object.hasOwn(paperLoad,"peer"),false);assert.equal(Object.hasOwn(paperLoad,"apiPeers"),false);
+ const otherKey=Buffer.from(apiLoad.apiPeers.command.key);apiLoad.apiPeers.read.key.fill(0);
+ assert.ok(apiLoad.apiPeers.command.key.equals(otherKey));assert.ok(otherKey.equals(apiMaterial.key));
+ for(const alter of [
+  b=>b.mode="production", b=>b.profiles.api.env.TA_TESTNET_SECRET_KEY=b.profiles.kernel.env.TA_TESTNET_SECRET_KEY,
+  b=>b.profiles.paper.env.TA_PAPER_LINEAR_PASSWORD=b.profiles.kernel.env.TA_TESTNET_AUTHORITY_PASSWORD,
+  b=>b.profiles.kernel.env.B10_OPERATOR_PASSWORD="never-echo",
+  b=>Object.defineProperty(b.profiles.kernel.env,"TA_TESTNET_SECRET_KEY",{get(){throw Error("never-echo")},enumerable:true}),
+  b=>b.attestation.revision="b29-split-config.2",b=>b.attestation.services[0].configuredUid++,
+  b=>b.peerReview.paperGid=b.peerReview.socketGid,b=>b.peerReview.kernelFingerprint256=apiPin,
+  b=>b.peerMaterial.kernel.key=Buffer.from(b.peerMaterial.api.key),
+  b=>b.peerMaterial.api.cert=Buffer.concat([b.peerMaterial.api.cert,b.peerMaterial.kernel.cert]),
+  b=>b.peerMaterial.api.key=Buffer.concat([b.peerMaterial.api.key,b.peerMaterial.kernel.key]),
+  b=>b.peerMaterial.api=material("rogue"),b=>b.peerMaterial.paper=material("rogue"),
+  b=>b.peerMaterial.api.cert=Buffer.alloc(65537),b=>b.extra="never-echo"
+ ]){
+  const invalid=bundle();alter(invalid);
+  assert.throws(()=>selectSyntheticProtectedService(invalid,"api"),{message:"Synthetic protected loader unavailable"});
+ }
+ assert.throws(()=>selectSyntheticProtectedService(bundle(),"supervisor"),{message:"Synthetic protected loader unavailable"});
  for(const p of [root,dir,root+"/keys-kernel",root+"/keys-api"]){const acl=execFileSync("getfacl",["-c","-p",p],{encoding:"utf8",timeout:5000});assert.ok(!acl.split("\n").some(x=>/^default:|^(user|group):[^:]+:|^mask:/.test(x)));}
  const spawnChild=async(role,uid,gid=2103)=>{
   const c=spawn("setpriv",["--reuid",String(uid),"--regid",String(gid),"--clear-groups","--no-new-privs",process.execPath,"--v8-pool-size=2","--import","tsx",childfile,role],{env:{PATH:process.env.PATH,UV_THREADPOOL_SIZE:"2",B29_CROSS_UID_DISPOSABLE:"1"},stdio:["pipe","pipe","ignore"]});children.push(c);const closed=once(c,"close");const failedSpawn=new Promise((_,reject)=>c.once("error",reject));closed.catch(()=>{});failedSpawn.catch(()=>{});const rl=readline.createInterface({input:c.stdout}),it=rl[Symbol.asyncIterator]();
@@ -91,6 +148,28 @@ test("isolated distinct kernel/API effective UIDs: exact socket custody, pinned 
   const accepted=await allApi.ask({action:"raw-all",name});assert.deepEqual(accepted,{responses:[{fixture:name,accepted:true}]});
  }
  assert.deepEqual(await all.ask({action:"all-count"}),{calls:crossUidSocketNames});
+ // Actual root-owned supervisor socket, synthetic kernel scan challenge.
+ // Existing physical host custody fixture authenticates the peer separately.
+ const supervisor=root+"/readiness.sock";assert.equal(existsSync(supervisor),false);
+ let answerResolve,answerReject;const answer=new Promise((r,j)=>{answerResolve=r;answerReject=j;});answer.catch(()=>{});
+ const challengeServer=net.createServer(s=>{
+  s.on("error",answerReject);let bytes=Buffer.alloc(0);
+  const q={revision:"b29-kernel-scan-challenge.1",nonce:"e".repeat(64),issuedMonoMs:monotonicMs()},body=Buffer.from(JSON.stringify(q));const header=Buffer.alloc(4);header.writeUInt32BE(body.length);
+  s.on("data",chunk=>{
+   bytes=Buffer.concat([bytes,chunk]);if(bytes.length>1028){s.destroy();answerReject(Error("fixture frame overflow"));return;}
+   if(bytes.length<4)return;const len=bytes.readUInt32BE(0);if(bytes.length<4+len)return;
+   try{assert.equal(bytes.length,len+4);const got=JSON.parse(bytes.subarray(4).toString());assert.equal(got.nonce,q.nonce);assert.equal(got.issuedMonoMs,q.issuedMonoMs);assert.ok(got.scanMonoMs<=got.observedMonoMs);answerResolve(true);}catch(e){answerReject(e);}
+   s.end();
+  });s.write(Buffer.concat([header,body]));
+ });
+ try{
+  await bounded(new Promise((r,j)=>{challengeServer.once("error",j);challengeServer.listen(supervisor,r);}),"root fixture bind");
+  chownSync(supervisor,0,2103);chmodSync(supervisor,0o660);pathMode(supervisor,0,2103,0o660);
+  chmodSync(supervisor,0o666);assert.deepEqual(await all.ask({action:"supervisor-answer"}),{answered:false});
+  chmodSync(supervisor,0o660);assert.deepEqual(await all.ask({action:"supervisor-answer"}),{answered:true});assert.equal(await bounded(answer,"root fixture answer"),true);
+ }finally{await bounded(new Promise(r=>challengeServer.close(r)),"root fixture close");}
+ assert.equal(existsSync(supervisor),false);
+
  // Actual unprivileged root-file reader on this disposable /run tmpfs.
  // Root data is a synthetic format/custody test, not a physical owner proof.
  const readinessDir="/run/tradeastra-kernel-readiness",file=readinessDir+"/paper.json";

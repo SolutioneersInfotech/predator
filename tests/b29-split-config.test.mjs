@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
-import {attestSplitConfiguration,validateSplitApiProfile,SplitConfigError} from "../src/runtime/splitConfigAttestation.ts";
+import {attestSplitConfiguration,validateSplitApiProfile,validateSplitKernelProfile,SplitConfigError} from "../src/runtime/splitConfigAttestation.ts";
 
 const token=()=>randomBytes(32).toString("hex");
 const common=()=>({TA_PROFILE:"gcp-loopback",TA_RUNTIME:"postgres",B03_HOST:"127.0.0.1",B03_PORT:"5432",TA_IDENTITY_STORE:"database",TA_EXECUTION_MODE:"PAPER"});
@@ -13,7 +13,7 @@ const fixture=()=>({
   ...Object.fromEntries(pairedFlags.map(k=>[k,"0"])),
   ...Object.fromEntries(["PAPER_IDENTITY","BACKTEST_IDENTITY","PAPER_ONBOARDING","BACKTEST_ONBOARDING","PAPER_LINEAR","BACKTEST_LINEAR","BACKTEST_REPLAY","PAPER_OPERATOR"].map(k=>["TA_API_"+k+"_PASSWORD",token()]))}},
  paper:{uid:2003,env:{...common(),TA_MARKET_PICKS:"0",TA_INTELLIGENCE_PICKS:"0",TA_ONCHAIN_SPOT_PICKS:"0",TA_SYNTHETIC_PICKS:"0",TA_STRATEGY_SIMULATION:"0",
-  ...Object.fromEntries(["AUTHORITY","LINEAR","BACKTEST_LINEAR","BACKTEST_REPLAY","OPERATOR","FORWARD"].map(k=>["TA_PAPER_"+k+"_PASSWORD",token()]))}}
+  ...Object.fromEntries(["AUTHORITY","LINEAR"].map(k=>["TA_PAPER_"+k+"_PASSWORD",token()]))}}
 });
 function reject(mutate,code){
  const f=fixture();mutate(f);
@@ -23,6 +23,8 @@ test("split configuration only: no secret, digest, health, or ownership claim",(
  const f=fixture(),output=attestSplitConfiguration(f);
  assert.deepEqual(output.testnet,{configured:true,requestedArmed:false,runtimeHealth:"unverified",physicalOwner:"unverified"});
  assert.equal(output.actualPrivileges,"unverified");
+ assert.equal(output.revision,"b29-split-config.3");
+ assert.deepEqual(output.services[2].databaseRoles,["ta_paper_worker_identity","ta_paper_worker_linear"]);
  assert.deepEqual(output.services[0].databaseRoles,["ta_paper_testnet_kernel","ta_paper_testnet_authority","ta_paper_testnet_attestation","ta_paper_testnet_session"]);
  assert.equal(new Set(output.services.flatMap(x=>x.databaseRoles)).size,output.services.flatMap(x=>x.databaseRoles).length);
  for(const {env} of Object.values(f))for(const [k,v] of Object.entries(env))if(/PASSWORD|SECRET/.test(k))assert.ok(!JSON.stringify(output).includes(v));
@@ -45,10 +47,10 @@ test("split rejects inherited or forbidden role/key/configuration and identity a
  reject(f=>{f.kernel.env.TA_TESTNET_ARMED="true"},"invalid_configuration");
 });
 test("keys are independently required; reject cross-profile secret reuse and no fallback",()=>{
- for(const [service,key] of [["kernel","TA_TESTNET_SECRET_KEY"],["kernel","TA_TESTNET_ATTESTATION_PASSWORD"],["kernel","TA_TESTNET_SESSION_PASSWORD"],["api","TA_WORKSPACE_SECRET_KEY"],["paper","TA_PAPER_OPERATOR_PASSWORD"]])
+ for(const [service,key] of [["kernel","TA_TESTNET_SECRET_KEY"],["kernel","TA_TESTNET_ATTESTATION_PASSWORD"],["kernel","TA_TESTNET_SESSION_PASSWORD"],["api","TA_WORKSPACE_SECRET_KEY"],["paper","TA_PAPER_AUTHORITY_PASSWORD"],["paper","TA_PAPER_LINEAR_PASSWORD"]])
   reject(f=>{delete f[service].env[key]},"missing_field");
  reject(f=>{f.api.env.TA_WORKSPACE_SECRET_KEY=f.kernel.env.TA_TESTNET_SECRET_KEY},"shared_secret");
- reject(f=>{f.paper.env.TA_PAPER_OPERATOR_PASSWORD=f.kernel.env.TA_TESTNET_KERNEL_PASSWORD},"shared_secret");
+ reject(f=>{f.paper.env.TA_PAPER_AUTHORITY_PASSWORD=f.kernel.env.TA_TESTNET_KERNEL_PASSWORD},"shared_secret");
  reject(f=>{f.api.env.TA_API_PAPER_LINEAR_PASSWORD=f.paper.env.TA_PAPER_LINEAR_PASSWORD},"shared_secret");
  reject(f=>{f.api.env.TA_API_PAPER_IDENTITY_PASSWORD=f.kernel.env.TA_TESTNET_SESSION_PASSWORD},"shared_secret");
  reject(f=>{f.kernel.env.TA_TESTNET_SESSION_PASSWORD=f.kernel.env.TA_TESTNET_AUTHORITY_PASSWORD},"shared_secret");
@@ -193,4 +195,26 @@ test("API-only profile must match sanitized split attestation without receiving 
   p=>p.env.TA_TESTNET_SECRET_KEY=token(),p=>p.env.TA_API_PAPER_LINEAR_PASSWORD="x".repeat(32)+"!",
   p=>delete p.env.TA_API_BACKTEST_REPLAY_PASSWORD
  ]){const p=structuredClone(f.api);mutate(p);assert.throws(()=>validateSplitApiProfile(p,a),SplitConfigError);}
+});
+
+
+test("removed unused worker keys and old descriptors fail closed; dormant history remains unqualified",()=>{
+ const unused=["BACKTEST_LINEAR","BACKTEST_REPLAY","OPERATOR","FORWARD","HISTORY"].map(x=>"TA_PAPER_"+x+"_PASSWORD");
+ for(const service of ["kernel","api","paper"])for(const key of unused)reject(f=>{f[service].env[key]=token()},"unknown_field");
+ const f=fixture(),a=attestSplitConfiguration(f),old={...a,revision:"b29-split-config.2"};
+ for(const [profile,validate] of [[f.paper,validateSplitPaperProfile],[f.api,validateSplitApiProfile]])
+  assert.throws(()=>validate(profile,old),{code:"invalid_configuration"});
+ const extra=structuredClone(a);extra.services[2].databaseRoles.push("ta_paper_worker_forward");
+ assert.throws(()=>validateSplitPaperProfile(f.paper,extra),{code:"invalid_configuration"});
+});
+
+
+test("kernel-only profile matches exact staged attestation and requested arm status",()=>{
+ const f=fixture(),a=attestSplitConfiguration(f),k=validateSplitKernelProfile(f.kernel,a);
+ assert.equal(k.uid,f.kernel.uid);assert.deepEqual(k.env,f.kernel.env);assert.ok(Object.isFrozen(k.env));
+ assert.equal(Object.hasOwn(k.env,"TA_WORKSPACE_SECRET_KEY"),false);
+ for(const mutate of [p=>p.uid++,p=>p.env.B03_PORT="5433",p=>p.env.TA_TESTNET_ARMED="1",p=>p.env.TA_WORKSPACE_SECRET_KEY=token(),p=>delete p.env.TA_TESTNET_SESSION_PASSWORD]){
+  const p=structuredClone(f.kernel);mutate(p);assert.throws(()=>validateSplitKernelProfile(p,a),SplitConfigError);
+ }
+ assert.throws(()=>validateSplitKernelProfile(f.kernel,{...a,revision:"b29-split-config.2"}),SplitConfigError);
 });

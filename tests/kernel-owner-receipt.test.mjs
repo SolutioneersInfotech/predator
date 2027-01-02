@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {matchesKernelOwnerReceipt,createKernelOwnerReceiptReader,validKernelScanChallenge} from "../src/runtime/kernelOwnerReceipt.ts";
+import {matchesKernelOwnerReceipt,createKernelOwnerReceiptReader,validKernelScanChallenge,matchesPhysicalKernelOwnerReceipt,createPhysicalKernelOwnerReader} from "../src/runtime/kernelOwnerReceipt.ts";
 const pin={release:"a".repeat(40),closureDigest:"b".repeat(64),kernelPid:27,kernelStartTime:"111",lockDev:"5",lockInode:"13",paperUid:2104,paperGid:2104};
 const bootId="a1b2c3d4-0123-4567-89ab-0123456789ab";
 const base={revision:"b29-kernel-owner-receipt.1",release:pin.release,closureDigest:pin.closureDigest,kernelPid:27,kernelStartTime:"111",lockDev:"5",lockInode:"13",bootId,scanMonoMs:1000,issuedMonoMs:2000,expiresMonoMs:3500,nonce:"c".repeat(64)};
@@ -24,4 +24,18 @@ test("challenge exact nonce, monotonic age and no caller claim",()=>{
  assert.equal(validKernelScanChallenge(q,100),true);assert.equal(validKernelScanChallenge(q,3099),true);
  for(const x of [{...q,owner:"verified"},{...q,nonce:"x"},{...q,issuedMonoMs:101}])assert.equal(validKernelScanChallenge(x,100),false);
  assert.equal(validKernelScanChallenge(q,3100),false);
+});
+
+test("physical kernel owner proof is distinct from PAPER scan readiness and pinned to its own process",()=>{
+ const {paperUid,paperGid,...common}=pin,physical={...common,kernelUid:2101,socketGid:2103};
+ const {scanMonoMs,...body}=base;
+ const proof=(patch={})=>{const o={...body,revision:"b29-kernel-physical-owner.1",...patch};return Buffer.from(JSON.stringify(Object.fromEntries(Object.keys(o).sort().map(k=>[k,o[k]]))));};
+ assert.equal(matchesPhysicalKernelOwnerReceipt(proof(),physical,bootId,2000),true);
+ assert.equal(matchesPhysicalKernelOwnerReceipt(proof(),physical,bootId,3499),true);
+ for(const now of [1999,3500,NaN])assert.equal(matchesPhysicalKernelOwnerReceipt(proof(),physical,bootId,now),false);
+ for(const patch of [{scanMonoMs:1000},{kernelPid:28},{kernelStartTime:"112"},{lockInode:"14"},{closureDigest:"d".repeat(64)},{expiresMonoMs:3501},{revision:base.revision},{apiPid:99},{nonce:"bad"}])
+  assert.equal(matchesPhysicalKernelOwnerReceipt(proof(patch),physical,bootId,2000),false,JSON.stringify(patch));
+ assert.equal(matchesPhysicalKernelOwnerReceipt(wire(),physical,bootId,2000),false);
+ assert.equal(matchesKernelOwnerReceipt(proof(),pin,bootId,2000),false);
+ assert.equal(createPhysicalKernelOwnerReader(physical).verified(),false);
 });

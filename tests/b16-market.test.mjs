@@ -72,3 +72,36 @@ test("exclusive chart pages are bounded, authorized, coalesced and independent o
   assert.equal((await get("&before="+invalid)).status,422);
  assert.deepEqual(windows.sort((a,b)=>b[0]-a[0]),[[first,cut-1],[first-160*step,first-1]]);
 });
+
+test("optional staged authority fences every quote and candle success, including cached values",async t=>{
+ const cut=1800000000,clock=()=>cut*1000;
+ for(const streaming of [false,true]){
+  let authorized=true,checks=0,requests=0,release,enter;
+  const entered=new Promise(resolve=>enter=resolve);
+  const hold=new Promise(resolve=>release=resolve);
+  const app=express();
+  app.use((_req,res,next)=>{res.locals.token="fixture-current";res.locals.session={permissions:["account.read"]};next();});
+  const stream=streaming?{watch(){},latest(){},status:()=>({connection:"connected",subscriptions:0,fresh:0})}:undefined;
+  app.use(marketRouter(async url=>{
+   requests++;
+   if(url.pathname.endsWith("tickers"))return Response.json({success:true,result:[{symbol:"BTCUSD",contract_type:"perpetual_futures",underlying_asset_symbol:"BTC",close:100,timestamp:cut*1000000}]});
+   assert.equal(url.pathname,"/v2/history/candles");enter();await hold;
+   return Response.json({success:true,result:[{time:Number(url.searchParams.get("start")),open:100,high:101,low:99,close:100,volume:1}]});
+  },clock,stream,async(token,session)=>{assert.equal(token,"fixture-current");assert.deepEqual(session.permissions,["account.read"]);checks++;return authorized;}));
+  const srv=app.listen(0,"127.0.0.1");await new Promise(resolve=>srv.once("listening",resolve));
+  t.after(()=>{release();srv.closeAllConnections();return new Promise(resolve=>srv.close(resolve));});
+  const url="http://127.0.0.1:"+srv.address().port+"/";
+  assert.equal((await fetch(url)).status,200);
+  authorized=false;
+  assert.equal((await fetch(url)).status,403);assert.equal(requests,1);
+  authorized=true;
+  const bars=url+"?symbol=BTCUSD&frame=5m",waiting=fetch(bars,{signal:AbortSignal.timeout(5000)});
+  await Promise.race([entered,new Promise((_,reject)=>{const timer=setTimeout(()=>reject(Error("candle checkpoint not reached")),4000);timer.unref();})]);
+  authorized=false;release();
+  assert.equal((await waiting).status,403);
+  assert.equal((await fetch(bars)).status,403);assert.equal(requests,2);
+  authorized=true;
+  const ready=await fetch(bars);assert.equal(ready.status,200);assert.equal((await ready.json()).bars.length,1);
+  assert.equal(requests,2);assert.equal(checks,5);
+ }
+});

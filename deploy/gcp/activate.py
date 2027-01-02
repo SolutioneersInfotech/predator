@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 import fcntl
+import stat
 from functools import lru_cache
 import uuid
 import getpass
@@ -22,6 +23,82 @@ BACKUPS=Path('/var/backups/tradeastra')
 HOLD=BASE/'maintenance.hold'
 UNITS=['tradeastra@api.service','tradeastra@worker.service']
 DATABASES=('ta_backtest','ta_paper')
+
+# Fail closed before any legacy owner/lifecycle action. Presence of any split
+# indication (even a malformed/dangling symlink) is a migration/ownership
+# hold, not permission to infer the predecessor exited.
+SPLIT_UNITS=('tradeastra-split-kernel.service','tradeastra-split-api.service',
+ 'tradeastra-split-api-a.service','tradeastra-split-api-b.service',
+ 'tradeastra-split-paper.service','tradeastra-split-supervisor.service')
+SPLIT_OWNER_MARKER='.split-owner'
+
+RELEASE_LOCK=Path('/run/tradeastra-release.lock')
+def trusted_lock_owner(s):return s.st_uid==s.st_gid==0
+
+def lock_identity(fd):
+    before=os.fstat(fd);named=RELEASE_LOCK.lstat()
+    require(stat.S_ISREG(before.st_mode) and trusted_lock_owner(before) and
+        stat.S_IMODE(before.st_mode)==0o600 and before.st_nlink==1 and
+        (before.st_dev,before.st_ino)==(named.st_dev,named.st_ino) and
+        (named.st_uid,named.st_gid,named.st_mode,named.st_nlink)==(before.st_uid,before.st_gid,before.st_mode,before.st_nlink))
+    return before.st_dev,before.st_ino
+
+def acquire_release_lock():
+    fd=os.open(RELEASE_LOCK,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+    try:
+        identity=lock_identity(fd)
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        require(lock_identity(fd)==identity)
+        return os.fdopen(fd,'r+')
+    except Exception:os.close(fd);raise
+
+def inherited_release_lock(fd):
+    # Independently opened lock must contend; same inherited open description
+    # must already own the exclusive flock. Never implicitly trust a number
+    # or create a replacement lock inode.
+    require(type(fd) is int and 3<=fd<=1024)
+    identity=lock_identity(fd)
+    probe=os.open(RELEASE_LOCK,os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        require(lock_identity(probe)==identity)
+        try:fcntl.flock(probe,fcntl.LOCK_SH|fcntl.LOCK_NB)
+        except BlockingIOError:pass
+        else:raise RuntimeError('Inherited release lock not held')
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        require(lock_identity(fd)==identity)
+        return os.fdopen(os.dup(fd),'r+')
+    finally:os.close(probe)
+
+def split_path_present(path):
+    try:os.lstat(path);return True
+    except FileNotFoundError:return False
+    except OSError:return True
+
+def legacy_split_absent(base):
+    indicators=(base/SPLIT_OWNER_MARKER,base/'.kernel-owner.lock',Path('/var/lib/tradeastra-cd/split-setup.approval.json'),Path('/etc/tradeastra/split'),
+        Path('/run/tradeastra-control'),Path('/run/tradeastra-kernel-readiness'))
+    fragments=tuple(Path('/etc/systemd/system')/unit for unit in SPLIT_UNITS)+tuple(Path('/etc/systemd/system')/(unit+'.d') for unit in SPLIT_UNITS)
+    if any(split_path_present(p) for p in (*indicators,*fragments)):return False
+    # Missing marker alone is never proof of legacy mode. Verify that no
+    # loaded (including transient/deleted-fragment) fixed split unit exists.
+    keys=('LoadState','ActiveState','SubState','MainPID','ControlGroup','FragmentPath','DropInPaths')
+    absent=dict(LoadState='not-found',ActiveState='inactive',SubState='dead',MainPID='0',ControlGroup='',FragmentPath='',DropInPaths='')
+    try:
+        for unit in SPLIT_UNITS:
+            result=subprocess.run(['/usr/bin/systemctl','show','--no-pager',*['--property='+key for key in keys],unit],
+                stdin=subprocess.DEVNULL,capture_output=True,timeout=2,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+            if result.returncode not in (0,1) or len(result.stdout)>4096:return False
+            values={}
+            for line in result.stdout.decode('ascii').splitlines():
+                key,sep,value=line.partition('=')
+                if sep!='=' or key not in keys or key in values:return False
+                values[key]=value
+            if values!=absent:return False
+        # Installer and receiver must share the existing root release lock.
+        # Re-check durable metadata immediately before legacy admission.
+        return not any(split_path_present(p) for p in (*indicators,*fragments))
+    except Exception:return False
+
 
 # Only constant phase names reach stderr. Never include command arguments or exceptions.
 phase='arguments'
@@ -208,9 +285,11 @@ def health(release,legacy=False):
 
 def start(release,runner=None,legacy=False,drain=None):
     global phase
+    require(not split_path_present(BASE/SPLIT_OWNER_MARKER))
     phase='switch-current'
     switch(release)
     phase='start-units'
+    require(not split_path_present(BASE/SPLIT_OWNER_MARKER))
     HOLD.unlink()
     run('systemctl','start',*UNITS)
     phase='health-worker-journal-loopback-public'
@@ -361,6 +440,7 @@ def ensure_supervisor():
         elif state in ('inactive','failed') and attempt==0:
             require(run('systemctl','show','-p','NeedDaemonReload','--value',UNITS[1])=='no')
             require(str(HOST) in run('systemctl','show','-p','ExecStart','--value',UNITS[1]))
+            require(not split_path_present(BASE/SPLIT_OWNER_MARKER))
             run('systemctl','start',UNITS[1])
         time.sleep(1)
     require(False)
@@ -434,11 +514,14 @@ def wait_ready(release):
             time.sleep(3)
 
 def transfer(release,worker_change):
+    require(not split_path_present(BASE/SPLIT_OWNER_MARKER))
     if CURRENT.resolve(strict=True)!=release:
         switch(release)
     if worker_change:
         ensure_supervisor()
+        require(not split_path_present(BASE/SPLIT_OWNER_MARKER))
         run('systemctl','kill','--kill-whom=main','--signal=SIGUSR2',UNITS[1])
+    require(not split_path_present(BASE/SPLIT_OWNER_MARKER))
     run('systemctl','restart',UNITS[0])
     wait_ready(release)
     require(schema()==[manifest(release)]*2)
@@ -846,6 +929,7 @@ def adopt():
             clear_drain(drain)
         raise
     phase='adopt-worker-restart'
+    require(not split_path_present(BASE/SPLIT_OWNER_MARKER))
     run('systemctl','restart',UNITS[1])
     wait_ready(active)
     host_environment(main_process(UNITS[1]))
@@ -1283,8 +1367,8 @@ def main():
     if command in ('--configure-onchain-spot','--recover-spot-config'):
         require(len(sys.argv)==(3 if command=='--configure-onchain-spot' else 2))
         phase='exclusive-lock'
-        with open('/run/tradeastra-release.lock','a') as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        with acquire_release_lock() as lock:
+            phase='split-mode-fence';require(legacy_split_absent(BASE))
             if command=='--configure-onchain-spot':
                 configure_onchain_spot(sys.argv[2])
             else:
@@ -1294,8 +1378,8 @@ def main():
     if command in ('--recover','--owner-resolve','--resume-held','--adopt-worker-host'):
         require(len(sys.argv)==(2 if command=='--adopt-worker-host' else 3))
         phase='exclusive-lock'
-        with open('/run/tradeastra-release.lock','a') as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        with acquire_release_lock() as lock:
+            phase='split-mode-fence';require(legacy_split_absent(BASE))
             require(not spot_marker_present() and not (BASE/'.rolling').exists())
             phase='recovery-history-backup-and-authority'
             if command=='--adopt-worker-host':
@@ -1305,16 +1389,23 @@ def main():
             else:
                 owner_action(command,sys.argv[2])
         return
-    require(len(sys.argv)==2 and re.fullmatch('[a-f0-9]{40}',command))
-    deploy(BASE/command)
-    print("activated "+command)
+    require(re.fullmatch('[a-f0-9]{40}',command))
+    phase='exclusive-lock'
+    if len(sys.argv)==3:
+        match=re.fullmatch('--release-lock-fd=([1-9][0-9]{0,3})',sys.argv[2]);require(match is not None)
+        held_lock=inherited_release_lock(int(match.group(1)))
+    else:held_lock=acquire_release_lock()
+    with held_lock:
+        phase='split-mode-fence';require(legacy_split_absent(BASE))
+        deploy(BASE/command)
+        print("activated "+command)
 
 if __name__=='__main__':
     try:
         main()
     except Exception:
         outcome='failed'
-        if HOLD.exists():
+        if HOLD.exists() and phase!='split-mode-fence' and not split_path_present(BASE/SPLIT_OWNER_MARKER):
             try:
                 held()
                 outcome='maintenance-held'

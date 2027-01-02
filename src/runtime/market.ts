@@ -7,10 +7,11 @@ import {intervals,type Resolution} from "../marketData/public/provider.js";
 import {decimal} from "../quantitative/decimal.js";
 
 import {tickerMillis} from "../marketData/delta/tickers.js";
+import type {Session} from "../session/authority.js";
 import type {PublicTickers} from "../marketData/public/provider.js";
 
 // Fixed public GETs only. Shared cache contains no session or broker state.
-export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:PublicTickers){
+export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:PublicTickers,authorizeOutput?:(token:string,session:Session)=>Promise<boolean>){
  const router=Router();
  const cache=new Map<string,{until:number;value:Promise<unknown>}>();
  let windowStart=clock(),budget=90;
@@ -86,6 +87,7 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:P
  router.get("/",async(req,res)=>{
   res.set("Cache-Control","private, no-store");
   if(!res.locals.session?.permissions.includes("account.read"))return res.sendStatus(403);
+  const respond=async(value:unknown)=>authorizeOutput&&!await authorizeOutput(res.locals.token,res.locals.session)?res.sendStatus(403):res.json(value);
   const {symbol,frame,before}=req.query;
   if(before!==undefined&&(typeof before!=="string"||!/^[1-9]\d{0,9}$/.test(before)||symbol===undefined||frame===undefined))return res.sendStatus(422);
   try{
@@ -98,7 +100,7 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:P
      return {...quote,classification:classify({provider,environment:"india-testnet",kind:"perpetual",market,underlying,
       quoteCurrency:null,settlementCurrency:null,calendar:market==="crypto"?"utc-24x7":"unverified",expiry:null,lotStep:null})};
     });
-    if(!stream)return res.json({source:"DELTA_INDIA_TESTNET",quotes});
+    if(!stream)return await respond({source:"DELTA_INDIA_TESTNET",quotes});
     // REST authorizes the universe and supplies 24h change/volume. Pin a stable
     // subset within sharedFeed capacity; the remaining symbols stay on REST.
     const symbols=quotes.map(q=>q.symbol).sort();
@@ -110,7 +112,7 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:P
       {...q,price:update.price,at:update.at,transport:"websocket",statisticsAt:q.at}:
       {...q,transport:"rest",statisticsAt:q.at};
     });
-    return res.json({source:"DELTA_INDIA_TESTNET",quotes:merged,stream:stream.status()});
+    return await respond({source:"DELTA_INDIA_TESTNET",quotes:merged,stream:stream.status()});
    }
    if(typeof symbol!=="string"||!tickerRows.some(q=>q.symbol===symbol)||typeof frame!=="string"||!Object.hasOwn(intervals,frame))return res.sendStatus(422);
    const step=intervals[frame as Resolution]/1000;
@@ -131,7 +133,7 @@ export function marketRouter(request:typeof fetch=fetch,clock=Date.now,stream?:P
      return {time,open,high,low,close,volume};
     }).sort((a,b)=>a.time-b.time);
    });
-   return res.json({source:"DELTA_INDIA_TESTNET",symbol,frame,bars});
+   return await respond({source:"DELTA_INDIA_TESTNET",symbol,frame,bars});
   }catch{return res.status(503).json({code:"market_unavailable"});}
  });
  return Object.assign(router,{select});

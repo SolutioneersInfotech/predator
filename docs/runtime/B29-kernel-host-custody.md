@@ -63,3 +63,26 @@ compatibility under active exposure. Those are external privileged setup and
 protected runtime validation prerequisites. Existing separate cross-UID mTLS
 fixture and all mandatory normal tests are preserved, and no local sandbox socket
 workaround is used.
+
+#### Staged fixed systemd launch pin
+
+The read-only `capture_staged_kernel_pin` helper is deliberately not called by
+the active deployment. It accepts only the future
+`tradeastra-split-kernel.service`, not legacy `tradeastra@worker` or an
+arbitrary caller-selected service. From a root-approved full release closure
+digest, independently approved unit-file digest, configured kernel UID/GID,
+fixed root lock path and fixed inherited FD 7, it reads narrowly enumerated
+systemd status properties. The exact unit must be loaded/active/running,
+have no drop-ins or pending daemon reload, and have matching MainPID and
+ExecMainPID in its exact cgroup. The unit fragment, pinned release directory,
+root-owned lock and fixed Node executable are verified again around
+physical-process and lock observation. It returns the expected kernel pin
+for independent ownership evidence; it cannot mint scan readiness, acquire a
+lock, launch/kill a process or grant admission. Root must independently
+approve the unit/artifact digests before using it.
+
+Offline parser negatives reject a legacy or unexpected unit, stale manager
+configuration, mismatched PID/cgroup, unexpected fragment/drop-ins and
+unrecognized properties. This is only a staged input for root publication.
+Real systemd unit installation, protected key/role provisioning and first
+adoption must still be tested using the actual authorized host procedure.

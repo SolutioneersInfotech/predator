@@ -42,15 +42,12 @@ ROLES={
   "TA_API_PAPER_OPERATOR_PASSWORD":"ta_paper_api_operator"},
  "paper":{
   "TA_PAPER_AUTHORITY_PASSWORD":"ta_paper_worker_identity",
-  "TA_PAPER_LINEAR_PASSWORD":"ta_paper_worker_linear",
-  "TA_PAPER_BACKTEST_LINEAR_PASSWORD":"ta_backtest_worker_linear",
-  "TA_PAPER_BACKTEST_REPLAY_PASSWORD":"ta_backtest_worker_replay",
-  "TA_PAPER_OPERATOR_PASSWORD":"ta_paper_worker_operator",
-  "TA_PAPER_FORWARD_PASSWORD":"ta_paper_worker_forward"}
+  "TA_PAPER_LINEAR_PASSWORD":"ta_paper_worker_linear"}
 }
 CONDITIONAL={"TA_DELTA_POLL_PASSWORD":"ta_paper_poll","TA_SPOT_ADMISSION_PASSWORD":"ta_paper_spot_admission"}
 ENV_ROOT="/etc/tradeastra/split"
 SOCKET_ROOT="/run/tradeastra-control"
+READINESS_ROOT="/run/tradeastra-kernel-readiness"
 RELEASE_ROOT="/opt/tradeastra"
 ANCESTORS=("/","/etc","/etc/tradeastra","/run","/opt",RELEASE_ROOT)
 BLOCKERS=(
@@ -59,6 +56,8 @@ BLOCKERS=(
  "split_unit_environment_and_tls_private_custody_unwired",
  "workspace_vault_ciphertext_compatibility_and_key_transition_unverified",
  "complete_api_paper_private_stream_and_protection_parity_unverified",
+ "demo_forward_and_licensed_history_uncomposed",
+ "provider_and_assistant_parity_unverified",
  "actual_identity_group_acl_and_release_proof_unverified",
  "protected_flat_held_first_adoption_and_authorization_required"
 )
@@ -66,7 +65,7 @@ BLOCKERS=(
 def build_plan(attestation,release,closure_digest,socket_gid,paper_gid):
     try:
         require(exact(attestation,("revision","status","services","paper","testnet","actualPrivileges")))
-        require(attestation["revision"]=="b29-split-config.2" and attestation["status"]=="configuration_only" and attestation["actualPrivileges"]=="unverified")
+        require(attestation["revision"]=="b29-split-config.3" and attestation["status"]=="configuration_only" and attestation["actualPrivileges"]=="unverified")
         t=attestation["testnet"];p=attestation["paper"]
         require(exact(t,("configured","requestedArmed","runtimeHealth","physicalOwner")) and t["configured"] is True and type(t["requestedArmed"]) is bool and t["runtimeHealth"]==t["physicalOwner"]=="unverified")
         require(exact(p,("dbPort","flags")) and token(p["dbPort"],r"[1-9][0-9]{0,4}") and int(p["dbPort"])<=65535 and exact(p["flags"],FLAGS) and all(v in ("0","1") for v in p["flags"].values()))
@@ -88,11 +87,12 @@ def build_plan(attestation,release,closure_digest,socket_gid,paper_gid):
         layout.extend((
             {"path":ENV_ROOT,"kind":"directory","uid":0,"gid":0,"mode":0o700},
             {"path":SOCKET_ROOT,"kind":"directory","uid":0,"gid":socket_gid,"mode":0o750},
+            {"path":READINESS_ROOT,"kind":"directory","uid":0,"gid":paper_gid,"mode":0o750},
             {"path":SOCKET_ROOT+"/sockets","kind":"directory","uid":identities["kernel"]["uid"],"gid":socket_gid,"mode":0o750},
             {"path":RELEASE_ROOT+"/"+release,"kind":"directory","uid":0,"gid":None,"mode":None},
             {"path":RELEASE_ROOT+"/.kernel-owner.lock","kind":"file","uid":0,"gid":0,"mode":0o600}))
         layout.extend({"path":v["protectedEnvironmentPath"],"kind":"file","uid":0,"gid":0,"mode":0o600} for v in identities.values())
-        return {"revision":"b29-split-privilege-plan.1","status":"plan_only","activation":"FORBIDDEN","physicalOwner":"unverified",
+        return {"revision":"b29-split-privilege-plan.2","status":"plan_only","activation":"FORBIDDEN","physicalOwner":"unverified",
             "actualDatabasePrivileges":"unverified","release":{"sha":release,"closureDigest":closure_digest,"path":RELEASE_ROOT+"/"+release},
             "dbPort":p["dbPort"],"paperFlags":dict(flags),"requestedArmed":t["requestedArmed"],
             "identities":identities,"socketGroup":{"gid":socket_gid,"memberUids":[identities[s]["uid"] for s in ("kernel","api")]},
@@ -113,6 +113,202 @@ def build_plan(attestation,release,closure_digest,socket_gid,paper_gid):
                 "reconcile_durable_intents_and_venue_state_before_legacy_or_successor_ownership",
                 "restore_only_independently_verified_compatible_legacy_config_and_release_with_approval",
                 "on_any_ambiguous_state_keep_held_never_start_duplicate_owner"]}
+    except Exception:raise PlanRejected() from None
+
+def build_launch_manifest(attestation,release,closure_digest,socket_gid,paper_gid,unit_digests):
+    """Pure first-adoption descriptor; no commands, TLS bytes, OS operations or activation."""
+    plan=build_plan(attestation,release,closure_digest,socket_gid,paper_gid)
+    units={"kernel":_custody.STAGED_KERNEL_UNIT,"api":_custody.STAGED_API_UNIT,
+           "paper":"tradeastra-split-paper.service","supervisor":"tradeastra-split-supervisor.service"}
+    require(exact(unit_digests,units) and all(token(v,r"[a-f0-9]{64}") for v in unit_digests.values()) and
+        len(set(unit_digests.values()))==4)
+    services={}
+    for name,unit in units.items():
+        identity=plan["identities"].get(name)
+        services[name]={"unit":unit,"fragment":"/etc/systemd/system/"+unit,
+          "approvedFragmentDigest":unit_digests[name],"expectedCgroup":"/system.slice/"+unit,
+          "physicalRelease":plan["release"]["path"],"closureDigest":closure_digest,
+          "uid":identity["uid"] if identity else 0,"gid":identity["gid"] if identity else 0,
+          "supplementaryGroups":identity["groups"] if identity else [],
+          "protectedEnvironmentPath":identity["protectedEnvironmentPath"] if identity else None,
+          "roleCredentialNames":identity["roleCredentialNames"] if identity else [],
+          "retainedLockFd":_custody.STAGED_KERNEL_LOCK_FD if name=="kernel" else None,
+          "mainPidProof":"independent_physical_observation_required"}
+    return {"revision":"b29-split-launch-manifest.1","activation":"FORBIDDEN","status":"offline_descriptor_only",
+        "firstAdoptionArtifact":dict(plan["release"]),"services":services,
+        "physicalOwnerLock":_custody.STAGED_KERNEL_LOCK,
+        "physicalPublicationPath":SOCKET_ROOT+"/kernel-owner.json",
+        "scanPublicationPath":READINESS_ROOT+"/paper.json",
+        "privateSocketCustody":"eight_fixed_mtls_listeners_and_independent_key_projection_unverified",
+        "requiredEvidenceInOrder":["protected_flat_hold_and_legacy_physical_exit",
+          "independent_artifact_unit_role_key_and_identity_qualification",
+          "kernel_main_pid_and_retained_fd_verified_before_first_scan",
+          "independent_root_physical_publication",
+          "kernel_first_scan_and_fixed_listener_readiness",
+          "api_current_role_peer_tls_and_ingress_health",
+          "root_scan_challenge_and_fresh_authenticated_publication",
+          "paper_current_role_and_first_scan"],
+        "heartbeatLossDoesNotProveExit":True,"independentApiRelease":"UNVERIFIED_SEPARATE_ARTIFACT_AND_ABI_REQUIRED",
+        "actualOwner":"unverified","blockers":list(plan["blockers"])}
+
+def build_unit_launcher_requirements(attestation,release,closure_digest,socket_gid,paper_gid,unit_digests,executable_digests):
+    """Pure proposed hardening descriptor. Neither systemd configuration,
+    an executable launch entrypoint, nor a trusted loader exists here.
+    Digests are independently supplied approval inputs, never measured here.
+    """
+    try:
+        launch=build_launch_manifest(attestation,release,closure_digest,socket_gid,paper_gid,unit_digests)
+        require(exact(executable_digests,("node","supervisorInterpreter")) and
+            all(token(v,r"[a-f0-9]{64}") for v in executable_digests.values()) and len(set(executable_digests.values()))==2)
+        services={}
+        for name,fixed in launch["services"].items():
+            root=name=="supervisor";kernel=name=="kernel"
+            # These are offline expected settings, not actual unit contents.
+            hardening={"NoNewPrivileges":True,"ProtectSystem":"strict","ProtectHome":True,"PrivateTmp":True,
+                "ProtectKernelTunables":True,"ProtectControlGroups":True,"RestrictSUIDSGID":True,"UMask":"0077",
+                "Restart":"no","KillMode":"control-group","SendSIGKILL":False,"AmbientCapabilities":[]}
+            # The root supervisor's necessary privileges, stop deadlines,
+            # network policy and resource budgets are NOT yet qualified.
+            capability={"status":"unqualified_root_supervisor_review_required","boundingSet":None} if root else {
+                "status":"proposed_unprivileged","boundingSet":[]}
+            writes=([SOCKET_ROOT,READINESS_ROOT] if root else [SOCKET_ROOT+"/sockets"] if kernel else [])
+            runtime={"proposedExecutable":"/usr/bin/python3" if root else "/usr/bin/node",
+                "approvedDigest":executable_digests["supervisorInterpreter" if root else "node"],
+                "actualRuntimeCustody":"unverified"}
+            services[name]={ "unit":fixed["unit"],"fragment":fixed["fragment"],
+                "approvedFragmentDigest":fixed["approvedFragmentDigest"],"expectedCgroup":fixed["expectedCgroup"],
+                "physicalRelease":fixed["physicalRelease"],"closureDigest":fixed["closureDigest"],
+                "uid":fixed["uid"],"gid":fixed["gid"],"supplementaryGroups":fixed["supplementaryGroups"],
+                "workingDirectory":fixed["physicalRelease"],"runtime":runtime,"hardeningExpectation":hardening,
+                "capabilityExpectation":capability,"writableRuntimePaths":writes,
+                "launch":{"runnableEntrypoint":None,"shellOrMutableRelease":False,"automaticSuccessor":False,
+                    "mainPidProof":"independent_current_physical_observation_required",
+                    "stopPolicy":"protected_drain_and_physical_exit_review_required"},
+                "protectedInput":{"path":fixed["protectedEnvironmentPath"],"roleCredentialNames":fixed["roleCredentialNames"],
+                    "loader":"no_database_credentials" if root else "trusted_exact_map_projection_unimplemented",
+                    "ambientEnvironmentAccepted":False,"secretMaterialAccepted":False},
+                "peerMaterial":"trusted_separate_fixed_peer_pin_and_tls_loader_unimplemented" if name in ("kernel","api") else "none",
+                "lockCustody":{"fd":fixed["retainedLockFd"],"path":_custody.STAGED_KERNEL_LOCK if kernel else None,
+                    "precondition":"same_physical_pid_retains_exact_root_owned_lock_before_exec_unimplemented" if kernel else
+                    "independent_read_only_observation" if root else "no_owner_descriptor"},
+                "networkPolicy":"unqualified_fixed_endpoint_and_egress_review_required",
+                "resourcePolicy":"unqualified_co_located_capacity_and_stop_deadline_review_required"}
+        return {"revision":"b29-unit-launcher-requirements.1","status":"offline_expectations_only","activation":"FORBIDDEN",
+            "actualUnitInstallation":"unverified","actualOwner":"unverified","firstAdoptionArtifact":launch["firstAdoptionArtifact"],
+            "independentApiRelease":launch["independentApiRelease"],"services":services,
+            "requiredEvidenceInOrder":launch["requiredEvidenceInOrder"],"heartbeatLossDoesNotProveExit":True,
+            "requiredInterfaces":["trusted_root_approved_unit_executable_and_artifact_custody",
+                "exact_protected_service_map_and_independent_tls_material_loader",
+                "same_pid_retained_kernel_lock_fd7_bootstrap_and_privilege_drop",
+                "reviewed_separate_service_entrypoints_and_supervisor_publication",
+                "effective_db_role_and_identity_acl_qualification",
+                "bounded_network_resource_and_stop_policy_acceptance",
+                "protected_first_adoption_and_rollback_with_physical_exit"],
+            "blockers":launch["blockers"]}
+    except Exception:raise PlanRejected() from None
+
+def compare_unit_launcher_descriptor(attestation,release,closure_digest,socket_gid,paper_gid,unit_digests,executable_digests,observed):
+    """Exact offline comparison, not proof of a loaded or runnable unit.
+    No unknown keys, type coercions, command, or raw environment accepted.
+    """
+    try:
+        expected=build_unit_launcher_requirements(attestation,release,closure_digest,socket_gid,paper_gid,unit_digests,executable_digests)
+        def same(a,b):
+            if type(a) is not type(b):return False
+            if type(a) is dict:return set(a)==set(b) and all(same(a[k],b[k]) for k in a)
+            if type(a) is list:return len(a)==len(b) and all(same(x,y) for x,y in zip(a,b))
+            return a==b
+        require(same(expected,observed))
+        return {"revision":expected["revision"],"status":"matching_offline_unit_launcher_expectations_only",
+            "activation":"FORBIDDEN","actualUnitInstallation":"unverified","actualOwner":"unverified"}
+    except Exception:raise PlanRejected() from None
+
+# Exact reviewed protocol labels are necessary, but not sufficient for a
+# re-pin. Independent content and schema digest qualification is also required.
+API_REPIN_PROTOCOLS={
+ "control.sock":"testnet-control-read.2",
+ "command.sock":"testnet-control-command.1",
+ "retirement.sock":"testnet-control-retirement.1",
+ "refresh.sock":"testnet-control-refresh.1",
+ "admission.sock":"testnet-control-admission.1",
+ "reveal.sock":"testnet-control-reveal.1",
+ "enroll.sock":"testnet-control-enroll.1",
+ "disconnect.sock":"testnet-control-disconnect.1"
+}
+API_REPIN_MAX_OBSERVATION_MS=10000
+
+def compare_independent_api_repin(approval,kernel_pin,kernel_measured,kernel_compatibility,before,after,lock,observed_kernel,observed_api,now_mono_ms):
+    return _compare_independent_api_repin(approval,kernel_pin,kernel_measured,kernel_compatibility,before,after,lock,observed_kernel,observed_api,now_mono_ms,
+        _custody.STAGED_API_UNIT,_custody.STAGED_API_FRAGMENT,None)
+
+def compare_independent_api_slot_repin(approval,kernel_pin,kernel_measured,kernel_compatibility,old_api_pin,before,after,lock,observed_kernel,observed_api,now_mono_ms):
+    """Only two fixed alternating slots. No current-pointer rollback or arbitrary unit."""
+    try:
+        require(type(approval) is dict and approval.get("revision")=="b29-independent-api-slot-repin.1")
+        old=_custody.staged_api_slot_unit(approval.get("fromSlot"));target=_custody.staged_api_slot_unit(approval.get("toSlot"))
+        require(old!=target and exact(old_api_pin,("pid","starttime","cgroup","cwd","exe")) and uint(old_api_pin["pid"]) and old_api_pin["pid"]>1 and uint(old_api_pin["starttime"]) and old_api_pin["starttime"]>0 and old_api_pin["cgroup"]=="/system.slice/"+old)
+        require(before["pin"]["pid"]!=old_api_pin["pid"] and after["pin"]["pid"]!=old_api_pin["pid"])
+        normalized={k:v for k,v in approval.items() if k not in ("fromSlot","toSlot")}
+        normalized["revision"]="b29-independent-api-repin.1"
+        out=_compare_independent_api_repin(normalized,kernel_pin,kernel_measured,kernel_compatibility,before,after,lock,observed_kernel,observed_api,now_mono_ms,
+            target,"/etc/systemd/system/"+target,"/system.slice/"+target)
+        return {**out,"revision":"b29-independent-api-slot-repin.1","fromSlot":approval["fromSlot"],"toSlot":approval["toSlot"]}
+    except Exception:raise PlanRejected() from None
+
+def _compare_independent_api_repin(approval,kernel_pin,kernel_measured,kernel_compatibility,before,after,lock,observed_kernel,observed_api,now_mono_ms,unit,fragment,cgroup):
+    """Offline evidence comparison only. Every expected pin/digest and measured
+    fact must be independently supplied by the trusted reviewer. No host read,
+    unit launch, compatibility inference, receipt issuance, or owner promotion.
+    """
+    try:
+        require(exact(approval,("revision","kernelRelease","kernelClosureDigest","apiRelease","apiClosureDigest",
+            "apiFragmentDigest","apiUid","abiContractDigest","schemaDigest","protocols")))
+        require(approval["revision"]=="b29-independent-api-repin.1" and identity(approval["apiUid"]))
+        require(all(token(approval[k],r"[a-f0-9]{40}") for k in ("kernelRelease","apiRelease")) and
+            approval["kernelRelease"]!=approval["apiRelease"])
+        require(all(token(approval[k],r"[a-f0-9]{64}") for k in ("kernelClosureDigest","apiClosureDigest","apiFragmentDigest","abiContractDigest","schemaDigest")))
+        require(exact(approval["protocols"],API_REPIN_PROTOCOLS) and approval["protocols"]==API_REPIN_PROTOCOLS)
+        compat={"protocols":API_REPIN_PROTOCOLS,"abiContractDigest":approval["abiContractDigest"],"schemaDigest":approval["schemaDigest"]}
+        require(kernel_compatibility==compat)
+        require(exact(kernel_pin,("release","closureDigest","kernelUid","socketGid","kernel","lockFd","lockIdentity")) and
+            kernel_pin["release"]==approval["kernelRelease"] and kernel_pin["closureDigest"]==approval["kernelClosureDigest"] and
+            kernel_pin["lockFd"]==_custody.STAGED_KERNEL_LOCK_FD and approval["apiUid"]!=kernel_pin["kernelUid"])
+        def artifact(value,sha,digest):
+            require(exact(value,("format","release","digest","entries","bytes")) and value["format"]=="tradeastra-kernel-full-artifact-v1" and
+                value["release"]==sha and value["digest"]==digest and uint(value["entries"]) and value["entries"]>0 and uint(value["bytes"]))
+        artifact(kernel_measured,approval["kernelRelease"],approval["kernelClosureDigest"])
+        def pair(v):
+            require(type(v) in (tuple,list) and len(v)==2 and all(uint(x) for x in v) and v[1]>0)
+            return tuple(v)
+        def pin(v):
+            require(exact(v,("pid","starttime","cgroup","cwd","exe")) and uint(v["pid"]) and v["pid"]>1 and uint(v["starttime"]) and v["starttime"]>0)
+            return {**v,"cwd":pair(v["cwd"]),"exe":pair(v["exe"])}
+        def process(v):
+            require(exact(v,("pid","starttime","cgroup","cwd","exe","uids","gids","groups","capEff","capPrm","capInh","noNewPrivs","state")))
+            require(all(type(v[k]) in (tuple,list) and all(uint(x) for x in v[k]) for k in ("uids","gids","groups")) and
+                all(uint(v[k]) for k in ("pid","starttime","capEff","capPrm","capInh","noNewPrivs")))
+            return {**v,"cwd":pair(v["cwd"]),"exe":pair(v["exe"]),"uids":tuple(v["uids"]),"gids":tuple(v["gids"]),"groups":tuple(v["groups"])}
+        def observation(v):
+            require(exact(v,("artifact","unitId","fragmentPath","fragmentDigest","compatibility","releaseIdentity","pin","observedMonoMs")))
+            artifact(v["artifact"],approval["apiRelease"],approval["apiClosureDigest"])
+            require(v["unitId"]==unit and v["fragmentPath"]==fragment and v["fragmentDigest"]==approval["apiFragmentDigest"])
+            require(v["compatibility"]==compat and uint(v["observedMonoMs"]))
+            identity_pair=pair(v["releaseIdentity"]);captured=pin(v["pin"]);require(identity_pair==captured["cwd"] and (cgroup is None or captured["cgroup"]==cgroup))
+            return {**v,"releaseIdentity":identity_pair,"pin":captured}
+        a,b=observation(before),observation(after)
+        require(uint(now_mono_ms) and a["observedMonoMs"]<=b["observedMonoMs"]<=now_mono_ms and
+            now_mono_ms-a["observedMonoMs"]<API_REPIN_MAX_OBSERVATION_MS)
+        require({k:v for k,v in a.items() if k!="observedMonoMs"}=={k:v for k,v in b.items() if k!="observedMonoMs"})
+        retained=pin(kernel_pin["kernel"])
+        require(retained["cwd"]!=b["releaseIdentity"])
+        kp,ap=process(observed_kernel),process(observed_api)
+        require(kp["state"] in ("R","S") and ap["state"] in ("R","S"))
+        require(exact(lock,("pid","starttime","fd","identity","exclusive")))
+        current_lock={**lock,"identity":pair(lock["identity"])}
+        expected={**kernel_pin,"kernel":retained,"lockIdentity":pair(kernel_pin["lockIdentity"]),"apiUid":approval["apiUid"],"api":b["pin"]}
+        require(_custody.verify_custody(expected,kernel_measured,current_lock,kp,ap))
+        return {"revision":"b29-independent-api-repin.1","status":"matching_offline_repin_evidence_only","activation":"FORBIDDEN",
+            "physicalOwner":"unverified","kernelRelease":kernel_pin["release"],"apiRelease":approval["apiRelease"]}
     except Exception:raise PlanRejected() from None
 
 def compare_layout(attestation,release,closure_digest,socket_gid,paper_gid,observed):

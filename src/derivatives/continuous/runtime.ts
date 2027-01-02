@@ -23,6 +23,12 @@ export function recordingSandboxPort(){
 
 export function continuousRuntime(env:NodeJS.ProcessEnv){
     const store=createFuturesStore("PAPER",env,4);
+    return continuousRuntimeFromStore(env,store,(scope,_lease)=>store.paperBroker(scope));
+}
+// Trusted store/leased broker injection for the staged synthetic worker. The
+// legacy construction above keeps its existing broker read and lifecycle.
+export function continuousRuntimeFromStore(env:NodeJS.ProcessEnv,store:ReturnType<typeof createFuturesStore>,
+    brokerRead:(scope:AccountScope,lease:{worker:string;epoch:string})=>Promise<{provider:string;environment:string}>){
     const runner=createFuturesRunner("PAPER",env,undefined,store);
     const paper:PaperEventPort={advance:runner.consume};
     const worker=randomUUID();
@@ -58,7 +64,7 @@ export function continuousRuntime(env:NodeJS.ProcessEnv){
                     failed=false;
                     return 0;
                 }
-                const binding=await store.paperBroker<{provider:string;environment:string}>(scope);
+                const binding=await brokerRead(scope,{worker,epoch:lease.epoch});
                 const profile=paperRegistry.profile(binding.provider,binding.environment);
                 if(!profile.synthetic||!profile.execution||!profile.instruments.includes(m.initialRevision))
                     throw Error("broker_profile_denied");

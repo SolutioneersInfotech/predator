@@ -5,6 +5,7 @@ import {createKernelSessionAuthority} from "./stagedKernelSessionAuthority.js";
 import {createPostgresTestnetStore} from "../testnet/store.js";
 import {createTestnetExecutionService,createTestnetControlService,type AuthorizeScopeFn} from "../testnet/service.js";
 import type {Session} from "../session/authority.js";
+import {listenDeltaGuarded} from "../testnet/privateHints.js";
 import {createExecutionKernelLoop} from "./executionKernel.js";
 import {createControlReadDispatcher} from "./testnetControlReadV2.js";
 import {createCommandDispatcher} from "./testnetControlCommand.js";
@@ -17,6 +18,10 @@ import {createDisconnectDispatcher} from "./testnetControlDisconnect.js";
 import {startPrivateReadServer,startPrivateCommandServer,startPrivateRetirementServer,startPrivateRefreshServer,startPrivateAdmissionServer,startPrivateRevealServer,startPrivateEnrollServer,startPrivateDisconnectServer,bindPrivateReadProtocol,bindPrivateCommandProtocol,bindPrivateRetirementProtocol,bindPrivateRefreshProtocol,bindPrivateAdmissionProtocol,bindPrivateRevealProtocol,bindPrivateEnrollProtocol,bindPrivateDisconnectProtocol} from "./testnetControlUds.js";
 import {crossUidPath,crossUidSocketNames,type CrossUidCustody,type CrossUidSocketName,observeCrossUidCustody,sameCrossUidSocket,type CustodySnapshot} from "./testnetCrossUidPath.js";
 import type {Pool} from "pg";
+import {AsyncLocalStorage} from "node:async_hooks";
+import {createStagedKernelCustodyPolicy,awaitStagedInitialPhysicalCustody} from "./kernelCustodyPolicy.js";
+import type {RetainedKernelOwnerPin} from "./retainedKernelOwner.js";
+import {answerSupervisorOnce,runSupervisorReadinessHeartbeat} from "./kernelSupervisorChannel.js";
 import {validKernelScanChallenge,monotonicMs,challengeMaxAge,scanMaxAge,type KernelScanAnswer} from "./kernelOwnerReceipt.js";
 
 const unavailable=()=>Error("Dedicated TESTNET process unavailable");
@@ -44,7 +49,7 @@ type Bind=(name:CrossUidSocketName,dispatch:Dispatch)=>Promise<Bound>;
 type Peer=Readonly<{ca:Buffer;cert:Buffer;key:Buffer;peerFingerprint256:string}>;
 type Options={env:NodeJS.ProcessEnv;origin:string;custody:CrossUidCustody;peer:Peer;
     ownerLost:AbortSignal;shutdown:AbortSignal;verifyExternalOwner:()=>Promise<true>;
-    transport:typeof fetch;controls?:Readonly<{enroll:boolean;reveal:boolean;disconnect:boolean}>;wait?:(signal:AbortSignal)=>Promise<unknown>};
+    transport:typeof fetch;installedPrivateHints?:true;controls?:Readonly<{enroll:boolean;reveal:boolean;disconnect:boolean}>;wait?:(signal:AbortSignal)=>Promise<unknown>};
 const fixedStarters={"control.sock":startPrivateReadServer,"command.sock":startPrivateCommandServer,"retirement.sock":startPrivateRetirementServer,
  "refresh.sock":startPrivateRefreshServer,"admission.sock":startPrivateAdmissionServer,"reveal.sock":startPrivateRevealServer,"enroll.sock":startPrivateEnrollServer,
  "disconnect.sock":startPrivateDisconnectServer};
@@ -64,7 +69,7 @@ export async function bindDedicatedKernelListener(custody:CrossUidCustody,peer:P
       if(!sameCrossUidSocket(observed,current))throw unavailable();
     }};
 }
-function compose(options:Options,fixtureBind?:Bind){
+function compose(options:Options,fixtureBind?:Bind,physicalPolicy?:ReturnType<typeof createStagedKernelCustodyPolicy>){
   const env=projectDedicatedProcessEnvironment(options.env),origin=options.origin;
   let parsed:URL;try{parsed=new URL(origin);}catch{throw unavailable();}
   if(parsed.protocol!=="https:"||parsed.origin!==origin)throw unavailable();
@@ -78,7 +83,7 @@ function compose(options:Options,fixtureBind?:Bind){
   let pool:Pool|undefined,store:ReturnType<typeof createPostgresTestnetStore>|undefined;
   let session:Awaited<ReturnType<typeof createKernelSessionAuthority>>|undefined,attester:Awaited<ReturnType<typeof createTestnetRetirementAttester>>|undefined,authority:Awaited<ReturnType<typeof createTestnetScopeAuthority>>|undefined;
   let control:ReturnType<typeof createTestnetControlService>|undefined,execution:ReturnType<typeof createTestnetExecutionService>|undefined,loop:ReturnType<typeof createExecutionKernelLoop>|undefined;
-  let startup:Promise<void>|undefined,closing:Promise<void>|undefined,ordinary=0,command=0;
+  let startup:Promise<void>|undefined,closing:Promise<void>|undefined,readinessExchange:Promise<boolean>|undefined,ordinary=0,command=0;
   const active=()=>{if(signal.aborted)throw unavailable();};
   async function checkOwner(){
     active();let timer:ReturnType<typeof setTimeout>|undefined;
@@ -90,7 +95,27 @@ function compose(options:Options,fixtureBind?:Bind){
   async function checkStorage(){
     await checkOwner();if(!pool)throw unavailable();await validateDedicatedTestnetKernelPool(pool);active();
   }
-  const guardedTransport:typeof fetch=async(input,init)=>{await checkStorage();active();return transport(input,init);};
+  // Only the explicitly staged physical factory installs this context.
+  // The service classifies candle intents before entering it; protective
+  // exits and reconciliation do not enter it. No inference from HTTP body.
+  const newAdmission=new AsyncLocalStorage<true>();
+  const fresh=()=>!signal.aborted&&physicalPolicy?.observe().freshAdmissionEvidence===true;
+  const stagedAdmission=physicalPolicy?Object.freeze({fresh,
+    dispatch:async<T>(work:()=>Promise<T>)=>{
+      if(!fresh())throw unavailable();
+      return newAdmission.run(true,work);
+    }}):undefined;
+  const guardedTransport:typeof fetch=async(input,init)=>{
+     await checkStorage();
+     if(physicalPolicy)await checkOwner();
+     active();
+     // Final evidence check occurs AFTER asynchronous storage and owner checks
+     // and directly before the physical transport invocation. A denied local
+     // dispatch remains conservative journal ambiguity unless the existing
+     // service has an exact durable local-abort proof.
+     if(newAdmission.getStore()===true&&!fresh())throw unavailable();
+     return transport(input,init);
+  };
   function guard(name:CrossUidSocketName,dispatch:Dispatch):Dispatch{
     // Reserve command admission separately from long ordinary work. Never
     // build an unbounded queue across the eight individually bounded ABIs.
@@ -122,8 +147,9 @@ function compose(options:Options,fixtureBind?:Bind){
     session=await createKernelSessionAuthority(env.session);active();
     attester=await createTestnetRetirementAttester(env.attestation);active();
     store=createPostgresTestnetStore(pool,undefined,{retirementAttestation:"narrow"});
-    control=createTestnetControlService(env.execution,store,guardedTransport);
-    execution=createTestnetExecutionService(env.execution,store,guardedTransport);
+    control=createTestnetControlService(env.execution,store,guardedTransport,Date.now,stagedAdmission);
+    if(options.installedPrivateHints&&!physicalPolicy)throw unavailable();
+    execution=createTestnetExecutionService(env.execution,store,guardedTransport,Date.now,options.installedPrivateHints?listenDeltaGuarded:undefined,stagedAdmission);
     const auth={
       readPassive:async(token:string)=>{await checkStorage();const s=await session!.readPassive(token);active();return s;},
       withSession:async<T>(token:string,expected:Session,fn:()=>Promise<T>,account?:string)=>{
@@ -176,20 +202,14 @@ function compose(options:Options,fixtureBind?:Bind){
   async function cleanup(){
     await startup?.catch(()=>{});loop?.stop();let failed=false;
     for(const handle of [...listeners].reverse())try{await handle.close();}catch{failed=true;}
-    await Promise.allSettled([...pending]);
+    await Promise.allSettled([...pending,...(readinessExchange?[readinessExchange]:[])]);
     for(const dispose of [()=>loop?.join(),()=>control?.close(),()=>execution?.close(),()=>store?store.close():pool?.end(),()=>attester?.close(),()=>session?.close(),()=>authority?.close()])try{await dispose();}catch{failed=true;}
     stage="closed";lastScan=0;lastScanMono=0;signal.removeEventListener("abort",onAbort);if(failed)throw unavailable();
   }
   function close(){if(closing)return closing;closing=Promise.resolve().then(cleanup);stop.abort();loop?.stop();return closing;}
   function onAbort(){void close().catch(()=>{});}
   signal.addEventListener("abort",onAbort,{once:true});
-  return Object.freeze({
-    async start(){if(stage!=="idle")throw unavailable();stage="starting";startup=initialize();try{await startup;}catch{await close().catch(()=>{});throw unavailable();}},
-    close,
-    // Local scan response only. An external root supervisor must bind the
-    // response to the pinned physical process through its authenticated local
-    // channel; this function cannot attest ownership or mint a PAPER receipt.
-    async respondToSupervisorChallenge(challenge:unknown):Promise<KernelScanAnswer|null>{
+  async function respondToSupervisorChallenge(challenge:unknown):Promise<KernelScanAnswer|null>{
       try{
         if(fixtureBind||stage!=="running"||!validKernelScanChallenge(challenge))return null;
         const accepted={...challenge};await checkStorage();
@@ -199,6 +219,19 @@ function compose(options:Options,fixtureBind?:Bind){
           now<accepted.issuedMonoMs||now-accepted.issuedMonoMs>=challengeMaxAge)return null;
         return Object.freeze({...accepted,scanMonoMs:scan,observedMonoMs:now});
       }catch{return null;}
+    }
+  return Object.freeze({
+    async start(){if(stage!=="idle")throw unavailable();stage="starting";startup=initialize();try{await startup;}catch{await close().catch(()=>{});throw unavailable();}},
+    close,
+    // Local scan response only. An external root supervisor must bind the
+    // response to the pinned physical process through its authenticated local
+    // channel; this function cannot attest ownership or mint a PAPER receipt.
+    respondToSupervisorChallenge,
+    async answerRootSupervisorOnce(){
+      if(fixtureBind||stage!=="running"||signal.aborted||readinessExchange)return false;
+      const work=answerSupervisorOnce(custody,signal,respondToSupervisorChallenge);
+      readinessExchange=work;
+      try{return await work;}finally{if(readinessExchange===work)readinessExchange=undefined;}
     },
     async observeLocalReadiness(){
       // Nonsecret diagnostics only; never mint a PAPER worker physical owner
@@ -216,3 +249,44 @@ export function createDedicatedTestnetProcess(options:Options){return compose(op
 // Explicitly unverified offline harness. No actual socket readiness can be
 // claimed via a synthetic binder; production factory has no binder override.
 export function createDedicatedTestnetProcessFixture(options:Options,fixtureBind:Bind){return compose(options,fixtureBind);}
+
+
+// Explicit staged wrapper, not an active entrypoint. A supervisor read outage
+// merely withholds PAPER readiness; actual owner loss remains independently
+// enforced by the underlying kernel process, not inferred from the response.
+export function createStagedDedicatedTestnetWithHeartbeat(options:Options){
+ return withHeartbeat(options,(o)=>createDedicatedTestnetProcess(o));
+}
+function withHeartbeat(options:Options,construct:(o:Options)=>ReturnType<typeof createDedicatedTestnetProcess>,initial?:(signal:AbortSignal)=>Promise<boolean>){
+ const stop=new AbortController(),signal=AbortSignal.any([options.shutdown,options.ownerLost,stop.signal]);
+ const kernel=construct({...options,shutdown:signal});
+ let heartbeat:Promise<void>|undefined;
+ let started=false;
+ return Object.freeze({
+  async start(){
+   if(started||signal.aborted)throw unavailable();started=true;
+   if(initial&&!(await initial(signal)))throw unavailable();
+   if(signal.aborted)throw unavailable();
+   await kernel.start();
+   if(!signal.aborted)heartbeat=runSupervisorReadinessHeartbeat(signal,()=>kernel.answerRootSupervisorOnce());
+  },
+  async close(){
+   stop.abort();
+   try{await heartbeat;}finally{await kernel.close();}
+  },
+  observeLocalReadiness:kernel.observeLocalReadiness
+ });
+}
+
+// Separate staged factory, never called by the deployed API or worker. The
+// pin is fixed host custody evidence, not a callback able to elect an owner.
+// A fresh root receipt is necessary for startup; a retained proof may later
+// sustain the same holder, only while it continues to pass local custody.
+export function createStagedPhysicalDedicatedTestnet(options:Omit<Options,"verifyExternalOwner">,pin:RetainedKernelOwnerPin){
+ const policy=createStagedKernelCustodyPolicy(pin);
+ const owner=async():Promise<true>=>{
+   if(!policy.observe().retainExistingOwner)throw unavailable();
+   return true;
+ };
+ return withHeartbeat({...options,verifyExternalOwner:owner},o=>compose(o,undefined,policy),signal=>awaitStagedInitialPhysicalCustody(policy,signal));
+}

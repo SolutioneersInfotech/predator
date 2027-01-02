@@ -41,7 +41,7 @@ function scopedId(scope:Scope,user:string,key:string,command:string) {
 }
 type RunHeader={state:"queued"|"running"|"complete"|"failed"|"canceled";cursor:number;runHash:string;updatedAt:string};
 
-type StagedDemoPorts={replay:ReturnType<typeof replayStore>;stores:Record<Mode,ReturnType<typeof demoStore>>};
+type StagedDemoPorts={replay:ReturnType<typeof replayStore>;stores:Record<Mode,ReturnType<typeof demoStore>>;authorizePortfolio?:(token:string,session:Session)=>Promise<boolean>};
 export async function demoRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof createSessionAuthority>,staged?:StagedDemoPorts) {
     const router=express.Router(),replay=staged?staged.replay:replayStore(env,true),operator=staged?undefined:paperOperator(env,true),worker=staged?undefined:paperWorker(env,true);
     const stores=staged?staged.stores:{PAPER:demoStore(env,"PAPER"),BACKTEST:demoStore(env,"BACKTEST")};
@@ -228,6 +228,10 @@ export async function demoRouter(env:NodeJS.ProcessEnv,auth:ReturnType<typeof cr
     });
     router.get("/modes/:mode/accounts/:accountId/portfolio",async(req,res)=>{
         const ctx=await paper(req,res),data=await projection(ctx);
+        // Read only; the staged API rechecks current authority after the
+        // dedicated scoped database read, without holding a session lock
+        // through that read. Revocation must not disclose a stale projection.
+        if(staged?.authorizePortfolio&&!await staged.authorizePortfolio(ctx.token,res.locals.session)) return fail(403);
         if(!data) return fail(404);
         json(res,"Portfolio",portfolio(data,ctx.scope));
     });

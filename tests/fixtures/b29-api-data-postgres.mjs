@@ -11,7 +11,7 @@ import {Client} from "pg";
 import {verifier} from "../../db/scripts/admin.mjs";
 import {createStagedApiIdentityPorts,stagedApiIdentityRoles} from "../../src/runtime/stagedApiIdentity.ts";
 import {createStagedApiDataPorts,stagedApiDataRoles,apiDataReadWrappers,apiDataWrapperOwner} from "../../src/runtime/stagedApiDataPorts.ts";
-import {assembleStagedApi} from "../../src/runtime/stagedApiComposition.ts";
+import {assembleStagedApiWithInstalledTickerFixture} from "../../src/runtime/stagedApiComposition.ts";
 import {futuresRouter} from "../../src/derivatives/api/router.ts";
 import {bindSessionAccounts,experiment,draftTerms} from "../../src/demo/profile.ts";
 import {syntheticExperiment} from "../../src/backtest/synthetic.ts";
@@ -19,7 +19,11 @@ import {createBacktest} from "../../src/backtest/engine.ts";
 import {configHash,strategy as paperStrategy,policy as paperPolicy} from "../../src/paper/config.ts";
 import {hash} from "../../src/backtest/manifest.ts";
 import express from "express";
-import {request as httpRequest} from "node:http";
+import {request as httpRequest,createServer as httpServer} from "node:http";
+import {once} from "node:events";
+import WebSocket from "ws";
+import {rehearseIndependentCombinedServices} from "./b29-combined-service-handover.mjs";
+import {serveHostCompositionHandoff} from "./b29-host-composition-handoff.mjs";
 const bin=realpathSync(process.argv[2]??"");assert.equal(process.argv.length,3);
 const root=realpathSync(new URL("../../",import.meta.url)),tmp=realpathSync(mkdtempSync(join(tmpdir(),"b29-api-identity-"))),data=join(tmp,"data");
 const pw=()=>randomBytes(32).toString("hex"),adminPassword=pw();
@@ -161,18 +165,110 @@ try{
  // explicitly mocked; real split-UID mTLS is a separate hosted rehearsal.
  await dataPorts.close();await ports.close();
  ports=await createStagedApiIdentityPorts(env);dataPorts=await createStagedApiDataPorts(env);
- const stagedEnv={...env,TA_ORIGIN:"https://tradeastra.solutioneers.in",TA_OIDC_ISSUER:"https://auth.solutioneers.in",TA_OIDC_CLIENT_ID:"fixture-web",
-  TA_MARKET_PICKS:"1",TA_INTELLIGENCE_PICKS:"1",TA_ONCHAIN_SPOT_PICKS:"1",TA_SYNTHETIC_PICKS:"1",TA_STRATEGY_SIMULATION:"1"};
+ let intelligenceNow=Math.floor(Date.now()/300000)*300000+5000;
+ const intelligenceProduct={provider:"delta-india",environment:"india-testnet",symbol:"BTCUSD",market:"crypto",kind:"perpetual",
+  instrumentKey:"a".repeat(64),revision:"b".repeat(64),underlying:"BTC",historyEligible:true};
+ const intelligenceGrant={...intelligenceProduct,tenantId:a.tenantId,memberId:a.memberId,newsName:"Bitcoin",newsDisplay:true,aiProcessing:false,aiProviders:[],
+  analysis:true,retention:true,display:true,expiresAt:intelligenceNow+3600000,frames:["5m","1m","15m"]};
+ // The explicit fixture-only assembly below supplies synthetic rights and a
+ // fake news key. The actual split profile still rejects these fields.
+ const stagedEnv={...env,TA_ORIGIN:"https://tradeastra.solutioneers.in",TA_OIDC_ISSUER:"https://auth.solutioneers.in",TA_OIDC_CLIENT_ID:"fixture-web",TA_WORKSPACE_SECRET_KEY:pw(),
+  TA_MARKET_PICKS:"1",TA_INTELLIGENCE_PICKS:"1",TA_ONCHAIN_SPOT_PICKS:"1",TA_SYNTHETIC_PICKS:"1",TA_STRATEGY_SIMULATION:"1",
+  TA_INTELLIGENCE_GRANTS:JSON.stringify([intelligenceGrant]),NEWS_API_KEY:pw(),TA_NEWS_DISCOVERY_PROVIDER:"newsapi",TA_NEWS_ANALYSIS_PROVIDER:"none",TA_INTELLIGENCE_AI_PER_HOUR:"0"};
  const health={fresh:false,state:"disconnected",lastVerifiedAt:null,failures:0,retryAt:null};
- const calls=[];let available=true;
+ const calls=[],watchCalls=[],astraCalls=[];let astraStamp,astraEntered,astraRelease,holdAstra=false;let available=true,marker="a".repeat(64),peerBarrier,peerEntered,releaseHealthy;
  const noMutation=async()=>{throw Error("Unexpected fixture mutation");};
- const clientsMock={read:async r=>{calls.push(r);assert.equal(r.operation,"sync-health");return {ok:true,value:health};},
+ const clientsMock={read:async r=>{
+  if(r.operation==="watch-watermark"){watchCalls.push(r);return {ok:true,value:marker};}
+  if(["watermark","account-proof","broker"].includes(r.operation)){
+   astraCalls.push(r);
+   const current=await ports.auth.readPassive(r.token);
+   assert.equal(Object.hasOwn(r,"tenantId"),false);assert.equal(Object.hasOwn(r,"memberId"),false);
+   if(!current||current.tenantId!==a.tenantId||current.userId!==a.memberId)return {ok:false,code:"forbidden"};
+   if(r.operation==="watermark")return {ok:true,value:"d".repeat(64)};
+   if(r.operation==="account-proof")return {ok:true,value:{generation:"1",stamp:astraStamp}};
+   if(holdAstra){astraEntered();await new Promise(resolve=>astraRelease=resolve);}
+   return {ok:true,value:{provider:"delta-india",environment:"india-testnet",mode:"TESTNET",state:"connected",enrolled:true,accountHint:"fixture-opaque-not-for-display",
+    lastVerifiedAt:astraStamp,lastError:null,balances:[{asset:"USD",balance:"123.45",available:"4.33",blockedMargin:"0"}],positions:[],orders:[],fills:[],
+    instruments:[{id:"17",symbol:"BTCUSD",kind:"perpetual_futures",tick:"0.5",lot:"0.001",settlementCurrency:"USD",markPrice:"40000",maxLeverage:"10"}],
+    pnl:{unrealized:null,realized:null,currency:null}}};
+  }
+  calls.push(r);assert.equal(r.operation,"sync-health");return {ok:true,value:health};},
   command:noMutation,admission:noMutation,retirement:noMutation,refresh:noMutation,reveal:noMutation,enroll:noMutation,disconnect:noMutation};
- const issuerMock={clientId:"fixture-web",authorizationEndpoint:"https://auth.solutioneers.in/authorize",exchange:async()=>({issuer:a.issuer,subject:a.subject,tenantId:a.tenantId})};
- composition=await assembleStagedApi(stagedEnv,ports,dataPorts,clientsMock,issuerMock,async()=>{if(!available)throw Error("fixture unavailable");});
- const composedServer=await new Promise(resolve=>{const s=composition.app.listen(0,"127.0.0.1",()=>resolve(s));});
+ let apiOperational=false,pauseExchange=false,exchangeEntered,exchangeRelease,pauseMutation=false,mutationEntered,mutationRelease;
+ const issuerMock={clientId:"fixture-web",authorizationEndpoint:"https://auth.solutioneers.in/authorize",exchange:async()=>{
+   if(pauseExchange){exchangeEntered();await new Promise(resolve=>exchangeRelease=resolve);}
+   return {issuer:a.issuer,subject:a.subject,tenantId:a.tenantId};
+ }};
+ const fixtureIdentity={...ports,auth:{...ports.auth,async withSession(...args){
+   if(pauseMutation){mutationEntered();await new Promise(resolve=>mutationRelease=resolve);}
+   return ports.auth.withSession(...args);
+ }}};
+ // Every provider request stays in this deterministic mock. No live
+ // credentials, browser exchange, WebSocket, quote or order reaches a venue.
+ const providerCalls=[],fixtureSecret=pw(),fixtureToken=pw(),fixtureAccount="U1";
+ let marketEntered,marketRelease,holdMarket=false;
+ let intelligenceEntered,intelligenceRelease,holdIntelligence=false,discoveryCount=0,historyCount=0,newsCount=0,sourceClosed=false;
+ const intelligenceSource={
+  async discover(){discoveryCount++;return [intelligenceProduct];},
+  resolve(key,revision){assert.equal(key,intelligenceProduct.instrumentKey);assert.equal(revision,intelligenceProduct.revision);return intelligenceProduct;},
+  async history(product,frame,start,end){
+   historyCount++;assert.equal(product,intelligenceProduct);
+   if(holdIntelligence){intelligenceEntered();await new Promise(resolve=>intelligenceRelease=resolve);}
+   const step=frame==="5m"?300000:60000;assert.equal(end-start,80*step);
+   return {missing:[],candles:Array.from({length:80},(_,i)=>{const opensAt=start+i*step,price=String(100+i);
+    return {product,resolution:frame,opensAt,closesAt:opensAt+step,availableAt:intelligenceNow,basis:"traded",finality:"closed_at_retrieval",open:price,low:price,high:price,close:price};})};
+  },close(){sourceClosed=true;}
+ };
+ const providerMock=async(input,init)=>{
+  const url=new URL(input),method=init?.method??"GET";providerCalls.push([url.origin,url.pathname,method]);
+  assert.equal(init?.redirect,"error");
+  if(url.hostname==="newsapi.org"){
+   assert.equal(method,"GET");newsCount++;
+   return Response.json({status:"ok",articles:[{title:"Bitcoin market update",source:{name:"Fixture publisher"},description:"Bitcoin prices advanced.",url:"https://publisher.invalid/story",publishedAt:new Date(intelligenceNow-60000).toISOString()}]});
+  }
+  if(url.origin==="https://api.upstox.com"){
+   if(url.pathname==="/v2/login/authorization/token"){
+    assert.equal(method,"POST");assert.equal(init.body.get("client_secret"),fixtureSecret);
+    return Response.json({user_id:fixtureAccount,access_token:fixtureToken});
+   }
+   assert.equal(method,"GET");assert.equal(init.headers.Authorization,"Bearer "+fixtureToken);
+   if(url.pathname==="/v2/user/profile")return Response.json({status:"success",data:{broker:"UPSTOX",user_id:fixtureAccount,is_active:true}});
+   if(url.pathname==="/v2/instruments/search")return Response.json({status:"success",data:[{instrument_key:"NSE_EQ|INE002A01018",exchange:"NSE",segment:"NSE_EQ",isin:"INE002A01018",trading_symbol:"RELIANCE",instrument_type:"EQ",tick_size:"5",lot_size:"1"}],meta_data:{page:{page_number:1,total_pages:1}}});
+  }
+  if(url.origin==="https://cdn-ind.testnet.deltaex.org"){
+   assert.equal(method,"GET");assert.equal(init.headers,undefined);
+   if(url.pathname==="/v2/tickers")return Response.json({success:true,result:[{symbol:"BTCUSD",contract_type:"perpetual_futures",underlying_asset_symbol:"BTC",close:"100",timestamp:String((Date.now()-1000)*1000)}]});
+   if(url.pathname==="/v2/history/candles"){
+    if(holdMarket){marketEntered();await new Promise(resolve=>marketRelease=resolve);}
+    return Response.json({success:true,result:[{time:Number(url.searchParams.get("start")),open:"100",high:"102",low:"99",close:"101",volume:"1"}]});
+   }
+  }
+  throw Error("Unexpected fixture provider request");
+ };
+ // Pause only the fixture wrapper AFTER the actual dedicated PG projection.
+ // This isolates the real revocation/read race without changing any database
+ // grants, requests, or production code paths.
+ let holdPortfolio=false,portfolioEntered,portfolioRelease;
+ const fixtureData={...dataPorts,demo:mode=>{
+  const store=dataPorts.demo(mode);
+  if(mode!=="PAPER")return store;
+  return {...store,read:async(...args)=>{
+   const result=await store.read(...args);
+   if(holdPortfolio&&args[1]==="paper"){
+    portfolioEntered();await new Promise(resolve=>portfolioRelease=resolve);
+   }
+   return result;
+  }};
+ }};
+ let tickerClosed=false;const tickerWatches=[];
+ const tickerFixture={watch(symbols){assert.ok(symbols.length<=32&&symbols.every(s=>s==="BTCUSD"));tickerWatches.push([...symbols]);},
+  latest(symbol){assert.equal(symbol,"BTCUSD");const at=Date.now();return {symbol,price:"101",at,sourceMicros:String(at*1000)};},
+  status:()=>({connection:"connected",subscriptions:1,fresh:1}),close(){tickerClosed=true;}};
+ composition=await assembleStagedApiWithInstalledTickerFixture(stagedEnv,fixtureIdentity,fixtureData,clientsMock,issuerMock,async()=>{if(peerBarrier){peerEntered?.();await peerBarrier;}if(!available)throw Error("fixture unavailable");},providerMock,tickerFixture,intelligenceSource,()=>intelligenceNow,()=>apiOperational);
+ let composedServer=await new Promise(resolve=>{const s=composition.app.listen(0,"127.0.0.1",()=>resolve(s));});
  try{
-  const base="http://127.0.0.1:"+composedServer.address().port;
+  let base="http://127.0.0.1:"+composedServer.address().port;
   const ingress={Host:"tradeastra.solutioneers.in","X-Forwarded-Proto":"https"};
   // Node Fetch intentionally rewrites Host; use raw loopback HTTP to exercise
   // the exact HTTPS reverse-proxy ingress contract without changing it.
@@ -189,6 +285,17 @@ try{
   assert.equal((await anonymous("/api/v1/session")).status,401);
   const readyResponse=await anonymous("/health");assert.equal(readyResponse.status,200);
   assert.deepEqual(await readyResponse.json(),{status:"ready",scope:"staged_api_fixture",databaseRoles:"verified",privateTransport:"fixture_unverified",live:false,productionActivated:false,executionHealth:"unverified"});
+  assert.equal((await anonymous("/api/v1/auth/login")).status,503);
+  assert.equal((await get("/api/v1/session")).status,503);
+  const unavailableMutation=await post("/api/v1/profile",{displayName:"must not write"});assert.equal(unavailableMutation.status,503);
+  apiOperational=true;
+  const interruptedLogin=await anonymous("/api/v1/auth/login");assert.equal(interruptedLogin.status,303);
+  const interruptedCookie=interruptedLogin.headers.get("set-cookie").split(";")[0],interruptedState=new URL(interruptedLogin.headers.get("location")).searchParams.get("state");
+  pauseExchange=true;const enteredExchange=new Promise(resolve=>exchangeEntered=resolve);
+  const interrupted=local("/api/v1/auth/callback?code=synthetic&state="+encodeURIComponent(interruptedState),{headers:{...ingress,Cookie:interruptedCookie}});
+  await enteredExchange;apiOperational=false;exchangeRelease();pauseExchange=false;
+  const heldLogin=await interrupted;assert.equal(heldLogin.status,503);assert.equal(heldLogin.headers.get("location"),null);assert.equal(heldLogin.headers.get("set-cookie"),null);
+  apiOperational=true;
   // Existing one-use login/callback is exercised without external issuer.
   const login=await anonymous("/api/v1/auth/login");assert.equal(login.status,303);
   const loginCookie=login.headers.get("set-cookie").split(";")[0];
@@ -207,6 +314,11 @@ try{
   assert.equal((await post("/api/v1/profile",{displayName:"Synthetic scoped API"})).status,403);
   assert.equal((await post("/api/v1/profile",{displayName:"Synthetic scoped API"},csrf)).status,200);
   assert.equal((await (await get("/api/v1/profile")).json()).displayName,"Synthetic scoped API");
+  pauseMutation=true;const enteredMutation=new Promise(resolve=>mutationEntered=resolve);
+  const interruptedMutation=post("/api/v1/profile",{displayName:"must not persist after withdrawal"},csrf);
+  await enteredMutation;apiOperational=false;mutationRelease();pauseMutation=false;
+  const heldMutation=await interruptedMutation;assert.equal(heldMutation.status,503);assert.equal((await heldMutation.json()).retryable,true);
+  apiOperational=true;assert.equal((await (await get("/api/v1/profile")).json()).displayName,"Synthetic scoped API");
   for(const mode of ["PAPER","BACKTEST"]){
    const response=await get("/api/v1/futures/"+mode+"/resources");assert.equal(response.status,200);assert.ok(Array.isArray((await response.json()).items));
   }
@@ -214,11 +326,159 @@ try{
    const response=await get(path,csrf);assert.equal(response.status,200,path);
    assert.equal(response.headers.get("cache-control")?.includes("no-store"),true);
   }
-  const access=await get("/api/v1/workspace-access");assert.equal(access.status,200);assert.equal((await access.json()).protectedStorage,false);
+  const portfolioPath="/api/v1/modes/PAPER/accounts/"+a.accounts.PAPER+"/portfolio";
+  const portfolioResponse=await get(portfolioPath);assert.equal(portfolioResponse.status,200);
+  const portfolio=await portfolioResponse.json();
+  assert.deepEqual(portfolio.scope,{tenantId:a.tenantId,accountId:a.accounts.PAPER,mode:"PAPER"});
+  assert.ok(Array.isArray(portfolio.balances));
+  assert.equal(portfolioResponse.headers.get("cache-control"),"no-store");
+  assert.equal((await anonymous(portfolioPath)).status,401);
+  assert.equal((await get(portfolioPath.replace(a.accounts.PAPER,b.accounts.PAPER))).status,404);
+  const separate=await ports.auth.issue(a.issuer,a.subject,a.tenantId);
+  const pendingPortfolioEntered=new Promise(resolve=>portfolioEntered=resolve);holdPortfolio=true;
+  const pendingPortfolio=get(portfolioPath,{Cookie:"__Host-ta_session="+separate.token});
+  await Promise.race([pendingPortfolioEntered,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error("portfolio checkpoint unavailable")),5000);t.unref();})]);
+  await ports.auth.revoke(separate.token,separate.session.csrfToken);
+  portfolioRelease();holdPortfolio=false;
+  const revokedPortfolio=await pendingPortfolio;assert.equal(revokedPortfolio.status,403);
+  assert.equal(Object.hasOwn(await revokedPortfolio.json(),"balances"),false);
+  // Neither production nor stage currently has a RiskStreamSource for
+  // risk.decision snapshots. Do not infer a snapshot from the watch digest.
+  assert.equal(providerCalls.length,0);assert.equal(calls.length,0);
+  // Actual session/origin/CSRF HTTP and dedicated PAPER read path, plus
+  // fixed private TESTNET read mock. No provider is eligible in this stage.
+  const ask="/api/v1/copilot/ask",paperQuestion={mode:"paper",accountId:a.accounts.PAPER,provider:"synthetic-primary",question:"Show my bots"};
+  assert.equal((await post(ask,paperQuestion)).status,403);
+  assert.equal((await post(ask,{...paperQuestion,accountId:b.accounts.PAPER},csrf)).status,403);
+  assert.equal((await post(ask,{...paperQuestion,tenantId:b.tenantId},csrf)).status,422);
+  const paperAnswer=await post(ask,paperQuestion,csrf);assert.equal(paperAnswer.status,200);
+  const paperBody=await paperAnswer.json();assert.equal(paperBody.source,"paper");assert.match(paperBody.summary,/Synthetic PAPER/);
+  const forbidden=await post(ask,{mode:"testnet",question:"cancel all orders"},csrf);
+  assert.equal(forbidden.status,200);assert.equal((await forbidden.json()).topic,"blocked");
+  const noModel=await post(ask,{mode:"testnet",question:"cash tied",useAI:true},csrf);
+  assert.equal(noModel.status,200);assert.equal((await noModel.json()).routing,"unavailable");
+  const technical=await post(ask,{mode:"testnet",question:"Analyse BTCUSD weekly",research:true},csrf);
+  assert.equal(technical.status,200);assert.equal((await technical.json()).rows.length,0);
+  assert.equal(astraCalls.length,0);assert.equal(providerCalls.length,0);
+  astraStamp=new Date().toISOString();
+  const margin={mode:"testnet",question:"How much margin is blocked?"};
+  const answer=await post(ask,margin,csrf);assert.equal(answer.status,200);
+  const detail=await answer.json();assert.equal(detail.source,"testnet");assert.equal(detail.routing,"local");assert.equal(detail.observedAt,astraStamp);
+  assert.equal(detail.rows.length,1);assert.match(detail.rows[0].value,/123.45/);
+  assert.ok(!JSON.stringify(detail).includes("fixture-opaque-not-for-display"));
+  assert.equal(answer.headers.get("cache-control"),"private, no-store");
+  assert.deepEqual(astraCalls.map(r=>r.operation),["watermark","account-proof","broker","account-proof","watermark"]);
+  assert.ok(astraCalls.every(r=>r.token===issued.token&&r.sessionRevision===session.sessionRevision));
+  const foreignAstra=await ports.auth.issue(b.issuer,b.subject,b.tenantId);
+  const otherAstra=await post(ask,margin,{Cookie:"__Host-ta_session="+foreignAstra.token,"X-CSRF-Token":foreignAstra.session.csrfToken});
+  assert.ok([401,403].includes(otherAstra.status));assert.equal(Object.hasOwn(await otherAstra.json(),"rows"),false);
+  const revokeAstra=await ports.auth.issue(a.issuer,a.subject,a.tenantId);
+  const pendingAstraEntered=new Promise(resolve=>astraEntered=resolve);holdAstra=true;astraStamp=new Date().toISOString();
+  const pendingAstra=post(ask,margin,{Cookie:"__Host-ta_session="+revokeAstra.token,"X-CSRF-Token":revokeAstra.session.csrfToken});
+  await Promise.race([pendingAstraEntered,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error("Astra checkpoint unavailable")),5000);t.unref();})]);
+  await ports.auth.revoke(revokeAstra.token,revokeAstra.session.csrfToken);
+  astraRelease();holdAstra=false;
+  const revokedAstra=await pendingAstra;assert.ok([401,403].includes(revokedAstra.status));
+  assert.equal(Object.hasOwn(await revokedAstra.json(),"rows"),false);
+  assert.equal(providerCalls.length,0);assert.equal(calls.length,0);
+  const access=await get("/api/v1/workspace-access");assert.equal(access.status,200);assert.equal((await access.json()).protectedStorage,true);
   assert.equal((await post("/api/v1/demo/paper/"+b.accounts.PAPER+"/advance",{},csrf)).status,404);
   assert.equal((await post("/api/v1/demo/paper/"+a.accounts.PAPER+"/advance",{},csrf)).status,503);
-  assert.equal((await post("/api/v1/workspace-access",{action:"save"},csrf)).status,503);
-  assert.equal((await get("/api/v1/market")).status,503);
+  const vault="/api/v1/workspace-access",brokers="/api/v1/broker-connections";
+  const save={action:"save",previous:null,environment:"upstox-read",accountId:fixtureAccount,expires:Date.now()+3600000,consent:true,clientId:"fixture-app",secret:fixtureSecret};
+  assert.equal((await anonymous(vault)).status,401);
+  assert.equal((await post(vault,save)).status,403);
+  assert.equal((await post(vault,{...save,environment:"india-production"},csrf)).status,403);
+  assert.equal((await post(vault,save,csrf)).status,200);
+  assert.equal((await post(vault,save,csrf)).status,409);
+  const saved=(await (await get(vault)).json()).saved;
+  assert.equal(saved.length,1);assert.equal(saved[0].environment,"upstox-read");
+  const record=(await paper.query("select sealed,fingerprint,tenant_id,member_id from ta.workspace_broker where tenant_id=$1 and member_id=$2",[a.tenantId,a.memberId])).rows[0];
+  assert.equal(record.tenant_id,a.tenantId);assert.equal(record.member_id,a.memberId);
+  assert.ok(!record.sealed.includes(fixtureSecret)&&!record.fingerprint.includes(fixtureSecret));
+  const bSession=await ports.auth.issue(b.issuer,b.subject,b.tenantId),other={Cookie:"__Host-ta_session="+bSession.token};
+  assert.deepEqual((await (await get(vault,other)).json()).saved,[]);
+  assert.equal((await post(vault,{action:"forget",environment:"upstox-read",previous:saved[0].revision},{...other,"X-CSRF-Token":bSession.session.csrfToken})).status,409);
+  const directory=await (await get(brokers)).json();
+  assert.ok(directory.items.every(i=>i.execution===false));
+  assert.ok(!directory.items.some(i=>["india-production","groww-read","breeze-read"].includes(i.environment)));
+  assert.ok(!JSON.stringify(directory).includes(fixtureSecret));assert.equal(providerCalls.length,0);
+  assert.equal((await get(brokers+"/upstox/read?resource=search&query=RELIANCE")).status,403);
+  const connect=await post(brokers+"/upstox/connect",{environment:"upstox-read"},csrf);
+  assert.equal(connect.status,200);const authorize=new URL((await connect.json()).authorizationUrl);
+  assert.equal(authorize.origin,"https://api.upstox.com");assert.equal(providerCalls.length,0);
+  const brokerCallback=brokers+"/upstox/callback?code=fixture&state="+encodeURIComponent(authorize.searchParams.get("state"));
+  assert.equal((await get(brokerCallback,other)).status,403);assert.equal(providerCalls.length,0);
+  assert.equal((await get(brokerCallback)).status,303);assert.equal((await get(brokerCallback)).status,403);
+  const path=brokers+"/upstox/read?resource=search&query=RELIANCE";
+  const observation=await get(path);assert.equal(observation.status,200);
+  assert.ok(!JSON.stringify(await observation.json()).includes(fixtureToken));
+  assert.equal((await get(path,other)).status,403);
+  assert.equal((await post(brokers+"/upstox/disconnect",{environment:"upstox-read"},csrf)).status,204);
+  assert.equal((await get(path)).status,403);
+  assert.equal((await post(vault,{action:"forget",environment:"upstox-read",previous:saved[0].revision},csrf)).status,200);
+  assert.deepEqual((await (await get(vault)).json()).saved,[]);
+  assert.equal((await paper.query("select count(*)::int as n from ta.workspace_broker where tenant_id=$1 and member_id=$2",[a.tenantId,a.memberId])).rows[0].n,0);
+  assert.equal((await anonymous("/api/v1/market")).status,401);
+  const market=await get("/api/v1/market?classification=v1");assert.equal(market.status,200);
+  assert.equal((await market.json()).quotes[0].symbol,"BTCUSD");
+  assert.equal((await get("/api/v1/market/intelligence")).status,422);
+  const intelligencePath="/api/v1/market/intelligence?provider=delta-india&environment=india-testnet&symbol=BTCUSD&frame=5m&availability=v2";
+  assert.equal((await anonymous(intelligencePath)).status,401);
+  assert.equal((await get(intelligencePath,other)).status,403);
+  assert.equal(discoveryCount+historyCount+newsCount,0);
+  // Revoke another member while an authorized public market request waits.
+  // No session DB transaction is retained during provider I/O; final fence
+  // denies disclosure even though the bounded provider mock returned.
+  let enterMarket;const marketWaiting=new Promise(resolve=>enterMarket=resolve);marketEntered=enterMarket;holdMarket=true;
+  const pendingMarket=get("/api/v1/market?symbol=BTCUSD&frame=5m",other);
+  await Promise.race([marketWaiting,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error("market checkpoint unavailable")),5000);t.unref();})]);
+  await ports.auth.revoke(bSession.token,bSession.session.csrfToken);marketRelease();
+  assert.equal((await pendingMarket).status,403);holdMarket=false;
+  assert.deepEqual(providerCalls.slice(0,3).map(x=>x.slice(1)),[["/v2/login/authorization/token","POST"],["/v2/user/profile","GET"],["/v2/instruments/search","GET"]]);
+  const marketCalls=providerCalls.slice(3);
+  assert.ok(marketCalls.every(x=>x[0]==="https://cdn-ind.testnet.deltaex.org"&&x[2]==="GET"));
+  assert.equal(marketCalls.filter(x=>x[1]==="/v2/history/candles").length,1);
+  assert.ok(marketCalls.filter(x=>x[1]==="/v2/tickers").length>=1&&marketCalls.filter(x=>x[1]==="/v2/tickers").length<=2);
+  // Qualified synthetic technical and publisher evidence use the real
+  // current dedicated session role, with no AI budget and no venue request.
+  const intelligence=await get(intelligencePath);assert.equal(intelligence.status,200);
+  const evidence=await intelligence.json();assert.equal(evidence.technicalState,"fresh");assert.equal(evidence.news.items[0].url,"https://publisher.invalid/story");
+  assert.equal(newsCount,1);assert.equal(historyCount,1);
+  assert.ok(!JSON.stringify(evidence).includes(stagedEnv.NEWS_API_KEY));
+  // Installed Ask Astra reuses exact existing technical-only entitlement
+  // path. No Gemini/news request, no model inference, no private IPC.
+  const beforeChartNews=newsCount,beforeChartProvider=providerCalls.length,beforeChartIpc=astraCalls.length;
+  const chart=await post(ask,{mode:"testnet",question:"Analyse BTCUSD on 5m",research:true},csrf);assert.equal(chart.status,200);
+  const chartBody=await chart.json();assert.equal(chartBody.source,"testnet");assert.equal(chartBody.routing,"local");
+  assert.equal(chartBody.rows.length,1);assert.match(chartBody.rows[0].label,/BTCUSD · 5m/);assert.match(chartBody.summary,/past price action, not a forecast/);
+  assert.equal(newsCount,beforeChartNews);assert.equal(providerCalls.length,beforeChartProvider);assert.equal(astraCalls.length,beforeChartIpc);
+  const chartForeign=await ports.auth.issue(b.issuer,b.subject,b.tenantId);
+  const counts=[discoveryCount,historyCount,newsCount,providerCalls.length,astraCalls.length];
+  const foreignChart=await post(ask,{mode:"testnet",question:"Analyse BTCUSD on 5m",research:true},{Cookie:"__Host-ta_session="+chartForeign.token,"X-CSRF-Token":chartForeign.session.csrfToken});
+  assert.ok([401,403].includes(foreignChart.status));assert.equal(Object.hasOwn(await foreignChart.json(),"rows"),false);
+  assert.deepEqual([discoveryCount,historyCount,newsCount,providerCalls.length,astraCalls.length],counts);
+  const revokeChart=await ports.auth.issue(a.issuer,a.subject,a.tenantId);
+  let enterChart;const waitingChart=new Promise(resolve=>enterChart=resolve);intelligenceEntered=enterChart;holdIntelligence=true;
+  const pendingChart=post(ask,{mode:"testnet",question:"Analyse BTCUSD on 1m",research:true},{Cookie:"__Host-ta_session="+revokeChart.token,"X-CSRF-Token":revokeChart.session.csrfToken});
+  await Promise.race([waitingChart,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error("technical Astra checkpoint unavailable")),5000);t.unref();})]);
+  await ports.auth.revoke(revokeChart.token,revokeChart.session.csrfToken);intelligenceRelease();holdIntelligence=false;
+  const deniedChart=await pendingChart;assert.ok([401,403].includes(deniedChart.status));assert.equal(Object.hasOwn(await deniedChart.json(),"rows"),false);
+  assert.equal(newsCount,beforeChartNews);assert.equal(historyCount,2);
+  const oldIntelligenceNow=intelligenceNow;intelligenceNow=oldIntelligenceNow+3600001;
+  try{
+   const expired=await post(ask,{mode:"testnet",question:"Analyse BTCUSD on 5m",research:true},csrf);
+   assert.equal(expired.status,403);assert.equal(Object.hasOwn(await expired.json(),"rows"),false);assert.equal(historyCount,2);assert.equal(newsCount,beforeChartNews);
+  }finally{intelligenceNow=oldIntelligenceNow;}
+  console.log("PASS installed Astra existing technical-only entitlement, no news/model/private IPC, foreign/revocation/expiry withholding");
+
+  const otherSession=await ports.auth.issue(a.issuer,a.subject,a.tenantId);
+  let enterIntelligence;const intelligenceWaiting=new Promise(resolve=>enterIntelligence=resolve);intelligenceEntered=enterIntelligence;holdIntelligence=true;
+  const pendingIntelligence=get(intelligencePath.replace("frame=5m","frame=15m"),{Cookie:"__Host-ta_session="+otherSession.token});
+  await Promise.race([intelligenceWaiting,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error("intelligence checkpoint unavailable")),5000);t.unref();})]);
+  await ports.auth.revoke(otherSession.token,otherSession.session.csrfToken);intelligenceRelease();
+  assert.equal((await pendingIntelligence).status,403);holdIntelligence=false;
+  assert.equal(newsCount,1);assert.equal(historyCount,3);
   assert.equal((await post("/api/v1/ws-tickets",{},csrf)).status,503);
   const monitoring=await get("/api/v1/testnet/sync-health");
   assert.equal(monitoring.status,200);assert.deepEqual(await monitoring.json(),health);
@@ -226,7 +486,72 @@ try{
   assert.equal(Object.hasOwn(calls[0],"tenantId"),false);assert.equal(Object.hasOwn(calls[0],"memberId"),false);
   assert.equal((await get("/api/v1/testnet/sync-health",{Origin:"https://other.invalid"})).status,403);
   assert.equal((await post("/api/v1/testnet/broker/refresh",{})).status,403);assert.equal(calls.length,1);
-  available=false;assert.equal((await anonymous("/health")).status,503);
+  // The existing server is already listening, and therefore cannot be
+  // promoted to a staged socket owner. Attach only before listen.
+  assert.throws(()=>composition.attach(composedServer),/Staged API unavailable/);
+  await new Promise(resolve=>composedServer.close(resolve));
+  composedServer=httpServer(composition.app);composition.attach(composedServer);
+  assert.throws(()=>composition.attach(composedServer),/Staged API unavailable/);
+  composedServer.listen(0,"127.0.0.1");await once(composedServer,"listening");
+  base="http://127.0.0.1:"+composedServer.address().port;
+  const unsupportedSnapshot=await post("/api/v1/snapshots",{subscription:{topic:"risk.decision",scope:{tenantId:a.tenantId,accountId:a.accounts.PAPER,mode:"PAPER"}}},csrf);
+  assert.equal(unsupportedSnapshot.status,403);const rejectedSnapshot=await unsupportedSnapshot.json();assert.equal(rejectedSnapshot.code,"request_rejected");assert.equal(rejectedSnapshot.status,403);assert.equal(Object.hasOwn(rejectedSnapshot,"snapshotId"),false);
+  const missingSnapshot=await get("/api/v1/snapshots/"+randomUUID());assert.equal(missingSnapshot.status,410);const expiredSnapshot=await missingSnapshot.json();assert.equal(expiredSnapshot.code,"request_rejected");assert.equal(expiredSnapshot.status,410);assert.equal(Object.hasOwn(expiredSnapshot,"items"),false);
+  const nextTicket=async()=>{const response=await post("/api/v1/ws-tickets",{},csrf);assert.equal(response.status,200);return (await response.json()).ticket;};
+  const boundedOnce=(target,event)=>once(target,event,{signal:AbortSignal.timeout(8000)});
+  const wsOpen=async ticket=>{
+   const ws=new WebSocket(base.replace("http:","ws:")+"/ws/v1","tradeastra.v1",{origin:stagedEnv.TA_ORIGIN,headers:{...cookie,"Sec-Fetch-Site":"same-origin"}});
+   await boundedOnce(ws,"open");const msg=boundedOnce(ws,"message");ws.send(JSON.stringify({type:"authenticate",ticket}));return {ws,msg};
+  };
+  const beforeActive=await wsOpen(await nextTicket());assert.equal(JSON.parse(String((await beforeActive.msg)[0])).type,"authenticated");
+  const operationalClosed=boundedOnce(beforeActive.ws,"close");apiOperational=false;
+  assert.equal((await operationalClosed)[0],1013);assert.equal((await post("/api/v1/ws-tickets",{},csrf)).status,503);
+  apiOperational=true;
+  const ticket=await nextTicket(),{ws,msg}=await wsOpen(ticket);
+  assert.equal(JSON.parse(String((await msg)[0])).type,"authenticated");
+  const watch={type:"watch.v1",requestId:randomUUID(),scope:{tenantId:a.tenantId,accountId:a.accounts.PAPER,mode:"PAPER"},topic:"testnet.changed"};
+  const first=boundedOnce(ws,"message");ws.send(JSON.stringify(watch));
+  const firstFrame=JSON.parse(String((await first)[0]));assert.equal(firstFrame.type,"snapshot.v1");assert.equal(firstFrame.sequence,1);assert.equal(firstFrame.data,marker);
+  assert.equal(watchCalls[0].operation,"watch-watermark");assert.equal(watchCalls[0].paperAccountId,a.accounts.PAPER);
+  assert.equal(watchCalls[0].token,issued.token);assert.equal(watchCalls[0].sessionRevision,session.sessionRevision);assert.equal(watchCalls[0].csrf,null);
+  assert.equal(Object.hasOwn(watchCalls[0],"tenantId"),false);assert.equal(Object.hasOwn(watchCalls[0],"memberId"),false);
+  assert.ok(!JSON.stringify(firstFrame).includes(issued.token));
+  // Deterministically hold a successful health check across a poll. An
+  // ordinary verification pause must not falsely revoke the current socket.
+  peerBarrier=new Promise(resolve=>{releaseHealthy=resolve;});
+  const entered=new Promise(resolve=>{peerEntered=resolve;});const recheck=anonymous("/health");await entered;
+  await new Promise(resolve=>setTimeout(resolve,1200));assert.equal(ws.readyState,WebSocket.OPEN);
+  releaseHealthy();assert.equal((await recheck).status,200);releaseHealthy=undefined;peerBarrier=undefined;peerEntered=undefined;
+  marker="b".repeat(64);const update=boundedOnce(ws,"message");const secondFrame=JSON.parse(String((await update)[0]));assert.equal(secondFrame.type,"update.v1");assert.equal(secondFrame.sequence,2);assert.equal(secondFrame.data,marker);
+  // Reused ticket never identifies a second socket. A valid fresh ticket with
+  // a foreign PAPER anchor must be rejected before any watermark operation.
+  const replaySocket=new WebSocket(base.replace("http:","ws:")+"/ws/v1","tradeastra.v1",{origin:stagedEnv.TA_ORIGIN,headers:{...cookie,"Sec-Fetch-Site":"same-origin"}});
+  await boundedOnce(replaySocket,"open");const replayClosed=boundedOnce(replaySocket,"close");replaySocket.send(JSON.stringify({type:"authenticate",ticket}));await replayClosed;
+  const foreignStream=await wsOpen(await nextTicket());await foreignStream.msg;
+  const foreignClosed=boundedOnce(foreignStream.ws,"close");foreignStream.ws.send(JSON.stringify({...watch,scope:{...watch.scope,accountId:b.accounts.PAPER}}));await foreignClosed;
+  assert.ok(watchCalls.every(r=>r.paperAccountId===a.accounts.PAPER));
+  // Exact existing display-only public market ticker selection, own scoped
+  // authenticated PAPER session and bounded symbols. All quote/WS sources
+  // in this fixture are synthetic mocks; no real Delta connection.
+  const tickerSocket=await wsOpen(await nextTicket());await tickerSocket.msg;
+  const tickerWatch={...watch,requestId:randomUUID(),topic:"market.tickers",symbols:["BTCUSD"]};
+  const tickerFirst=boundedOnce(tickerSocket.ws,"message");tickerSocket.ws.send(JSON.stringify(tickerWatch));
+  const tickerFrame=JSON.parse(String((await tickerFirst)[0]));
+  assert.equal(tickerFrame.type,"snapshot.v1");assert.equal(tickerFrame.topic,"market.tickers");
+  assert.equal(tickerFrame.data.source,"DELTA_INDIA_TESTNET");assert.equal(tickerFrame.data.displayOnly,true);
+  assert.deepEqual(tickerFrame.scope,tickerWatch.scope);assert.equal(tickerFrame.data.quotes.length,1);
+  assert.equal(tickerFrame.data.quotes[0].symbol,"BTCUSD");assert.equal(tickerFrame.data.quotes[0].price,"101");
+  assert.equal(tickerFrame.data.quotes[0].transport,"websocket");assert.equal(tickerFrame.data.quotes[0].fresh,true);
+  assert.ok(tickerWatches.some(rows=>rows.includes("BTCUSD")));
+  const tickerWrong=await wsOpen(await nextTicket());await tickerWrong.msg;
+  const tickerWrongClosed=boundedOnce(tickerWrong.ws,"close");tickerWrong.ws.send(JSON.stringify({...tickerWatch,requestId:randomUUID(),scope:{...tickerWatch.scope,accountId:b.accounts.PAPER}}));await tickerWrongClosed;
+  const unknownTicker=await wsOpen(await nextTicket());await unknownTicker.msg;
+  const unknownClosed=boundedOnce(unknownTicker.ws,"close");unknownTicker.ws.send(JSON.stringify({...tickerWatch,requestId:randomUUID(),symbols:["ETHUSD"]}));await unknownClosed;
+  assert.ok(tickerWatches.every(rows=>rows.every(symbol=>symbol==="BTCUSD")));
+  const tickerStopped=boundedOnce(tickerSocket.ws,"close");
+
+  const stopped=boundedOnce(ws,"close");
+  available=false;assert.equal((await anonymous("/health")).status,503);await stopped;await tickerStopped;
   assert.equal((await get("/api/v1/session")).status,503);assert.equal(calls.length,1);
   available=true;assert.equal((await anonymous("/health")).status,200);
   await paper.query("grant select on ta.account to "+stagedApiDataRoles.paperLinear.role);
@@ -235,12 +560,20 @@ try{
   assert.equal((await anonymous("/health")).status,200);
   assert.equal((await post("/api/v1/session/revoke",{},csrf)).status,204);
   assert.equal((await get("/api/v1/testnet/sync-health")).status,401);assert.equal(calls.length,1);
-  await composition.close();assert.equal(await composition.verify(),false);
+  await composition.close();assert.equal(sourceClosed,true);assert.equal(tickerClosed,true);assert.equal(await composition.verify(),false);
   assert.equal((await anonymous("/health")).status,503);
- }finally{await new Promise(resolve=>composedServer.close(resolve));await composition.close();}
- console.log("PASS composed staged API with actual isolated cookie session, scoped data routers, mock kernel IPC, readiness/closed/role drift and denied provider routes");
+ }finally{releaseHealthy?.();marketRelease?.();intelligenceRelease?.();portfolioRelease?.();astraRelease?.();await composition.close();await new Promise(resolve=>composedServer.close(resolve));}
+ console.log("PASS installed API mock public ticker own-scope stream final reauth and exact unsupported snapshot contract (no real provider)");
+ console.log("PASS installed continuing API authority pre-active denial queued callback/profile mutation withholding WS1013 fresh ticket recovery");
+ console.log("PASS composed staged API with actual isolated cookie session, scoped data routers, mock kernel IPC, readiness/closed/role drift, scoped vault and qualified mock market intelligence routes");
 
  console.log("PASS disposable PG16 dedicated API data roles, read-only mixed-job wrappers, actual synthetic linear/PAPER stores and complete 735-event replay, routed resource list, no worker or TESTNET privilege");
+ // Reuse only this self-owned cluster after closing the preceding composed
+ // API and raw role probe pools. The new independent fixture installs only
+ // the separately reviewed additional synthetic role lanes.
+ await Promise.all(clients.map(c=>c.end()));clients.length=0;
+ if(process.env.B29_HOSTED_NAMESPACE_COMPOSITION==="1")await serveHostCompositionHandoff({db:paper,root,data,port,env,account:a});
+ else await rehearseIndependentCombinedServices({db:paper,root,data,port,env,account:a});
 }finally{
  await composition?.close().catch(()=>{});await dataPorts?.close().catch(()=>{});await ports?.close().catch(()=>{});await Promise.allSettled(clients.map(c=>c.end()));await paper?.end().catch(()=>{});await back?.end().catch(()=>{});
  if(started)execute(join(bin,"pg_ctl"),["-D",data,"-m","immediate","-w","stop"]);rmSync(tmp,{recursive:true,force:true});

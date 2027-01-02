@@ -44,3 +44,24 @@ Explicit remaining gaps:
   explicit public factory; no external account or provider was used during
   synthetic rehearsal. Production cutover, operational readiness, root
   custody and full route parity remain unverified.
+
+### Staged scoped WebSocket attachment
+
+The composition may attach its bounded gateway to an explicitly supplied HTTP
+server before the server starts listening. It requires the one request listener
+be the exact composed app, no pre-existing upgrade listener, current readiness,
+and permits only one attachment. The factory never starts a listener. Ticket
+routes stay unavailable before attachment and after readiness is lost. Four
+concurrent sockets are the staged ceiling; legacy defaults are unchanged.
+
+Existing one-use, cookie-bound tickets, exact ingress/origin/protocol checks,
+current session revision and per-poll account authorization remain in force.
+Only the current canonical PAPER account can watch. PAPER committed and own
+notification invalidations use the scoped API data roles. TESTNET invalidations
+send the existing `watch-watermark` read.2 operation through the narrow kernel
+transport, with actual validated session and account proof; there is no legacy
+watermark fallback and no token in output. Invalid digest, scope or role loss
+fails closed. The market ticker/provider and legacy snapshots/pump remain
+unavailable in the staged composition. This is not production activation or
+proof of continuous execution. The disposable PG fixture uses a synthetic
+kernel response; actual cross-UID transport evidence is separate.

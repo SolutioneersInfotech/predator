@@ -559,3 +559,32 @@ test("Astra research shares licensed technical windows, never initiates news or 
  revoked=true;await assert.rejects(ask("5m"),/forbidden/);
  assert.equal(calls,0);
 });
+
+test("staged read-only output preserves default denial and fences cached evidence after provider I/O",async t=>{
+ const session={tenantId:"t",userId:"m",sessionRevision:"1",permissions:["account.read","audit.read","operation.read"]};
+ const grant={...product,tenantId:"t",memberId:"m",analysis:true,retention:true,display:true,newsDisplay:false,
+  expiresAt:now+120000,frames:["5m"]};
+ let discovered=0,computed=0,checks=0,clock=now,fence="allow";
+ const source={async discover(){discovered++;return [product];},resolve:(key,revision)=>{assert.equal(key,product.instrumentKey);assert.equal(revision,product.revision);return product;},
+  async history(_,frame){computed++;return history(frame);},close(){}};
+ const noNetwork=async()=>{throw Error("Unexpected provider request");};
+ const read=async token=>{assert.equal(token,"fixture");return session;};
+ const final=async(token,expected)=>{assert.equal(token,"fixture");assert.equal(expected,session);checks++;
+  if(fence==="expire"){clock=grant.expiresAt;return true;}return fence==="allow";};
+ const dormant=intelligenceRouter({},read,source,noNetwork,()=>clock,final);
+ const qualified=intelligenceRouter({TA_INTELLIGENCE_GRANTS:JSON.stringify([grant])},read,source,noNetwork,()=>clock,final);
+ const app=express();app.use((_req,res,next)=>{res.locals.token="fixture";res.locals.session=session;next();});
+ app.use("/dormant",dormant.router);app.use("/qualified",qualified.router);
+ const server=app.listen(0,"127.0.0.1");await new Promise(resolve=>server.once("listening",resolve));
+ t.after(()=>{dormant.close();qualified.close();server.closeAllConnections();return new Promise(resolve=>server.close(resolve));});
+ const root="http://127.0.0.1:"+server.address().port,suffix="/intelligence?provider=delta-india&environment=india-testnet&symbol=BTCUSD&frame=5m&availability=v2";
+ const get=()=>fetch(root+"/qualified"+suffix);
+ assert.equal((await fetch(root+"/dormant"+suffix)).status,403);
+ assert.deepEqual([discovered,computed,checks],[0,0,0]);
+ const ready=await get();assert.equal(ready.status,200);assert.ok(futuresValid("MarketIntelligence",await ready.json()));assert.equal(computed,1);
+ fence="deny";assert.equal((await get()).status,403);assert.equal(computed,1);
+ assert.equal((await fetch(root+"/qualified/intelligence/cache-health")).status,403);
+ fence="allow";assert.equal((await fetch(root+"/qualified/intelligence/cache-health")).status,200);
+ fence="expire";assert.equal((await get()).status,403);assert.equal(computed,1);
+ assert.equal(checks,5);
+});

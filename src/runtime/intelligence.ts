@@ -93,14 +93,15 @@ export function technical(history:History,product:Listed,frame:Resolution,cut:nu
 
 export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Promise<Session|null>,
     source:MarketDataProvider=deltaPublic(environment),
-    request:typeof fetch=fetch,now=Date.now){
+    request:typeof fetch=fetch,now=Date.now,authorizeOutput?:(token:string,session:Session)=>Promise<boolean>){
     const router=Router(),rights=grants(env),policies=entitlements(env),cache=scopedCache(env,"intelligence",now);
     let news:ReturnType<typeof newsReader>|undefined;
     try{news=newsReader(env,request,now,cache);}catch{/* Invalid news configuration cannot disable technical reads. */}
-    router.get("/intelligence/cache-health",(_req,res)=>{
+    router.get("/intelligence/cache-health",async(_req,res)=>{
         res.set("Cache-Control","private, no-store");
         const permissions=res.locals.session?.permissions;
         if(!permissions?.includes("operation.read")||!permissions.includes("audit.read"))return res.sendStatus(403);
+        if(authorizeOutput&&!await authorizeOutput(res.locals.token,res.locals.session))return res.sendStatus(403);
         return res.json(cache.health());
     });
     const diagnostic=intelligenceDiagnostics(now);
@@ -188,9 +189,12 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
                     :unavailable("missing_configuration")
             ]);
             const current=await read(token).catch(error=>{diagnostic("session_revalidation_failed");throw error;});
-            const asOf=now();
             if(!current||current.userId!==session.userId||current.tenantId!==session.tenantId||
                 current.sessionRevision!==session.sessionRevision||!current.permissions.includes("account.read"))return reject("session_revalidation_failed");
+            // Staged final current authority uses a short local fence after
+            // provider I/O; compute expiry and attribution cut only afterward.
+            if(authorizeOutput&&!await authorizeOutput(token,session))return reject("session_revalidation_failed");
+            const asOf=now();
             if(asOf>=grant.expiresAt)return reject("expired_policy");
             const analysis=cached?.analysis?.observedAt===cut&&cached.until>asOf?cached.analysis:null;
             const {reason,aiReason,...published}=currentNews(articles,asOf);
