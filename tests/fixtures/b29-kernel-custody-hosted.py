@@ -258,3 +258,8 @@ finally:
 # runner, pinned already-used PG image and no new Linux capabilities.
 subprocess.run([sys.executable,'-B',str(repo/'tests/fixtures/b29-namespace-anchor-hosted.py')],
  env={key:os.environ[key] for key in ('PATH','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','B29_HOSTED_FIXTURE')},check=True,timeout=240)
+
+# Complete owned disposable real composition, using the same root runner and
+# exact capability ceiling. No production or provider activity.
+subprocess.run([sys.executable,'-B',str(repo/'tests/fixtures/b29-full-composition-hosted.py')],
+ env={key:os.environ[key] for key in ('PATH','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','B29_HOSTED_FIXTURE')},check=True,timeout=330)

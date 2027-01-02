@@ -18,16 +18,21 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function bounded(work,ms,label){let timer;try{return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("Disposable "+label+" timeout")),ms);})]);}finally{clearTimeout(timer);}}
 async function eventually(fn,label,ms=15000){const end=performance.now()+ms;while(performance.now()<end){const v=await fn();if(v)return v;await wait(100);}throw Error("Disposable "+label+" timeout");}
 const deny=()=>Error("Disposable child failed");
-export async function rehearseIndependentCombinedServices({db,root,data,port,env,account}){
+export async function prepareCombinedFixtureProfiles({db,root,data,port,env,account},paperUid=2103){
  assert.equal(process.env.B29_PG_ROLE_DISPOSABLE,"1");assert.ok(existsSync("/.dockerenv"));assert.notEqual(process.getuid(),0);assert.deepEqual(readdirSync("/sys/class/net"),["lo"]);
  assert.equal((await db.query("show data_directory")).rows[0].data_directory,data);
- const profiles=workerResearchFixtureBundle(port,false);
+ assert.ok(paperUid===2103||paperUid===2105);
+ const profiles=workerResearchFixtureBundle(port,false);profiles.paper.uid=paperUid;
  for(const s of [...Object.values(stagedApiIdentityRoles),...Object.values(stagedApiDataRoles)])profiles.api.env[s.key]=env[s.key];
  const expected=await installCombinedFixtureRoles(db,root,data,profiles);
  const ports=await createStagedApiIdentityPorts(profiles.api.env);
  let issued;
  try{issued=await ports.auth.issue(account.issuer,account.subject,account.tenantId);}finally{await ports.close();}
  const scope={tenantId:account.tenantId,memberId:account.memberId,accountId:account.accounts.PAPER};
+ return {profiles,expected,issued,scope};
+}
+export async function rehearseIndependentCombinedServices(options){
+ const {root}=options,{profiles,expected,issued,scope}=await prepareCombinedFixtureProfiles(options);
  const children=[];let kernel,paper,api,artifacts;let denyApiReady=false;
  function launch(role,artifact){
   if(artifact)artifacts.verify(artifact);

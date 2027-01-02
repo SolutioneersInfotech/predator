@@ -417,3 +417,41 @@ normal exact re-pin. No actual PAPER worker consumes these fixture receipts in
 this step. Combined sealed service artifacts and root receipt namespace mapping
 remain separate qualification, then real production first adoption only after
 review. No production activation.
+
+### Complete disposable sealed composition acceptance candidate
+
+The exact existing self-owned unprivileged PG16 API-data role bootstrap now
+has a separate guarded root-fixture mode: it prepares the already reviewed
+kernel/API/PAPER profiles and actual synthetic current session, independently
+emits both API artifact versions, and writes one mode-0600 synthetic role
+profile per service to a private anchor directory. No all-role file or
+credential output. Normal mandatory PG fixture uses the same extracted role
+preparation without any handoff. Host root copies just the exact role's
+synthetic material to its own read-only root-owned file/descriptor; separately
+seals complete actual source, compiled output, dependencies, schema and
+contract bytes into immutable closure-measured fixture release roots, with
+both ABI/schema content digests checked. No actual protected credentials.
+
+The qualified disposable shared PID/net topology uses real reviewed staged
+physical kernel (retained FD7 and actual eight mTLS listeners), actual staged
+API assembly (synthetic issuer and real pinned private clients), and fixed
+actual PAPER worker with real root receipt reader and restrictive existing PG
+roles. Root proves host physical custody and authenticated fresh actual kernel
+scan challenge via the original root issuer, mapping only its independently
+verified namespace-local PID in a fixture-only atomic receipt adapter. This
+translation is necessary solely for nested fixture namespaces; **not** the
+production root publisher or actual installed host. API starts closed until
+an exact root fixture admission marker; approved bounded gap confirms old API
+physical exit and preserves actual PAPER receipt issuance while old API is
+absent, then separately verifies measured target re-pin before candidate
+listener becomes available. Cursor must advance on a real virtual PAPER bot
+through absence longer than original receipt lifetime; actual current session
+and kernel status must survive. Kernel physical loss must withdraw actual
+PAPER readiness. Every role denies provider transport, TESTNET remains unarmed
+and all external/scanner flags off. Graceful isolated exits, no real orders.
+
+This remains disposable and synthetic. Exact hosted positive evidence is
+required before claiming acceptance; independent review of trusted installed
+loader, real root publisher, effective service property/role/key custody,
+unchanged separate artifact selector on service restart, actual compatible
+unit admission/rollback and protected first adoption on GCP remain required.

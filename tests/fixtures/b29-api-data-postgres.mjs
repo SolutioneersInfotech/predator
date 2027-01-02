@@ -23,6 +23,7 @@ import {request as httpRequest,createServer as httpServer} from "node:http";
 import {once} from "node:events";
 import WebSocket from "ws";
 import {rehearseIndependentCombinedServices} from "./b29-combined-service-handover.mjs";
+import {serveHostCompositionHandoff} from "./b29-host-composition-handoff.mjs";
 const bin=realpathSync(process.argv[2]??"");assert.equal(process.argv.length,3);
 const root=realpathSync(new URL("../../",import.meta.url)),tmp=realpathSync(mkdtempSync(join(tmpdir(),"b29-api-identity-"))),data=join(tmp,"data");
 const pw=()=>randomBytes(32).toString("hex"),adminPassword=pw();
@@ -490,7 +491,8 @@ try{
  // API and raw role probe pools. The new independent fixture installs only
  // the separately reviewed additional synthetic role lanes.
  await Promise.all(clients.map(c=>c.end()));clients.length=0;
- await rehearseIndependentCombinedServices({db:paper,root,data,port,env,account:a});
+ if(process.env.B29_HOSTED_NAMESPACE_COMPOSITION==="1")await serveHostCompositionHandoff({db:paper,root,data,port,env,account:a});
+ else await rehearseIndependentCombinedServices({db:paper,root,data,port,env,account:a});
 }finally{
  await composition?.close().catch(()=>{});await dataPorts?.close().catch(()=>{});await ports?.close().catch(()=>{});await Promise.allSettled(clients.map(c=>c.end()));await paper?.end().catch(()=>{});await back?.end().catch(()=>{});
  if(started)execute(join(bin,"pg_ctl"),["-D",data,"-m","immediate","-w","stop"]);rmSync(tmp,{recursive:true,force:true});
