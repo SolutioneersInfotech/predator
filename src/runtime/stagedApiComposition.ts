@@ -140,9 +140,11 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   // separately validated installed API news envelope may add the existing
   // scoped entitlement/model configuration; absent rights still deny.
   const source=fixtureSource??deltaPublic("india-testnet",{...deltaPublicTransport(),fetch:request,connect:()=>{throw unavailable();}});
+  let technicalResearch:ReturnType<typeof intelligenceRouter>["research"]|undefined;
   try{
    const intelligence=intelligenceRouter(approvedNewsEnv??env,token=>auth.readPassive(token),source,request,intelligenceNow,authorizeOutput);
    disposers.push(()=>intelligence.close());
+   if(installedParity)technicalResearch=intelligence.research;
    extension.use("/market",intelligence.router);
   }catch(error){source.close();throw error;}
   const market=marketRouter(request,Date.now,tickers,authorizeOutput);extension.use("/market",market);
@@ -153,11 +155,12 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   extension.use("/continuous",bots.router);
   extension.use("/expert-picks",picks.router);
   extension.use("/testnet",createStagedTestnetHttpRouter(clients,auth,origin,()=>ready&&!closed&&!checking));
-  // Local read-only Ask Astra only. No model/research provider or ambient
-  // configuration is forwarded; the existing fixed private read port owns
+  // Installed parity may reuse only the existing exact entitlement-fenced
+  // technical-only query; no model or news provider forwarded to Astra.
+  // The existing fixed private read port owns
   // TESTNET projection authority and deadlines.
   const astra=astraRouter({},auth,bots.committed,undefined,async()=>{throw unavailable();},Date.now,undefined,{
-   testnet:createStagedAstraTestnetPort(clients.read,auth,origin),authorizeOutput
+   testnet:createStagedAstraTestnetPort(clients.read,auth,origin),authorizeOutput,...(technicalResearch?{technicalResearch:{read:technicalResearch,now:intelligenceNow}}:{})
   });
   disposers.push(()=>astra.close());extension.use("/copilot",astra.router);
   // Risk snapshots need a separate atomic source. Tickets require attachment.

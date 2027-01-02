@@ -162,9 +162,11 @@ export async function testnetAnswer(reads:TestnetReads,scope:TestnetScope,q:Ques
         before===await store.watermark(scope)&&fresh()?result:unavailable();
 }
 
-// The staged router has only local routing and an existing fixed private
-// read port. It cannot instantiate a model or research provider.
+// The staged router has local routing and a fixed private read port. The
+// distinct installed API may also reuse its exact already-authorized
+// technical-only research callback, never an AI/news provider or fallback.
 type StagedAstra={testnet:ReturnType<typeof createStagedAstraTestnetPort>;
+    technicalResearch?:Readonly<{read:Research;now:()=>number}>;
     authorizeOutput:(token:string,session:Session,accountId?:string)=>Promise<boolean>};
 export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof createSessionAuthority>,"authorize"|"withSession">,
     paper:Paper,testnet?:TestnetReads,request:typeof fetch=fetch,now=Date.now,research?:Research,staged?:StagedAstra){
@@ -192,7 +194,7 @@ export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof cr
             const selected=symbols(q);
             // Never hold a session transaction over a market provider call.
             const chart=topic==="technical"&&selected.length<=1?
-                await technicalAnswer(q,selected[0],s,token,staged?undefined:research,now):undefined;
+                await technicalAnswer(q,selected[0],s,token,staged?staged.technicalResearch?.read:research,staged?.technicalResearch?.now??now):undefined;
             // The fixed staged port performs current pre/post authorization
             // itself. Await it outside the API identity transaction; never
             // hold an API session lock across private IPC.
@@ -234,7 +236,7 @@ export function astraRouter(env:NodeJS.ProcessEnv,auth:Pick<ReturnType<typeof cr
             },accountId);
             if(staged&&!await staged.authorizeOutput(token,s,accountId))throw Error("forbidden");
             if(privateProjection?.observedAt&&(now()<Date.parse(privateProjection.observedAt)||now()-Date.parse(privateProjection.observedAt)>=readMaxAge))throw Error("expired");
-            if(chart&&"validUntil" in chart&&typeof chart.validUntil==="number"&&chart.validUntil<=now())throw Error("expired");
+            if(chart&&"validUntil" in chart&&typeof chart.validUntil==="number"&&chart.validUntil<=(staged?.technicalResearch?.now??now)())throw Error("expired");
             if(!futuresValid("AstraAnswer",payload))throw Error("invalid_projection");
             return payload;
         });

@@ -165,11 +165,11 @@ try{
  // explicitly mocked; real split-UID mTLS is a separate hosted rehearsal.
  await dataPorts.close();await ports.close();
  ports=await createStagedApiIdentityPorts(env);dataPorts=await createStagedApiDataPorts(env);
- const intelligenceNow=Math.floor(Date.now()/300000)*300000+5000;
+ let intelligenceNow=Math.floor(Date.now()/300000)*300000+5000;
  const intelligenceProduct={provider:"delta-india",environment:"india-testnet",symbol:"BTCUSD",market:"crypto",kind:"perpetual",
   instrumentKey:"a".repeat(64),revision:"b".repeat(64),underlying:"BTC",historyEligible:true};
  const intelligenceGrant={...intelligenceProduct,tenantId:a.tenantId,memberId:a.memberId,newsName:"Bitcoin",newsDisplay:true,aiProcessing:false,aiProviders:[],
-  analysis:true,retention:true,display:true,expiresAt:intelligenceNow+3600000,frames:["5m","1m"]};
+  analysis:true,retention:true,display:true,expiresAt:intelligenceNow+3600000,frames:["5m","1m","15m"]};
  // The explicit fixture-only assembly below supplies synthetic rights and a
  // fake news key. The actual split profile still rejects these fields.
  const stagedEnv={...env,TA_ORIGIN:"https://tradeastra.solutioneers.in",TA_OIDC_ISSUER:"https://auth.solutioneers.in",TA_OIDC_CLIENT_ID:"fixture-web",TA_WORKSPACE_SECRET_KEY:pw(),
@@ -333,7 +333,7 @@ try{
   assert.equal(forbidden.status,200);assert.equal((await forbidden.json()).topic,"blocked");
   const noModel=await post(ask,{mode:"testnet",question:"cash tied",useAI:true},csrf);
   assert.equal(noModel.status,200);assert.equal((await noModel.json()).routing,"unavailable");
-  const technical=await post(ask,{mode:"testnet",question:"Analyse BTCUSD on 5m",research:true},csrf);
+  const technical=await post(ask,{mode:"testnet",question:"Analyse BTCUSD weekly",research:true},csrf);
   assert.equal(technical.status,200);assert.equal((await technical.json()).rows.length,0);
   assert.equal(astraCalls.length,0);assert.equal(providerCalls.length,0);
   astraStamp=new Date().toISOString();
@@ -422,13 +422,39 @@ try{
   const evidence=await intelligence.json();assert.equal(evidence.technicalState,"fresh");assert.equal(evidence.news.items[0].url,"https://publisher.invalid/story");
   assert.equal(newsCount,1);assert.equal(historyCount,1);
   assert.ok(!JSON.stringify(evidence).includes(stagedEnv.NEWS_API_KEY));
+  // Installed Ask Astra reuses exact existing technical-only entitlement
+  // path. No Gemini/news request, no model inference, no private IPC.
+  const beforeChartNews=newsCount,beforeChartProvider=providerCalls.length,beforeChartIpc=astraCalls.length;
+  const chart=await post(ask,{mode:"testnet",question:"Analyse BTCUSD on 5m",research:true},csrf);assert.equal(chart.status,200);
+  const chartBody=await chart.json();assert.equal(chartBody.source,"testnet");assert.equal(chartBody.routing,"local");
+  assert.equal(chartBody.rows.length,1);assert.match(chartBody.rows[0].label,/BTCUSD · 5m/);assert.match(chartBody.summary,/past price action, not a forecast/);
+  assert.equal(newsCount,beforeChartNews);assert.equal(providerCalls.length,beforeChartProvider);assert.equal(astraCalls.length,beforeChartIpc);
+  const chartForeign=await ports.auth.issue(b.issuer,b.subject,b.tenantId);
+  const counts=[discoveryCount,historyCount,newsCount,providerCalls.length,astraCalls.length];
+  const foreignChart=await post(ask,{mode:"testnet",question:"Analyse BTCUSD on 5m",research:true},{Cookie:"__Host-ta_session="+chartForeign.token,"X-CSRF-Token":chartForeign.session.csrfToken});
+  assert.ok([401,403].includes(foreignChart.status));assert.equal(Object.hasOwn(await foreignChart.json(),"rows"),false);
+  assert.deepEqual([discoveryCount,historyCount,newsCount,providerCalls.length,astraCalls.length],counts);
+  const revokeChart=await ports.auth.issue(a.issuer,a.subject,a.tenantId);
+  let enterChart;const waitingChart=new Promise(resolve=>enterChart=resolve);intelligenceEntered=enterChart;holdIntelligence=true;
+  const pendingChart=post(ask,{mode:"testnet",question:"Analyse BTCUSD on 1m",research:true},{Cookie:"__Host-ta_session="+revokeChart.token,"X-CSRF-Token":revokeChart.session.csrfToken});
+  await Promise.race([waitingChart,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error("technical Astra checkpoint unavailable")),5000);t.unref();})]);
+  await ports.auth.revoke(revokeChart.token,revokeChart.session.csrfToken);intelligenceRelease();holdIntelligence=false;
+  const deniedChart=await pendingChart;assert.ok([401,403].includes(deniedChart.status));assert.equal(Object.hasOwn(await deniedChart.json(),"rows"),false);
+  assert.equal(newsCount,beforeChartNews);assert.equal(historyCount,2);
+  const oldIntelligenceNow=intelligenceNow;intelligenceNow=oldIntelligenceNow+3600001;
+  try{
+   const expired=await post(ask,{mode:"testnet",question:"Analyse BTCUSD on 5m",research:true},csrf);
+   assert.equal(expired.status,403);assert.equal(Object.hasOwn(await expired.json(),"rows"),false);assert.equal(historyCount,2);assert.equal(newsCount,beforeChartNews);
+  }finally{intelligenceNow=oldIntelligenceNow;}
+  console.log("PASS installed Astra existing technical-only entitlement, no news/model/private IPC, foreign/revocation/expiry withholding");
+
   const otherSession=await ports.auth.issue(a.issuer,a.subject,a.tenantId);
   let enterIntelligence;const intelligenceWaiting=new Promise(resolve=>enterIntelligence=resolve);intelligenceEntered=enterIntelligence;holdIntelligence=true;
-  const pendingIntelligence=get(intelligencePath.replace("frame=5m","frame=1m"),{Cookie:"__Host-ta_session="+otherSession.token});
+  const pendingIntelligence=get(intelligencePath.replace("frame=5m","frame=15m"),{Cookie:"__Host-ta_session="+otherSession.token});
   await Promise.race([intelligenceWaiting,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error("intelligence checkpoint unavailable")),5000);t.unref();})]);
   await ports.auth.revoke(otherSession.token,otherSession.session.csrfToken);intelligenceRelease();
   assert.equal((await pendingIntelligence).status,403);holdIntelligence=false;
-  assert.equal(newsCount,1);assert.equal(historyCount,2);
+  assert.equal(newsCount,1);assert.equal(historyCount,3);
   assert.equal((await post("/api/v1/ws-tickets",{},csrf)).status,503);
   const monitoring=await get("/api/v1/testnet/sync-health");
   assert.equal(monitoring.status,200);assert.deepEqual(await monitoring.json(),health);
