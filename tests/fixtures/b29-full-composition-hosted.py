@@ -9,7 +9,7 @@ assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('RUNNER_ENVIR
 repo=Path(__file__).resolve().parents[2]
 def module(name,file):
  spec=importlib.util.spec_from_file_location(name,repo/'deploy/gcp'/file);v=importlib.util.module_from_spec(spec);sys.modules[name]=v;spec.loader.exec_module(v);return v
-m=module('full_fixture_custody','kernel-host-custody.py');g=module('full_fixture_gap','staged-api-replacement.py');dynamic=module('full_fixture_dynamic','staged-root-slot-supervisor.py');classifier=module('full_fixture_release','staged-split-release.py')
+m=module('full_fixture_custody','kernel-host-custody.py');g=module('full_fixture_gap','staged-api-replacement.py');dynamic=module('full_fixture_dynamic','staged-root-slot-supervisor.py');classifier=module('full_fixture_release','staged-split-release.py');lifecycle=module('full_fixture_lifecycle','staged-protected-lifecycle.py')
 prefix='b29-full-fixture-'+uuid.uuid4().hex[:12];anchor=prefix+'-pg';pgimage=prefix+':pg16';image='b29-kernel-custody-fixture:local'
 R='a'*40;N='b'*40
 vols={k:prefix+'-'+k for k in ('release','control','readiness')}
@@ -374,26 +374,127 @@ try:
  assert info(kn)['State']['Pid']==pid(kernel) and info(pn)['State']['Pid']==pid(paper);print('full-composition-phase:independent-selectors',flush=True)
  bot=action(anchor,'create')['id'];before=wait_cursor(anchor,bot,0)
  approval={'revision':'b29-independent-api-repin.1','kernelRelease':R,'kernelClosureDigest':a0['artifact']['digest'],'apiRelease':N,'apiClosureDigest':a1['artifact']['digest'],'apiFragmentDigest':hashlib.sha256(b'disposable-compiled-api-unit').hexdigest(),'apiUid':2102,**compat0}
- gap=g.StagedApiReplacement(expected,a0['artifact'],approval,a1['artifact'],compat0,compat1)
- with publisher.mu:publisher.window=gap
- docker('stop','--time','4',an);assert docker('logs',an).splitlines().count('full-api-zero-provider-calls')==1;remove(an)
- with publisher.mu:gap.confirm_old_exit()
- absent_since=mono();time.sleep(1.7);during=wait_cursor(anchor,bot,before)
- assert mono()-absent_since>=1500 and info(pn)['State']['Pid']==pid(paper) and info(kn)['State']['Pid']==pid(kernel)
- assert 'full-paper-withdrawn' not in docker('logs',pn).splitlines();print('full-composition-phase:api-gap-cursor',flush=True)
- an2=prefix+'-api2';service('api',an2,N,a1['artifact']);wait_marker(an2,'full-api-awaiting-admission')
- assert selections['api'][0]==N and selections['kernel'][0]==selections['paper'][0]==R
- assert 'full-api-ready' not in docker('logs',an2).splitlines()
- api2=info(an2);ap2=identity(api2,a,'api',N)
- def target_observation():
-  current=identity(info(an2),a,'api',N)
-  return {'artifact':a1['artifact'],'unitId':m.STAGED_API_UNIT,'fragmentPath':m.STAGED_API_FRAGMENT,'fragmentDigest':approval['apiFragmentDigest'],
-   'compatibility':compat1,'releaseIdentity':current['cwd'],'pin':current,'observedMonoMs':mono()}
- with publisher.mu:
-  assert gap.accept_repin(target_observation(),target_observation())['activation']=='FORBIDDEN'
-  expected['api']=ap2;publisher.admit(api2,ap2,N,a1['artifact']['digest'])
- wait_marker(an2,'full-api-ready');result=action(anchor,'verify',bot);assert result['cursor']>=during
- assert info(pn)['State']['Pid']==pid(paper) and info(kn)['State']['Pid']==pid(kernel);print('full-composition-phase:exact-repin',flush=True)
+
+ # The same durable lifecycle sequence owns the actual disposable
+ # stop/physical exit/gap/closed target/re-pin/admission. This root marker
+ # belongs only to the owned fixture, never production mode or deployment.
+ import fcntl
+ lifecycle_lock=os.open(temp/'fixture-release.lock',os.O_CREAT|os.O_EXCL|os.O_RDWR|os.O_NOFOLLOW,0o600)
+ fcntl.flock(lifecycle_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+ try:
+  journal=lifecycle.ProtectedModeJournal(temp,temp/'fixture-release.lock',lifecycle_lock,fixture=True)
+  prior={'revision':'b29-split-owner.1','state':'active','kernel':{'release':R,'closureDigest':a0['artifact']['digest'],'pid':pid(kernel),'starttime':kp['starttime'],
+   'cgroup':kp['cgroup'],'lockDev':li[0],'lockInode':li[1]},'paper':{'release':R,'closureDigest':a0['artifact']['digest']},'api':{'slot':'a','release':R,'closureDigest':a0['artifact']['digest']},
+   'dispatcherDigest':hashlib.sha256(b'owned-disposable-only').hexdigest()}
+  journal.compare_replace(None,prior)
+  request={'release':N,'archiveDigest':a1['artifact']['digest'],'approvalDigest':hashlib.sha256(b'owned-disposable-approval-only').hexdigest()}
+
+  # Actual receiver's post-signature proof writer, with only disposable
+  # nonce and held release-lock paths substituted. The fixture deliberately
+  # does not manufacture an OIDC token or assert real protected approval.
+  receiver=module('full_fixture_protected_receiver','receive.py')
+  receiver.NONCE_DIRECTORY=temp/'fixture-nonces';receiver.NONCE_DIRECTORY.mkdir(mode=0o700);receiver.RELEASE_LOCK=temp/'fixture-release.lock'
+  nonce=request['approvalDigest'];write_metadata(receiver.NONCE_DIRECTORY/nonce,b'')
+  with os.fdopen(os.dup(lifecycle_lock),'r+') as held:
+   assert receiver.record_split_dispatch_proof(nonce,N,request['archiveDigest'],held)==nonce
+   record=json.loads((receiver.NONCE_DIRECTORY/nonce).read_text())
+   start=receiver.process_starttime(os.getpid());lock_id=receiver.lock_identity(held.fileno())
+   assert lifecycle.checked_dispatch_request(record,N,request['archiveDigest'],nonce,os.getpid(),start,lock_id)==request
+   for wrong in ({'release':R},{'archiveDigest':'0'*64},{'approvalDigest':'0'*64},{'receiverPid':os.getpid()+1},{'receiverStarttime':'1'},{'lockInode':lock_id[1]+1}):
+    try:lifecycle.checked_dispatch_request({**record,**wrong},N,request['archiveDigest'],nonce,os.getpid(),start,lock_id)
+    except lifecycle.UnqualifiedLifecycle:pass
+    else:raise RuntimeError('Wrong protected dispatch proof accepted')
+   try:receiver.record_split_dispatch_proof(nonce,N,request['archiveDigest'],held)
+   except ValueError:pass
+   else:raise RuntimeError('Consumed signed dispatch proof overwritten')
+  print('HOSTED_PROTECTED_DISPATCH_BINDING_PASS actual_root_nonce_inode_exact_archive_receiver_lock_replay_refused disposable_approval_only',flush=True)
+  class OwnedLifecycle:
+   def preflight(self):
+    assert journal.read()==prior and info(kn)['State']['Pid']==pid(kernel) and info(pn)['State']['Pid']==pid(paper) and info(an)['State']['Pid']==pid(api)
+    m._verify_current_readiness_owner(expected,a0['artifact'])
+   def preapprove(self):
+    global gap
+    gap=g.StagedApiReplacement(expected,a0['artifact'],approval,a1['artifact'],compat0,compat1)
+    with publisher.mu:publisher.window=gap
+   def withdraw_stop_old(self):
+    assert journal.read()['phase']=='old-stop-admitted'
+    publisher.admission.withdraw()
+    docker('stop','--time','4',an);assert docker('logs',an).splitlines().count('full-api-zero-provider-calls')==1;remove(an)
+   def prove_old_exit(self):
+    with publisher.mu:gap.confirm_old_exit()
+   def observe_gap(self):
+    absent_since=mono();time.sleep(1.7);self.during=wait_cursor(anchor,bot,before)
+    assert mono()-absent_since>=1500 and info(pn)['State']['Pid']==pid(paper) and info(kn)['State']['Pid']==pid(kernel)
+    assert 'full-paper-withdrawn' not in docker('logs',pn).splitlines();print('full-composition-phase:api-gap-cursor',flush=True)
+   def start_closed_target(self):
+    global an2,api2,ap2
+    assert journal.read()['phase']=='target-start-admitted'
+    an2=prefix+'-api2';service('api',an2,N,a1['artifact']);wait_marker(an2,'full-api-awaiting-admission')
+    assert selections['api'][0]==N and selections['kernel'][0]==selections['paper'][0]==R
+    assert 'full-api-ready' not in docker('logs',an2).splitlines();api2=info(an2);ap2=identity(api2,a,'api',N)
+   def repin_target(self):
+    def target_observation():
+     current=identity(info(an2),a,'api',N)
+     return {'artifact':a1['artifact'],'unitId':m.STAGED_API_UNIT,'fragmentPath':m.STAGED_API_FRAGMENT,'fragmentDigest':approval['apiFragmentDigest'],
+      'compatibility':compat1,'releaseIdentity':current['cwd'],'pin':current,'observedMonoMs':mono()}
+    with publisher.mu:
+     assert gap.accept_repin(target_observation(),target_observation())['activation']=='FORBIDDEN'
+     expected['api']=ap2
+   def publish_target_admission(self):
+    assert journal.read()['phase']=='target-repinned'
+    with publisher.mu:publisher.admit(api2,ap2,N,a1['artifact']['digest'])
+   def verify_target_health(self):
+    wait_marker(an2,'full-api-ready');result=action(anchor,'verify',bot);assert result['cursor']>=self.during
+    assert info(pn)['State']['Pid']==pid(paper) and info(kn)['State']['Pid']==pid(kernel);print('full-composition-phase:exact-repin',flush=True)
+  assert lifecycle.rehearse_api_slot_lifecycle(journal,request,candidate_plan,prior,OwnedLifecycle())=={'status':'rehearsed','activation':'FORBIDDEN'}
+  assert journal.read()['state']=='rehearsed' and journal.read()['phase']=='rehearsed' and journal.read()['prior']==prior
+  try:journal.begin('api-slot',request,candidate_plan,prior)
+  except lifecycle.UnqualifiedLifecycle:pass
+  else:raise RuntimeError('stale lifecycle replay accepted')
+ finally:os.close(lifecycle_lock)
+ print('HOSTED_PROTECTED_SLOT_LIFECYCLE_PASS real_stop_exit_gap_cursor_closed_target_repin_admission durable_marker_replay_refused no_activation',flush=True)
+ # First-adoption sequence and durable failure negatives are a separate
+ # synthetic controller rehearsal, not real legacy systemd/venue evidence.
+ for fail_at in ('backup','physical-exit','none'):
+  with tempfile.TemporaryDirectory(prefix='b29-full-composition-') as owned:
+   adoption_root=Path(owned);lf=os.open(adoption_root/'fixture-release.lock',os.O_CREAT|os.O_EXCL|os.O_RDWR|os.O_NOFOLLOW,0o600)
+   try:
+    fcntl.flock(lf,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    journal=lifecycle.ProtectedModeJournal(adoption_root,adoption_root/'fixture-release.lock',lf,fixture=True)
+    approval={'revision':'b29-first-adoption.1',**request,'legacyRelease':R,'artifactDigest':a1['artifact']['digest'],'roleBundleDigest':'c'*64,'legacyFenceDigest':'d'*64,'dispatcherDigest':'e'*64,'scope':'owned_disposable_only'}
+    events=[]
+    class SyntheticAdoption:
+     def preflight(self):events.append('preflight')
+     def verify_legacy_restart_fence(self):assert journal.read()['state']=='preparing';events.append('restart-fence')
+     def fresh_flat_drain(self):events.append('flat-drain')
+     def verified_backup(self):
+      events.append('backup')
+      if fail_at=='backup':raise RuntimeError('disposable backup failure')
+     def stop_legacy(self):assert journal.read()['phase']=='legacy-stop-admitted';events.append('stop')
+     def prove_legacy_physical_exit(self):
+      events.append('physical-exit')
+      if fail_at=='physical-exit':raise RuntimeError('disposable uncertain physical exit')
+     def start_exact_split_roles(self):assert journal.read()['phase']=='split-start-admitted';events.append('start-split')
+     def verify_split_readiness(self):events.append('verify-split')
+    try:lifecycle.rehearse_first_adoption(journal,request,{**approval,'approvalDigest':'0'*64},SyntheticAdoption())
+    except lifecycle.UnqualifiedLifecycle:pass
+    else:raise RuntimeError('Unsigned adoption scope accepted')
+    assert journal.read() is None and not events
+    if fail_at=='none':
+     assert lifecycle.rehearse_first_adoption(journal,request,approval,SyntheticAdoption())=={'status':'rehearsed','activation':'FORBIDDEN'}
+     assert journal.read()['state']=='rehearsed' and events==['preflight','restart-fence','flat-drain','backup','stop','physical-exit','start-split','verify-split']
+    else:
+     try:lifecycle.rehearse_first_adoption(journal,request,approval,SyntheticAdoption())
+     except RuntimeError:pass
+     else:raise RuntimeError('Explicit first-adoption failure not fenced')
+     assert journal.read()['state']=='held' and 'start-split' not in events
+     assert ('stop' in events)==(fail_at=='physical-exit')
+     try:journal.advance('split-start-admitted')
+     except lifecycle.UnqualifiedLifecycle:pass
+     else:raise RuntimeError('Held state advanced')
+   finally:os.close(lf)
+ print('HOSTED_PROTECTED_FIRST_ADOPTION_SEQUENCE_PASS synthetic_separate_approval durable_preparing_restart_fence_flat_backup physical_gate failure_held no_activation',flush=True)
+
  # Physically stop exact disposable kernel, actual reader must withdraw.
  docker('stop','--time','4',kn);assert docker('logs',kn).splitlines().count('full-kernel-zero-provider-calls')==1
  end=time.monotonic()+12

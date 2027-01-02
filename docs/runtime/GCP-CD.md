@@ -140,7 +140,7 @@ install -m 0600 "$src/receive.py" "$tmp/receive.py"
 install -m 0600 "$src/activate.py" "$tmp/activate.py"
 cd "$tmp"
 sha256sum --check <<'HASH'
-7765d1251c63d27038f175d15faac548615b533b5b8c90aa4727986be869a37b  receive.py
+82f0eadb9d11e9ffba6f1fd72c7464efe974282978f421c3e57962fc95e69f54  receive.py
 098dcb8b8e3d6773a957804fcaf0edc508c02d4f00fda0f65ef48f3bec9a2012  activate.py
 HASH
 /usr/bin/python3 -I -m py_compile receive.py activate.py

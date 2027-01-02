@@ -15,6 +15,7 @@ import tempfile
 import urllib.request
 
 ROOT = Path('/opt/tradeastra')
+NONCE_DIRECTORY=Path('/var/lib/tradeastra-cd')
 REPO = 'SolutioneersInfotech/predator'
 REF = 'refs/heads/testing'
 WORKFLOW = REPO + '/.github/workflows/gcp-release.yml@' + REF
@@ -195,7 +196,7 @@ def main():
     phase='oidc-proof'
     nonce=verify(token,sha,digest,instance)
     phase='nonce-replay'
-    used=Path('/var/lib/tradeastra-cd')
+    used=NONCE_DIRECTORY
     used.mkdir(mode=0o700,exist_ok=True)
     (used/nonce).touch(exist_ok=False)
     for old in used.iterdir():
@@ -221,7 +222,7 @@ def main():
         phase='existing-release-content' if (ROOT/sha).exists() else 'staging-capacity-check-four-incomplete'
         publish(stage,sha)
     phase='activation-helper'
-    activate(sha,lock,digest)
+    activate(sha,lock,digest,nonce)
 
 SPLIT_DISPATCHER=Path('/usr/local/libexec/tradeastra-split-release')
 def split_owner_record():
@@ -265,16 +266,49 @@ def trusted_split_dispatcher(digest):
         finally:os.close(fd)
     except Exception:return False
 
-def dispatch_split_release(sha,digest,lock):
+
+def process_starttime(pid):
+    require(type(pid) is int and pid>1)
+    raw=(Path('/proc')/str(pid)/'stat').read_text();prefix,sep,fields=raw.rpartition(')')
+    require(sep and prefix.startswith(str(pid)+' ('));start=fields.split()[19]
+    require(start.isdecimal() and int(start)>0);return start
+
+def record_split_dispatch_proof(nonce,sha,digest,lock):
+    # This is reached only from the existing signed/nonce-consumed receiver
+    # after archive verification and exact staging. No OIDC token is stored
+    # or relayed. The proof is bound to this living receiver and held flock.
+    require(os.geteuid()==0 and type(nonce) is str and re.fullmatch('[a-f0-9]{64}',nonce))
+    require(re.fullmatch('[a-f0-9]{40}',sha) and re.fullmatch('[a-f0-9]{64}',digest))
+    path=NONCE_DIRECTORY/nonce
+    directory=path.parent;parent=directory.lstat()
+    require(directory.resolve(strict=True)==directory and stat.S_ISDIR(parent.st_mode) and parent.st_uid==parent.st_gid==0 and stat.S_IMODE(parent.st_mode)==0o700)
+    lock_id=lock_identity(lock.fileno());pid=os.getpid()
+    record={'revision':'b29-signed-dispatch.1','release':sha,'archiveDigest':digest,'approvalDigest':nonce,'receiverPid':pid,
+        'receiverStarttime':process_starttime(pid),'lockDev':lock_id[0],'lockInode':lock_id[1]}
+    wire=json.dumps(record,sort_keys=True,separators=(',',':')).encode()
+    fd=os.open(path,os.O_WRONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        before=os.fstat(fd);named=path.lstat()
+        require(stat.S_ISREG(before.st_mode) and before.st_uid==before.st_gid==0 and stat.S_IMODE(before.st_mode)==0o600 and before.st_nlink==1 and before.st_size==0 and
+            (before.st_dev,before.st_ino)==(named.st_dev,named.st_ino))
+        require(os.write(fd,wire)==len(wire));os.fsync(fd)
+        after=os.fstat(fd);named=path.lstat()
+        require(after.st_uid==after.st_gid==0 and stat.S_IMODE(after.st_mode)==0o600 and after.st_nlink==1 and after.st_size==len(wire) and
+            (after.st_dev,after.st_ino)==(before.st_dev,before.st_ino)==(named.st_dev,named.st_ino) and lock_identity(lock.fileno())==lock_id and process_starttime(pid)==record['receiverStarttime'])
+    finally:os.close(fd)
+    return nonce
+
+def dispatch_split_release(sha,digest,lock,nonce):
     global phase
     phase='split-mode-fence'
     try:
         require(lock is not None and re.fullmatch('[a-f0-9]{64}',digest))
         require(not any(split_path_present(ROOT/name) for name in ('maintenance.hold','.recovery','.rolling','.spot-config')))
         before=split_owner_record();require(trusted_split_dispatcher(before['dispatcherDigest']))
+        proof=record_split_dispatch_proof(nonce,sha,digest,lock)
     except Exception:reject('staged-only-split-mode','failed staged-only '+sha+' split owner or protected slot dispatcher unqualified')
     phase='split-slot-dispatch'
-    result=subprocess.run([str(SPLIT_DISPATCHER),sha,digest,str(lock.fileno())],stdout=subprocess.PIPE,
+    result=subprocess.run([str(SPLIT_DISPATCHER),sha,digest,str(lock.fileno()),proof],stdout=subprocess.PIPE,
         env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},pass_fds=(lock.fileno(),))
     if result.returncode:reject('activation-unconfirmed','failed split activation unconfirmed. Existing owner remains protected; inspect trusted slot dispatcher')
     phase='activation-receipt'
@@ -287,12 +321,12 @@ def dispatch_split_release(sha,digest,lock):
         not any(split_path_present(ROOT/name) for name in ('maintenance.hold','.recovery','.rolling','.spot-config')))
     log_phase('activated');print('activated '+sha)
 
-def activate(sha,lock,digest=None):
+def activate(sha,lock,digest=None,nonce=None):
     global phase
     phase='activation-helper'
     print('verified-staged '+sha,file=sys.stderr,flush=True)
     if split_path_present(ROOT/SPLIT_OWNER_MARKER):
-        return dispatch_split_release(sha,digest,lock)
+        return dispatch_split_release(sha,digest,lock,nonce)
     phase='split-mode-fence'
     if not legacy_split_absent(ROOT):reject('staged-only-split-mode','failed staged-only '+sha+' legacy owner mode unverified')
     phase='activation-helper'

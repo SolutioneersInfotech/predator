@@ -363,7 +363,7 @@ class Retention(unittest.TestCase):
         lock=self.enterContext(receive.acquire(self.root/'lock'))
         with patch.object(receive,'split_owner_record',side_effect=ValueError()),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command,patch('sys.stdout',new_callable=io.StringIO) as out:
             with self.assertRaisesRegex(SystemExit,'split owner or protected slot dispatcher unqualified'):
-                receive.activate(target.name,lock,'c'*64)
+                receive.activate(target.name,lock,'c'*64,'f'*64)
             command.assert_not_called();self.assertEqual(out.getvalue(),'')
         with patch.object(cd.os,'geteuid',return_value=0),patch.object(sys,'argv',['activate',target.name,'--release-lock-fd='+str(lock.fileno())]),patch.object(cd,'deploy') as deploy:
             with self.assertRaises(RuntimeError):cd.main()
@@ -380,16 +380,20 @@ class Retention(unittest.TestCase):
         before={'revision':'b29-split-owner.1','state':'active','kernel':{'release':'a'*40,'closureDigest':'b'*64,'pid':202,'starttime':100,'lockDev':1,'lockInode':2,'cgroup':'/system.slice/tradeastra-split-kernel.service'},
                 'paper':{'release':'a'*40,'closureDigest':'b'*64},'api':{'slot':'a','release':'a'*40,'closureDigest':'b'*64},'dispatcherDigest':'d'*64}
         after={**before,'api':{'slot':'b','release':target.name,'closureDigest':'e'*64}}
-        with patch.object(receive,'split_owner_record',side_effect=[before,after]),patch.object(receive,'trusted_split_dispatcher',return_value=True),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command,patch('sys.stdout',new_callable=io.StringIO) as out:
+        with patch.object(receive,'split_owner_record',side_effect=[before,after]),patch.object(receive,'trusted_split_dispatcher',return_value=True),patch.object(receive,'record_split_dispatch_proof',return_value='f'*64),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command,patch('sys.stdout',new_callable=io.StringIO) as out:
             command.return_value.returncode=0;command.return_value.stdout=('activated '+target.name+'\n').encode()
-            receive.activate(target.name,lock,'c'*64)
+            receive.activate(target.name,lock,'c'*64,'f'*64)
             command.assert_called_once()
-            self.assertEqual(command.call_args.args[0],[str(receive.SPLIT_DISPATCHER),target.name,'c'*64,str(lock.fileno())])
+            self.assertEqual(command.call_args.args[0],[str(receive.SPLIT_DISPATCHER),target.name,'c'*64,str(lock.fileno()),'f'*64])
             self.assertEqual(command.call_args.kwargs['pass_fds'],(lock.fileno(),));self.assertEqual(out.getvalue(),'activated '+target.name+'\n')
+        with patch.object(receive,'split_owner_record',return_value=before),patch.object(receive,'trusted_split_dispatcher',return_value=True),patch.object(receive,'record_split_dispatch_proof',side_effect=ValueError()),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command:
+            with self.assertRaisesRegex(SystemExit,'split owner or protected slot dispatcher unqualified'):
+                receive.activate(target.name,lock,'c'*64,'f'*64)
+            command.assert_not_called()
         bad={**after,'kernel':{**before['kernel'],'pid':333}}
         with patch.object(receive,'split_owner_record',side_effect=[before,bad]),patch.object(receive,'trusted_split_dispatcher',return_value=True),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command,patch('sys.stdout',new_callable=io.StringIO) as out:
             command.return_value.returncode=0;command.return_value.stdout=('activated '+target.name+'\n').encode()
-            with self.assertRaises(ValueError):receive.activate(target.name,lock,'c'*64)
+            with self.assertRaises(ValueError):receive.activate(target.name,lock,'c'*64,'f'*64)
             self.assertEqual(command.call_count,1);self.assertEqual(out.getvalue(),'')
 
     def test_sha_activation_requires_same_exclusive_lock_description(self):
