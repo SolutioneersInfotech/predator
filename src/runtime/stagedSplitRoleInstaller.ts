@@ -2,7 +2,7 @@
 // plan is qualified against an isolated local PostgreSQL. No production
 // entrypoint is registered; the protected signed root installer still needs
 // exact target/approval and separate host role-bundle custody qualification.
-import {existsSync,readdirSync,realpathSync,readFileSync,lstatSync,fstatSync,readlinkSync,openSync,closeSync,constants} from "node:fs";
+import {existsSync,readdirSync,realpathSync,readFileSync,lstatSync,fstatSync,readlinkSync,openSync,closeSync,writeSync,constants} from "node:fs";
 import {createHash,createHmac,pbkdf2Sync,randomBytes} from "node:crypto";
 import {Client} from "pg";
 import {pathToFileURL} from "node:url";
@@ -126,10 +126,11 @@ function protectedBytes(path:string,limit:number,mode:number){
  try{const m=fstatSync(fd,{bigint:true});require(m.dev===s.dev&&m.ino===s.ino&&m.mtimeNs===s.mtimeNs&&m.ctimeNs===s.ctimeNs);const bytes=readFileSync(fd);const n=lstatSync(path,{bigint:true});require(BigInt(bytes.length)===s.size&&n.dev===s.dev&&n.ino===s.ino&&n.mtimeNs===s.mtimeNs&&n.ctimeNs===s.ctimeNs);return bytes;}finally{closeSync(fd);}
 }
 async function protectedMain(){
- const [,,action,approvalDigest,fdRaw,...extra]=process.argv;
- require(process.platform==="linux"&&process.getuid?.()===0&&process.geteuid?.()===0&&process.getgid?.()===0&&process.getegid?.()===0&&Object.keys(process.env).every(k=>k==="PATH")&&process.env.PATH==="/usr/bin:/bin"&&extra.length===0&&(action==="inspect"||action==="apply")&&typeof approvalDigest==="string"&&/^[a-f0-9]{64}$/.test(approvalDigest)&&typeof fdRaw==="string"&&/^[1-9][0-9]{0,3}$/.test(fdRaw));
- const fd=Number(fdRaw),lock="/run/tradeastra-release.lock",ls=lstatSync(lock,{bigint:true}),held=fstatSync(fd,{bigint:true});
+ const [,,action,approvalDigest,fdRaw,receiptFdRaw,...extra]=process.argv;
+ require(process.platform==="linux"&&process.getuid?.()===0&&process.geteuid?.()===0&&process.getgid?.()===0&&process.getegid?.()===0&&Object.keys(process.env).every(k=>k==="PATH")&&process.env.PATH==="/usr/bin:/bin"&&extra.length===0&&(action==="inspect"||action==="apply")&&typeof approvalDigest==="string"&&/^[a-f0-9]{64}$/.test(approvalDigest)&&typeof fdRaw==="string"&&/^[1-9][0-9]{0,3}$/.test(fdRaw)&&typeof receiptFdRaw==="string"&&/^[1-9][0-9]{0,3}$/.test(receiptFdRaw));
+ const fd=Number(fdRaw),receiptFd=Number(receiptFdRaw),lock="/run/tradeastra-release.lock",ls=lstatSync(lock,{bigint:true}),held=fstatSync(fd,{bigint:true});
  require(fd>=3&&fd<=1024&&readlinkSync("/proc/self/fd/"+fd)===lock&&ls.dev===held.dev&&ls.ino===held.ino&&ls.uid===0n&&ls.gid===0n&&(ls.mode&0o7777n)===0o600n&&ls.nlink===1n&&ls.isFile());
+ const receiptInfo=fstatSync(receiptFd),receiptFlags=readFileSync("/proc/self/fdinfo/"+receiptFd,"utf8").match(/^flags:\s+([0-7]+)$/m);require(receiptFd>=3&&receiptFd<=1024&&receiptFd!==fd&&receiptInfo.isFIFO()&&receiptFlags!==null&&(parseInt(receiptFlags[1]!,8)&3)===1);
  const parent=readFileSync("/proc/"+process.ppid+"/cmdline","utf8").split("\0");require(parent.includes("/usr/local/libexec/tradeastra-split-role-install")&&(parent.includes(action)||(action==="inspect"&&parent.includes("apply")))&&parent.includes(approvalDigest));
  const raw=protectedBytes(approvalPath,65536,0o400),a=JSON.parse(raw.toString("utf8"));require(canonicalSplitSetup(a)===raw.toString("utf8")&&createHash("sha256").update(raw).digest("hex")===approvalDigest);
  const release="/opt/tradeastra/"+a.release;require(/^[a-f0-9]{40}$/.test(a.release)&&process.cwd()===release&&process.argv[1]===release+"/dist/runtime/stagedSplitRoleInstaller.js"&&realpathSync(release)===release);
@@ -150,7 +151,7 @@ async function protectedMain(){
   const result=await executeFixedRolePlan({clients,profiles,legacySecrets},{kind:"protected",clusterFingerprint,expiresAtMs:a.expiresAtMs,apply:action==="apply"});
   require(result.loginCount===binding.loginCount&&result.roleCount===binding.roleCount);
   // Parent validates exact sanitized receipt and publishes only after success.
-  console.info(canonicalSplitSetup({revision:"b29-split-role-install-receipt.1",status:action==="apply"?"installed_not_activated":"protected_preflight_only",setupApprovalDigest:binding.setupApprovalDigest,setupManifestDigest:binding.setupManifestDigest,release:binding.release,schema:binding.schema,clusterFingerprint:binding.clusterFingerprint,rolePlanDigest:binding.rolePlanDigest,roleBundleDigest:binding.roleBundleDigest,loginCount:binding.loginCount,roleCount:binding.roleCount,installedAtMs:Date.now()}));
+  const receipt=Buffer.from(canonicalSplitSetup({revision:"b29-split-role-install-receipt.1",status:action==="apply"?"installed_not_activated":"protected_preflight_only",setupApprovalDigest:binding.setupApprovalDigest,setupManifestDigest:binding.setupManifestDigest,release:binding.release,schema:binding.schema,clusterFingerprint:binding.clusterFingerprint,rolePlanDigest:binding.rolePlanDigest,roleBundleDigest:binding.roleBundleDigest,loginCount:binding.loginCount,roleCount:binding.roleCount,installedAtMs:Date.now()}),"utf8");require(receipt.length<4096&&writeSync(receiptFd,receipt)===receipt.length);closeSync(receiptFd);
  }finally{await Promise.allSettled(Object.values(clients).map(c=>c.end()));}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)protectedMain().catch(()=>{console.error("protected_split_role_install_unavailable");process.exitCode=1;});

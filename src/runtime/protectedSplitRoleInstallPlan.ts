@@ -37,7 +37,7 @@ export function bindProtectedSplitRoleInstall(approval:unknown,profileBytes:Read
  for(const k of ["release","legacyRelease"])require(hex(a[k],40));
  for(const k of ["archiveDigest","artifactDigest","clusterFingerprint","dispatcherDigest","kernelSelectorTemplateDigest","legacyHelperDigest","receiverDigest","roleBundleDigest","roleInstallerDigest","rolePlanDigest","setupApprovalDigest","setupHelperDigest","supervisorDigest","supervisorFragmentDigest"])require(hex(a[k],64));
  require(a.clusterFingerprint===observedClusterFingerprint&&hex(a.approvedCaps,16)&&a.release!==a.legacyRelease);
- require(typeof now==="number"&&Number.isSafeInteger(now)&&Number.isSafeInteger(a.issuedAtMs)&&Number.isSafeInteger(a.expiresAtMs)&&Number(a.issuedAtMs)<=now&&now<Number(a.expiresAtMs)&&Number(a.expiresAtMs)-Number(a.issuedAtMs)<=3600000);
+ require(typeof now==="number"&&Number.isSafeInteger(now)&&Number.isSafeInteger(a.issuedAtMs)&&Number.isSafeInteger(a.expiresAtMs)&&Number(a.issuedAtMs)<=now&&now<Number(a.expiresAtMs)&&Number(a.expiresAtMs)-Number(a.issuedAtMs)<=1800000);
  require(Object.keys(profileBytes).sort().join(" ")===roleFiles.join(" "));
  const hashes=Object.fromEntries(roleFiles.map(k=>{const v=profileBytes[k];require(v instanceof Uint8Array&&v.length>1&&v.length<=262144);return [k,createHash("sha256").update(v!).digest("hex")];}));
  require(canonicalSplitSetup(hashes)===canonicalSplitSetup(a.roleFiles)&&splitSetupDigest(hashes)===a.roleBundleDigest&&hashes["kernel.selection-unbound.json"]===a.kernelSelectorTemplateDigest);
