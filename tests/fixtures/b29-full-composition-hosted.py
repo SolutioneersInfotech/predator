@@ -363,6 +363,40 @@ try:
    'fixedStderr':rejected.stderr.strip()=='tradeastra_split_role_unavailable','threadResourceFailure':any(x in rejected.stderr for x in ('pthread_create','uv_thread_create','Resource temporarily unavailable','DelayedTaskScheduler')),'heapExhausted':'heap out of memory' in rejected.stderr},flush=True)
  assert rejected.returncode==1 and rejected.stdout=='' and rejected.stderr.strip()=='tradeastra_split_role_unavailable'
  print('HOSTED_INSTALLED_STANDALONE_DENIAL_PASS actual_compiled_exit1_no_fd9_scrubbed_env_no_provider',flush=True)
+ # Production-shaped fixed launcher policy is source-only. Normal invocation
+ # from this checkout must refuse before touching real /etc/systemd/host.
+ bootstrap=module('full_fixture_installed_bootstrap','installed-split-bootstrap.py')
+ fragments=module('full_fixture_installed_fragments','staged-split-unit-fragments.py')
+ request={'release':N,'archiveDigest':'b'*64,'approvalDigest':'c'*64}
+ def synthetic_selector(slot):
+  fragment=fragments.render_installed_role_unit(slot,N,10)
+  assert '/usr/local/lib/tradeastra/split/installed-split-bootstrap.py '+slot in fragment['fragment'] and 'Restart=no' in fragment['fragment'] and fragment['activation']=='FORBIDDEN'
+  return {'revision':'b29-installed-role-selector.1','slot':slot,'release':N,'closureDigest':a1['artifact']['digest'],'uid':roles['api' if slot.startswith('api-') else slot][0],
+   'gid':roles['api' if slot.startswith('api-') else slot][1],'profileDigest':'d'*64,'nodeDigest':'e'*64,'entrypointDigest':'f'*64,'closureHelperDigest':'1'*64,'bootstrapDigest':'2'*64,'custodyHelperDigest':'3'*64,
+   'unitPolicyDigest':'4'*64,'unitFragmentDigest':fragment['fragmentDigest'],'supervisorFragmentDigest':'5'*64,'approvalDigest':request['approvalDigest'],'stopSeconds':10}
+ selectors={slot:synthetic_selector(slot) for slot in ('kernel','paper','api-a','api-b')}
+ digests={slot:hashlib.sha256(bootstrap.wire(selector)).hexdigest() for slot,selector in selectors.items()}
+ ownership={'release':N,'closureDigest':a1['artifact']['digest'],'kernelUid':2101,'socketGid':2103,'kernel':{'pid':200,'starttime':10,'cgroup':'/system.slice/tradeastra-split-kernel.service','cwd':[1,2],'exe':[1,3]},'lockFd':7,'lockIdentity':[1,4]}
+ review={'revision':'b29-installed-bootstrap-approval.1','scope':'protected_first_adoption.1','approvalDigest':request['approvalDigest'],'selectors':{'kernel':digests['kernel']},
+  'supervisorFragmentDigest':'5'*64,'legacyFenceDigest':'6'*64,'legacyExit':{'api':{'pid':201,'starttime':20,'cgroup':bootstrap.LEGACY_CGROUPS['api']},'worker':{'pid':202,'starttime':21,'cgroup':bootstrap.LEGACY_CGROUPS['worker']},'child':{'pid':203,'starttime':22,'cgroup':bootstrap.LEGACY_CGROUPS['child']}},'kernelOwner':None}
+ preparing={'revision':'b29-protected-lifecycle.1','state':'preparing','kind':'first-adoption','phase':'split-start-admitted','request':request,'prior':None,'plan':{'artifactDigest':a1['artifact']['digest'],'installedBootstrap':review}}
+ assert bootstrap.qualify_policy('kernel',preparing,selectors['kernel'],digests['kernel'])==review
+ aux={**review,'selectors':{x:digests[x] for x in ('kernel','paper','api-a')},'kernelOwner':ownership}
+ auxiliary={**preparing,'phase':'split-aux-start-admitted','plan':{**preparing['plan'],'installedBootstrap':aux}}
+ for slot in ('paper','api-a'):assert bootstrap.qualify_policy(slot,auxiliary,selectors[slot],digests[slot])==aux
+ old={'state':'active','api':{'slot':'a'}}
+ repin_review={**review,'scope':'protected_api_slot.1','selectors':{'api-b':digests['api-b']},'kernelOwner':ownership}
+ replacing={**preparing,'state':'replacing','kind':'api-slot','phase':'target-start-admitted','prior':old,'plan':{'fromSlot':'a','toSlot':'b','apiRelease':N,'apiClosureDigest':a1['artifact']['digest'],'installedBootstrap':repin_review}}
+ assert bootstrap.qualify_policy('api-b',replacing,selectors['api-b'],digests['api-b'])==repin_review
+ for slot,marker,selector_digest in [('kernel',{**preparing,'state':'active'},digests['kernel']),('kernel',{**preparing,'state':'held'},digests['kernel']),
+  ('kernel',auxiliary,digests['kernel']),('paper',preparing,digests['paper']),('api-a',replacing,digests['api-a']),('api-b',replacing,'0'*64),
+  ('kernel',{**preparing,'plan':{**preparing['plan'],'installedBootstrap':{**review,'scope':'owned_disposable_only'}}},digests['kernel']),('kernel',{**preparing,'plan':{**preparing['plan'],'installedBootstrap':{**review,'legacyExit':{'api':review['legacyExit']['api']}}}},digests['kernel'])]:
+  try:bootstrap.qualify_policy(slot,marker,selectors[slot],selector_digest)
+  except bootstrap.Unqualified:pass
+  else:raise RuntimeError('Unapproved installed bootstrap policy accepted')
+ result=subprocess.run([sys.executable,'-B',str(repo/'deploy/gcp/installed-split-bootstrap.py'),'kernel'],capture_output=True,text=True,timeout=5)
+ assert result.returncode==1 and result.stdout=='' and result.stderr.strip()=='installed-split-bootstrap-unavailable'
+ print('HOSTED_FIXED_INSTALLED_BOOTSTRAP_POLICY_PASS exact_role_selector_split_owner_phase_aux_pin active_restart_wrong_slot_fixture_refused no_install',flush=True)
 
 
  tls=certs()

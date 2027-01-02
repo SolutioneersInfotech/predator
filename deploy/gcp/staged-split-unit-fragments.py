@@ -37,3 +37,13 @@ def render_candidate_unit_bundle(pins,stop_seconds):
     require(len({v['fragmentDigest'] for v in result.values()})==4)
     return {'revision':'b29-staged-role-fragments.1','activation':'FORBIDDEN','units':result,
         'supervisorUnit':'not_rendered_pending_independent_actual_root_privilege_and_lifecycle_qualification'}
+
+def render_installed_role_unit(role,release,stop_seconds):
+    """Source-only deterministic real launcher descriptor, not an install or
+    activation. First-adoption/slot controller must qualify effective loaded
+    fragment, protected selector/profile and exact supervisor/role custody.
+    """
+    staged=render_role_unit(role,release,stop_seconds)
+    fragment=staged['fragment'].replace('/usr/local/lib/tradeastra/split/staged-split-bootstrap.py','/usr/local/lib/tradeastra/split/installed-split-bootstrap.py')
+    return {**staged,'fragment':fragment,'fragmentDigest':hashlib.sha256(fragment.encode('utf8')).hexdigest(),
+        'installedBootstrap':'source_only_unqualified'}
