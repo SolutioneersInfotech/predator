@@ -4,7 +4,7 @@ kernel, persistent supervisor, or ordinary receiver. Separate exact protected
 setup approval and candidate artifact required; no activation or order actions.
 Uninstalled staged source: requires isolated and actual host qualification.
 """
-import fcntl,hashlib,importlib.machinery,importlib.util,json,os,re,stat,subprocess,sys,time
+import ctypes,fcntl,hashlib,importlib.machinery,importlib.util,json,os,re,stat,signal,subprocess,sys,time
 from pathlib import Path
 sys.dont_write_bytecode=True
 ROOT=Path('/opt/tradeastra');STATE=Path('/var/lib/tradeastra-cd');BUNDLE=STATE/'split-setup.bundle';APPROVAL=STATE/'split-setup.approval.json';CLAIM=STATE/'split-role-install.claim.json';RECEIPT=STATE/'split-role-install.receipt.json';SELF=Path('/usr/local/libexec/tradeastra-split-role-install');SETUP=Path('/usr/local/libexec/tradeastra-split-setup');LEGACY=Path('/usr/local/libexec/tradeastra-activate');RECEIVER=Path('/usr/local/sbin/tradeastra-release');LOCK=Path('/run/tradeastra-release.lock');NODE=Path('/usr/bin/node')
@@ -55,7 +55,8 @@ def verify_setup_manifest(approval,h,role_bytes):
  expected=approval['setupHelperDigest'];require(digest(root_bytes(SETUP,2*1024**2))==expected)
  loader=importlib.machinery.SourceFileLoader('verified_setup_role_installer',str(SETUP));spec=importlib.util.spec_from_loader(loader.name,loader);m=importlib.util.module_from_spec(spec);sys.modules[loader.name]=m;loader.exec_module(m)
  raw=root_bytes(APPROVAL,65536,0o400);require(digest(raw)==h and m.validate_setup(raw,int(time.time()*1000))==approval);m.validate_templates(approval,role_bytes)
- require(digest(root_bytes(SETUP,2*1024**2))==expected and digest(root_bytes(APPROVAL,65536,0o400))==h)
+ m.legacy_identity(approval);m.os_identity_preflight(approval);_,stage_digest=m.verify_signed_stage_receipt(approval,raw,int(time.time()*1000));require(hexv(stage_digest,64))
+ require(digest(root_bytes(SETUP,2*1024**2))==expected and digest(root_bytes(APPROVAL,65536,0o400))==h);return stage_digest
 def legacy_pins(approval,receiver):
  require((ROOT/'current').resolve(strict=True)==ROOT/approval['legacyRelease'] and receiver.legacy_split_absent(ROOT) and absent(ROOT/'maintenance.hold'))
  groups={'api':'/system.slice/system-tradeastra.slice/tradeastra@api.service','worker':'/system.slice/system-tradeastra.slice/tradeastra@worker.service','child':'/system.slice/system-tradeastra.slice/tradeastra@worker.service'}
@@ -75,14 +76,14 @@ def qualify(approval,approval_hash,expected):
  now=int(time.time()*1000);require(type(approval['issuedAtMs']) is int and type(approval['expiresAtMs']) is int and approval['issuedAtMs']<=now<approval['expiresAtMs'] and approval['expiresAtMs']-approval['issuedAtMs']<=1800000)
  require(digest(root_bytes(SELF,2*1024**2))==approval['roleInstallerDigest'])
  roles=BUNDLE/'roles';ancestors(roles);require(roles.lstat().st_mode&0o7777==0o700 and set(x.name for x in roles.iterdir())==set(ROLE_FILES))
- role_bytes={n:root_bytes(roles/n,262144,0o400) for n in ROLE_FILES};hashes={n:digest(data) for n,data in role_bytes.items()};verify_setup_manifest(approval,approval_hash,role_bytes);require(hashes==approval['roleFiles'] and digest(canonical(hashes))==approval['roleBundleDigest'] and hashes['kernel.selection-unbound.json']==approval['kernelSelectorTemplateDigest'])
+ role_bytes={n:root_bytes(roles/n,262144,0o400) for n in ROLE_FILES};hashes={n:digest(data) for n,data in role_bytes.items()};stage_digest=verify_setup_manifest(approval,approval_hash,role_bytes);require(hashes==approval['roleFiles'] and digest(canonical(hashes))==approval['roleBundleDigest'] and hashes['kernel.selection-unbound.json']==approval['kernelSelectorTemplateDigest'])
  selector,_=read_json(roles/'kernel.selection-unbound.json',262144);require(selector['release']==approval['release'] and selector['closureDigest']==approval['artifactDigest'] and 'approvalDigest' not in selector and hexv(selector['closureHelperDigest'],64) and hexv(selector['nodeDigest'],64))
  rel=ROOT/approval['release'];ancestors(rel);closure=rel/'deploy/gcp/kernel-closure.mjs';require(digest(root_bytes(closure,2*1024**2))==selector['closureHelperDigest'] and digest(root_bytes(NODE.resolve(strict=True),128*1024**2))==selector['nodeDigest'])
  # Import only exact protected closure helper after hash verification; it
  # measures every immutable extracted artifact byte before executing the CLI.
  code='import {measureInstalledKernelArtifact} from '+json.dumps(str(closure))+';console.log(JSON.stringify(measureInstalledKernelArtifact(process.argv[1],process.argv[2])));'
  r=subprocess.run([str(NODE),'--input-type=module','-e',code,str(rel),approval['release']],cwd=rel,env={'PATH':'/usr/bin:/bin'},stdin=subprocess.DEVNULL,capture_output=True,timeout=60)
- require(r.returncode==0 and len(r.stdout)<4096);v=json.loads(r.stdout);require(v['format']=='tradeastra-kernel-full-artifact-v1' and v['release']==approval['release'] and v['digest']==approval['artifactDigest'] and digest(root_bytes(closure,2*1024**2))==selector['closureHelperDigest']);return rel
+ require(r.returncode==0 and len(r.stdout)<4096);v=json.loads(r.stdout);require(v['format']=='tradeastra-kernel-full-artifact-v1' and v['release']==approval['release'] and v['digest']==approval['artifactDigest'] and digest(root_bytes(closure,2*1024**2))==selector['closureHelperDigest']);return rel,stage_digest
 
 def verify_current_cluster_fingerprint(legacy,expected):
  # Root dispatcher/role setup only, never persistent supervisor. The existing
@@ -97,8 +98,8 @@ def verify_current_cluster_fingerprint(legacy,expected):
   ledgers[name]=rows
  require(ledgers['ta_backtest']==ledgers['ta_paper'] and digest(canonical({'systemIdentifier':sid,'databases':ledgers}))==expected);return True
 
-def check_receipt(v,a,manifest_hash,status):
- require(exact(v,('revision','status','setupApprovalDigest','setupManifestDigest','release','schema','clusterFingerprint','rolePlanDigest','roleBundleDigest','loginCount','roleCount','installedAtMs')) and v['revision']=='b29-split-role-install-receipt.1' and v['status']==status and v['setupManifestDigest']==manifest_hash)
+def check_receipt(v,a,manifest_hash,stage_digest,status):
+ require(exact(v,('revision','status','setupApprovalDigest','setupManifestDigest','signedStageReceiptDigest','release','schema','clusterFingerprint','rolePlanDigest','roleBundleDigest','loginCount','roleCount','installedAtMs')) and v['revision']=='b29-split-role-install-receipt.1' and v['status']==status and v['setupManifestDigest']==manifest_hash and v['signedStageReceiptDigest']==stage_digest)
  require(all(v[k]==a[k] for k in ('setupApprovalDigest','release','schema','clusterFingerprint','rolePlanDigest','roleBundleDigest')) and (v['loginCount'],v['roleCount']) in ((14,19),(15,21)) and type(v['installedAtMs']) is int and a['issuedAtMs']<=v['installedAtMs']<a['expiresAtMs'])
 def main():
  require(os.getuid()==os.geteuid()==os.getgid()==os.getegid()==0 and Path(__file__).resolve(strict=True)==SELF and len(sys.argv)==3 and sys.argv[1] in ('inspect','apply') and hexv(sys.argv[2],64))
@@ -106,22 +107,25 @@ def main():
  # The existing exact release lock serializes both protected inspectors and
  # setup with ordinary deployments. It must remain held throughout the child.
  with m.acquire_release_lock() as lock:
-  fd=lock.fileno();identity=m.lock_identity(fd);require(absent(RECEIPT) and absent(CLAIM));legacy_pins(a,receiver);a2,h2=read_json(APPROVAL);require(a2==a and h2==h);rel=qualify(a,h,expected);verify_current_cluster_fingerprint(m,a['clusterFingerprint'])
+  fd=lock.fileno();identity=m.lock_identity(fd);require(absent(RECEIPT) and absent(CLAIM));legacy_pins(a,receiver);a2,h2=read_json(APPROVAL);require(a2==a and h2==h);rel,stage_digest=qualify(a,h,expected);verify_current_cluster_fingerprint(m,a['clusterFingerprint'])
+  parent_pid=os.getpid()
+  def bind_child_to_parent():
+   require(os.getppid()==parent_pid and ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGTERM,0,0,0)==0 and os.getppid()==parent_pid)
   def run(mode):
    read_fd,write_fd=os.pipe2(os.O_CLOEXEC)
    try:
-    cmd=[str(NODE),str(rel/'dist/runtime/stagedSplitRoleInstaller.js'),mode,h,str(fd),str(write_fd)]
-    try:out=subprocess.run(cmd,cwd=rel,env={'PATH':'/usr/bin:/bin'},stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=150,pass_fds=(fd,write_fd))
+    cmd=[str(NODE),str(rel/'dist/runtime/stagedSplitRoleInstaller.js'),mode,h,stage_digest,str(fd),str(write_fd)]
+    try:out=subprocess.run(cmd,cwd=rel,env={'PATH':'/usr/bin:/bin'},stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=150,pass_fds=(fd,write_fd),preexec_fn=bind_child_to_parent)
     finally:os.close(write_fd)
     require(out.returncode==0);raw=os.read(read_fd,4097);require(0<len(raw)<4096 and not os.read(read_fd,1));v=json.loads(raw);require(canonical(v)==raw);return v
    finally:os.close(read_fd)
-  preview=run('inspect');check_receipt(preview,a,h,'protected_preflight_only');require(m.lock_identity(fd)==identity);legacy_pins(a,receiver)
+  preview=run('inspect');check_receipt(preview,a,h,stage_digest,'protected_preflight_only');require(m.lock_identity(fd)==identity);legacy_pins(a,receiver)
   if action=='inspect':print(canonical(preview).decode('utf8'));return
   # User/operator separately approves the exact manifest; the claim is
   # consumptive and deliberately never erased on partial failure or restart.
   # No role deletion, old credential change, restart, or automatic retry.
-  a3,h3=read_json(APPROVAL);require(a3==a and h3==h and qualify(a,h,expected)==rel);write_once(CLAIM,{'revision':'b29-split-role-install-claim.1','setupManifestDigest':h,'setupApprovalDigest':a['setupApprovalDigest']});legacy_pins(a,receiver)
-  v=run('apply');check_receipt(v,a,h,'installed_not_activated');require(m.lock_identity(fd)==identity);legacy_pins(a,receiver);verify_current_cluster_fingerprint(m,a['clusterFingerprint']);write_once(RECEIPT,v);print(canonical(v).decode('utf8'))
+  a3,h3=read_json(APPROVAL);require(a3==a and h3==h and qualify(a,h,expected)==(rel,stage_digest));write_once(CLAIM,{'revision':'b29-split-role-install-claim.1','setupManifestDigest':h,'setupApprovalDigest':a['setupApprovalDigest'],'signedStageReceiptDigest':stage_digest});legacy_pins(a,receiver)
+  v=run('apply');check_receipt(v,a,h,stage_digest,'installed_not_activated');require(m.lock_identity(fd)==identity);legacy_pins(a,receiver);require(qualify(a,h,expected)==(rel,stage_digest));verify_current_cluster_fingerprint(m,a['clusterFingerprint']);write_once(RECEIPT,v);print(canonical(v).decode('utf8'))
 if __name__=='__main__':
  try:main()
  except Exception:sys.exit('protected_split_role_install_unavailable_or_held')
