@@ -331,3 +331,23 @@ are **not** production substitutes for fixed mTLS or root publication. Actual
 trusted protected loader/physical lock bootstrap, systemd lifecycle, approved
 roles/keys and egress/resource acceptance, complete protected adoption and
 rollback still require separately qualified implementation; no activation.
+
+### Independently compiled prior and candidate API artifact acceptance
+
+The combined disposable PG fixture now independently compiles two complete
+staged API source trees. The prior staged composition is reconstructed from
+one reviewed API-only difference and checked against its exact prior Git blob;
+all emitted executable JS bytes except the staged API composition itself must
+match. Candidate behavior is a bounded Retry-After hint on unhealthy staged
+HTTP readiness (no changed private ABI, role, session, or provider behavior).
+Distinct artifact digests are verified immediately before each launch and after
+exit. The prior digest cannot authorize the candidate artifact. Both independently
+compiled API children use real existing restricted role ports, encoded read.2,
+and HTTP, with the original actual kernel and PAPER processes retained while
+API is absent and replaced. The old and new readiness responses demonstrate
+an actual executable API behavior difference. No external dependency fetch;
+compilation uses the existing mounted dependencies. Source snapshots and emitted
+JS are fixture-owned, not root-protected production artifacts; parent relay and
+same UID are still synthetic. This proves only these two exact distinct API
+builds and this fixture's measured behavior; not arbitrary API release
+compatibility, physical custody with the combined PG process, or activation.

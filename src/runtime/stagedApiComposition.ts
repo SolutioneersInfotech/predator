@@ -194,6 +194,7 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   // No application-level broker/worker/scanner/production health claim.
   app.get("/health",async(_req,res)=>{
    const available=await verify();
+   if(!available)res.set("Retry-After","1");
    res.status(available?200:503).json({status:available?"ready":"unavailable",scope:transportStatus==="fixture_unverified"?"staged_api_fixture":"staged_api",databaseRoles:available?"verified":"unavailable",
     privateTransport:available?transportStatus:"unavailable",live:false,productionActivated:false,executionHealth:"unverified"});
   });
