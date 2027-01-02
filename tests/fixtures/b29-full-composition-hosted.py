@@ -317,6 +317,41 @@ try:
     path=root/name
     if path.exists() or path.is_symlink():path.unlink()
  print('HOSTED_INSTALLED_RELEASE_CLOSURE_PASS immutable_payload_exact root_metadata_validated strict_bundle_rejects no_activation',flush=True)
+ # Separate synthetic CA and leaf pair for the production-shaped installed
+ # envelope decoder. Existing real mTLS fixture below keeps its reviewed
+ # self-signed peer behavior. No deployment/profile path/customer key.
+ def openssl(*args):
+  result=subprocess.run(['openssl',*map(str,args)],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=15,check=True)
+  return result.stdout
+ ca_key=temp/'fixture-installed-ca.key';ca_cert=temp/'fixture-installed-ca.crt'
+ openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=disposable-installed-ca','-addext','basicConstraints=critical,CA:TRUE','-keyout',ca_key,'-out',ca_cert)
+ ext=temp/'fixture-installed-leaf.ext';ext.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth,clientAuth\n')
+ leaf={}
+ for i,role in enumerate(('kernel','api'),start=1):
+  key=temp/('fixture-installed-'+role+'.key');csr=temp/('fixture-installed-'+role+'.csr');crt=temp/('fixture-installed-'+role+'.crt')
+  openssl('req','-new','-newkey','rsa:2048','-nodes','-subj','/CN=disposable-'+role,'-keyout',key,'-out',csr)
+  openssl('x509','-req','-in',csr,'-CA',ca_cert,'-CAkey',ca_key,'-set_serial',i,'-days','1','-extfile',ext,'-out',crt)
+  leaf[role]={'cert':base64.b64encode(crt.read_bytes()).decode(),'key':base64.b64encode(key.read_bytes()).decode(),'fingerprint':openssl('x509','-in',crt,'-sha256','-fingerprint','-noout').decode().strip().split('=',1)[1]}
+ envelopes={}
+ for role,other in (('kernel','api'),('api','kernel')):
+  slot='kernel' if role=='kernel' else 'api-a';own=leaf[role];remote=leaf[other]
+  value={'revision':'b29-installed-role-envelope.1','slot':slot,'release':N,'closureDigest':a1['artifact']['digest'],'gid':2103,'socketGid':2103,
+   'profile':profiles[role]['profile'],'expected':profiles[role]['expected'],'peer':{'ca':base64.b64encode(ca_cert.read_bytes()).decode(),'cert':own['cert'],'key':own['key'],'peerCert':remote['cert'],'ownFingerprint256':own['fingerprint'],'peerFingerprint256':remote['fingerprint']}}
+  if role=='api':
+   value['newsProfile']={'revision':'b29-api-news-profile.1','env':{'TA_INTELLIGENCE_ENTITLEMENTS':json.dumps([{'tenantId':'fixture-tenant','provider':'delta-india','environment':'india-testnet','assetClasses':['crypto'],'frames':['5m'],'expiresAt':int(time.time()*1000)+60000,'analysis':True,'display':True,'retention':False,'newsDisplay':True,'aiProcessing':True,'aiProviders':['gemini']}],separators=(',',':')),
+    'GEMINI_API_KEY':uuid.uuid4().hex+uuid.uuid4().hex,'TA_INTELLIGENCE_AI_PER_HOUR':'3','TA_NEWS_DISCOVERY_PROVIDER':'gemini','TA_NEWS_ANALYSIS_PROVIDER':'gemini','TA_NEWS_DISCOVERY_MODEL':'gemini-flash-latest','TA_NEWS_ANALYSIS_MODEL':'gemini-flash-latest','TA_NEWS_GEMINI_DISPLAY':'google-search-v2','TA_NEWS_WEIGHTS':'10,3,2,1','TA_NEWS_FALLBACK':'none'}}
+  path=temp/('fixture-installed-envelope-'+role+'.json')
+  fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o400)
+  try:os.write(fd,json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode())
+  finally:os.close(fd)
+  envelopes[role]=path
+ mounts=['--mount',f'type=bind,source={temp}/{N},target=/fixture/{N},readonly',
+  '--mount',f'type=bind,source={envelopes["api"]},target=/fixture/installed-api.json,readonly',
+  '--mount',f'type=bind,source={envelopes["kernel"]},target=/fixture/installed-kernel.json,readonly']
+ js='import assert from "node:assert/strict";import{readFileSync}from "node:fs";const {decodeInstalledSplitProfile}=await import("/fixture/"+process.argv[1]+"/dist/runtime/installedSplitService.js");const a=readFileSync("/fixture/installed-api.json","utf8"),k=readFileSync("/fixture/installed-kernel.json","utf8");const api=decodeInstalledSplitProfile(a,"api-a"),kernel=decodeInstalledSplitProfile(k,"kernel");assert.equal(api.identity.role,"api");assert.equal(kernel.identity.role,"kernel");assert.ok(api.newsProfile&&kernel.newsProfile===undefined&&api.peer.peerFingerprint256!==kernel.peer.peerFingerprint256);const sort=v=>Array.isArray(v)?v.map(sort):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(x=>[x,sort(v[x])])):v;const w=v=>JSON.stringify(sort(v));const av=JSON.parse(a),kv=JSON.parse(k);for(const v of [{...av,peer:{...av.peer,key:kv.peer.key}},{...av,peer:{...av.peer,peerFingerprint256:av.peer.ownFingerprint256}},{...av,peer:{...av.peer,ca:kv.peer.cert}}])assert.throws(()=>decodeInstalledSplitProfile(w(v),"api-a"));assert.throws(()=>decodeInstalledSplitProfile(w({...kv,newsProfile:av.newsProfile}),"kernel"));console.log("HOSTED_INSTALLED_ROLE_ENVELOPE_PASS real_disposable_ca_leaf_key_distinction exact_api_news_only fixed_role_profiles no_provider");'
+ assert docker('run','--rm','--network','none',*base,*mounts,image,'node','--input-type=module','-e',js,N,timeout=30)=='HOSTED_INSTALLED_ROLE_ENVELOPE_PASS real_disposable_ca_leaf_key_distinction exact_api_news_only fixed_role_profiles no_provider'
+ print('HOSTED_INSTALLED_ROLE_ENVELOPE_PASS real_disposable_ca_leaf_key_distinction exact_api_news_only fixed_role_profiles no_provider',flush=True)
+
  tls=certs()
  joint=['--network','container:'+a['Id'],'--pid','container:'+a['Id'],*base,*caps,*fixture]
  service_joint=['--network','container:'+a['Id'],'--pid','container:'+a['Id'],*base,'--cap-add','SETUID','--cap-add','SETGID',*fixture]

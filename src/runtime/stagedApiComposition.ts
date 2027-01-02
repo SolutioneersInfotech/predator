@@ -26,6 +26,7 @@ import {pendingInvitation,workspaceAccess} from "./workspaceAccess.js";
 import {brokerConnections} from "../brokers/upstox/router.js";
 import {marketRouter} from "./market.js";
 import {intelligenceRouter} from "./intelligence.js";
+import {validateInstalledApiNewsProfile} from "./installedApiNewsProfile.js";
 import {astraRouter} from "./astra.js";
 import {createStagedAstraTestnetPort} from "./astraTestnetPort.js";
 import {deltaPublic,deltaPublicTransport} from "../marketData/delta/public.js";
@@ -75,7 +76,7 @@ function validate(options:StagedOptions){
 export function assembleStagedApi(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,request:typeof fetch=async()=>{throw unavailable();},source?:MarketDataProvider,clock=Date.now){
  return assemble(env,identity,data,clients,issuer,peerReady,"fixture_unverified",request,()=>{throw unavailable();},source,clock);
 }
-async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned",request:typeof fetch,connect?:Parameters<typeof brokerConnections>[5],fixtureSource?:MarketDataProvider,intelligenceNow=Date.now){
+async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned",request:typeof fetch,connect?:Parameters<typeof brokerConnections>[5],fixtureSource?:MarketDataProvider,intelligenceNow=Date.now,approvedNewsEnv?:Readonly<NodeJS.ProcessEnv>){
  const origin=env.TA_ORIGIN;
  let closed=false,ready=false,attached=false,checking:Promise<boolean>|undefined,closing:Promise<void>|undefined;
  let closeStreams=()=>{};
@@ -133,12 +134,12 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   extension.use("/workspace-access",access.router);
   extension.use("/broker-connections",connections.router);
   // Public REST only. Final current authority is checked after the bounded
-  // provider read; no DB session lock is held during provider I/O. Current
-  // protected split profile admits no licensed intelligence/news config.
-  // The router therefore denies absent rights before requesting a provider.
+  // provider read; no DB session lock is held during provider I/O. Only the
+  // separately validated installed API news envelope may add the existing
+  // scoped entitlement/model configuration; absent rights still deny.
   const source=fixtureSource??deltaPublic("india-testnet",{...deltaPublicTransport(),fetch:request,connect:()=>{throw unavailable();}});
   try{
-   const intelligence=intelligenceRouter(env,token=>auth.readPassive(token),source,request,intelligenceNow,authorizeOutput);
+   const intelligence=intelligenceRouter(approvedNewsEnv??env,token=>auth.readPassive(token),source,request,intelligenceNow,authorizeOutput);
    disposers.push(()=>intelligence.close());
    extension.use("/market",intelligence.router);
   }catch(error){source.close();throw error;}
@@ -217,10 +218,11 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
 // The deliberate staged entry uses exact API-only profile and sanitized
 // attestation. It never accepts ambient process.env or a legacy role alias.
 // No listener or production main() is registered by importing this module.
-export async function createStagedApiComposition(options:StagedOptions){
+async function createRealStagedApiComposition(options:StagedOptions,installedNews?:unknown){
  let identity:Identity|undefined,data:Data|undefined;
  try{
   const {env,peers,keys}=validate(options);
+  const approvedNewsEnv=installedNews===undefined?undefined:validateInstalledApiNewsProfile(installedNews,env);
   const ready=async()=>{
    const results=await Promise.allSettled(keys.map(k=>probeSplitPrivatePeer(peers[k],endpointNames[k])));
    if(results.some(r=>r.status==="rejected"))throw unavailable();
@@ -233,8 +235,17 @@ export async function createStagedApiComposition(options:StagedOptions){
    const row=(await directory.list(iss,sub))[0];if(row?.state==="revoked")throw unavailable();
    return row??await directory.enroll(iss,sub);
   });
-  return await assemble(env,identity,data,clients,issuer,ready,"peer_tls_pinned",fetch);
+  return await assemble(env,identity,data,clients,issuer,ready,"peer_tls_pinned",fetch,undefined,undefined,Date.now,approvedNewsEnv);
  }catch{
   await Promise.allSettled([identity?.close(),data?.close()]);throw unavailable();
  }
+}
+
+export function createStagedApiComposition(options:StagedOptions){return createRealStagedApiComposition(options);}
+// Only the distinct installed-role envelope selects this scoped config lane.
+// Original staged options still reject arbitrary keys and no key is globally
+// merged into the API config, broker, auth, or assistant.
+export function createStagedApiCompositionWithInstalledNews(options:StagedOptions,newsProfile:unknown){
+ if(newsProfile===undefined||newsProfile===null)throw unavailable();
+ return createRealStagedApiComposition(options,newsProfile);
 }

@@ -6,7 +6,7 @@ import {once} from "node:events";
 import {setTimeout as delay} from "node:timers/promises";
 import {validateSplitKernelProfile,validateSplitApiProfile,validateSplitPaperProfile,type SplitConfigAttestation} from "./splitConfigAttestation.js";
 import {createStagedPhysicalDedicatedTestnet} from "./dedicatedTestnetProcess.js";
-import {createStagedApiComposition} from "./stagedApiComposition.js";
+import {createStagedApiComposition,createStagedApiCompositionWithInstalledNews} from "./stagedApiComposition.js";
 import {createStagedCombinedPaperWorker} from "./stagedCombinedPaperWorker.js";
 type Role="kernel"|"api"|"paper";
 type Pin=Readonly<{role:Role;release:string;closureDigest:string;uid:number;gid:number}>;
@@ -102,6 +102,15 @@ export function createIndependentApiListener(options:{identity:Pin;profile:unkno
 export async function prepareIndependentApiEntrypoint(options:{identity:Pin;profile:Parameters<typeof createStagedApiComposition>[0]["profile"];attestation:SplitConfigAttestation;peers:Parameters<typeof createStagedApiComposition>[0]["peers"];shutdown:AbortSignal}){
  const {uid}=validateSplitApiProfile(options.profile,options.attestation);identity(options.identity,"api",uid);
  const composition=await createStagedApiComposition({mode:"staged-api.1",profile:options.profile,attestation:options.attestation,peers:options.peers});
+ try{return createIndependentApiListener({identity:options.identity,profile:options.profile,attestation:options.attestation,composition,shutdown:options.shutdown});}
+ catch{await composition.close().catch(()=>{});throw unavailable();}
+}
+
+// Distinct protected installed API main only. The prior fixture/original
+// staged factory keeps its original option shape and no provider config.
+export async function prepareIndependentApiEntrypointWithInstalledNews(options:{identity:Pin;profile:Parameters<typeof createStagedApiComposition>[0]["profile"];attestation:SplitConfigAttestation;peers:Parameters<typeof createStagedApiComposition>[0]["peers"];shutdown:AbortSignal;newsProfile:unknown}){
+ const {uid}=validateSplitApiProfile(options.profile,options.attestation);identity(options.identity,"api",uid);
+ const composition=await createStagedApiCompositionWithInstalledNews({mode:"staged-api.1",profile:options.profile,attestation:options.attestation,peers:options.peers},options.newsProfile);
  try{return createIndependentApiListener({...options,composition});}
  catch{await composition.close().catch(()=>{});throw unavailable();}
 }
