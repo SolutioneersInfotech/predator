@@ -611,3 +611,5 @@ artifact retention must separately preserve every current/previous approved
 physical owner pin; the legacy prune/activator cannot run in split mode.
 No actual host receiver/activator installation, dispatcher activation,
 provider call or order operation is made here.
+
+The legacy SHA helper and signed receiver must be reviewed and installed as one protected pair before first adoption. The receiver explicitly passes its inherited exclusive release-lock descriptor; the legacy helper compares it with the exact protected root-owned lock inode, proves a separate shared flock cannot acquire while the same inherited open description can retain exclusive ownership, and keeps that lock through the entire absence check and legacy deployment. A direct root legacy SHA invocation still requires its original authorization and now obtains the same independent exclusive lock. Missing, wrong-owner, symlink, wrong inode, unheld or foreign-description locks deny rather than racing the preparing marker. Never install either helper independently during a live release or use mixed helper protocol. The activation/dispatcher controls are not installed by these staged tests.

@@ -140,8 +140,8 @@ install -m 0600 "$src/receive.py" "$tmp/receive.py"
 install -m 0600 "$src/activate.py" "$tmp/activate.py"
 cd "$tmp"
 sha256sum --check <<'HASH'
-ba227dbe5c1f1d072dde5b1ba4d146c5d260fc1df9e3df1c4f0fdd278421a0be  receive.py
-f2dc33bc178fa2f748555d1f9b3ab512a6c329beeb36e9404a0827656c282007  activate.py
+7765d1251c63d27038f175d15faac548615b533b5b8c90aa4727986be869a37b  receive.py
+098dcb8b8e3d6773a957804fcaf0edc508c02d4f00fda0f65ef48f3bec9a2012  activate.py
 HASH
 /usr/bin/python3 -I -m py_compile receive.py activate.py
 install -o root -g root -m 0755 activate.py /usr/local/libexec/.tradeastra-activate.new

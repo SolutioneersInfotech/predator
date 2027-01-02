@@ -210,8 +210,12 @@ class Retention(unittest.TestCase):
         self.root=Path(tmp.name)
         self.backups=self.root/'backups'
         self.backups.mkdir(mode=0o700)
-        self.enterContext(patch.object(receive,'ROOT',self.root))
-        self.enterContext(patch.multiple(cd,BASE=self.root,BACKUPS=self.backups,CURRENT=self.root/'current'))
+        self.enterContext(patch.multiple(receive,ROOT=self.root,RELEASE_LOCK=self.root/'lock'))
+        self.enterContext(patch.multiple(cd,BASE=self.root,BACKUPS=self.backups,CURRENT=self.root/'current',RELEASE_LOCK=self.root/'lock'))
+        for module in (cd,receive):
+            # Real lock inode and flock; fixture ownership is the unprivileged
+            # hosted runner, not a production root lock.
+            self.enterContext(patch.object(module,'trusted_lock_owner',side_effect=lambda st:st.st_uid==os.getuid() and st.st_gid==os.getgid()))
 
     def make(self,n,backup=False,success=True):
         sha=f'{n:040x}'
@@ -361,7 +365,7 @@ class Retention(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit,'split owner or protected slot dispatcher unqualified'):
                 receive.activate(target.name,lock,'c'*64)
             command.assert_not_called();self.assertEqual(out.getvalue(),'')
-        with patch.object(cd.os,'geteuid',return_value=0),patch.object(sys,'argv',['activate',target.name]),patch.object(cd,'deploy') as deploy:
+        with patch.object(cd.os,'geteuid',return_value=0),patch.object(sys,'argv',['activate',target.name,'--release-lock-fd='+str(lock.fileno())]),patch.object(cd,'deploy') as deploy:
             with self.assertRaises(RuntimeError):cd.main()
             deploy.assert_not_called()
         with patch.object(cd,'switch') as switch,patch.object(cd,'run') as command:
@@ -387,6 +391,45 @@ class Retention(unittest.TestCase):
             command.return_value.returncode=0;command.return_value.stdout=('activated '+target.name+'\n').encode()
             with self.assertRaises(ValueError):receive.activate(target.name,lock,'c'*64)
             self.assertEqual(command.call_count,1);self.assertEqual(out.getvalue(),'')
+
+    def test_sha_activation_requires_same_exclusive_lock_description(self):
+        target=self.make(3,success=False)
+        def deploy_under_lock(path):
+            self.assertEqual(path,target)
+            with self.assertRaises(BlockingIOError):receive.acquire(self.root/'lock')
+        with patch.object(cd.os,'geteuid',return_value=0),patch.object(cd,'legacy_split_absent',return_value=True),patch.object(cd,'deploy',side_effect=deploy_under_lock) as deploy,patch('sys.stdout',new_callable=io.StringIO):
+            # Direct root SHA retains existing policy, now under the same
+            # exclusive lock as a signed receiver and future preparing marker.
+            with patch.object(sys,'argv',['activate',target.name]):cd.main()
+            self.assertEqual(deploy.call_count,1)
+            with receive.acquire(self.root/'lock') as held:
+                with patch.object(sys,'argv',['activate',target.name]):
+                    with self.assertRaises(BlockingIOError):cd.main()
+                with patch.object(sys,'argv',['activate',target.name,'--release-lock-fd='+str(held.fileno())]):cd.main()
+                wrong=os.open(self.root/'lock',os.O_RDWR)
+                try:
+                    with patch.object(sys,'argv',['activate',target.name,'--release-lock-fd='+str(wrong)]):
+                        with self.assertRaises(BlockingIOError):cd.main()
+                finally:os.close(wrong)
+            unlocked=os.open(self.root/'lock',os.O_RDWR)
+            try:
+                with patch.object(sys,'argv',['activate',target.name,'--release-lock-fd='+str(unlocked)]):
+                    with self.assertRaises(RuntimeError):cd.main()
+                cd.fcntl.flock(unlocked,cd.fcntl.LOCK_SH|cd.fcntl.LOCK_NB)
+                with patch.object(sys,'argv',['activate',target.name,'--release-lock-fd='+str(unlocked)]):
+                    with self.assertRaises(RuntimeError):cd.main()
+            finally:os.close(unlocked)
+            with patch.object(sys,'argv',['activate',target.name,'--release-lock-fd=bad']):
+                with self.assertRaises(RuntimeError):cd.main()
+            self.assertEqual(deploy.call_count,2)
+    def test_release_lock_symlink_unknown_owner_refused(self):
+        path=self.root/'lock';other=self.root/'other'
+        other.touch(mode=0o600);path.symlink_to(other)
+        with self.assertRaises(OSError):receive.acquire(path)
+        path.unlink();path.touch(mode=0o600)
+        with patch.object(receive,'trusted_lock_owner',return_value=False):
+            with self.assertRaises(ValueError):receive.acquire(path)
+
     def test_package_cannot_assert_own_success(self):
         for name in ('cd-success','.cd-managed'):
             archive=self.root/'forged.tgz'
@@ -796,9 +839,10 @@ class Deployment(unittest.TestCase):
 
     def test_concurrent_receiver(self):
         path=cd.BASE/'lock'
-        with receive.acquire(path):
-            with self.assertRaises(BlockingIOError):
-                receive.acquire(path)
+        with patch.object(receive,'RELEASE_LOCK',path),patch.object(receive,'trusted_lock_owner',side_effect=lambda st:st.st_uid==os.getuid() and st.st_gid==os.getgid()):
+            with receive.acquire(path):
+                with self.assertRaises(BlockingIOError):
+                    receive.acquire(path)
 
     def test_unsafe_preflight(self):
         cd.reconcile.side_effect=RuntimeError()

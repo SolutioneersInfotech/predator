@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 import fcntl
+import stat
 from functools import lru_cache
 import uuid
 import getpass
@@ -30,6 +31,44 @@ SPLIT_UNITS=('tradeastra-split-kernel.service','tradeastra-split-api.service',
  'tradeastra-split-api-a.service','tradeastra-split-api-b.service',
  'tradeastra-split-paper.service','tradeastra-split-supervisor.service')
 SPLIT_OWNER_MARKER='.split-owner'
+
+RELEASE_LOCK=Path('/run/tradeastra-release.lock')
+def trusted_lock_owner(s):return s.st_uid==s.st_gid==0
+
+def lock_identity(fd):
+    before=os.fstat(fd);named=RELEASE_LOCK.lstat()
+    require(stat.S_ISREG(before.st_mode) and trusted_lock_owner(before) and
+        stat.S_IMODE(before.st_mode)==0o600 and before.st_nlink==1 and
+        (before.st_dev,before.st_ino)==(named.st_dev,named.st_ino) and
+        (named.st_uid,named.st_gid,named.st_mode,named.st_nlink)==(before.st_uid,before.st_gid,before.st_mode,before.st_nlink))
+    return before.st_dev,before.st_ino
+
+def acquire_release_lock():
+    fd=os.open(RELEASE_LOCK,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+    try:
+        identity=lock_identity(fd)
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        require(lock_identity(fd)==identity)
+        return os.fdopen(fd,'r+')
+    except Exception:os.close(fd);raise
+
+def inherited_release_lock(fd):
+    # Independently opened lock must contend; same inherited open description
+    # must already own the exclusive flock. Never implicitly trust a number
+    # or create a replacement lock inode.
+    require(type(fd) is int and 3<=fd<=1024)
+    identity=lock_identity(fd)
+    probe=os.open(RELEASE_LOCK,os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        require(lock_identity(probe)==identity)
+        try:fcntl.flock(probe,fcntl.LOCK_SH|fcntl.LOCK_NB)
+        except BlockingIOError:pass
+        else:raise RuntimeError('Inherited release lock not held')
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        require(lock_identity(fd)==identity)
+        return os.fdopen(os.dup(fd),'r+')
+    finally:os.close(probe)
+
 def split_path_present(path):
     try:os.lstat(path);return True
     except FileNotFoundError:return False
@@ -1328,8 +1367,7 @@ def main():
     if command in ('--configure-onchain-spot','--recover-spot-config'):
         require(len(sys.argv)==(3 if command=='--configure-onchain-spot' else 2))
         phase='exclusive-lock'
-        with open('/run/tradeastra-release.lock','a') as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        with acquire_release_lock() as lock:
             phase='split-mode-fence';require(legacy_split_absent(BASE))
             if command=='--configure-onchain-spot':
                 configure_onchain_spot(sys.argv[2])
@@ -1340,8 +1378,7 @@ def main():
     if command in ('--recover','--owner-resolve','--resume-held','--adopt-worker-host'):
         require(len(sys.argv)==(2 if command=='--adopt-worker-host' else 3))
         phase='exclusive-lock'
-        with open('/run/tradeastra-release.lock','a') as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        with acquire_release_lock() as lock:
             phase='split-mode-fence';require(legacy_split_absent(BASE))
             require(not spot_marker_present() and not (BASE/'.rolling').exists())
             phase='recovery-history-backup-and-authority'
@@ -1352,10 +1389,16 @@ def main():
             else:
                 owner_action(command,sys.argv[2])
         return
-    require(len(sys.argv)==2 and re.fullmatch('[a-f0-9]{40}',command))
-    phase='split-mode-fence';require(legacy_split_absent(BASE))
-    deploy(BASE/command)
-    print("activated "+command)
+    require(re.fullmatch('[a-f0-9]{40}',command))
+    phase='exclusive-lock'
+    if len(sys.argv)==3:
+        match=re.fullmatch('--release-lock-fd=([1-9][0-9]{0,3})',sys.argv[2]);require(match is not None)
+        held_lock=inherited_release_lock(int(match.group(1)))
+    else:held_lock=acquire_release_lock()
+    with held_lock:
+        phase='split-mode-fence';require(legacy_split_absent(BASE))
+        deploy(BASE/command)
+        print("activated "+command)
 
 if __name__=='__main__':
     try:

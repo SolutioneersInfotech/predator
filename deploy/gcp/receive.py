@@ -26,6 +26,27 @@ SPLIT_UNITS=('tradeastra-split-kernel.service','tradeastra-split-api.service',
  'tradeastra-split-api-a.service','tradeastra-split-api-b.service',
  'tradeastra-split-paper.service','tradeastra-split-supervisor.service')
 SPLIT_OWNER_MARKER='.split-owner'
+
+RELEASE_LOCK=Path('/run/tradeastra-release.lock')
+def trusted_lock_owner(s):return s.st_uid==s.st_gid==0
+
+def lock_identity(fd):
+    before=os.fstat(fd);named=RELEASE_LOCK.lstat()
+    require(stat.S_ISREG(before.st_mode) and trusted_lock_owner(before) and
+        stat.S_IMODE(before.st_mode)==0o600 and before.st_nlink==1 and
+        (before.st_dev,before.st_ino)==(named.st_dev,named.st_ino) and
+        (named.st_uid,named.st_gid,named.st_mode,named.st_nlink)==(before.st_uid,before.st_gid,before.st_mode,before.st_nlink))
+    return before.st_dev,before.st_ino
+
+def acquire_release_lock():
+    fd=os.open(RELEASE_LOCK,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+    try:
+        identity=lock_identity(fd)
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        require(lock_identity(fd)==identity)
+        return os.fdopen(fd,'r+')
+    except Exception:os.close(fd);raise
+
 def split_path_present(path):
     try:os.lstat(path);return True
     except FileNotFoundError:return False
@@ -90,13 +111,8 @@ def unpack(archive, directory, sha):
         require((directory/path).exists())
 
 def acquire(path):
-    lock=open(path,'a')
-    try:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        return lock
-    except Exception:
-        lock.close()
-        raise
+    require(Path(path)==RELEASE_LOCK)
+    return acquire_release_lock()
 
 def staged(path):
     if not re.fullmatch('[a-f0-9]{40}',path.name) or path.is_symlink() or not path.is_dir():
@@ -292,7 +308,7 @@ def activate(sha,lock,digest=None):
                status+' staged-only '+sha+' inspect hold and recovery record before resuming')
     if (ROOT/'.spot-config').exists() or (ROOT/'.recovery').exists():
         reject('staged-only-unresolved-recovery','failed staged-only '+sha+' unresolved recovery record requires owner review')
-    result=subprocess.run(['/usr/local/libexec/tradeastra-activate',sha],stdout=subprocess.PIPE,
+    result=subprocess.run(['/usr/local/libexec/tradeastra-activate',sha,'--release-lock-fd='+str(lock.fileno())],stdout=subprocess.PIPE,
         env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},pass_fds=(lock.fileno(),))
     if result.returncode:
         reject('activation-unconfirmed','failed activation unconfirmed. Inspect the helper phase and tradeastra-cd journal.')
