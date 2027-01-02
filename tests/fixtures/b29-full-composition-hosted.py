@@ -502,10 +502,11 @@ try:
  lifecycle_lock=os.open(temp/'fixture-release.lock',os.O_CREAT|os.O_EXCL|os.O_RDWR|os.O_NOFOLLOW,0o600)
  fcntl.flock(lifecycle_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
  try:
-  # Real digest loader on an owned ephemeral hosted /opt directory, not
+  # Real digest loader on an owned ephemeral hosted root-only directory, not
   # actual installed paths. The following actual SCM_RIGHTS+lock fixture and
   # protected journal now share this one verified module graph.
-  loader_temp=tempfile.TemporaryDirectory(prefix='b29-owned-control-loader-',dir='/opt')
+  loader_parent=Path('/root');parent_st=loader_parent.lstat();assert loader_parent.resolve(strict=True)==loader_parent and stat.S_ISDIR(parent_st.st_mode) and parent_st.st_uid==parent_st.st_gid==0 and not parent_st.st_mode&0o7022
+  loader_temp=tempfile.TemporaryDirectory(prefix='b29-owned-control-loader-',dir=str(loader_parent))
   loader_root=Path(loader_temp.name);loader_root.chmod(0o700)
   helper_names=('staged-root-control-channel.py','staged-root-slot-supervisor.py','kernel-host-custody.py','staged-api-replacement.py','split-privilege-plan.py','staged-unit-independence.py','installed-split-bootstrap.py','staged-protected-lifecycle.py')
   root_service='installed-root-control-service.py';dispatcher='installed-split-dispatcher.py';receiver_source='receive.py'
