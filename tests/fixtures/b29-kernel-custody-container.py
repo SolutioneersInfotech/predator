@@ -35,9 +35,9 @@ const pre=observeCrossUidCustody(c,"kernel",p,"control.sock",pin,"directory");co
 const supervisor="/run/tradeastra-control/receipt-challenge.sock";
 let connected=false;
 const check=setInterval(()=>{
- if(connected||!fs.existsSync(supervisor))return;connected=true;clearInterval(check);
+ if(connected||!fs.existsSync(supervisor))return;connected=true;
  const x=net.createConnection(supervisor);let data=Buffer.alloc(0);const timeout=setTimeout(()=>x.destroy(),3000);
- x.on("error",()=>{});x.on("close",()=>clearTimeout(timeout));x.on("data",chunk=>{
+ x.on("error",()=>{});x.on("close",()=>{clearTimeout(timeout);connected=false;});x.on("data",chunk=>{
   data=Buffer.concat([data,chunk]);if(data.length>1028){x.destroy();return;}if(data.length<4)return;
   const len=data.readUInt32BE(0);if(len<2||len>1024){x.destroy();return;}if(data.length<4+len)return;
   if(data.length!==4+len){x.destroy();return;}

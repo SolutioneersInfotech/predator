@@ -381,3 +381,39 @@ handover, mTLS and root custody suites remain mandatory and unmodified. Next
 requires the exact real sealed artifacts/dependencies/role profiles, actual
 kernel/API/PAPER execution and root publisher/loader in this topology; still
 not a production qualification, installation or activation.
+
+### Explicit bounded staged API replacement readiness policy
+
+The original root scan receipt policy intentionally requires current API and
+kernel custody before and after each challenge. Its 1.5-second expiry means an
+API outage would otherwise withdraw PAPER readiness even while the separate
+kernel retains its exact FD7 and continues scanning. The prior disposable
+same-code/mixed-code process tests used the explicitly fixture-only
+kernel-scan callback; they did not prove continuous actual root receipts.
+
+The separate root-only `StagedApiReplacement` review primitive is not wired to
+any supervisor or deployed release. Its normal branch retains the original
+publisher's checks. A gap starts only from exact currently verified custody,
+independently measured and explicitly preapproved compatible target artifact,
+ABI/schema/protocol and fragment digest, an expiring root window and actual
+old API pidfd plus physical exit/empty old cgroup. During the bounded gap it
+may issue only PAPER scan receipts using the identical real root peer,
+challenge, fresh scan and original retained kernel identity/role/cgroup/FD7
+checks before and after each exchange. The old API remains absent, its cgroup
+must stay empty/gone; target uses a distinct reviewed cgroup. The deadline
+cannot be extended and also caps individual receipt expiry. Owner-proof loss
+closes that gap. The normal exact independently measured re-pin must complete
+within the window before switching back to original two-process receipt policy.
+No method grants API admission, exposes a listener, permits a provider or
+order action, elects a successor or alters release gates. A future trusted root
+launcher must enforce a single active approved window and keep the candidate
+API closed until exact re-pin; that wiring is not provided or qualified here.
+
+Hosted custody fixture retains the original unapproved outage/withdrawal test,
+adds actual root-peer challenge after old API physical exit and before the
+candidate exists, expired/wrong-target/wrong-ABI/wrong-peer/uncertified-exit
+negative cases, actual suspended-kernel refusal with sticky gap closure and
+normal exact re-pin. No actual PAPER worker consumes these fixture receipts in
+this step. Combined sealed service artifacts and root receipt namespace mapping
+remain separate qualification, then real production first adoption only after
+review. No production activation.

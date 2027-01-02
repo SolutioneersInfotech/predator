@@ -7,6 +7,8 @@ from pathlib import Path
 assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted' and os.environ.get('B29_HOSTED_FIXTURE')=='1' and os.geteuid()==0
 repo=Path(__file__).resolve().parents[2]
 F=repo/'deploy/gcp/kernel-host-custody.py';sp=importlib.util.spec_from_file_location('kernel_host_custody',F);m=importlib.util.module_from_spec(sp);sys.modules[sp.name]=m;sp.loader.exec_module(m)
+# Separate staged bounded API replacement receipt policy; no activation.
+gs=importlib.util.spec_from_file_location('b29_staged_api_replacement',repo/'deploy/gcp/staged-api-replacement.py');g=importlib.util.module_from_spec(gs);sys.modules[gs.name]=g;gs.loader.exec_module(g)
 # Offline comparison only; no production launcher or systemd interaction.
 ps=importlib.util.spec_from_file_location('split_privilege_plan',repo/'deploy/gcp/split-privilege-plan.py');pm=importlib.util.module_from_spec(ps);sys.modules[ps.name]=pm;ps.loader.exec_module(pm)
 id='b29-custody-fixture-'+uuid.uuid4().hex[:12];rv=id+'-release';sv=id+'-socket';pv=id+'-paper';kn=id+'-kernel';an=id+'-api';pn=id+'-paper';image='b29-kernel-custody-fixture:local';R='a'*40;N='b'*40
@@ -125,10 +127,31 @@ try:
   assert issued['kernelPid']==kp['pid'] and issued['kernelStartTime']==str(kp['starttime']) and issued['release']==R and issued['closureDigest']==expected_artifact['digest']
   assert issued['expiresMonoMs']<=issued['issuedMonoMs']+1500 and issued['expiresMonoMs']<=issued['scanMonoMs']+15000
  finally:
+  if peer is not None:peer.close()
   listener.close()
   if path.exists():path.unlink()
 
+ gap=None;expired=None;lost=None
  try:
+  # Exact independently pre-approved target bytes and ABI/schema compatibility
+  # BEFORE the old API is stopped. Preserve original unapproved publisher/
+  # PAPER withdrawal test; this additional path never launches a service.
+  compat0={k:first_abi[k] for k in ('protocols','abiContractDigest','schemaDigest')}
+  compat1={k:next_abi[k] for k in ('protocols','abiContractDigest','schemaDigest')}
+  gap_approval={'revision':'b29-independent-api-repin.1','kernelRelease':R,'kernelClosureDigest':expected_artifact['digest'],
+   'apiRelease':N,'apiClosureDigest':expected_api_artifact['digest'],'apiFragmentDigest':hashlib.sha256(b'synthetic-fixture-api-unit').hexdigest(),'apiUid':2102,**compat0}
+  def gap_reject(fn):
+   try:fn()
+   except g.ReplacementRejected:return
+   raise RuntimeError('expected staged gap refusal')
+  wrong_target=copy.deepcopy(expected_api_artifact);wrong_target['digest']='0'*64
+  gap_reject(lambda:g.StagedApiReplacement(expected,expected_artifact,gap_approval,wrong_target,compat0,compat1))
+  wrong_abi=copy.deepcopy(compat1);wrong_abi['abiContractDigest']='0'*64
+  gap_reject(lambda:g.StagedApiReplacement(expected,expected_artifact,gap_approval,expected_api_artifact,compat0,wrong_abi))
+  gap=g.StagedApiReplacement(expected,expected_artifact,gap_approval,expected_api_artifact,compat0,compat1)
+  expired=g.StagedApiReplacement(expected,expected_artifact,gap_approval,expected_api_artifact,compat0,compat1,lifetime_ms=1000);expired_at=time.monotonic()+1.05
+  lost=g.StagedApiReplacement(expected,expected_artifact,gap_approval,expected_api_artifact,compat0,compat1)
+  gap_reject(gap.confirm_old_exit)
   # Switch only synthetic 'current'; API restarts in new independent cgroup,
   # exact kernel pinned path/PID/starttime/owner lock retained.
   short('switch');docker('kill',an);docker('wait',an);docker('rm',an);containers.remove(an)
@@ -137,6 +160,35 @@ try:
   physical=json.loads(m.issue_physical_kernel_owner(expected,expected_artifact))
   assert physical['revision']=='b29-kernel-physical-owner.1' and physical['kernelPid']==kp['pid'] and 'scanMonoMs' not in physical
   expect_reject(lambda:m.issue_paper_readiness(expected,expected_artifact,peer))
+  time.sleep(max(0,expired_at-time.monotonic()));gap_reject(expired.confirm_old_exit)
+  def with_fresh_peer(fn):
+   with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as server:
+    assert not path.exists();server.bind(str(path));os.chown(path,0,2103);os.chmod(path,0o660)
+    server.listen(1);server.settimeout(5)
+    try:
+     connection,_=server.accept()
+     with connection:return fn(connection)
+    finally:path.unlink()
+  with_fresh_peer(lambda connection:expect_reject(lambda:m.issue_paper_readiness(expected,expected_artifact,connection)))
+  gap.confirm_old_exit()
+  left,right=socket.socketpair()
+  try:gap_reject(lambda:gap.issue(left))
+  finally:left.close();right.close()
+  fresh=json.loads(with_fresh_peer(gap.issue))
+  assert fresh['kernelPid']==kp['pid'] and fresh['kernelStartTime']==str(kp['starttime']) and fresh['release']==R
+  assert fresh['expiresMonoMs']<=fresh['issuedMonoMs']+1500 and fresh['expiresMonoMs']<=fresh['scanMonoMs']+15000 and fresh['expiresMonoMs']<=gap._deadline
+  lost.confirm_old_exit()
+  docker('kill','--signal','STOP',kn)
+  try:
+   for _ in range(100):
+    if m.process_snapshot(kp['pid'])['state']=='T':break
+    time.sleep(.02)
+   else:raise RuntimeError('fixture kernel not suspended')
+   lock_status('held');gap_reject(lost._gap_custody)
+  finally:docker('kill','--signal','CONT',kn)
+  gap_reject(lost._gap_custody)
+  # No new API exists at this point; root real challenge and same retained
+  # kernel qualified fresh PAPER receipt after independently proven old exit.
   an2=id+'-api2';start(an2,'api');ready(an2,'fixture-api-ready');assert 'fixture-preflight-api-pass' in docker('logs',an2).splitlines();ap2=policy(an2,2102,N);assert ap2['pid']!=ap['pid'] and ap2['cgroup']!=ap['cgroup'];expected['api']=ap2
   assert verify();expect_reject(lambda:m.prove_physical_exit(handle,kp));lock_status('held')
   # Independently measured second immutable artifact and current actual
@@ -160,6 +212,10 @@ try:
    m.process_snapshot(kp['pid']),m.process_snapshot(ap2['pid']),time.monotonic_ns()//1_000_000]
   frozen=copy.deepcopy(retained)
   assert pm.compare_independent_api_repin(*evidence)['status']=='matching_offline_repin_evidence_only'
+  wrong=copy.deepcopy(after);wrong['artifact']['digest']='0'*64
+  gap_reject(lambda:gap.accept_repin(before,wrong))
+  assert gap.accept_repin(before,after)['activation']=='FORBIDDEN'
+  renewed=json.loads(with_fresh_peer(gap.issue));assert renewed['kernelPid']==kp['pid'] and renewed['release']==R
   for field in ('apiClosureDigest','apiFragmentDigest','abiContractDigest','schemaDigest'):
    wrong=copy.deepcopy(evidence);wrong[0][field]='0'*64
    try:pm.compare_independent_api_repin(*wrong)
@@ -177,7 +233,7 @@ try:
    if m.process_snapshot(kp['pid'])['state']=='T':break
    time.sleep(.02)
   else:raise RuntimeError('fixture old owner not suspended')
-  lock_status('held');expect_reject(lambda:m.prove_physical_exit(handle,kp));expect_reject(lambda:m.issue_paper_readiness(expected,expected_artifact,peer));expect_reject(lambda:m.issue_physical_kernel_owner(expected,expected_artifact))
+  lock_status('held');expect_reject(lambda:m.prove_physical_exit(handle,kp));expect_reject(lambda:m.issue_paper_readiness(expected,expected_artifact,peer));expect_reject(lambda:m.issue_physical_kernel_owner(expected,expected_artifact));gap_reject(lambda:gap.issue(peer))
   # Physical predecessor exit, pidfd event, old isolated cgroup empty/gone,
   # only then test lock availability. No successor starts or trades.
   docker('kill','--signal','KILL',kn);docker('wait',kn);docker('rm',kn);containers.remove(kn)
@@ -186,8 +242,12 @@ try:
    except m.Unverified:time.sleep(.05)
   else:raise RuntimeError('fixture physical exit unverified')
   lock_status('available');assert docker('logs',pn).splitlines().count('fixture-paper-ready')==1
+  print('HOSTED_API_REPLACEMENT_GAP_PASS root_preapproval actual_old_exit retained_kernel real_fresh_peer_scan wrong_target_expired_wrong_peer_refused exact_repin no_activation')
   print('HOSTED_CUSTODY_PASS distinct_cgroups pinned_release physical_flock pidfd_exit synthetic_boot_order_paper_withdrawal independent_api_artifact_repin actual_fixture_entrypoint_abi_content_preflight')
  finally:
+  if gap is not None:gap.close()
+  if expired is not None:expired.close()
+  if lost is not None:lost.close()
   if peer is not None:peer.close()
   os.close(handle.fd)
 finally:

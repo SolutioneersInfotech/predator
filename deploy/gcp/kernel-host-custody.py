@@ -154,6 +154,11 @@ def _verify_current_readiness_owner(expected,measured):
 # daemon or service is provisioned. The caller supplies a dedicated accepted
 # Unix connection from the pinned kernel, not a caller-authored scan dict.
 def issue_paper_readiness(expected,measured,connection):
+    # Existing publisher retains exact API + kernel custody policy.
+    return _issue_paper_readiness_with_custody(expected,connection,lambda:_verify_current_readiness_owner(expected,measured))
+
+def _issue_paper_readiness_with_custody(expected,connection,custody):
+    """Shared exact challenge/peer/receipt mechanics, internal root policies only."""
     import json
     import secrets
     import socket
@@ -165,7 +170,6 @@ def issue_paper_readiness(expected,measured,connection):
         require(isinstance(connection,socket.socket) and connection.family==socket.AF_UNIX and connection.type==socket.SOCK_STREAM)
         pid,uid,gid=struct.unpack('3i',connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
         require((pid,uid,gid)==(expected['kernel']['pid'],expected['kernelUid'],expected['socketGid']))
-    def custody():_verify_current_readiness_owner(expected,measured)
     def unique(pairs):
         require(len({k for k,v in pairs})==len(pairs))
         return dict(pairs)
