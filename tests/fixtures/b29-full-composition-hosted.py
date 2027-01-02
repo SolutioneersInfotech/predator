@@ -351,6 +351,19 @@ try:
  js='import assert from "node:assert/strict";import{readFileSync}from "node:fs";const {decodeInstalledSplitProfile}=await import("/fixture/"+process.argv[1]+"/dist/runtime/installedSplitService.js");const a=readFileSync("/fixture/installed-api.json","utf8"),k=readFileSync("/fixture/installed-kernel.json","utf8");const api=decodeInstalledSplitProfile(a,"api-a"),kernel=decodeInstalledSplitProfile(k,"kernel");assert.equal(api.identity.role,"api");assert.equal(kernel.identity.role,"kernel");assert.ok(api.newsProfile&&kernel.newsProfile===undefined&&api.peer.peerFingerprint256!==kernel.peer.peerFingerprint256);const sort=v=>Array.isArray(v)?v.map(sort):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(x=>[x,sort(v[x])])):v;const w=v=>JSON.stringify(sort(v));const av=JSON.parse(a),kv=JSON.parse(k);for(const v of [{...av,peer:{...av.peer,key:kv.peer.key}},{...av,peer:{...av.peer,peerFingerprint256:av.peer.ownFingerprint256}},{...av,peer:{...av.peer,ca:kv.peer.cert}}])assert.throws(()=>decodeInstalledSplitProfile(w(v),"api-a"));assert.throws(()=>decodeInstalledSplitProfile(w({...kv,newsProfile:av.newsProfile}),"kernel"));console.log("HOSTED_INSTALLED_ROLE_ENVELOPE_PASS real_disposable_ca_leaf_key_distinction exact_api_news_only fixed_role_profiles no_provider");'
  assert docker('run','--rm','--network','none',*base,*mounts,image,'node','--input-type=module','-e',js,N,timeout=30)=='HOSTED_INSTALLED_ROLE_ENVELOPE_PASS real_disposable_ca_leaf_key_distinction exact_api_news_only fixed_role_profiles no_provider'
  print('HOSTED_INSTALLED_ROLE_ENVELOPE_PASS real_disposable_ca_leaf_key_distinction exact_api_news_only fixed_role_profiles no_provider',flush=True)
+ # Mandatory exact standalone denial, serialized in the owned isolated PID
+ # namespace instead of nested in npm's parallel test children. No FD9, no
+ # provider egress, actual compiled entrypoint and bounded Node resources.
+ assert local(info(anchor))==1
+ rejected=subprocess.run(['docker','run','--rm','--network','none','--pid','container:'+a['Id'],*base,
+  '--mount',f'type=bind,source={temp}/{N},target=/opt/tradeastra/{N},readonly','--entrypoint','/usr/bin/env',image,'-i','PATH=/usr/local/bin:/usr/bin:/bin','UV_THREADPOOL_SIZE=2',
+  '/usr/local/bin/node','--max-old-space-size=160','--v8-pool-size=2','/opt/tradeastra/'+N+'/dist/runtime/installedSplitService.js','api-a'],capture_output=True,text=True,timeout=15)
+ if rejected.returncode!=1 or rejected.stdout or rejected.stderr.strip()!='tradeastra_split_role_unavailable':
+  print('installed-standalone-denial-diagnostic:',{'exitCode':rejected.returncode,'stdoutEmpty':not bool(rejected.stdout),
+   'fixedStderr':rejected.stderr.strip()=='tradeastra_split_role_unavailable','threadResourceFailure':any(x in rejected.stderr for x in ('pthread_create','uv_thread_create','Resource temporarily unavailable','DelayedTaskScheduler')),'heapExhausted':'heap out of memory' in rejected.stderr},flush=True)
+ assert rejected.returncode==1 and rejected.stdout=='' and rejected.stderr.strip()=='tradeastra_split_role_unavailable'
+ print('HOSTED_INSTALLED_STANDALONE_DENIAL_PASS actual_compiled_exit1_no_fd9_scrubbed_env_no_provider',flush=True)
+
 
  tls=certs()
  joint=['--network','container:'+a['Id'],'--pid','container:'+a['Id'],*base,*caps,*fixture]
