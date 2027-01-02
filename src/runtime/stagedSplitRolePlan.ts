@@ -21,7 +21,7 @@ const require=(v:unknown)=>{if(!v)fail();};
 const manifestDigest="07cbb44e16b82e7fa4b27314b4f8f36aa505cef7ec05655ac498fde3fbe865b6";
 type Manifest={kernel:{tables:Record<string,string[]>;columns:Record<string,string[]>;functions:string[];sequences:string[]}};
 function kernelManifest():Manifest["kernel"]{
- const bytes=readFileSync(new URL("../../docs/runtime/fixtures/b29-kernel-privileges.json",import.meta.url));
+ const bytes=readFileSync(new URL("../../deploy/gcp/b29-kernel-privileges.json",import.meta.url));
  require(createHash("sha256").update(bytes).digest("hex")===manifestDigest);
  return (JSON.parse(bytes.toString("utf8")) as Manifest).kernel;
 }

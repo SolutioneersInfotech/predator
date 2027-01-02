@@ -1,0 +1,371 @@
+{
+  "revision": "b29-kernel-offline.1",
+  "database": "ta_paper",
+  "basesThroughMigration": 51,
+  "kernel": {
+    "tables": {
+      "broker_account": [
+        "SELECT"
+      ],
+      "bot": [
+        "SELECT"
+      ],
+      "intent": [
+        "SELECT"
+      ],
+      "event": [
+        "SELECT"
+      ],
+      "fill": [
+        "SELECT"
+      ],
+      "activity": [
+        "SELECT"
+      ],
+      "daily_risk_day": [
+        "SELECT"
+      ],
+      "retirement": [
+        "SELECT"
+      ],
+      "valid_owner_resolution": [
+        "SELECT"
+      ],
+      "request_metrics": [
+        "SELECT"
+      ],
+      "release_admission": [
+        "SELECT"
+      ],
+      "retirement_admin": [
+        "SELECT"
+      ],
+      "command_receipt": [
+        "SELECT"
+      ]
+    },
+    "columns": {
+      "owner_resolution.bot_id": [
+        "SELECT"
+      ],
+      "broker_account.state": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "broker_account.last_verified_at": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "broker_account.last_error": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "broker_account.snapshot": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "broker_account.updated_at": [
+        "UPDATE"
+      ],
+      "bot.revision": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "bot.state": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "bot.cumulative_loss": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "bot.last_signal": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "bot.last_error": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "bot.updated_at": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "bot.stop_pending": [
+        "UPDATE"
+      ],
+      "intent.state": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "intent.venue_order_id": [
+        "UPDATE"
+      ],
+      "intent.updated_at": [
+        "UPDATE"
+      ],
+      "daily_risk_day.state": [
+        "UPDATE",
+        "INSERT"
+      ],
+      "intent.client_id": [
+        "INSERT"
+      ],
+      "intent.bot_id": [
+        "INSERT"
+      ],
+      "intent.tenant_id": [
+        "INSERT"
+      ],
+      "intent.member_id": [
+        "INSERT"
+      ],
+      "intent.instrument_id": [
+        "INSERT"
+      ],
+      "intent.terms": [
+        "INSERT"
+      ],
+      "intent.reservation": [
+        "INSERT"
+      ],
+      "event.client_id": [
+        "INSERT"
+      ],
+      "event.kind": [
+        "INSERT"
+      ],
+      "event.facts": [
+        "INSERT"
+      ],
+      "fill.venue_id": [
+        "INSERT"
+      ],
+      "fill.client_id": [
+        "INSERT"
+      ],
+      "fill.bot_id": [
+        "INSERT"
+      ],
+      "fill.facts": [
+        "INSERT"
+      ],
+      "activity.bot_id": [
+        "INSERT"
+      ],
+      "activity.tenant_id": [
+        "INSERT"
+      ],
+      "activity.member_id": [
+        "INSERT"
+      ],
+      "activity.event": [
+        "INSERT"
+      ],
+      "activity.detail": [
+        "INSERT"
+      ],
+      "daily_risk_day.bot_id": [
+        "INSERT"
+      ],
+      "daily_risk_day.tenant_id": [
+        "INSERT"
+      ],
+      "daily_risk_day.member_id": [
+        "INSERT"
+      ],
+      "daily_risk_day.utc_day": [
+        "INSERT"
+      ],
+      "broker_account.tenant_id": [
+        "INSERT"
+      ],
+      "broker_account.member_id": [
+        "INSERT"
+      ],
+      "broker_account.provider": [
+        "INSERT"
+      ],
+      "broker_account.environment": [
+        "INSERT"
+      ],
+      "broker_account.encrypted_credentials": [
+        "INSERT",
+        "UPDATE"
+      ],
+      "broker_account.account_hint": [
+        "INSERT",
+        "UPDATE"
+      ],
+      "broker_account.verified_venue_id": [
+        "INSERT",
+        "UPDATE"
+      ],
+      "broker_account.generation": [
+        "UPDATE"
+      ],
+      "bot.id": [
+        "INSERT"
+      ],
+      "bot.tenant_id": [
+        "INSERT"
+      ],
+      "bot.member_id": [
+        "INSERT"
+      ],
+      "bot.instrument_id": [
+        "INSERT"
+      ],
+      "bot.symbol": [
+        "INSERT"
+      ],
+      "bot.strategy_id": [
+        "INSERT"
+      ],
+      "bot.frame": [
+        "INSERT"
+      ],
+      "bot.position_size": [
+        "INSERT"
+      ],
+      "bot.max_position_size": [
+        "INSERT"
+      ],
+      "bot.max_daily_loss": [
+        "INSERT"
+      ],
+      "bot.stop_loss_pct": [
+        "INSERT"
+      ],
+      "bot.take_profit_pct": [
+        "INSERT"
+      ],
+      "bot.leverage": [
+        "INSERT"
+      ],
+      "command_receipt.tenant_id": [
+        "INSERT"
+      ],
+      "command_receipt.member_id": [
+        "INSERT"
+      ],
+      "command_receipt.request_key": [
+        "INSERT"
+      ],
+      "command_receipt.fingerprint": [
+        "INSERT"
+      ],
+      "command_receipt.response": [
+        "INSERT",
+        "UPDATE"
+      ]
+    },
+    "sequences": [
+      "activity_sequence_seq",
+      "event_sequence_seq"
+    ],
+    "functions": [
+      "admit_request(text,integer)",
+      "instrument_blocked(uuid,uuid,text,text)",
+      "release_entry_allowed()",
+      "emergency_complete(ta_testnet.bot)",
+      "retire(uuid,uuid,uuid,integer,bigint,text,jsonb)"
+    ]
+  },
+  "legacyBefore": {
+    "tables": {
+      "broker_account": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "bot": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "intent": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "event": [
+        "SELECT",
+        "INSERT"
+      ],
+      "fill": [
+        "SELECT",
+        "INSERT"
+      ],
+      "activity": [
+        "SELECT",
+        "INSERT"
+      ],
+      "command_receipt": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "daily_risk_day": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ],
+      "retirement": [
+        "SELECT"
+      ],
+      "retirement_admin": [
+        "SELECT"
+      ],
+      "valid_owner_resolution": [
+        "SELECT"
+      ],
+      "request_metrics": [
+        "SELECT"
+      ],
+      "release_admission": [
+        "SELECT"
+      ]
+    },
+    "columns": {
+      "owner_resolution.bot_id": [
+        "SELECT"
+      ]
+    },
+    "sequences": [
+      "activity_sequence_seq",
+      "event_sequence_seq"
+    ],
+    "functions": [
+      "admit_request(text,integer)",
+      "emergency_complete(ta_testnet.bot)",
+      "instrument_blocked(uuid,uuid,text,text)",
+      "release_entry_allowed()",
+      "retire(uuid,uuid,uuid,integer,bigint,text,jsonb)"
+    ]
+  },
+  "paperRetainedFunctions": [
+    "tenant_key()",
+    "account_key()",
+    "authorized()",
+    "b10_create(uuid,text,jsonb,jsonb)",
+    "b10_control(text,bigint,bigint)",
+    "b10_status(bigint)",
+    "b11_fence()",
+    "b11_paper(text,uuid,text,jsonb)",
+    "b11_read(text,uuid,timestamp with time zone,uuid,integer)"
+  ],
+  "publicTaFunctions": [
+    "intelligence_grant_guard()",
+    "intelligence_step(text)",
+    "linear_journal_boundary()",
+    "onchain_spot_quality_guard()",
+    "onchain_spot_grant_guard()"
+  ],
+  "identity": {
+    "status": "BLOCKED_SEPARATE_PORT",
+    "existingRole": "ta_paper_identity",
+    "existingAttestation": "ta.retirement_attestation",
+    "scopedBindingFunction": "ta.runtime_bindings(text,text,uuid,uuid)"
+  }
+}

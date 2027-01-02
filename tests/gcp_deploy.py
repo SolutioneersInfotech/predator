@@ -1595,5 +1595,68 @@ class ProtectedRoleInstallerAdditionalProof(unittest.TestCase):
         self.assertEqual(out.returncode,0,'owned physical flock fixture failed')
         self.assertIn(b'PASS owned temporary physical inherited FLOCK and withdrawal',out.stdout)
 
+
+class ProtectedSplitPrepareProjection(unittest.TestCase):
+    def setUp(self):
+        self.p=runpy.run_path(str(Path(__file__).resolve().parents[1]/'deploy/gcp/installed-split-prepare.py'))
+        self.api=dict(self.p['SHARED']);self.worker=dict(self.p['SHARED'])
+        self.api.update(PORT='3000',TA_ORIGIN='https://tradeastra.solutioneers.in',TA_OIDC_ISSUER='https://auth.solutioneers.in',
+            TA_OIDC_CLIENT_ID='synthetic-fixture',TA_TESTNET_SECRET_KEY='fixture-old-testnet-key-'+'x'*32,TA_TESTNET_ARMED='1')
+        self.worker.update(TA_TESTNET_SECRET_KEY=self.api['TA_TESTNET_SECRET_KEY'],TA_TESTNET_ARMED='1')
+        for env in (self.api,self.worker):env.update(TA_ONCHAIN_SPOT_PICKS='1',TA_SYNTHETIC_PICKS='1',TA_STRATEGY_SIMULATION='1')
+        for k in self.p['NEWS']:self.api[k]='synthetic-news-value'
+        self.rows={'paperEncryptedRows':0,'backtestEncryptedRows':0};self.old=['synthetic-old-db-token']
+    def project(self,**kw):
+        return self.p['project_legacy'](kw.get('api',self.api),kw.get('worker',self.worker),kw.get('rows',self.rows),kw.get('old',self.old))
+    def test_exact_current_effective_projection_zero_workspace_none_oidc(self):
+        value=self.project()
+        self.assertEqual(value['api']['TA_OIDC_CLIENT_AUTH_METHOD'],'none')
+        self.assertEqual(value['paper']['TA_MARKET_PICKS'],'0')
+        self.assertEqual(value['paper']['TA_ONCHAIN_SPOT_PICKS'],'1')
+        self.assertEqual(value['workspace']['keyMode'],'legacy_testnet_fallback')
+        self.assertNotIn('TA_WORKSPACE_SECRET_KEY',value['api'])
+        self.assertEqual(value['kernel']['TA_TESTNET_SECRET_KEY'],self.api['TA_TESTNET_SECRET_KEY'])
+        self.assertEqual(set(value['newsProfile']['env']),set(self.p['NEWS']))
+        self.assertFalse(any(k in value['kernel'] for k in self.p['NEWS']))
+    def test_nonzero_rows_missing_current_values_and_divergence_refused(self):
+        bad=self.p['Refused']
+        for changes in (
+            {'rows':{'paperEncryptedRows':1,'backtestEncryptedRows':0}},
+            {'rows':{'paperEncryptedRows':0,'backtestEncryptedRows':1}},
+            {'worker':{**self.worker,'TA_TESTNET_SECRET_KEY':'different'}},
+            {'api':{**self.api,'TA_OIDC_CLIENT_AUTH_METHOD':'client_secret_basic'}},
+            {'api':{**self.api,'TA_GROWW_PRODUCTION_READ':'1'}},
+            {'worker':{**self.worker,'TA_MARKET_PICKS':'1'}},
+            {'worker':{**self.worker,'TA_TESTNET_ARMED':'0'}},
+            {'worker':{**self.worker,'GEMINI_API_KEY':'unexpected'}},
+            {'api':{k:v for k,v in self.api.items() if k!='TA_NEWS_FALLBACK'}},
+            {'worker':{k:v for k,v in self.worker.items() if k!='B03_PORT'}},
+            {'old':[]}):
+            with self.subTest(changes=list(changes)),self.assertRaises((bad,KeyError)):self.project(**changes)
+    def test_existing_independent_workspace_key_preserved_only_with_fresh_zero_rows(self):
+        api={**self.api,'TA_WORKSPACE_SECRET_KEY':'synthetic-existing-key-'+'y'*32}
+        value=self.project(api=api);self.assertEqual(value['workspace']['keyMode'],'independent')
+        self.assertEqual(value['api']['TA_WORKSPACE_SECRET_KEY'],api['TA_WORKSPACE_SECRET_KEY'])
+        with self.assertRaises(self.p['Refused']):self.project(api=api,rows={'paperEncryptedRows':1,'backtestEncryptedRows':0})
+
+
+    def test_preparer_approval_is_distinct_bounded_exact_artifact_and_helper_manifest(self):
+        setup=runpy.run_path(str(Path(__file__).resolve().parents[1]/'deploy/gcp/installed-split-setup.py'))
+        from types import SimpleNamespace
+        setup=SimpleNamespace(**{k:setup[k] for k in ('HELPERS','SLOTS','pins','LEGACY_CGROUPS')})
+        import time
+        now=time.time_ns()//1000000
+        v={k:'a'*64 for k in ('prepareApprovalDigest','prepareHelperDigest','archiveDigest','artifactDigest','clusterFingerprint','receiverDigest',
+            'legacyHelperDigest','setupHelperDigest','roleInstallerDigest','dispatcherDigest','supervisorDigest','nodeDigest','entrypointDigest','builderDigest')}
+        v.update(revision='b29-protected-split-prepare.1',scope='protected_split_prepare.1',release='b'*40,legacyRelease='c'*40,
+            schema='051-strategy-history.sql',helpers={k:'d'*64 for k in setup.HELPERS},stopSeconds={k:10 for k in setup.SLOTS},certDays=30,
+            identities={'kernelUid':2101,'apiUid':2102,'paperUid':2103,'socketGid':2200,'paperGid':2201},
+            legacyExit={k:{'pid':i+100,'starttime':i+10,'cgroup':group} for i,(k,group) in enumerate(setup.LEGACY_CGROUPS.items())},
+            issuedAtMs=now-1000,expiresAtMs=now+60000)
+        validate=self.p['verify_prepare_approval'];wire=self.p['wire'];self.assertEqual(validate(wire(v),setup),v)
+        for drift in ({'scope':'protected_split_setup.1'},{'setupApprovalDigest':'f'*64},{'certDays':91},{'expiresAtMs':now-1},
+                      {'helpers':{**v['helpers'],'unexpected':'f'*64}},{'builderDigest':'short'},{'release':v['legacyRelease']}):
+            with self.assertRaises(self.p['Refused']):validate(wire({**v,**drift}),setup)
+
 if __name__=='__main__':
     unittest.main()

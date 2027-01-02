@@ -389,6 +389,44 @@ try:
  js='import assert from "node:assert/strict";import{readFileSync}from "node:fs";const {decodeInstalledSplitProfile}=await import("/fixture/"+process.argv[1]+"/dist/runtime/installedSplitService.js");const a=readFileSync("/fixture/installed-api.json","utf8"),k=readFileSync("/fixture/installed-kernel.json","utf8");const api=decodeInstalledSplitProfile(a,"api-a"),kernel=decodeInstalledSplitProfile(k,"kernel");assert.equal(api.identity.role,"api");assert.equal(kernel.identity.role,"kernel");assert.ok(api.newsProfile&&api.tickerMode==="existing_delta_india_testnet_public"&&kernel.newsProfile===undefined&&kernel.tickerMode===undefined&&api.peer.peerFingerprint256!==kernel.peer.peerFingerprint256);const sort=v=>Array.isArray(v)?v.map(sort):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(x=>[x,sort(v[x])])):v;const w=v=>JSON.stringify(sort(v));const av=JSON.parse(a),kv=JSON.parse(k);for(const v of [{...av,peer:{...av.peer,key:kv.peer.key}},{...av,peer:{...av.peer,peerFingerprint256:av.peer.ownFingerprint256}},{...av,peer:{...av.peer,ca:kv.peer.cert}}])assert.throws(()=>decodeInstalledSplitProfile(w(v),"api-a"));assert.throws(()=>decodeInstalledSplitProfile(w({...kv,newsProfile:av.newsProfile}),"kernel"));assert.throws(()=>decodeInstalledSplitProfile(w({...av,tickerMode:"arbitrary"}),"api-a"));console.log("HOSTED_INSTALLED_ROLE_ENVELOPE_PASS real_disposable_ca_leaf_key_distinction exact_api_news_only fixed_role_profiles no_provider");'
  assert docker('run','--rm','--network','none',*base,*mounts,image,'node','--input-type=module','-e',js,N,timeout=30)=='HOSTED_INSTALLED_ROLE_ENVELOPE_PASS real_disposable_ca_leaf_key_distinction exact_api_news_only fixed_role_profiles no_provider'
  print('HOSTED_INSTALLED_ROLE_ENVELOPE_PASS real_disposable_ca_leaf_key_distinction exact_api_news_only fixed_role_profiles no_provider',flush=True)
+ # Actual packaged candidate has no docs tree. Generate only synthetic
+ # candidate secrets against the existing disposable CA/leaf pairs and
+ # validate the exact resulting role bytes with the root Python setup policy.
+ prepare_dir=temp/'owned-bundle-prepare';prepare_dir.mkdir(mode=0o700)
+ kernel_envelope=json.loads(envelopes['kernel'].read_text());api_envelope=json.loads(envelopes['api'].read_text())
+ shared={k:kernel_envelope['profile']['env'][k] for k in ('TA_PROFILE','TA_RUNTIME','B03_HOST','B03_PORT','TA_IDENTITY_STORE','TA_EXECUTION_MODE')}
+ shared['B03_PORT']='5432'
+ flags={'TA_MARKET_PICKS':'0','TA_INTELLIGENCE_PICKS':'0','TA_ONCHAIN_SPOT_PICKS':'1','TA_SYNTHETIC_PICKS':'1','TA_STRATEGY_SIMULATION':'1'}
+ api_values={k:api_envelope['profile']['env'][k] for k in ('PORT','TA_ORIGIN','TA_OIDC_ISSUER','TA_OIDC_CLIENT_ID','TA_OIDC_CLIENT_AUTH_METHOD')}
+ api_values.update(flags);api_values.update({'TA_DELTA_INDIA_PRODUCTION_READ':'0','TA_GROWW_PRODUCTION_READ':'0','TA_BREEZE_PRODUCTION_READ':'0'})
+ artifact={'release':N,'artifactDigest':a1['artifact']['digest'],'nodeDigest':'1'*64,'entrypointDigest':'2'*64,'supervisorFragmentDigest':'3'*64,
+  'unitFragments':{'kernel':'4'*64,'api-a':'5'*64,'paper':'6'*64},'stopSeconds':{'kernel':10,'api-a':10,'paper':10},
+  'closureHelperDigest':'7'*64,'bootstrapDigest':'8'*64,'custodyHelperDigest':'9'*64,'unitPolicyDigest':'a'*64}
+ identities={'kernelUid':2101,'apiUid':2102,'paperUid':2105,'socketGid':2103,'paperGid':2104}
+ legacy={'shared':shared,'kernel':{'TA_TESTNET_SECRET_KEY':kernel_envelope['profile']['env']['TA_TESTNET_SECRET_KEY'],'TA_TESTNET_ARMED':'1'},
+  'api':api_values,'paper':flags,'workspace':{'paperEncryptedRows':0,'backtestEncryptedRows':0,'keyMode':'legacy_testnet_fallback'},
+  'newsConfigured':True,'newsProfile':api_envelope['newsProfile'],'tickerMode':'existing_delta_india_testnet_public','legacyRoleCredentials':['synthetic-old-db-token-only']}
+ prepare_input=profile_file('owned-bundle-prepare-input',{'artifact':artifact,'identities':identities,'legacy':legacy,'peers':{'kernel':kernel_envelope['peer'],'api':api_envelope['peer']}})
+ bundle_js='''import assert from "node:assert/strict";import{readFileSync,writeFileSync,existsSync}from "node:fs";import{randomBytes}from "node:crypto";
+const home="/fixture/"+process.argv[1];assert.ok(!existsSync(home+"/docs"));const {buildStagedSplitRolePlan}=await import(home+"/dist/runtime/stagedSplitRolePlan.js");const {buildProtectedSplitBundle}=await import(home+"/dist/runtime/protectedSplitBundlePreparer.js");
+const i=JSON.parse(readFileSync("/fixture/prepare-input.json","utf8")),plan=buildStagedSplitRolePlan(i.legacy.paper),token=()=>randomBytes(48).toString("base64url");
+assert.equal(plan.credentials.length,15);assert.equal(plan.roles.length,21);i.newCredentials={roleTokens:Object.fromEntries(plan.credentials.map(x=>[x.key,token()])),workspaceKey:token()};
+const result=buildProtectedSplitBundle(i);assert.equal(Object.keys(result.files).length,9);assert.equal(result.loginCount,15);assert.equal(result.roleCount,21);
+for(const mutate of [v=>v.legacy.workspace.paperEncryptedRows=1,v=>delete v.legacy.kernel.TA_TESTNET_SECRET_KEY,v=>v.legacy.paper.TA_MARKET_PICKS="1",v=>v.peers.api.key=v.peers.kernel.key,v=>v.legacy.api.TA_MARKET_PICKS="1",v=>v.legacy.api.TA_OIDC_CLIENT_SECRET=token(),v=>v.legacy.kernel.TA_TESTNET_ARMED="0"]){const v=structuredClone(i);mutate(v);assert.throws(()=>buildProtectedSplitBundle(v),/Protected split bundle projection unavailable/);}
+const k=JSON.parse(result.files["kernel.profile.json"]),a=JSON.parse(result.files["api-a.profile.json"]),p=JSON.parse(result.files["paper.profile-template.json"]);
+assert.equal(k.profile.env.TA_TESTNET_SECRET_KEY,i.legacy.kernel.TA_TESTNET_SECRET_KEY);assert.notEqual(a.profile.env.TA_WORKSPACE_SECRET_KEY,k.profile.env.TA_TESTNET_SECRET_KEY);
+assert.equal(a.profile.env.TA_OIDC_CLIENT_AUTH_METHOD,"none");assert.deepEqual(a.newsProfile,i.legacy.newsProfile);assert.ok(!("newsProfile" in k)&&!("newsProfile" in p)&&!("kernelOwner" in p));
+writeFileSync("/fixture/prepare-output/result.json",JSON.stringify(result),{flag:"wx",mode:0o400});console.log("HOSTED_PACKAGED_SPLIT_BUNDLE_PASS");'''
+ assert docker('run','--rm','--network','none',*base,'--mount',f'type=bind,source={temp}/{N},target=/fixture/{N},readonly',
+  '--mount',f'type=bind,source={prepare_input},target=/fixture/prepare-input.json,readonly','--mount',f'type=bind,source={prepare_dir},target=/fixture/prepare-output',
+  image,'node','--input-type=module','-e',bundle_js,N,timeout=30)=='HOSTED_PACKAGED_SPLIT_BUNDLE_PASS'
+ prepared_bundle=json.loads((prepare_dir/'result.json').read_text());prepare_policy=module('owned_bundle_setup_policy','installed-split-setup.py')
+ raw_templates={k:v.encode('ascii') for k,v in prepared_bundle['files'].items()}
+ proposal={'release':N,'artifactDigest':artifact['artifactDigest'],'identities':identities,'supervisorFragmentDigest':artifact['supervisorFragmentDigest'],'unitFragments':artifact['unitFragments'],
+  'roleFiles':prepared_bundle['roleFiles'],'helpers':{'kernel-closure.mjs':artifact['closureHelperDigest'],'installed-split-bootstrap.py':artifact['bootstrapDigest'],
+    'kernel-host-custody.py':artifact['custodyHelperDigest'],'staged-split-unit-fragments.py':artifact['unitPolicyDigest']}}
+ checked=prepare_policy.validate_templates(proposal,raw_templates);assert set(checked)==set(prepare_policy.ROLE_FILES) and all('approvalDigest' not in checked[x+'.selection-unbound.json'] for x in prepare_policy.SLOTS)
+ print('HOSTED_PROTECTED_BUNDLE_TEMPLATES_PASS packaged_exact_role_manifest_no_docs synthetic_distinct_cert_credentials canonical_python_setup_validation no_provider',flush=True)
  # Mandatory exact standalone denial, serialized in the owned isolated PID
  # namespace instead of nested in npm's parallel test children. No FD9, no
  # provider egress, actual compiled entrypoint and bounded Node resources.
