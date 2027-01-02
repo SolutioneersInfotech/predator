@@ -110,8 +110,10 @@ export async function rehearseIndependentCombinedServices(options){
   const before=await eventually(async()=>{const s=await cursor();return s.cursor>0?s.cursor:null;},"synthetic PAPER cursor");
   assert.equal((await api.call("status")).providerCalls,0);
   denyApiReady=true;
-  const oldUnavailable=await requestAt(first.port,"/health");assert.equal(oldUnavailable.status,503);assert.equal(oldUnavailable.retryAfter,undefined);
-  denyApiReady=false;assert.equal((await requestAt(first.port,"/health")).status,200);
+  // The exact historical reviewed API module already carries the same
+  // Retry-After behavior. Prove compatibility, not a fictional difference.
+  const oldUnavailable=await requestAt(first.port,"/health");assert.equal(oldUnavailable.status,503);assert.equal(oldUnavailable.retryAfter,"1");
+  denyApiReady=false;const oldRestored=await requestAt(first.port,"/health");assert.equal(oldRestored.status,200);assert.equal(oldRestored.retryAfter,undefined);
   await api.stop();artifacts.verify(artifacts.prior);assert.equal(api.ended,true);
   // No API process is alive while the original kernel and actual PAPER
   // worker continue their independently owned synthetic loops.
