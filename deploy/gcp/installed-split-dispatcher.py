@@ -1,10 +1,10 @@
 #!/usr/bin/python3 -I
 """Uninstalled fixed root receiver child. Never accepts a production
 activation receipt; only exact protected staging control acknowledgement."""
-import os,sys,stat,re,json,hashlib,importlib.util
+import os,sys,stat,re,json,hashlib,importlib.util,importlib.machinery
 from pathlib import Path
 HELPERS=Path('/usr/local/lib/tradeastra/split');MANIFEST=Path('/etc/tradeastra/split/supervisor.control.json')
-DISPATCHER=Path('/usr/local/libexec/tradeastra-split-release');SUPERVISOR=HELPERS/'installed-root-control-service.py'
+RECEIVER=Path('/usr/local/sbin/tradeastra-release');DISPATCHER=Path('/usr/local/libexec/tradeastra-split-release');SUPERVISOR=HELPERS/'installed-root-control-service.py'
 class Refused(Exception):pass
 def require(ok):
  if not ok:raise Refused()
@@ -24,13 +24,18 @@ def root_bytes(path,limit,mode=None):
 def digest(path):return hashlib.sha256(root_bytes(path,2*1024**2)).hexdigest()
 def manifest():
  data=root_bytes(MANIFEST,16384,0o400);v=json.loads(data.decode('utf8'))
- require(json.dumps(v,sort_keys=True,separators=(',',':')).encode()==data and exact(v,('revision','socketGid','dispatcherDigest','supervisorDigest','unitFragmentDigest','approvedCaps','helpers')) and v['revision']=='b29-root-control-install.1')
+ require(json.dumps(v,sort_keys=True,separators=(',',':')).encode()==data and exact(v,('revision','socketGid','receiverDigest','dispatcherDigest','supervisorDigest','unitFragmentDigest','approvedCaps','helpers')) and v['revision']=='b29-root-control-install.1')
  require(type(v['socketGid']) is int and v['socketGid']>=1000 and all(hexv(v[k],64) for k in ('dispatcherDigest','supervisorDigest','unitFragmentDigest')) and hexv(v['approvedCaps'],16))
- names=('staged-root-control-channel.py','staged-root-slot-supervisor.py','kernel-host-custody.py','staged-api-replacement.py','split-privilege-plan.py','staged-unit-independence.py','installed-split-bootstrap.py')
+ names=('staged-root-control-channel.py','staged-root-slot-supervisor.py','kernel-host-custody.py','staged-api-replacement.py','split-privilege-plan.py','staged-unit-independence.py','installed-split-bootstrap.py','staged-protected-lifecycle.py')
  require(exact(v['helpers'],names) and all(hexv(v['helpers'][name],64) and digest(HELPERS/name)==v['helpers'][name] for name in names))
- require(digest(DISPATCHER)==v['dispatcherDigest'] and digest(SUPERVISOR)==v['supervisorDigest']);return v
+ require(digest(RECEIVER)==v['receiverDigest'] and digest(DISPATCHER)==v['dispatcherDigest'] and digest(SUPERVISOR)==v['supervisorDigest']);return v
 def load(name,path,expected):
  require(digest(path)==expected);spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);sys.modules[name]=m;spec.loader.exec_module(m);require(digest(path)==expected);return m
+
+def load_receiver(approval):
+ require(digest(RECEIVER)==approval['receiverDigest'])
+ loader=importlib.machinery.SourceFileLoader('installed_verified_receiver',str(RECEIVER));spec=importlib.util.spec_from_loader(loader.name,loader);m=importlib.util.module_from_spec(spec);sys.modules[loader.name]=m;loader.exec_module(m)
+ require(digest(RECEIVER)==approval['receiverDigest'] and m.ROOT==Path('/opt/tradeastra'));return m
 
 def main():
  require(os.geteuid()==os.getuid()==os.getegid()==os.getgid()==0 and Path(__file__).resolve(strict=True)==DISPATCHER and len(sys.argv)==5)

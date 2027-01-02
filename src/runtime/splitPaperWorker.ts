@@ -7,7 +7,7 @@ import type {identityDirectory} from "./directory.js";
 import {configuredNoticeProjector,type NoticeStore} from "../picks/notifications.js";
 import {createDedicatedPollBudget} from "../testnet/pollBudget.js";
 import {createDedicatedSpotAdmission} from "../testnet/spotAdmission.js";
-import {createKernelOwnerReceiptReader,type KernelOwnerPin} from "./kernelOwnerReceipt.js";
+import {createKernelOwnerReceiptReader,monotonicMs,type KernelOwnerPin} from "./kernelOwnerReceipt.js";
 import type {LabScope} from "../picks/labScanner.js";
 type Scope=LabScope;
 type Authorized=(scope:Scope)=>Promise<boolean>;
@@ -39,7 +39,7 @@ function composePaperWorker(options:BaseOptions,kernelVerifiedNow:()=>Promise<bo
  const stop=new AbortController(),signal=AbortSignal.any([options.shutdown,stop.signal]);
  const wait=options.wait??((ms,s)=>delay(ms,undefined,{signal:s}).catch(()=>{}));
  const capabilities=Object.freeze({marketPicks:flags.TA_MARKET_PICKS==="1",testnetConfigured:options.expected.testnet.configured});
- let stage:Stage="idle",portsReady=false,paperScanned=false,kernelVerified=false;
+ let stage:Stage="idle",portsReady=false,paperScanned=false,kernelVerified=false,lastVerifiedScanMonoMs=0;
  let work:Promise<void>|undefined,backgroundFailed=false;
  const closeAll:Close[]=[];
  const use=<T extends {close:Close}>(p:T)=>{closeAll.push(()=>p.close());return p;};
@@ -105,12 +105,13 @@ function composePaperWorker(options:BaseOptions,kernelVerifiedNow:()=>Promise<bo
     if(!active())break;
     if(kernelVerified&&!verified)throw Error("Kernel readiness withdrawn");
     kernelVerified=verified;
+    lastVerifiedScanMonoMs=verified?monotonicMs():0;
     if(verified){scanner?.poll(scopes);intelligence?.poll();spot?.poll();spotEvaluation?.poll();if(strategy&&!strategySync&&active())strategySync=strategy.run().catch(()=>{backgroundFailed=true;stop.abort();});stage="scanned";}else stage="waiting_kernel";
     if(active())notices.poll(current);
     if(active())await wait(250,signal);
    }
-  }catch{failed=true;stage="unavailable";throw Error("Split PAPER worker unavailable");}
-  finally{stop.abort();for(const pending of [labSync,strategySync])try{await pending;}catch{failed=true;}for(const dispose of closeAll.reverse())try{await dispose();}catch{failed=true;}failed ||= backgroundFailed;stage=failed?"unavailable":"closed";portsReady=false;kernelVerified=false;if(failed)throw Error("Split PAPER worker unavailable");}
+  }catch{failed=true;lastVerifiedScanMonoMs=0;stage="unavailable";throw Error("Split PAPER worker unavailable");}
+  finally{stop.abort();for(const pending of [labSync,strategySync])try{await pending;}catch{failed=true;}for(const dispose of closeAll.reverse())try{await dispose();}catch{failed=true;}failed ||= backgroundFailed;stage=failed?"unavailable":"closed";portsReady=false;kernelVerified=false;lastVerifiedScanMonoMs=0;if(failed)throw Error("Split PAPER worker unavailable");}
  }
- return Object.freeze({get status(){return Object.freeze({stage,portsReady,paperScanned,kernelFirstScanVerified:kernelVerified,testnetConfigured:capabilities.testnetConfigured,runtimeHealth:"unverified" as const});},start(){if(stage!=="idle")throw Error("Split PAPER worker already started");stage="starting";return work=run();},async close(){stop.abort();if(!work){stage="closed";return;}await work;}});
+ return Object.freeze({get status(){return Object.freeze({stage,portsReady,paperScanned,kernelFirstScanVerified:kernelVerified,testnetConfigured:capabilities.testnetConfigured,runtimeHealth:"unverified" as const});},get lastVerifiedScanMonoMs(){return active()&&stage==="scanned"&&kernelVerified?lastVerifiedScanMonoMs:0;},start(){if(stage!=="idle")throw Error("Split PAPER worker already started");stage="starting";return work=run();},async close(){stop.abort();if(!work){stage="closed";return;}await work;}});
 }

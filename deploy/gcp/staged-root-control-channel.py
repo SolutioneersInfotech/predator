@@ -8,6 +8,7 @@ CONTROL=Path('/run/tradeastra-control');SOCKET_NAME='root-slot-control.sock'
 NONCES=Path('/var/lib/tradeastra-cd');RELEASE_LOCK=Path('/run/tradeastra-release.lock')
 DISPATCHER=Path('/usr/local/libexec/tradeastra-split-release')
 class UnqualifiedControl(Exception):pass
+class DeniedRequest(UnqualifiedControl):pass
 def require(ok):
  if not ok:raise UnqualifiedControl()
 def hexv(v,n):return type(v) is str and re.fullmatch('[a-f0-9]{'+str(n)+'}',v) is not None
@@ -157,7 +158,7 @@ class RootControlServer:
    return conn,authority
   except Exception:
    if authority is not None:authority.close()
-   conn.close();raise
+   conn.close();self.check();raise DeniedRequest() from None
   finally:
    for fd in fds:os.close(fd)
  def reply_staged_only(self,conn,authority):

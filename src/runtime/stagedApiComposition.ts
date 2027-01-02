@@ -78,7 +78,14 @@ function validate(options:StagedOptions){
 export function assembleStagedApi(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,request:typeof fetch=async()=>{throw unavailable();},source?:MarketDataProvider,clock=Date.now){
  return assemble(env,identity,data,clients,issuer,peerReady,"fixture_unverified",request,()=>{throw unavailable();},source,clock);
 }
-async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned",request:typeof fetch,connect?:Parameters<typeof brokerConnections>[5],fixtureSource?:MarketDataProvider,intelligenceNow=Date.now,approvedNewsEnv?:Readonly<NodeJS.ProcessEnv>,installedParity=false,tickers?:PublicTickers){
+// The public legacy armed bit denotes protected configuration, never execution
+// authority. Only the real pinned installed composition can use this shape.
+export function installedLocalHealthConfiguration(configuration:Readonly<{configured:true;requestedArmed:boolean}>,verifiedPeers:boolean){
+ if(!verifiedPeers||configuration.configured!==true||typeof configuration.requestedArmed!=="boolean")return {};
+ return {execution:configuration.requestedArmed?"PAPER and Delta India TESTNET":"synthetic PAPER only",
+  capabilities:{paper:true,backtest:true,testnet:{configured:true,armed:configuration.requestedArmed,environment:"india-testnet"}}};
+}
+async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned",request:typeof fetch,connect?:Parameters<typeof brokerConnections>[5],fixtureSource?:MarketDataProvider,intelligenceNow=Date.now,approvedNewsEnv?:Readonly<NodeJS.ProcessEnv>,installedParity=false,tickers?:PublicTickers,installedHealth?:Readonly<{configured:true;requestedArmed:boolean}>){
  const origin=env.TA_ORIGIN;
  let closed=false,ready=false,attached=false,checking:Promise<boolean>|undefined,closing:Promise<void>|undefined;
  let closeStreams=()=>{};
@@ -204,7 +211,8 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   app.get("/health",async(_req,res)=>{
    const available=await verify();
    if(!available)res.set("Retry-After","1");
-   res.status(available?200:503).json({status:available?"ready":"unavailable",scope:transportStatus==="fixture_unverified"?"staged_api_fixture":"staged_api",databaseRoles:available?"verified":"unavailable",
+   const configured=installedHealth?installedLocalHealthConfiguration(installedHealth,transportStatus==="peer_tls_pinned"&&available):{};
+   res.status(available?200:503).json({status:available?"ready":"unavailable",...configured,scope:transportStatus==="fixture_unverified"?"staged_api_fixture":"staged_api",databaseRoles:available?"verified":"unavailable",
     privateTransport:available?transportStatus:"unavailable",live:false,productionActivated:false,executionHealth:"unverified"});
   });
   app.post("/api/v1/workspace-invitation",...pendingInvitation(origin));
@@ -247,7 +255,10 @@ async function createRealStagedApiComposition(options:StagedOptions,installedNew
    const row=(await directory.list(iss,sub))[0];if(row?.state==="revoked")throw unavailable();
    return row??await directory.enroll(iss,sub);
   });
-  return await assemble(env,identity,data,clients,issuer,ready,"peer_tls_pinned",fetch,undefined,undefined,Date.now,approvedNewsEnv,installedTicker!==undefined,tickers);
+  const testnet=options.attestation.testnet;
+  if(installedTicker!==undefined&&(testnet.configured!==true||typeof testnet.requestedArmed!=="boolean"))throw unavailable();
+  const installedHealth=installedTicker===undefined?undefined:Object.freeze({configured:true as const,requestedArmed:testnet.requestedArmed});
+  return await assemble(env,identity,data,clients,issuer,ready,"peer_tls_pinned",fetch,undefined,undefined,Date.now,approvedNewsEnv,installedTicker!==undefined,tickers,installedHealth);
  }catch{
   tickers?.close();await Promise.allSettled([identity?.close(),data?.close()]);throw unavailable();
  }

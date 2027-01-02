@@ -96,6 +96,56 @@ class RetainedKernelIOWait(unittest.TestCase):
         supervisor.publication._publish.assert_called_once_with(b'fixture');supervisor._retain_after_no_peer.assert_not_called();supervisor._withdraw.assert_called_once()
 
 
+class InstalledLocalHealth(unittest.TestCase):
+    def setUp(self):
+        self.module=runpy.run_path(str(Path(__file__).resolve().parents[1]/'deploy/gcp/installed-root-control-service.py'),run_name='owned_installed_health_fixture')
+        self.armed={'status':'ready','execution':'PAPER and Delta India TESTNET','capabilities':{'paper':True,'backtest':True,'testnet':{'configured':True,'armed':True,'environment':'india-testnet'}},'scope':'staged_api','databaseRoles':'verified','privateTransport':'peer_tls_pinned','live':False,'productionActivated':False,'executionHealth':'unverified'}
+    def body(self,content,code,cache='no-store'):
+        return subprocess.CompletedProcess([],0,json.dumps(content).encode()+b'\n'+str(code).encode()+b'\napplication/json\n'+cache.encode(),b'')
+    def test_exact_local_health_and_unauthorized_session(self):
+        outputs=[self.body(self.armed,200),self.body({'code':'unauthorized','status':401},401)]
+        with patch('subprocess.run',side_effect=outputs) as command:
+            self.module['check_installed_loopback'](True)
+        self.assertEqual([c.args[0][-1] for c in command.call_args_list],['http://127.0.0.1:3000/health','http://127.0.0.1:3000/api/v1/session'])
+        self.assertTrue(all(c.kwargs['timeout']==3 for c in command.call_args_list))
+    def test_reject_false_local_capability_and_cached_session(self):
+        for invalid in ({**self.armed,'productionActivated':True},{**self.armed,'executionHealth':'verified'},
+                        {**self.armed,'live':True},{**self.armed,'privateTransport':'fixture_unverified'}):
+            with patch('subprocess.run',return_value=self.body(invalid,200)):
+                with self.assertRaises(self.module['Refused']):self.module['check_installed_loopback'](True)
+        for invalid in (self.body({'code':'unauthorized','status':401},401,'public'),self.body({'code':'forbidden','status':403},401)):
+            with patch('subprocess.run',side_effect=[self.body(self.armed,200),invalid]):
+                with self.assertRaises(self.module['Refused']):self.module['check_installed_loopback'](True)
+    def test_paper_scan_requires_current_identity_and_fresh_monotonic_cut(self):
+        boot='1'*32; invocation='2'*32; now=20000
+        row={'_PID':'1234','_SYSTEMD_INVOCATION_ID':invocation,'_BOOT_ID':boot,'__MONOTONIC_TIMESTAMP':'19900000','MESSAGE':'tradeastra_split_paper_scan 19000'}
+        self.assertEqual(self.module['validate_paper_scan_record'](row,1234,invocation,boot,now),19000)
+        for changed in ({'_PID':'4321'},{'_SYSTEMD_INVOCATION_ID':'3'*32},{'_BOOT_ID':'4'*32},
+                        {'MESSAGE':'tradeastra_split_paper_scan 10000'},{'MESSAGE':'tradeastra_split_paper_scan 20001'},
+                        {'__MONOTONIC_TIMESTAMP':'18000000'},{'__MONOTONIC_TIMESTAMP':'20001000'}):
+            with self.assertRaises(self.module['Refused']):
+                self.module['validate_paper_scan_record']({**row,**changed},1234,invocation,boot,now)
+
+    def test_shared_root_lifecycle_instance_and_manifest_recheck(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        approval={'helpers':{'staged-protected-lifecycle.py':'a'*64}}
+        custody=object();authority=type('Authority',(),{});dynamic=SimpleNamespace(custody=custody,control=SimpleNamespace(RootDispatchAuthority=authority))
+        lifecycle=SimpleNamespace(dynamic=dynamic,custody=custody)
+        fn=self.module['load_shared_lifecycle']
+        manifest=Mock(return_value=approval);load=Mock(return_value=lifecycle)
+        with patch.dict(fn.__globals__,manifest=manifest,load=load):
+            shared=fn(approval)
+            self.assertIs(shared.dynamic.control.RootDispatchAuthority,authority)
+            self.assertIs(shared.dynamic.custody,shared.custody)
+            self.assertEqual(manifest.call_count,2);load.assert_called_once()
+        with patch.dict(fn.__globals__,manifest=Mock(side_effect=[approval,{}]),load=load):
+            with self.assertRaises(self.module['Refused']):fn(approval)
+        mismatch=SimpleNamespace(dynamic=dynamic,custody=object())
+        with patch.dict(fn.__globals__,manifest=Mock(return_value=approval),load=Mock(return_value=mismatch)):
+            with self.assertRaises(self.module['Refused']):fn(approval)
+
+
 class Approval(unittest.TestCase):
     def setUp(self):
         self.workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/gcp-release.yml').read_text()

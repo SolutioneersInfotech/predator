@@ -7,7 +7,7 @@ import {X509Certificate,createPrivateKey} from "node:crypto";
 import {pathToFileURL} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {validateSplitKernelProfile,validateSplitApiProfile,validateSplitPaperProfile,splitPaperFlags,type SplitConfigAttestation} from "./splitConfigAttestation.js";
-import {validateKernelOwnerPin,type KernelOwnerPin} from "./kernelOwnerReceipt.js";
+import {validateKernelOwnerPin,monotonicMs,type KernelOwnerPin} from "./kernelOwnerReceipt.js";
 import {crossUidPath,type CrossUidCustody} from "./testnetCrossUidPath.js";
 import type {PrivateTestnetPeers} from "./testnetControlApi.js";
 import {validateInstalledApiNewsProfile} from "./installedApiNewsProfile.js";
@@ -168,11 +168,19 @@ async function main(){
   }else{
    if(!config.kernelOwner)throw unavailable();
    const paper=createIndependentPaperEntrypoint({identity,profile,attestation:expected,kernelOwner:config.kernelOwner,shutdown:signal});
-   const work=paper.start();void work.catch(()=>stop.abort());
+   const work=paper.start();void work.then(()=>stop.abort(),()=>stop.abort());
    try{
     const end=performance.now()+20000;
     while(!signal.aborted&&performance.now()<end&&paper.status.stage!=="scanned"){if(paper.status.stage==="unavailable")throw unavailable();await delay(100,undefined,{signal}).catch(()=>{});}
     if(!signal.aborted){require(paper.status.stage==="scanned");console.info("tradeastra_split_paper_local_ready");}
+    // Nonsecret per-pass progress from the actual installed PAPER loop.
+    // Never refresh from a sticky "scanned" state or a previous timestamp.
+    let reported=0;
+    while(!signal.aborted){
+      const stamp=paper.lastVerifiedScanMonoMs,now=monotonicMs();
+      if(stamp>reported&&now>=stamp&&now-stamp<5000){console.info("tradeastra_split_paper_scan "+String(stamp));reported=stamp;}
+      await delay(5000,undefined,{signal}).catch(()=>{});
+    }
     await work;
    }finally{stop.abort();await paper.close();}
   }

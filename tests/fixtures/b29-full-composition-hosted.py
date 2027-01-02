@@ -13,7 +13,7 @@ m=module('full_fixture_custody','kernel-host-custody.py');g=module('full_fixture
 prefix='b29-full-fixture-'+uuid.uuid4().hex[:12];anchor=prefix+'-pg';pgimage=prefix+':pg16';image='b29-kernel-custody-fixture:local'
 R='a'*40;N='b'*40
 vols={k:prefix+'-'+k for k in ('release','control','readiness')}
-children=[];volumes=[];built=False;publisher=None;gap=None
+children=[];volumes=[];built=False;publisher=None;gap=None;loader_temp=None
 temp=Path(tempfile.mkdtemp(prefix='b29-full-composition-'));temp.chmod(0o700)
 roles={'kernel':(2101,2103),'api':(2102,2103),'paper':(2105,2104)}
 def docker(*args,timeout=45):
@@ -502,6 +502,23 @@ try:
  lifecycle_lock=os.open(temp/'fixture-release.lock',os.O_CREAT|os.O_EXCL|os.O_RDWR|os.O_NOFOLLOW,0o600)
  fcntl.flock(lifecycle_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
  try:
+  # Real digest loader on an owned ephemeral hosted /opt directory, not
+  # actual installed paths. The following actual SCM_RIGHTS+lock fixture and
+  # protected journal now share this one verified module graph.
+  loader_temp=tempfile.TemporaryDirectory(prefix='b29-owned-control-loader-',dir='/opt')
+  loader_root=Path(loader_temp.name);loader_root.chmod(0o700)
+  helper_names=('staged-root-control-channel.py','staged-root-slot-supervisor.py','kernel-host-custody.py','staged-api-replacement.py','split-privilege-plan.py','staged-unit-independence.py','installed-split-bootstrap.py','staged-protected-lifecycle.py')
+  root_service='installed-root-control-service.py';dispatcher='installed-split-dispatcher.py';receiver_source='receive.py'
+  for name in (*helper_names,root_service,dispatcher,receiver_source):
+   write_metadata(loader_root/name,(repo/'deploy/gcp'/name).read_bytes())
+  def sha_file(path):return hashlib.sha256(path.read_bytes()).hexdigest()
+  control_manifest={'revision':'b29-root-control-install.1','socketGid':2103,'receiverDigest':sha_file(loader_root/receiver_source),'dispatcherDigest':sha_file(loader_root/dispatcher),'supervisorDigest':sha_file(loader_root/root_service),'unitFragmentDigest':'1'*64,'approvedCaps':'0'*16,'helpers':{name:sha_file(loader_root/name) for name in helper_names}}
+  manifest_path=loader_root/'supervisor.control.json';write_metadata(manifest_path,json.dumps(control_manifest,sort_keys=True,separators=(',',':')).encode());manifest_path.chmod(0o400)
+  spec=importlib.util.spec_from_file_location('owned_shared_root_loader',loader_root/root_service);loaded_root=importlib.util.module_from_spec(spec);sys.modules[spec.name]=loaded_root;spec.loader.exec_module(loaded_root)
+  loaded_root.HELPERS=loader_root;loaded_root.MANIFEST=manifest_path;loaded_root.SUPERVISOR=loader_root/root_service;loaded_root.DISPATCHER=loader_root/dispatcher;loaded_root.RECEIVER=loader_root/receiver_source
+  lifecycle=loaded_root.load_shared_lifecycle(control_manifest)
+  assert lifecycle.custody is lifecycle.dynamic.custody and loaded_root.manifest()==control_manifest
+  print('HOSTED_SHARED_ROOT_LIFECYCLE_LOADER_PASS exact_root_owned_helper_digests_shared_authority_types no_install',flush=True)
   journal=lifecycle.ProtectedModeJournal(temp,temp/'fixture-release.lock',lifecycle_lock,fixture=True)
   prior={'revision':'b29-split-owner.1','state':'active','kernel':{'release':R,'closureDigest':a0['artifact']['digest'],'pid':pid(kernel),'starttime':kp['starttime'],
    'cgroup':kp['cgroup'],'lockDev':li[0],'lockInode':li[1]},'paper':{'release':R,'closureDigest':a0['artifact']['digest']},'api':{'slot':'a','release':R,'closureDigest':a0['artifact']['digest']},
@@ -718,6 +735,9 @@ try:
  print('HOSTED_ACTUAL_FULL_COMPOSITION_PASS sealed_artifacts real_pg_roles real_mtls retained_fd7 translated_root_scan actual_paper_receipts api_absence_cursor exact_repin kernel_loss_withdrawal zero_provider_calls no_activation')
 finally:
  errors=[]
+ if loader_temp is not None:
+  try:loader_temp.cleanup()
+  except Exception:errors.append('owned loader')
  if publisher is not None:
   if sys.exc_info()[0] is not None:
    print('full-composition-bounded-rejections:',publisher.last_physical_rejection,publisher.last_scan_rejection,publisher.physical_failures,publisher.scan_failures,publisher.scan_details,flush=True)
