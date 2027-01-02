@@ -146,7 +146,7 @@ class Publisher:
   self.paper=FixtureWriter(self.root/'tradeastra-kernel-readiness','paper.json',2104)
   self.admission=FixtureWriter(self.root/'tradeastra-control','api-admission.json',2103)
   self.socket=self.root/'tradeastra-control/readiness.sock'
-  self.threads=[];self.last_physical_rejection=None;self.last_scan_rejection=None;self.last_scan_wire=None;self.retained_count=0;self.withdraw_count=0
+  self.threads=[];self.last_physical_rejection=None;self.last_scan_rejection=None;self.last_scan_wire=None;self.retained_count=0;self.withdraw_count=0;self.physical_failures={}
  def check(self):
   assert all(ns(self.kernel,k)==ns(self.anchor,k) for k in ('pid','net')) and local(self.kernel)==self.local
   m._verify_current_physical_kernel(self.expected,self.measured)
@@ -159,12 +159,28 @@ class Publisher:
   assert [v['lockDev'],v['lockInode']]==list(map(str,self.expected['lockIdentity'])) and local(self.kernel)==self.local>1
   v['kernelPid']=self.local;self.check()
   return json.dumps(v,separators=(',',':'),sort_keys=True).encode()
+ def diagnose_physical(self):
+  # Nonsecret post-rejection diagnosis only. Never retry or republish from
+  # diagnostic evidence, and never weaken the actual withdrawal.
+  try:
+   if not all(ns(self.kernel,k)==ns(self.anchor,k) for k in ('pid','net')) or local(self.kernel)!=self.local:return 'namespace_mismatch'
+   try:snapshot=m.process_snapshot(self.expected['kernel']['pid'])
+   except Exception:return 'process_unreadable'
+   try:m.verify_process(self.expected['kernel'],snapshot,self.expected['kernelUid'],self.expected['socketGid'])
+   except Exception:return 'process_identity_mismatch'
+   if snapshot['state'] not in ('R','S'):return 'process_state_unverified'
+   try:lock=m.read_lock_owner(self.expected['lockIdentity'],snapshot['pid'],self.expected['lockFd'])
+   except Exception:return 'exclusive_lock_unverified'
+   if lock!={'pid':snapshot['pid'],'starttime':snapshot['starttime'],'fd':self.expected['lockFd'],'identity':self.expected['lockIdentity'],'exclusive':True}:return 'exclusive_lock_mismatch'
+   return 'current_physical_recheck_matches'
+  except Exception:return 'physical_recheck_unknown'
  def physical_loop(self):
   while not self.stop.is_set():
    try:
     wire=m.issue_physical_kernel_owner(self.expected,self.measured);self.physical.put(self.translate(wire));self.check()
    except Exception as error:
     self.last_physical_rejection=type(error).__name__
+    reason=self.diagnose_physical();self.physical_failures[reason]=self.physical_failures.get(reason,0)+1
     try:self.physical.withdraw()
     except Exception:self.error='physical publication withdrawal'
    self.stop.wait(.25)
@@ -394,7 +410,14 @@ try:
 finally:
  errors=[]
  if publisher is not None:
-  if sys.exc_info()[0] is not None:print('full-composition-bounded-rejections:',publisher.last_physical_rejection,publisher.last_scan_rejection,flush=True)
+  if sys.exc_info()[0] is not None:
+   print('full-composition-bounded-rejections:',publisher.last_physical_rejection,publisher.last_scan_rejection,publisher.physical_failures,flush=True)
+   if 'pn' in globals():
+    try:
+     child=inspect(pn);assert child['Config']['Labels']['b29.fixture']==prefix
+     log=docker('logs',pn).splitlines()
+     print('full-composition-paper-diagnostic:',{'running':child['State']['Running'],'exitCode':child['State']['ExitCode'],'ready':'full-paper-ready' in log,'withdrawn':'full-paper-withdrawn' in log},flush=True)
+    except Exception:print('full-composition-paper-diagnostic:unavailable',flush=True)
   try:publisher.close()
   except Exception:errors.append('publisher')
  if gap is not None:

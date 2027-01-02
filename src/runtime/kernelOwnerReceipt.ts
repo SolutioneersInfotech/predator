@@ -45,6 +45,65 @@ export function matchesKernelOwnerReceipt(bytes:Buffer,pin:KernelOwnerPin,bootId
 }
 const same=(a:BigIntStats,b:BigIntStats)=>a.dev===b.dev&&a.ino===b.ino&&a.uid===b.uid&&a.gid===b.gid&&a.mode===b.mode&&a.nlink===b.nlink;
 const sameFile=(a:BigIntStats,b:BigIntStats)=>same(a,b)&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
+
+type ReceiptReadOps=Readonly<{
+ ancestry:()=>readonly BigIntStats[];
+ named:()=>BigIntStats;
+ open:()=>number;
+ stat:(fd:number)=>BigIntStats;
+ read:(fd:number,buffer:Buffer,offset:number,length:number)=>number;
+ close:(fd:number)=>void;
+}>;
+const trustedReceiptFile=(s:BigIntStats,gid:number)=>s.isFile()&&s.uid===0n&&s.gid===BigInt(gid)&&(s.mode&0o7777n)===0o640n&&s.nlink===1n&&s.size>=2n&&s.size<=BigInt(maxBytes);
+const superseded=(old:BigIntStats,current:BigIntStats,gid:number)=>old.dev===current.dev&&old.ino!==current.ino&&trustedReceiptFile(current,gid);
+const stableUnlinked=(old:BigIntStats,after:BigIntStats)=>old.dev===after.dev&&old.ino===after.ino&&old.uid===after.uid&&old.gid===after.gid&&old.mode===after.mode&&
+ old.size===after.size&&old.mtimeNs===after.mtimeNs&&((after.nlink===0n&&after.ctimeNs>=old.ctimeNs)||(after.nlink===1n&&after.ctimeNs===old.ctimeNs));
+
+// Bounded byte acquisition primitive; operations are fixed by the real
+// readers below. The injectable form for unit tests is NOT owner authority.
+// A genuine root atomic rename may supersede an inode while reading. Never
+// consume the old wire, retry a missing/foreign file, or extend expiry.
+export function readRotatingReceiptBytes(ops:ReceiptReadOps,gid:number):Buffer|null{
+ try{
+  const ancestor=ops.ancestry();
+  const sameAncestors=()=>{const current=ops.ancestry();return current.length===ancestor.length&&current.every((x,i)=>same(x,ancestor[i]!));};
+  for(let attempt=0;attempt<3;attempt++){
+   if(!sameAncestors())return null;
+   const before=ops.named();
+   if(!trustedReceiptFile(before,gid))return null;
+   let fd:number|undefined;
+   try{
+    fd=ops.open();const opened=ops.stat(fd);
+    if(!sameFile(before,opened)){
+     const named=ops.named();
+     // lstat of the first inode preceded root rename and open obtained the
+     // exact trusted replacement. Discard both observations and restart.
+     if(superseded(before,named,gid)&&(sameFile(opened,named)||stableUnlinked(before,opened))&&sameAncestors())continue;
+     return null;
+    }
+    const b=Buffer.alloc(maxBytes+1);let total=0;
+    while(total<b.length){const n=ops.read(fd,b,total,b.length-total);if(!Number.isInteger(n)||n<0||n>b.length-total)return null;if(!n)break;total+=n;}
+    const after=ops.stat(fd),named=ops.named();
+    if(!sameAncestors())return null;
+    if(!sameFile(before,after)||!sameFile(before,named)){
+     // A trusted replacement must exist at the same path currently and the
+     // discarded old descriptor must remain the exact observed payload
+     // inode (unlink due to atomic rename is the only permitted mutation).
+     if(superseded(before,named,gid)&&stableUnlinked(before,after)&&BigInt(total)===before.size)continue;
+     return null;
+    }
+    if(BigInt(total)!==before.size)return null;
+    return b.subarray(0,total);
+   }finally{if(fd!==undefined)ops.close(fd);}
+  }
+  return null;
+ }catch{return null;}
+}
+function fixedReceiptBytes(path:string,ancestry:()=>readonly BigIntStats[],gid:number){
+ return readRotatingReceiptBytes({ancestry,named:()=>lstatSync(path,{bigint:true}),open:()=>openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK),
+  stat:fd=>fstatSync(fd,{bigint:true}),read:(fd,b,offset,len)=>readSync(fd,b,offset,len,null),close:fd=>closeSync(fd)},gid);
+}
+
 function parents(pin:KernelOwnerPin){
  const dir="/run/tradeastra-kernel-readiness";
  if(realpathSync(dir)!==dir)throw unavailable();
@@ -59,23 +118,14 @@ export function createKernelOwnerReceiptReader(pin:KernelOwnerPin){
  if(!validateKernelOwnerPin(pin))throw unavailable();
  const expected=Object.freeze({...pin});
  return Object.freeze({verified(){
-  let fd:number|undefined;
   try{
    if(process.platform!=="linux"||process.getuid?.()!==expected.paperUid||process.geteuid?.()!==expected.paperUid||
     process.getgid?.()!==expected.paperGid||process.getegid?.()!==expected.paperGid||process.getgroups?.().length!==1||
     process.getgroups?.()[0]!==expected.paperGid||typeof constants.O_NOFOLLOW!=="number")return false;
-   const ancestry=parents(expected),before=lstatSync(kernelOwnerReceiptPath,{bigint:true});
-   if(!before.isFile()||before.uid!==0n||before.gid!==BigInt(expected.paperGid)||(before.mode&0o7777n)!==0o640n||
-    before.nlink!==1n||before.size<2n||before.size>BigInt(maxBytes))return false;
-   fd=openSync(kernelOwnerReceiptPath,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-   if(!sameFile(before,fstatSync(fd,{bigint:true})))return false;
-   const b=Buffer.alloc(maxBytes+1);let total=0;
-   while(total<b.length){const n=readSync(fd,b,total,b.length-total,null);if(!n)break;total+=n;}
-   if(BigInt(total)!==before.size||!sameFile(before,fstatSync(fd,{bigint:true}))||!sameFile(before,lstatSync(kernelOwnerReceiptPath,{bigint:true})))return false;
-   if(!parents(expected).every((x,i)=>same(x,ancestry[i]!)))return false;
+   const b=fixedReceiptBytes(kernelOwnerReceiptPath,()=>parents(expected),expected.paperGid);if(!b)return false;
    const bootId=readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim();
-   return matchesKernelOwnerReceipt(b.subarray(0,total),expected,bootId,monotonicMs());
-  }catch{return false;}finally{if(fd!==undefined)closeSync(fd);}
+   return matchesKernelOwnerReceipt(b,expected,bootId,monotonicMs());
+  }catch{return false;}
  }});
 }
 
@@ -119,23 +169,14 @@ export function createPhysicalKernelOwnerReader(pin:PhysicalKernelOwnerPin){
   return found;
  };
  return Object.freeze({verified(){
-  let fd:number|undefined;
   try{
    if(process.platform!=="linux"||process.pid!==expected.kernelPid||ownStartTime(process.pid)!==expected.kernelStartTime||
     process.getuid?.()!==expected.kernelUid||process.geteuid?.()!==expected.kernelUid||
     process.getgid?.()!==expected.socketGid||process.getegid?.()!==expected.socketGid||
     process.getgroups?.().some(g=>g!==expected.socketGid)||typeof constants.O_NOFOLLOW!=="number")return false;
-   const parents=ancestry(),before=lstatSync(physicalOwnerPath,{bigint:true});
-   if(!before.isFile()||before.uid!==0n||before.gid!==BigInt(expected.socketGid)||(before.mode&0o7777n)!==0o640n||
-    before.nlink!==1n||before.size<2n||before.size>BigInt(maxBytes))return false;
-   fd=openSync(physicalOwnerPath,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-   if(!sameFile(before,fstatSync(fd,{bigint:true})))return false;
-   const b=Buffer.alloc(maxBytes+1);let total=0;
-   while(total<b.length){const n=readSync(fd,b,total,b.length-total,null);if(!n)break;total+=n;}
-   if(BigInt(total)!==before.size||!sameFile(before,fstatSync(fd,{bigint:true}))||!sameFile(before,lstatSync(physicalOwnerPath,{bigint:true})))return false;
-   if(!ancestry().every((x,i)=>same(x,parents[i]!))||ownStartTime(process.pid)!==expected.kernelStartTime)return false;
+   const b=fixedReceiptBytes(physicalOwnerPath,ancestry,expected.socketGid);if(!b||ownStartTime(process.pid)!==expected.kernelStartTime)return false;
    const bootId=readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim();
-   return matchesPhysicalKernelOwnerReceipt(b.subarray(0,total),expected,bootId,monotonicMs());
-  }catch{return false;}finally{if(fd!==undefined)closeSync(fd);}
+   return matchesPhysicalKernelOwnerReceipt(b,expected,bootId,monotonicMs());
+  }catch{return false;}
  }});
 }
