@@ -695,9 +695,9 @@ writeFileSync("/fixture/prepare-output/result.json",JSON.stringify(result),{flag
    'selectors':{'kernel':'1'*64,'paper':'2'*64,'api-a':'3'*64},'kernelOwner':json.loads(json.dumps(physical)),'legacyExit':{role:{'pid':300+i,'starttime':20+i,'cgroup':cgroup} for i,(role,cgroup) in enumerate(lifecycle.dynamic.installed_bootstrap.LEGACY_CGROUPS.items())},'legacyFenceDigest':'4'*64,'supervisorFragmentDigest':'5'*64}}
   first_marker={'revision':'b29-protected-lifecycle.1','state':'preparing','kind':'first-adoption','phase':'split-aux-start-admitted','request':first_request,'prior':None,'plan':first_plan}
   assert lifecycle.dynamic.initial_marker_policy(first_marker,first_request,first_approval,ip,a0['artifact'])=='3'*64
-  for invalid,ap in (({**first_marker,'state':'active'},first_approval),({**first_marker,'phase':'split-start-admitted'},first_approval),
+  for invalid,invalid_approval in (({**first_marker,'state':'active'},first_approval),({**first_marker,'phase':'split-start-admitted'},first_approval),
     ({**first_marker,'plan':{**first_plan,'installedBootstrap':{**first_plan['installedBootstrap'],'scope':'owned_disposable_only'}}},first_approval),(first_marker,{**first_approval,'slot':'b'})):
-   try:lifecycle.dynamic.initial_marker_policy(invalid,first_request,ap,ip,a0['artifact'])
+   try:lifecycle.dynamic.initial_marker_policy(invalid,first_request,invalid_approval,ip,a0['artifact'])
    except Exception:pass
    else:raise RuntimeError('Unqualified initial API admission policy accepted')
   print('HOSTED_INITIAL_API_ADMISSION_POLICY_PASS exact_first_adoption_aux_slot_a_kernel_pin_fixture_active_repin_refused source_only',flush=True)
