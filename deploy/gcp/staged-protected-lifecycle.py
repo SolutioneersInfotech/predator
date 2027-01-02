@@ -62,7 +62,9 @@ class ProtectedModeJournal:
    return value
   finally:os.close(fd)
  def compare_replace(self,expected,next_value):
-  self.verify_lock();require(self.fixture or next_value.get('revision')!='b29-split-owner.1');d=os.open(self.base,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC);fd=None;temp_id=None;tmp='.split-owner-'+secrets.token_hex(16)
+  require(self.fixture or next_value.get('revision')!='b29-split-owner.1');return self._compare_replace(expected,next_value)
+ def _compare_replace(self,expected,next_value):
+  self.verify_lock();d=os.open(self.base,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC);fd=None;temp_id=None;tmp='.split-owner-'+secrets.token_hex(16)
   try:
    require((os.fstat(d).st_dev,os.fstat(d).st_ino)==self.root_id and self._read(d)==expected)
    data=wire(next_value);require(len(data)<=16384)
@@ -91,6 +93,16 @@ class ProtectedModeJournal:
   next_value={**current,'state':'rehearsed' if phase=='rehearsed' else current['state'],'phase':phase}
   self.compare_replace(current,next_value)
 
+ def resume_prepared_first(self,dispatch,approval,marker_digest):
+  # One living root signed receiver/lock across the dispatcher-to-supervisor
+  # handoff. No replay after held, active or any other lifecycle phase.
+  require(not self.fixture and self.record is None and isinstance(dispatch,dynamic.control.RootDispatchAuthority) and dispatch.claimed and not dispatch.control.fixture and hexv(marker_digest,64))
+  current=self.read();require(type(current) is dict and hashlib.sha256(wire(current)).hexdigest()==marker_digest and current['revision']=='b29-protected-lifecycle.1' and current['kind']=='first-adoption' and current['state']=='preparing' and current['phase']=='split-start-admitted' and current['prior'] is None and dispatch.verify()==current['request'])
+  plan=current['plan'];installed=plan['installedBootstrap']
+  require(all(plan[k]==approval[k] for k in ('artifactDigest','roleBundleDigest','dispatcherDigest','legacyRelease')) and installed['scope']=='protected_first_adoption.1' and installed['selectors']=={'kernel':approval['kernelSelectorDigest']} and installed['kernelOwner'] is None and installed['legacyFenceDigest']==approval['legacyFenceDigest'] and installed['legacyExit']==approval['legacyExit'] and installed['supervisorFragmentDigest']==approval['supervisorFragmentDigest'])
+  dynamic.installed_bootstrap.verify_legacy_fence(installed);dynamic.installed_bootstrap.verify_legacy_exit(installed,custody);dynamic.installed_bootstrap.verify_supervisor(installed,custody)
+  require(self.read()==current and dispatch.verify()==current['request']);self.record=copy.deepcopy(current);return self.record
+
  def advance_installed_auxiliary(self,dispatch,expected,measured,selectors):
   # Actual future root controller only: bind dynamically observed physical
   # kernel pin after its independently authorized start. The prior root
@@ -106,6 +118,35 @@ class ProtectedModeJournal:
   owner={k:expected[k] for k in ('release','closureDigest','kernelUid','socketGid','kernel','lockFd','lockIdentity')}
   new_plan={**plan,'installedBootstrap':{**proof,'selectors':dict(selectors),'kernelOwner':json.loads(wire(owner))}}
   self.compare_replace(current,{**current,'phase':'split-aux-start-admitted','plan':new_plan});dispatch.verify();custody._verify_current_physical_kernel(expected,measured)
+ def commit_first_active(self,dispatch,expected,measured,dispatcher_digest):
+  # Internal root lifecycle-only commit, after protected actual role health
+  # was verified immediately before by the installed root service. Still
+  # maintenance-held and exact DB drain remains closed at this point.
+  require(not self.fixture and isinstance(dispatch,dynamic.control.RootDispatchAuthority) and dispatch.claimed and not dispatch.control.fixture and hexv(dispatcher_digest,64))
+  current=self.record;require(current is not None and self.read()==current and current['kind']=='first-adoption' and current['state']=='preparing' and current['phase']=='split-verified' and dispatch.verify()==current['request'])
+  installed=current['plan']['installedBootstrap'];require(current['plan']['dispatcherDigest']==dispatcher_digest and installed['scope']=='protected_first_adoption.1')
+  require((Path('/opt/tradeastra')/'maintenance.hold').is_file() and not (Path('/opt/tradeastra')/'maintenance.hold').is_symlink())
+  dynamic.installed_bootstrap.verify_legacy_fence(installed);dynamic.installed_bootstrap.verify_legacy_exit(installed,custody);dynamic.installed_bootstrap.verify_supervisor(installed,custody)
+  custody._verify_current_readiness_owner(expected,measured)
+  require(installed['kernelOwner']==json.loads(wire({k:expected[k] for k in ('release','closureDigest','kernelUid','socketGid','kernel','lockFd','lockIdentity')})) and expected['api']['cgroup']=='/system.slice/tradeastra-split-api-a.service')
+  release=current['request']['release'];digest=current['plan']['artifactDigest'];kernel=expected['kernel']
+  require(expected['release']==release and measured['release']==release and expected['closureDigest']==digest and measured['digest']==digest)
+  active={'revision':'b29-split-owner.1','state':'active','kernel':{'release':release,'closureDigest':digest,'pid':kernel['pid'],'starttime':kernel['starttime'],'cgroup':kernel['cgroup'],'lockDev':expected['lockIdentity'][0],'lockInode':expected['lockIdentity'][1]},'paper':{'release':release,'closureDigest':digest},'api':{'slot':'a','release':release,'closureDigest':digest},'dispatcherDigest':dispatcher_digest}
+  self._compare_replace(current,active);require(dispatch.verify()==current['request']);custody._verify_current_readiness_owner(expected,measured)
+  return copy.deepcopy(active)
+ def commit_slot_active(self,dispatch,expected,kernel_measured,api_measured,marker_digest):
+  require(not self.fixture and isinstance(dispatch,dynamic.control.RootDispatchAuthority) and dispatch.claimed and not dispatch.control.fixture and hexv(marker_digest,64))
+  current=self.record;require(current is not None and self.read()==current and hashlib.sha256(wire(current)).hexdigest()==marker_digest and current['kind']=='api-slot' and current['state']=='replacing' and current['phase']=='target-health-verified' and dispatch.verify()==current['request'])
+  prior=current['prior'];plan=current['plan'];base={k:plan[k] for k in ('revision','activation','status','fromSlot','toSlot','kernelRelease','paperRelease','apiRelease','apiClosureDigest')};slot_plan(base,current['request'],prior)
+  p=prior['kernel'];kernel=expected['kernel'];require((expected['release'],expected['closureDigest'],kernel['pid'],kernel['starttime'],kernel['cgroup'],*expected['lockIdentity'])==(p['release'],p['closureDigest'],p['pid'],p['starttime'],p['cgroup'],p['lockDev'],p['lockInode']))
+  require(expected['api']['cgroup']=='/system.slice/tradeastra-split-api-'+plan['toSlot']+'.service' and api_measured['release']==plan['apiRelease'] and api_measured['digest']==plan['apiClosureDigest'])
+  require(not any((self.base/n).exists() or (self.base/n).is_symlink() for n in ('maintenance.hold','.recovery','.rolling','.spot-config')))
+  dynamic.installed_bootstrap.verify_legacy_fence(plan['installedBootstrap']);dynamic.installed_bootstrap.verify_legacy_exit(plan['installedBootstrap'],custody);dynamic.installed_bootstrap.verify_supervisor(plan['installedBootstrap'],custody)
+  custody._verify_current_readiness_owner(expected,kernel_measured)
+  active={**prior,'api':{'slot':plan['toSlot'],'release':plan['apiRelease'],'closureDigest':plan['apiClosureDigest']}}
+  self._compare_replace(current,active);require(dispatch.verify()==current['request']);custody._verify_current_readiness_owner(expected,kernel_measured)
+  return copy.deepcopy(active)
+
  def hold(self):
   # Failure preserves exact last admitted operation; no implicit rollback,
   # no active marker even when the previous process may still be running.

@@ -20,7 +20,9 @@ export function cookie(req: Request,name:string):string {
     return readCookie(req.headers.cookie,name);
 }
 
-export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
+export function loginFlow(origin:string, issuer?:VerifiedIssuer,operational:()=>boolean=()=>true) {
+    const available=()=>{try{return operational()===true;}catch{return false;}};
+    const gate=()=>{if(!available())throw Error("unavailable");};
     const random=()=>randomBytes(32).toString("base64url");
     const pending=new Map<string,{state:string;nonce:string;verifier:string;expires:number}>();
     // A consumed attempt remains cancelable while exchange or session issuance is in flight.
@@ -29,7 +31,7 @@ export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
     const redirectUri=origin+"/api/v1/auth/callback";
     return {
         begin(res:Response,interactive=false) {
-            if(!issuer) throw Error("unavailable");
+            gate();if(!issuer) throw Error("unavailable");
             const endpoint=new URL(issuer.authorizationEndpoint);
             if(endpoint.protocol!=="https:" || endpoint.username || endpoint.password) throw Error("unavailable");
             for(const [key,login] of pending) if(login.expires<=Date.now()) pending.delete(key);
@@ -52,7 +54,7 @@ export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
             res.clearCookie("__Host-ta_login",cookieOptions);
         },
         async finish(req:Request,res:Response,complete:(identity:Awaited<ReturnType<VerifiedIssuer["exchange"]>>,current:()=>boolean)=>Promise<void>) {
-            if(!issuer) throw Error("unavailable");
+            gate();if(!issuer) throw Error("unavailable");
             const browser=cookie(req,"__Host-ta_login"), login=pending.get(browser);
             const {code,state,iss}=req.query;
             const now=Date.now();
@@ -77,12 +79,12 @@ export function loginFlow(origin:string, issuer?:VerifiedIssuer) {
             if(typeof code!=="string" || !code || code.length>4096)throw Error("invalid_login");
             const active={canceled:false};
             inFlight.set(browser,active);
-            const current=()=>!active.canceled&&inFlight.get(browser)===active;
+            const current=()=>available()&&!active.canceled&&inFlight.get(browser)===active;
             try {
                 let identity:Awaited<ReturnType<VerifiedIssuer["exchange"]>>;
                 try {identity=await issuer.exchange({code,nonce:login.nonce,verifier:login.verifier,redirectUri,state:login.state,...(typeof iss==="string"?{responseIssuer:iss}:{})});}
-                catch {throw Error("invalid_login");}
-                if(!current())throw Error("invalid_login");
+                catch {throw Error(available()?"invalid_login":"unavailable");}
+                gate();if(!current())throw Error("invalid_login");
                 await complete(identity,current);
             }finally{inFlight.delete(browser);}
         }

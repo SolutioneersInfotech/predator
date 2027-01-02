@@ -508,15 +508,15 @@ try:
   loader_parent=Path('/root');parent_st=loader_parent.lstat();assert loader_parent.resolve(strict=True)==loader_parent and stat.S_ISDIR(parent_st.st_mode) and parent_st.st_uid==parent_st.st_gid==0 and not parent_st.st_mode&0o7022
   loader_temp=tempfile.TemporaryDirectory(prefix='b29-owned-control-loader-',dir=str(loader_parent))
   loader_root=Path(loader_temp.name);loader_root.chmod(0o700)
-  helper_names=('staged-root-control-channel.py','staged-root-slot-supervisor.py','kernel-host-custody.py','staged-api-replacement.py','split-privilege-plan.py','staged-unit-independence.py','installed-split-bootstrap.py','staged-protected-lifecycle.py')
-  root_service='installed-root-control-service.py';dispatcher='installed-split-dispatcher.py';receiver_source='receive.py'
-  for name in (*helper_names,root_service,dispatcher,receiver_source):
+  helper_names=('staged-root-control-channel.py','staged-root-slot-supervisor.py','kernel-host-custody.py','staged-api-replacement.py','split-privilege-plan.py','staged-unit-independence.py','installed-split-bootstrap.py','staged-protected-lifecycle.py','installed-first-adoption.py','installed-slot-release.py','staged-split-release.py','staged-split-unit-fragments.py','kernel-closure.mjs','control-abi-content.mjs')
+  root_service='installed-root-control-service.py';dispatcher='installed-split-dispatcher.py';receiver_source='receive.py';legacy_source='activate.py'
+  for name in (*helper_names,root_service,dispatcher,receiver_source,legacy_source):
    write_metadata(loader_root/name,(repo/'deploy/gcp'/name).read_bytes())
   def sha_file(path):return hashlib.sha256(path.read_bytes()).hexdigest()
-  control_manifest={'revision':'b29-root-control-install.1','socketGid':2103,'receiverDigest':sha_file(loader_root/receiver_source),'dispatcherDigest':sha_file(loader_root/dispatcher),'supervisorDigest':sha_file(loader_root/root_service),'unitFragmentDigest':'1'*64,'approvedCaps':'0'*16,'helpers':{name:sha_file(loader_root/name) for name in helper_names}}
+  control_manifest={'revision':'b29-root-control-install.1','socketGid':2103,'receiverDigest':sha_file(loader_root/receiver_source),'legacyHelperDigest':sha_file(loader_root/legacy_source),'dispatcherDigest':sha_file(loader_root/dispatcher),'supervisorDigest':sha_file(loader_root/root_service),'unitFragmentDigest':'1'*64,'approvedCaps':'0'*16,'helpers':{name:sha_file(loader_root/name) for name in helper_names}}
   manifest_path=loader_root/'supervisor.control.json';write_metadata(manifest_path,json.dumps(control_manifest,sort_keys=True,separators=(',',':')).encode());manifest_path.chmod(0o400)
   spec=importlib.util.spec_from_file_location('owned_shared_root_loader',loader_root/root_service);loaded_root=importlib.util.module_from_spec(spec);sys.modules[spec.name]=loaded_root;spec.loader.exec_module(loaded_root)
-  loaded_root.HELPERS=loader_root;loaded_root.MANIFEST=manifest_path;loaded_root.SUPERVISOR=loader_root/root_service;loaded_root.DISPATCHER=loader_root/dispatcher;loaded_root.RECEIVER=loader_root/receiver_source
+  loaded_root.HELPERS=loader_root;loaded_root.MANIFEST=manifest_path;loaded_root.SUPERVISOR=loader_root/root_service;loaded_root.DISPATCHER=loader_root/dispatcher;loaded_root.RECEIVER=loader_root/receiver_source;loaded_root.LEGACY_HELPER=loader_root/legacy_source
   lifecycle=loaded_root.load_shared_lifecycle(control_manifest)
   assert lifecycle.custody is lifecycle.dynamic.custody and loaded_root.manifest()==control_manifest
   print('HOSTED_SHARED_ROOT_LIFECYCLE_LOADER_PASS exact_root_owned_helper_digests_shared_authority_types no_install',flush=True)

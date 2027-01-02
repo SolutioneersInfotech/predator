@@ -321,12 +321,64 @@ def dispatch_split_release(sha,digest,lock,nonce):
         not any(split_path_present(ROOT/name) for name in ('maintenance.hold','.recovery','.rolling','.spot-config')))
     log_phase('activated');print('activated '+sha)
 
+FIRST_ADOPTION_APPROVAL=Path('/etc/tradeastra/split/first-adoption.approval.json')
+def first_adoption_approval(sha,digest,nonce):
+    # A completely separate root-protected, exact request approval; ordinary
+    # signed testing releases or merely installed split files never qualify.
+    path=FIRST_ADOPTION_APPROVAL
+    require(os.geteuid()==0 and path.resolve(strict=True)==path)
+    for parent in path.parents:
+        st=parent.lstat();require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o7022)
+    first=path.lstat()
+    require(stat.S_ISREG(first.st_mode) and first.st_uid==first.st_gid==0 and stat.S_IMODE(first.st_mode)==0o400 and first.st_nlink==1 and 0<first.st_size<=16384)
+    def stamp(st):return st.st_dev,st.st_ino,st.st_uid,st.st_gid,st.st_mode,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+    try:
+        require(stamp(first)==stamp(os.fstat(fd)));raw=os.read(fd,16385)
+        require(len(raw)==first.st_size and stamp(first)==stamp(os.fstat(fd))==stamp(path.lstat()))
+    finally:os.close(fd)
+    record=json.loads(raw.decode('utf8'))
+    names={'revision','scope','release','archiveDigest','approvalDigest','legacyRelease','artifactDigest','roleBundleDigest','legacyFenceDigest','dispatcherDigest','legacyHelperDigest','supervisorFragmentDigest','kernelSelectorDigest','legacyExit'}
+    require(type(record) is dict and set(record)==names and json.dumps(record,sort_keys=True,separators=(',',':')).encode()==raw)
+    require(record['revision']=='b29-protected-first-adoption.1' and record['scope']=='protected_first_adoption.1')
+    require((record['release'],record['archiveDigest'],record['approvalDigest'])==(sha,digest,nonce) and re.fullmatch('[a-f0-9]{40}',sha) and re.fullmatch('[a-f0-9]{40}',record['legacyRelease']) and sha!=record['legacyRelease'])
+    require(all(type(record[k]) is str and re.fullmatch('[a-f0-9]{64}',record[k]) for k in ('archiveDigest','approvalDigest','artifactDigest','roleBundleDigest','legacyFenceDigest','dispatcherDigest','legacyHelperDigest','supervisorFragmentDigest','kernelSelectorDigest')))
+    expected_groups={'api':'/system.slice/system-tradeastra.slice/tradeastra@api.service','worker':'/system.slice/system-tradeastra.slice/tradeastra@worker.service','child':'/system.slice/system-tradeastra.slice/tradeastra@worker.service'}
+    pins=record['legacyExit'];require(type(pins) is dict and set(pins)==set(expected_groups))
+    for role,group in expected_groups.items():
+        pin=pins[role];require(type(pin) is dict and set(pin)=={'pid','starttime','cgroup'} and type(pin['pid']) is int and pin['pid']>1 and type(pin['starttime']) is int and pin['starttime']>0 and pin['cgroup']==group)
+    require(len({pin['pid'] for pin in pins.values()})==3)
+    return record
+
+def dispatch_first_adoption(sha,digest,lock,nonce):
+    global phase
+    phase='split-mode-fence'
+    try:
+        require(lock is not None and not split_path_present(ROOT/SPLIT_OWNER_MARKER))
+        require(not any(split_path_present(ROOT/name) for name in ('maintenance.hold','.recovery','.rolling','.spot-config')))
+        approved=first_adoption_approval(sha,digest,nonce)
+        require((ROOT/'current').is_symlink() and (ROOT/'current').resolve(strict=True)==ROOT/approved['legacyRelease'])
+        require(trusted_split_dispatcher(approved['dispatcherDigest']))
+        proof=record_split_dispatch_proof(nonce,sha,digest,lock)
+    except Exception:reject('staged-only-split-mode','failed staged-only '+sha+' first-adoption approval or protected prerequisites unqualified')
+    phase='split-slot-dispatch'
+    result=subprocess.run([str(SPLIT_DISPATCHER),sha,digest,str(lock.fileno()),proof],stdout=subprocess.PIPE,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},pass_fds=(lock.fileno(),))
+    if result.returncode:reject('activation-unconfirmed','failed first-adoption activation unconfirmed; inspect protected owner mode')
+    phase='activation-receipt'
+    after=split_owner_record()
+    require(result.stdout==('activated '+sha+'\n').encode() and after['dispatcherDigest']==approved['dispatcherDigest'] and
+      all(after[k]['release']==sha and after[k]['closureDigest']==approved['artifactDigest'] for k in ('kernel','paper','api')) and after['api']['slot']=='a' and
+      not any(split_path_present(ROOT/name) for name in ('maintenance.hold','.recovery','.rolling','.spot-config')))
+    log_phase('activated');print('activated '+sha)
+
 def activate(sha,lock,digest=None,nonce=None):
     global phase
     phase='activation-helper'
     print('verified-staged '+sha,file=sys.stderr,flush=True)
     if split_path_present(ROOT/SPLIT_OWNER_MARKER):
         return dispatch_split_release(sha,digest,lock,nonce)
+    if split_path_present(FIRST_ADOPTION_APPROVAL):
+        return dispatch_first_adoption(sha,digest,lock,nonce)
     phase='split-mode-fence'
     if not legacy_split_absent(ROOT):reject('staged-only-split-mode','failed staged-only '+sha+' legacy owner mode unverified')
     phase='activation-helper'

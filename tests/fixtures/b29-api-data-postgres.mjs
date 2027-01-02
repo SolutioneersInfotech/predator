@@ -195,7 +195,15 @@ try{
   }
   calls.push(r);assert.equal(r.operation,"sync-health");return {ok:true,value:health};},
   command:noMutation,admission:noMutation,retirement:noMutation,refresh:noMutation,reveal:noMutation,enroll:noMutation,disconnect:noMutation};
- const issuerMock={clientId:"fixture-web",authorizationEndpoint:"https://auth.solutioneers.in/authorize",exchange:async()=>({issuer:a.issuer,subject:a.subject,tenantId:a.tenantId})};
+ let apiOperational=false,pauseExchange=false,exchangeEntered,exchangeRelease,pauseMutation=false,mutationEntered,mutationRelease;
+ const issuerMock={clientId:"fixture-web",authorizationEndpoint:"https://auth.solutioneers.in/authorize",exchange:async()=>{
+   if(pauseExchange){exchangeEntered();await new Promise(resolve=>exchangeRelease=resolve);}
+   return {issuer:a.issuer,subject:a.subject,tenantId:a.tenantId};
+ }};
+ const fixtureIdentity={...ports,auth:{...ports.auth,async withSession(...args){
+   if(pauseMutation){mutationEntered();await new Promise(resolve=>mutationRelease=resolve);}
+   return ports.auth.withSession(...args);
+ }}};
  // Every provider request stays in this deterministic mock. No live
  // credentials, browser exchange, WebSocket, quote or order reaches a venue.
  const providerCalls=[],fixtureSecret=pw(),fixtureToken=pw(),fixtureAccount="U1";
@@ -257,7 +265,7 @@ try{
  const tickerFixture={watch(symbols){assert.ok(symbols.length<=32&&symbols.every(s=>s==="BTCUSD"));tickerWatches.push([...symbols]);},
   latest(symbol){assert.equal(symbol,"BTCUSD");const at=Date.now();return {symbol,price:"101",at,sourceMicros:String(at*1000)};},
   status:()=>({connection:"connected",subscriptions:1,fresh:1}),close(){tickerClosed=true;}};
- composition=await assembleStagedApiWithInstalledTickerFixture(stagedEnv,ports,fixtureData,clientsMock,issuerMock,async()=>{if(peerBarrier){peerEntered?.();await peerBarrier;}if(!available)throw Error("fixture unavailable");},providerMock,tickerFixture,intelligenceSource,()=>intelligenceNow);
+ composition=await assembleStagedApiWithInstalledTickerFixture(stagedEnv,fixtureIdentity,fixtureData,clientsMock,issuerMock,async()=>{if(peerBarrier){peerEntered?.();await peerBarrier;}if(!available)throw Error("fixture unavailable");},providerMock,tickerFixture,intelligenceSource,()=>intelligenceNow,()=>apiOperational);
  let composedServer=await new Promise(resolve=>{const s=composition.app.listen(0,"127.0.0.1",()=>resolve(s));});
  try{
   let base="http://127.0.0.1:"+composedServer.address().port;
@@ -277,6 +285,17 @@ try{
   assert.equal((await anonymous("/api/v1/session")).status,401);
   const readyResponse=await anonymous("/health");assert.equal(readyResponse.status,200);
   assert.deepEqual(await readyResponse.json(),{status:"ready",scope:"staged_api_fixture",databaseRoles:"verified",privateTransport:"fixture_unverified",live:false,productionActivated:false,executionHealth:"unverified"});
+  assert.equal((await anonymous("/api/v1/auth/login")).status,503);
+  assert.equal((await get("/api/v1/session")).status,503);
+  const unavailableMutation=await post("/api/v1/profile",{displayName:"must not write"});assert.equal(unavailableMutation.status,503);
+  apiOperational=true;
+  const interruptedLogin=await anonymous("/api/v1/auth/login");assert.equal(interruptedLogin.status,303);
+  const interruptedCookie=interruptedLogin.headers.get("set-cookie").split(";")[0],interruptedState=new URL(interruptedLogin.headers.get("location")).searchParams.get("state");
+  pauseExchange=true;const enteredExchange=new Promise(resolve=>exchangeEntered=resolve);
+  const interrupted=local("/api/v1/auth/callback?code=synthetic&state="+encodeURIComponent(interruptedState),{headers:{...ingress,Cookie:interruptedCookie}});
+  await enteredExchange;apiOperational=false;exchangeRelease();pauseExchange=false;
+  const heldLogin=await interrupted;assert.equal(heldLogin.status,503);assert.equal(heldLogin.headers.get("location"),null);assert.equal(heldLogin.headers.get("set-cookie"),null);
+  apiOperational=true;
   // Existing one-use login/callback is exercised without external issuer.
   const login=await anonymous("/api/v1/auth/login");assert.equal(login.status,303);
   const loginCookie=login.headers.get("set-cookie").split(";")[0];
@@ -295,6 +314,11 @@ try{
   assert.equal((await post("/api/v1/profile",{displayName:"Synthetic scoped API"})).status,403);
   assert.equal((await post("/api/v1/profile",{displayName:"Synthetic scoped API"},csrf)).status,200);
   assert.equal((await (await get("/api/v1/profile")).json()).displayName,"Synthetic scoped API");
+  pauseMutation=true;const enteredMutation=new Promise(resolve=>mutationEntered=resolve);
+  const interruptedMutation=post("/api/v1/profile",{displayName:"must not persist after withdrawal"},csrf);
+  await enteredMutation;apiOperational=false;mutationRelease();pauseMutation=false;
+  const heldMutation=await interruptedMutation;assert.equal(heldMutation.status,503);assert.equal((await heldMutation.json()).retryable,true);
+  apiOperational=true;assert.equal((await (await get("/api/v1/profile")).json()).displayName,"Synthetic scoped API");
   for(const mode of ["PAPER","BACKTEST"]){
    const response=await get("/api/v1/futures/"+mode+"/resources");assert.equal(response.status,200);assert.ok(Array.isArray((await response.json()).items));
   }
@@ -471,14 +495,18 @@ try{
   composedServer.listen(0,"127.0.0.1");await once(composedServer,"listening");
   base="http://127.0.0.1:"+composedServer.address().port;
   const unsupportedSnapshot=await post("/api/v1/snapshots",{subscription:{topic:"risk.decision",scope:{tenantId:a.tenantId,accountId:a.accounts.PAPER,mode:"PAPER"}}},csrf);
-  assert.equal(unsupportedSnapshot.status,403);const rejectedSnapshot=await unsupportedSnapshot.json();assert.equal(rejectedSnapshot.code,"request_rejected");assert.equal(rejectedSnapshot.status,403);assert.equal(Object.hasOwn(rejectedSnapshot,"snapshotId"),false);
-  const missingSnapshot=await get("/api/v1/snapshots/"+randomUUID());assert.equal(missingSnapshot.status,410);const expiredSnapshot=await missingSnapshot.json();assert.equal(expiredSnapshot.code,"request_rejected");assert.equal(expiredSnapshot.status,410);assert.equal(Object.hasOwn(expiredSnapshot,"items"),false);
+  assert.equal(unsupportedSnapshot.status,403);assert.equal((await unsupportedSnapshot.json()).code,"unsupported_combination");
+  const missingSnapshot=await get("/api/v1/snapshots/"+randomUUID());assert.equal(missingSnapshot.status,410);assert.equal((await missingSnapshot.json()).code,"cursor_expired");
   const nextTicket=async()=>{const response=await post("/api/v1/ws-tickets",{},csrf);assert.equal(response.status,200);return (await response.json()).ticket;};
   const boundedOnce=(target,event)=>once(target,event,{signal:AbortSignal.timeout(8000)});
   const wsOpen=async ticket=>{
    const ws=new WebSocket(base.replace("http:","ws:")+"/ws/v1","tradeastra.v1",{origin:stagedEnv.TA_ORIGIN,headers:{...cookie,"Sec-Fetch-Site":"same-origin"}});
    await boundedOnce(ws,"open");const msg=boundedOnce(ws,"message");ws.send(JSON.stringify({type:"authenticate",ticket}));return {ws,msg};
   };
+  const beforeActive=await wsOpen(await nextTicket());assert.equal(JSON.parse(String((await beforeActive.msg)[0])).type,"authenticated");
+  const operationalClosed=boundedOnce(beforeActive.ws,"close");apiOperational=false;
+  assert.equal((await operationalClosed)[0],1013);assert.equal((await post("/api/v1/ws-tickets",{},csrf)).status,503);
+  apiOperational=true;
   const ticket=await nextTicket(),{ws,msg}=await wsOpen(ticket);
   assert.equal(JSON.parse(String((await msg)[0])).type,"authenticated");
   const watch={type:"watch.v1",requestId:randomUUID(),scope:{tenantId:a.tenantId,accountId:a.accounts.PAPER,mode:"PAPER"},topic:"testnet.changed"};
@@ -536,6 +564,7 @@ try{
   assert.equal((await anonymous("/health")).status,503);
  }finally{releaseHealthy?.();marketRelease?.();intelligenceRelease?.();portfolioRelease?.();astraRelease?.();await composition.close();await new Promise(resolve=>composedServer.close(resolve));}
  console.log("PASS installed API mock public ticker own-scope stream final reauth and exact unsupported snapshot contract (no real provider)");
+ console.log("PASS installed continuing API authority pre-active denial queued callback/profile mutation withholding WS1013 fresh ticket recovery");
  console.log("PASS composed staged API with actual isolated cookie session, scoped data routers, mock kernel IPC, readiness/closed/role drift, scoped vault and qualified mock market intelligence routes");
 
  console.log("PASS disposable PG16 dedicated API data roles, read-only mixed-job wrappers, actual synthetic linear/PAPER stores and complete 735-event replay, routed resource list, no worker or TESTNET privilege");

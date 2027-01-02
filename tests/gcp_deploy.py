@@ -144,6 +144,53 @@ class InstalledLocalHealth(unittest.TestCase):
         mismatch=SimpleNamespace(dynamic=dynamic,custody=object())
         with patch.dict(fn.__globals__,manifest=Mock(return_value=approval),load=Mock(return_value=mismatch)):
             with self.assertRaises(self.module['Refused']):fn(approval)
+    def test_active_health_and_typed_io_recovery_are_strict(self):
+        active={**self.armed,'productionActivated':True}
+        with patch('subprocess.run',side_effect=[self.body(active,200),self.body({'code':'unauthorized','status':401},401)]):
+            self.module['check_installed_loopback'](True,True)
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import threading
+        class IO(Exception):pass
+        class Unknown(Exception):pass
+        publisher=self.module['ActiveApiPublication'].__new__(self.module['ActiveApiPublication'])
+        publisher.c=SimpleNamespace(KernelIOWait=IO);publisher.publications=SimpleNamespace(dynamic=SimpleNamespace(replacement=SimpleNamespace(ReplacementIOWait=IO)));publisher.directory=object();publisher.lock=threading.Lock();publisher._withdraw=Mock();publisher.io_deadline=None
+        publisher._authority=Mock(side_effect=IO)
+        with patch('time.monotonic',return_value=100):self.assertEqual(publisher.refresh_once(),'io_wait')
+        self.assertEqual(publisher.io_deadline,110)
+        with patch('time.monotonic',return_value=105):self.assertEqual(publisher.refresh_once(),'io_wait')
+        self.assertEqual(publisher.io_deadline,110)
+        with patch('time.monotonic',return_value=110):self.assertEqual(publisher.refresh_once(),'unavailable')
+        publisher._authority=Mock(side_effect=Unknown);publisher.io_deadline=None
+        self.assertEqual(publisher.refresh_once(),'unavailable');self.assertIsNone(publisher.io_deadline)
+
+
+class ProtectedAdoptionAndSlotProtocol(unittest.TestCase):
+    def setUp(self):
+        self.control=runpy.run_path(str(Path(__file__).resolve().parents[1]/'deploy/gcp/staged-root-control-channel.py'),run_name='owned_protocol')
+        self.request={'revision':'b29-root-slot-control.1','release':'a'*40,'archiveDigest':'b'*64,'approvalDigest':'c'*64}
+    def test_single_connection_exact_phase_and_digest(self):
+        import socket
+        left,right=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+        with left,right:
+            for stage in ('pre_split_authorized','split_start_admitted','active_held','admission_finalized','activated'):
+                marker=None if stage=='pre_split_authorized' else 'd'*64
+                self.control['send_first_packet'](left,self.request,stage,marker)
+                self.assertEqual(self.control['read_first_packet'](right,self.request,stage,1,marker is not None),marker)
+            for stage in ('target_health_verified','drain_open','activated'):
+                self.control['send_slot_packet'](left,self.request,stage,'e'*64)
+                self.assertEqual(self.control['read_slot_packet'](right,self.request,stage,1),'e'*64)
+            self.control['send_first_packet'](left,self.request,'active_held','d'*64)
+            with self.assertRaises(self.control['UnqualifiedControl']):self.control['read_first_packet'](right,self.request,'split_start_admitted',1,True)
+            self.control['send_slot_packet'](left,{**self.request,'approvalDigest':'e'*64},'drain_open','d'*64)
+            with self.assertRaises(self.control['UnqualifiedControl']):self.control['read_slot_packet'](right,self.request,'drain_open',1)
+    def test_separate_first_approval_route_never_legacy_fallback(self):
+        with patch.object(receive,'split_path_present',side_effect=lambda path:path==receive.FIRST_ADOPTION_APPROVAL),patch.object(receive,'dispatch_first_adoption',return_value='first') as first,patch.object(receive,'dispatch_split_release') as normal:
+            self.assertEqual(receive.activate('a'*40,object(),'b'*64,'c'*64),'first')
+            first.assert_called_once();normal.assert_not_called()
+        with patch.object(receive,'split_path_present',return_value=True),patch.object(receive,'dispatch_first_adoption') as first,patch.object(receive,'dispatch_split_release',return_value='active') as normal:
+            self.assertEqual(receive.activate('a'*40,object(),'b'*64,'c'*64),'active')
+            normal.assert_called_once();first.assert_not_called()
 
 
 class Approval(unittest.TestCase):

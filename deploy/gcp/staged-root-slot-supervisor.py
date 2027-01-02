@@ -39,7 +39,7 @@ class DynamicRootReadinessSupervisor(custody.RootReadinessSupervisor):
     foreign roots, stale/unknown ownership and failed policy withdraw.
     """
     def __init__(self,expected,measured,paper_gid):
-        super().__init__(expected,measured,paper_gid);self.window=None;self.last_wire=None
+        super().__init__(expected,measured,paper_gid);self.window=None;self.last_wire=None;self.last_failure_kind=None
     def _authority(self):
         if self.window is None:
             custody._verify_current_readiness_owner(self.expected,self.measured)
@@ -68,15 +68,16 @@ class DynamicRootReadinessSupervisor(custody.RootReadinessSupervisor):
         try:
             self._authority();self._check_listener();self.listener.settimeout(0.5)
             try:peer,_=self.listener.accept()
-            except TimeoutError:return self._retain_after_no_peer()
+            except TimeoutError:self.last_failure_kind='no_peer_timeout';return self._retain_after_no_peer()
             # Once a peer was accepted, any failure is unknown or contradictory
             # evidence (including timeout mid-challenge), not a harmless miss.
             wire=self.window.issue(peer) if self.window else custody.issue_paper_readiness(self.expected,self.measured,peer)
             self._authority();self._check_listener();publishing=True;self.publication._publish(wire);self._authority()
-            self.last_wire=wire;return 'published'
+            self.last_wire=wire;self.last_failure_kind=None;return 'published'
         except (custody.KernelIOWait,replacement.ReplacementIOWait):
+            self.last_failure_kind='typed_io_wait' if not publishing else 'unknown_or_contradictory'
             return self._withdraw() if publishing else self._retain_after_no_peer()
-        except Exception:return self._withdraw()
+        except Exception:self.last_failure_kind='unknown_or_contradictory';return self._withdraw()
         finally:
             try:
                 if peer is not None:peer.close()

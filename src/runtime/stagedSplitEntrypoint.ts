@@ -7,6 +7,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {validateSplitKernelProfile,validateSplitApiProfile,validateSplitPaperProfile,type SplitConfigAttestation} from "./splitConfigAttestation.js";
 import {createStagedPhysicalDedicatedTestnet} from "./dedicatedTestnetProcess.js";
 import {createStagedApiComposition} from "./stagedApiComposition.js";
+import {createInstalledApiActiveReader} from "./installedApiActiveReceipt.js";
 import {validateInstalledApiNewsProfile} from "./installedApiNewsProfile.js";
 import {createStagedCombinedPaperWorker} from "./stagedCombinedPaperWorker.js";
 type Role="kernel"|"api"|"paper";
@@ -126,10 +127,11 @@ export async function prepareIndependentApiEntrypointWithInstalledNews(options:{
 // Explicit protected installed role entrypoint only. Ordinary staged role and
 // historical fixture module do not eagerly import the newer factory.
 export async function prepareInstalledIndependentApiEntrypoint(options:{identity:Pin;profile:Parameters<typeof createStagedApiComposition>[0]["profile"];attestation:SplitConfigAttestation;peers:Parameters<typeof createStagedApiComposition>[0]["peers"];shutdown:AbortSignal;newsProfile:unknown;tickerMode:import("./stagedApiComposition.js").InstalledTickerMode}){
- const {uid,env}=validateSplitApiProfile(options.profile,options.attestation);identity(options.identity,"api",uid);
+ const {uid,env}=validateSplitApiProfile(options.profile,options.attestation),pin=identity(options.identity,"api",uid);
+ const active=createInstalledApiActiveReader(pin);
  if(options.newsProfile!==null)validateInstalledApiNewsProfile(options.newsProfile,env);
  const {createInstalledApiComposition}=await import("./stagedApiComposition.js");
- const composition=await createInstalledApiComposition({mode:"staged-api.1",profile:options.profile,attestation:options.attestation,peers:options.peers},options.newsProfile,options.tickerMode);
+ const composition=await createInstalledApiComposition({mode:"staged-api.1",profile:options.profile,attestation:options.attestation,peers:options.peers},options.newsProfile,options.tickerMode,active.verified);
  try{return createIndependentApiListener({identity:options.identity,profile:options.profile,attestation:options.attestation,composition,shutdown:options.shutdown});}
  catch{await composition.close().catch(()=>{});throw unavailable();}
 }

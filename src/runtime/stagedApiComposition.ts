@@ -2,6 +2,7 @@
 // process listener, live execution key, legacy database fallback or provider
 // adapter is created here. Production startRuntime remains unchanged.
 import express from "express";
+import {randomUUID} from "node:crypto";
 import type {IncomingMessage,Server} from "node:http";
 import type {VerifiedIssuer} from "../session/login.js";
 import {verifiedOidc} from "../session/oidc/issuer.js";
@@ -85,7 +86,7 @@ export function installedLocalHealthConfiguration(configuration:Readonly<{config
  return {execution:configuration.requestedArmed?"PAPER and Delta India TESTNET":"synthetic PAPER only",
   capabilities:{paper:true,backtest:true,testnet:{configured:true,armed:configuration.requestedArmed,environment:"india-testnet"}}};
 }
-async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned",request:typeof fetch,connect?:Parameters<typeof brokerConnections>[5],fixtureSource?:MarketDataProvider,intelligenceNow=Date.now,approvedNewsEnv?:Readonly<NodeJS.ProcessEnv>,installedParity=false,tickers?:PublicTickers,installedHealth?:Readonly<{configured:true;requestedArmed:boolean}>){
+async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,transportStatus:"fixture_unverified"|"peer_tls_pinned",request:typeof fetch,connect?:Parameters<typeof brokerConnections>[5],fixtureSource?:MarketDataProvider,intelligenceNow=Date.now,approvedNewsEnv?:Readonly<NodeJS.ProcessEnv>,installedParity=false,tickers?:PublicTickers,installedHealth?:Readonly<{configured:true;requestedArmed:boolean}>,activeProof?:()=>boolean){
  const origin=env.TA_ORIGIN;
  let closed=false,ready=false,attached=false,checking:Promise<boolean>|undefined,closing:Promise<void>|undefined;
  let closeStreams=()=>{};
@@ -93,7 +94,26 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
  // The staged owner actually closes every lane once; adapt the unused
  // return shape while retaining the real shared idempotent close.
  const closeIdentity=async():Promise<void[]>=>{await identity.close();return [];};
- const auth={...identity.auth,close:closeIdentity},directory={...identity.directory,close:closeIdentity};
+ const operational=()=>{try{return activeProof?activeProof()===true:true;}catch{return false;}};
+ const requireActive=()=>{if(!operational())throw Error("unavailable");};
+ const guardObject=<T extends object>(target:T,except:readonly string[]=[]):T=>activeProof?Object.fromEntries(Object.entries(target).map(([key,value])=>[key,typeof value==="function"&&!except.includes(key)?async(...args:unknown[])=>{requireActive();const result=await Reflect.apply(value,target,args);requireActive();return result;}:value])) as T:target;
+ // Preserve already-authorized protective revocation (e.g. a newly created
+ // callback token lost its active authority mid-commit). No new logout
+ // request can enter during withdrawal. Session admission fences work itself.
+ const baseAuth=guardObject(identity.auth,["issue","revoke","withSession","close"]);
+ const auth={...identity.auth,...(activeProof?{
+   issue:async(...args:Parameters<typeof identity.auth.issue>)=>{requireActive();return identity.auth.issue(...args);},
+   async withSession<T>(token:string,expected:Parameters<typeof identity.auth.withSession>[1],fn:()=>Promise<T>,account?:string){
+    requireActive();return identity.auth.withSession(token,expected,async()=>{requireActive();const result=await fn();requireActive();return result;},account);
+   },
+   read:baseAuth.read,readPassive:baseAuth.readPassive,switchTenant:baseAuth.switchTenant,tenants:baseAuth.tenants,accounts:baseAuth.accounts,capabilities:baseAuth.capabilities,authorize:baseAuth.authorize
+ }:{}),close:closeIdentity};
+ const baseDirectory=guardObject(identity.directory,["close"]),directory={...identity.directory,...(activeProof?{
+  list:baseDirectory.list,profileGrants:baseDirectory.profileGrants,memberships:baseDirectory.memberships,profileControl:baseDirectory.profileControl,control:baseDirectory.control,
+  selfDisplayName:baseDirectory.selfDisplayName,renameWorkspace:baseDirectory.renameWorkspace,activate:baseDirectory.activate,enroll:baseDirectory.enroll,health:baseDirectory.health
+ }:{}),close:closeIdentity};
+ const guardedIssuer:VerifiedIssuer=activeProof?{...issuer,exchange:async input=>{requireActive();const result=await issuer.exchange(input);requireActive();return result;}}:issuer;
+ const guardedRequest:typeof fetch=activeProof?async(input,init)=>{requireActive();const result=await request(input,init);if(!operational()){await result.body?.cancel().catch(()=>{});throw Error("unavailable");}return result;}:request;
  const disposers:Array<()=>unknown>=[identity.close,data.close];if(tickers)disposers.push(()=>tickers.close());
  const verify=()=>checking??=(async()=>{
   if(closed)return false;
@@ -126,7 +146,7 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
    bindSessionAccounts(s,b.accounts);next();
   });
   const authorizeOutput=async(token:string,session:Parameters<typeof auth.withSession>[1],accountId?:string)=>{
-   try{await auth.withSession(token,session,async()=>{},accountId);return !closed&&ready&&!checking;}catch{return false;}
+   try{await auth.withSession(token,session,async()=>{},accountId);return operational()&&!closed&&ready&&!checking;}catch{return false;}
   };
   const scoped=await demoRouter(env,auth,{replay:data.replay(),stores:{PAPER:data.demo("PAPER"),BACKTEST:data.demo("BACKTEST")},authorizePortfolio:authorizeOutput});
   disposers.push(scoped.close);
@@ -138,7 +158,7 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   // directory lane already fences scoped workspace_control operations. No
   // TESTNET key or store is present in this API process.
   const access=workspaceAccess(directory,auth,env.TA_WORKSPACE_SECRET_KEY,false,{},true);
-  const connections=brokerConnections(env,origin,auth,request,Date.now,connect,access,undefined,true);
+  const connections=brokerConnections(env,origin,auth,guardedRequest,Date.now,connect,access,undefined,true);
   disposers.push(()=>connections.close());
   extension.use("/workspace-access",access.router);
   extension.use("/broker-connections",connections.router);
@@ -146,22 +166,22 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   // provider read; no DB session lock is held during provider I/O. Only the
   // separately validated installed API news envelope may add the existing
   // scoped entitlement/model configuration; absent rights still deny.
-  const source=fixtureSource??deltaPublic("india-testnet",{...deltaPublicTransport(),fetch:request,connect:()=>{throw unavailable();}});
+  const source=fixtureSource??deltaPublic("india-testnet",{...deltaPublicTransport(),fetch:guardedRequest,connect:()=>{throw unavailable();}});
   let technicalResearch:ReturnType<typeof intelligenceRouter>["research"]|undefined;
   try{
-   const intelligence=intelligenceRouter(approvedNewsEnv??env,token=>auth.readPassive(token),source,request,intelligenceNow,authorizeOutput);
+   const intelligence=intelligenceRouter(approvedNewsEnv??env,token=>auth.readPassive(token),source,guardedRequest,intelligenceNow,authorizeOutput);
    disposers.push(()=>intelligence.close());
    if(installedParity)technicalResearch=intelligence.research;
    extension.use("/market",intelligence.router);
   }catch(error){source.close();throw error;}
-  const market=marketRouter(request,Date.now,tickers,authorizeOutput);extension.use("/market",market);
+  const market=marketRouter(guardedRequest,Date.now,tickers,authorizeOutput);extension.use("/market",market);
   extension.use("/profile",selfProfile(directory,auth));
   extension.use("/notifications",picks.notifications.router);
   extension.use("/strategy-backtests",strategy.router);
   extension.use("/futures",futures.router);
   extension.use("/continuous",bots.router);
   extension.use("/expert-picks",picks.router);
-  extension.use("/testnet",createStagedTestnetHttpRouter(clients,auth,origin,()=>ready&&!closed&&!checking));
+  extension.use("/testnet",createStagedTestnetHttpRouter(clients,auth,origin,()=>operational()&&ready&&!closed&&!checking));
   // Installed parity may reuse only the existing exact entitlement-fenced
   // technical-only query; no model or news provider forwarded to Astra.
   // The existing fixed private read port owns
@@ -183,13 +203,13 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   // stale readiness to publish a frame: join the coalesced bounded check
   // before and after current session/account reads. The kernel also rechecks
   // each request, and the stream reauthorizes after reading every payload.
-  const streamReady=async()=>{const pending=checking;if(pending&&!await pending)return false;return ready&&!closed&&attached;};
+  const streamReady=async()=>{const pending=checking;if(pending&&!await pending)return false;return operational()&&ready&&!closed&&attached;};
   const readCurrent=async(token:string)=>{
    if(!await streamReady())return null;
    const session=await auth.readPassive(token);return await streamReady()?session:null;
   };
-  const privateRead=createStagedPrivateTestnetApi(clients,auth,origin,()=>ready&&!closed&&attached);
-  const streams=createStreamFoundation({origin,ingress,maxClients:4,readSession:readCurrent,
+  const privateRead=createStagedPrivateTestnetApi(clients,auth,origin,()=>operational()&&ready&&!closed&&attached);
+  const streams=createStreamFoundation({origin,ingress,maxClients:4,...(activeProof?{operational:()=>operational()&&ready&&!closed&&attached}:{}),readSession:readCurrent,
    authorize:async(token,requested)=>{
     if(requested.mode!=="PAPER"||!await streamReady())return false;
     const s=await readCurrent(token);if(!s||s.tenantId!==requested.tenantId)return false;
@@ -201,9 +221,27 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
     }}});
   closeStreams=()=>streams.close();
   const app=express();app.disable("x-powered-by");
+  const exempt=(req:express.Request)=>req.path==="/health"||req.path==="/api/v1/session"&&req.method==="GET"&&!req.headers.cookie;
+  const transient=(_req:express.Request,res:express.Response)=>res.set({"Cache-Control":"no-store","Retry-After":"1"}).status(503).json({code:"unavailable",status:503,message:"Service temporarily unavailable.",retryable:true,correlationId:res.get("X-Correlation-Id")??randomUUID(),issues:[]});
   app.use((req,res,next)=>{
    res.set("Cache-Control","no-store");
    if(!ingress(req))return res.sendStatus(403);
+   if(activeProof&&!exempt(req)){
+    if(!operational())return transient(req,res);
+    // Recheck final disclosure after asynchronous local/provider reads or
+    // already-admitted work. A completed durable effect is not rolled back
+    // or replayed merely because its success response was withheld.
+    const end=res.end.bind(res);
+    res.end=((chunk?:any,encoding?:any,callback?:any)=>{
+      if(!operational()){
+       if(res.headersSent){res.destroy();return res;}
+       res.statusCode=503;for(const name of ["Location","Set-Cookie","Content-Length","ETag"])res.removeHeader(name);
+       res.setHeader("Cache-Control","no-store");res.setHeader("Retry-After","1");res.setHeader("Content-Type","application/json");
+       return end(JSON.stringify({code:"unavailable",status:503,message:"Service temporarily unavailable.",retryable:true,correlationId:res.get("X-Correlation-Id")??randomUUID(),issues:[]}));
+      }
+      return end(chunk,encoding,callback);
+    }) as typeof res.end;
+   }
    if(req.path!=="/health"&&(!ready||closed||checking))return noStoreUnavailable(req,res);
    next();
   });
@@ -213,7 +251,7 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
    if(!available)res.set("Retry-After","1");
    const configured=installedHealth?installedLocalHealthConfiguration(installedHealth,transportStatus==="peer_tls_pinned"&&available):{};
    res.status(available?200:503).json({status:available?"ready":"unavailable",...configured,scope:transportStatus==="fixture_unverified"?"staged_api_fixture":"staged_api",databaseRoles:available?"verified":"unavailable",
-    privateTransport:available?transportStatus:"unavailable",live:false,productionActivated:false,executionHealth:"unverified"});
+    privateTransport:available?transportStatus:"unavailable",live:false,productionActivated:!!activeProof&&transportStatus==="peer_tls_pinned"&&available&&operational(),executionHealth:"unverified"});
   });
   app.post("/api/v1/workspace-invitation",...pendingInvitation(origin));
   // Existing exact cross-site callbacks bind to current cookie, one-use state
@@ -221,7 +259,7 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
   app.get(connections.callback,connections.finish);
   app.get("/api/v1/broker-connections/kite/callback",connections.kiteFinish);
   app.get("/api/v1/broker-connections/fyers/callback",connections.fyersFinish);
-  app.use("/api/v1",sessionRouter(origin,auth,streams,issuer,extension));
+  app.use("/api/v1",sessionRouter(origin,auth,streams,guardedIssuer,extension,operational));
   app.use(noStoreUnavailable);
   app.use((_err:unknown,req:express.Request,res:express.Response,_next:express.NextFunction)=>noStoreUnavailable(req,res));
   const attach=(server:Server)=>{
@@ -234,7 +272,7 @@ async function assemble(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:D
 // The deliberate staged entry uses exact API-only profile and sanitized
 // attestation. It never accepts ambient process.env or a legacy role alias.
 // No listener or production main() is registered by importing this module.
-async function createRealStagedApiComposition(options:StagedOptions,installedNews?:unknown,installedTicker?:InstalledTickerMode){
+async function createRealStagedApiComposition(options:StagedOptions,installedNews?:unknown,installedTicker?:InstalledTickerMode,activeProof?:()=>boolean){
  let identity:Identity|undefined,data:Data|undefined,tickers:PublicTickers|undefined;
  try{
   const {env,peers,keys}=validate(options);
@@ -251,14 +289,19 @@ async function createRealStagedApiComposition(options:StagedOptions,installedNew
   const clients=createPrivateTestnetClients(peers);
   identity=await createStagedApiIdentityPorts(env);data=await createStagedApiDataPorts(env);
   const directory=identity.directory;
-  const issuer=await verifiedOidc(env,[],fetch,async(iss,sub)=>{
+  let issuerReady=false;
+  const issuerTransport:typeof fetch=activeProof?async(input,init)=>{if(issuerReady&&!activeProof())throw Error("unavailable");const result=await fetch(input,init);if(issuerReady&&!activeProof()){await result.body?.cancel().catch(()=>{});throw Error("unavailable");}return result;}:fetch;
+  const issuer=await verifiedOidc(env,[],issuerTransport,async(iss,sub)=>{
+   if(activeProof&&!activeProof())throw Error("unavailable");
    const row=(await directory.list(iss,sub))[0];if(row?.state==="revoked")throw unavailable();
-   return row??await directory.enroll(iss,sub);
-  });
+   if(activeProof&&!activeProof())throw Error("unavailable");
+   const result=row??await directory.enroll(iss,sub);
+   if(activeProof&&!activeProof())throw Error("unavailable");return result;
+  });issuerReady=true;
   const testnet=options.attestation.testnet;
   if(installedTicker!==undefined&&(testnet.configured!==true||typeof testnet.requestedArmed!=="boolean"))throw unavailable();
   const installedHealth=installedTicker===undefined?undefined:Object.freeze({configured:true as const,requestedArmed:testnet.requestedArmed});
-  return await assemble(env,identity,data,clients,issuer,ready,"peer_tls_pinned",fetch,undefined,undefined,Date.now,approvedNewsEnv,installedTicker!==undefined,tickers,installedHealth);
+  return await assemble(env,identity,data,clients,issuer,ready,"peer_tls_pinned",fetch,undefined,undefined,Date.now,approvedNewsEnv,installedTicker!==undefined,tickers,installedHealth,activeProof);
  }catch{
   tickers?.close();await Promise.allSettled([identity?.close(),data?.close()]);throw unavailable();
  }
@@ -274,12 +317,12 @@ export function createStagedApiCompositionWithInstalledNews(options:StagedOption
 }
 
 // New installed-only role path, explicit current public-market capability.
-export function createInstalledApiComposition(options:StagedOptions,newsProfile:unknown,tickerMode:InstalledTickerMode){
- if(tickerMode!=="existing_delta_india_testnet_public"&&tickerMode!=="disabled")throw unavailable();
- return createRealStagedApiComposition(options,newsProfile===null?undefined:newsProfile,tickerMode);
+export function createInstalledApiComposition(options:StagedOptions,newsProfile:unknown,tickerMode:InstalledTickerMode,activeProof:()=>boolean){
+ if((tickerMode!=="existing_delta_india_testnet_public"&&tickerMode!=="disabled")||typeof activeProof!=="function")throw unavailable();
+ return createRealStagedApiComposition(options,newsProfile===null?undefined:newsProfile,tickerMode,activeProof);
 }
 // Owned synthetic fixture explicitly supplies mock public ticker/REST source.
 // Never constructs a network transport, no broader privilege or real issuer.
-export function assembleStagedApiWithInstalledTickerFixture(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,request:typeof fetch,ticker:PublicTickers,source?:MarketDataProvider,clock=Date.now){
- return assemble(env,identity,data,clients,issuer,peerReady,"fixture_unverified",request,()=>{throw unavailable();},source,clock,undefined,true,ticker);
+export function assembleStagedApiWithInstalledTickerFixture(env:Readonly<NodeJS.ProcessEnv>,identity:Identity,data:Data,clients:Clients,issuer:VerifiedIssuer,peerReady:()=>Promise<void>,request:typeof fetch,ticker:PublicTickers,source?:MarketDataProvider,clock=Date.now,activeProof?:()=>boolean){
+ return assemble(env,identity,data,clients,issuer,peerReady,"fixture_unverified",request,()=>{throw unavailable();},source,clock,undefined,true,ticker,undefined,activeProof);
 }

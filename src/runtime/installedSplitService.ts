@@ -163,7 +163,7 @@ async function main(){
    // The listener still waits for exact separate root startup admission.
    if(config.tickerMode===undefined)throw unavailable();
    const api=await prepareInstalledIndependentApiEntrypoint({identity,profile,attestation:expected,peers:peers(config),shutdown:signal,newsProfile:config.newsProfile??null,tickerMode:config.tickerMode});
-   try{await api.start();console.info("tradeastra_split_api_listener_local_ready");await waitAbort(signal);}
+   try{console.info("tradeastra_split_api_waiting_admission");await api.start();console.info("tradeastra_split_api_listener_local_ready");await waitAbort(signal);}
    finally{await api.close();}
   }else{
    if(!config.kernelOwner)throw unavailable();

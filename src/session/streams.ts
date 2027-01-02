@@ -21,7 +21,7 @@ export class StreamError extends Error {
     constructor(public status:number, public code:string) {super(code);}
 }
 type Options={
-    delivery?:DeliverySource; ingress?:(req:IncomingMessage)=>boolean; maxClients?:number;
+    delivery?:DeliverySource; operational?:()=>boolean; ingress?:(req:IncomingMessage)=>boolean; maxClients?:number;
     origin:string; readSession:(token:string)=>Promise<unknown>;
     authorize:(token:string,scope:Scope)=>Promise<boolean>; source?:RiskStreamSource;
 };
@@ -38,22 +38,25 @@ export function createStreamFoundation(options:Options) {
     const tickets=new Map<string,Bound>(), cursors=new Map<string,Cursor>(), snapshots=new Map<string,Snapshot>();
     const sockets=new Map<object,{token:string;stop:()=>void}>();
     let detach:(()=>void)|undefined;
+    const operational=()=>{try{return options.operational?options.operational()===true:true;}catch{return false;}};
+    const gate=()=>{if(!operational())fail(503,"unavailable");};
     function store<T extends Bound>(map:Map<string,T>,key:string,value:T,limit:number) {
         for(const [id,entry] of map) if(entry.until<=Date.now()) map.delete(id);
         if(map.size>=limit) fail(429,"quota_exceeded");
         map.set(key,value);
     }
     async function session(token:string) {
-        const value=await options.readSession(token);
+        gate();const value=await options.readSession(token);gate();
         if(!validateContract("Session",value)) fail(401,"session_expired");
         const p=value as Session;
         if(Date.parse(p.expiresAt)<=Date.now()) fail(401,"session_expired");
         return p;
     }
     async function allowed(token:string,scope:Scope,revision?:string) {
-        const p=await session(token);
+        const p=await session(token);gate();
         if(p.tenantId!==scope.tenantId || (revision && p.sessionRevision!==revision) ||
-            !p.permissions.includes("stream.read") || !p.permissions.includes("account.read") || !(await options.authorize(token,scope))) fail(403,"permission_denied");
+             !p.permissions.includes("stream.read") || !p.permissions.includes("account.read"))fail(403,"permission_denied");
+        const permitted=await options.authorize(token,scope);gate();if(!permitted)fail(403,"permission_denied");
         return p;
     }
     function bound<T extends Bound>(map:Map<string,T>,id:string,token:string) {
@@ -104,7 +107,7 @@ export function createStreamFoundation(options:Options) {
         const wss=new WebSocketServer({noServer:true,maxPayload:8192,perMessageDeflate:false});
         const upgrade=(req,socket,head)=>{
             const fetchSite=req.headers["sec-fetch-site"];
-            if((options.ingress&&!options.ingress(req)) || req.url!=="/ws/v1" || req.headers.origin!==options.origin ||
+            if(!operational()||(options.ingress&&!options.ingress(req)) || req.url!=="/ws/v1" || req.headers.origin!==options.origin ||
                 Array.isArray(fetchSite)||fetchSite==="cross-site"||req.headers["sec-websocket-protocol"]!=="tradeastra.v1" || wss.clients.size>=maxClients) return socket.destroy();
             const browserToken=readCookie(req.headers.cookie,"__Host-ta_session");
             if(!browserToken) return socket.destroy();
@@ -122,6 +125,8 @@ export function createStreamFoundation(options:Options) {
                 watches.clear();
             }
             const stop=()=>{clear();ws.terminate();};
+            const transient=()=>{clear();tickets.clear();cursors.clear();snapshots.clear();if(ws.readyState===1){ws.close(1013,"Service temporarily unavailable");const timer=setTimeout(()=>ws.terminate(),250);timer.unref?.();}else if(ws.readyState!==3)ws.terminate();};
+            const failure=(error:unknown)=>{if(!operational()||(error instanceof StreamError&&error.status===503&&error.code==="unavailable"))transient();else stop();};
             async function permit(w:Watch){
                 const p=await allowed(token,w.scope,revision);
                 if(w.topic!=="market.tickers"&&!(w.topic==="notifications.changed"&&p.permissions.includes("picks.read"))&&(!p.permissions.includes("bot.manage")||!p.permissions.includes("audit.read")))
@@ -129,14 +134,14 @@ export function createStreamFoundation(options:Options) {
                 return p;
             }
             const send=(frame:unknown)=>{
-                if(ws.readyState!==1) return;
+                if(!operational())return transient();if(ws.readyState!==1) return;
                 const data=JSON.stringify(frame);
                 if(!withinBudget(ws.bufferedAmount,Buffer.byteLength(data)) || !validateContract("ServerFrame",frame)) return stop();
                 ws.send(data);
             };
             const deadline=setTimeout(()=>{if(!token) stop();},5000);
             const poll=setInterval(async()=>{
-                if(!token || busy || ws.readyState!==1) return;
+                if(!operational())return transient();if(!token || busy || ws.readyState!==1) return;
                 busy=true;
                 try {
                     if((await session(token)).sessionRevision!==revision) return stop();
@@ -177,12 +182,12 @@ export function createStreamFoundation(options:Options) {
                             s.cursor=next;s.sequence=e.sequence;
                         }
                     }
-                } catch {stop();} finally {busy=false;}
+                } catch(error){failure(error);} finally {busy=false;}
             },1000);
             ws.on("message",(data,isBinary)=>{
                 if(isBinary || ++pending>16) return stop();
                 chain=chain.then(async()=>{
-                    if(ws.readyState!==1) return;
+                    if(!operational())return transient();if(ws.readyState!==1) return;
                     const frame=JSON.parse(String(data));
                     if(!validateContract("ClientFrame",frame)) return stop();
                     if(frame.type==="watch.v1"){
@@ -190,7 +195,8 @@ export function createStreamFoundation(options:Options) {
                         if([...watches.values()].some(w=>w.request.topic===frame.topic))return stop();
                         const member=(await permit(frame)).userId;
                         if(ws.readyState!==1)return;
-                        const watch=await openWatch(frame,options.delivery,member);
+                        gate();const watch=await openWatch(frame,options.delivery,member);
+                        if(!operational()){watch.release();return transient();}
                         if(ws.readyState!==1){watch.release();return;}
                         watches.set(watch.subscriptionId,watch);
                         return;
@@ -222,10 +228,11 @@ export function createStreamFoundation(options:Options) {
                         subs.set(subscriptionId,{scope:sub.scope,sequence:row.sequence,cursor:frame.afterCursor,seen:new Map()});
                         send({type:"subscribed",requestId:frame.requestId,subscriptionId,cursor:frame.afterCursor});
                     } catch(error) {
+                        if(!operational()||(error instanceof StreamError&&error.status===503&&error.code==="unavailable"))return transient();
                         if(!(error instanceof StreamError)) return stop();
                         send({type:"error",requestId:frame.requestId,problem:{code:error.code,status:error.status,message:"Subscription unavailable",correlationId:randomUUID(),retryable:false,issues:[]}});
                     }
-                }).catch(stop).finally(()=>{pending--;});
+                }).catch(failure).finally(()=>{pending--;});
             });
             ws.on("error",stop);
             ws.on("close",()=>{clearTimeout(deadline);clearInterval(poll);clear();sockets.delete(ws);});

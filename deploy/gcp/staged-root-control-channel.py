@@ -194,4 +194,63 @@ def send_request(path,request,fd,*,fixture_root=None):
   reply=conn.recv(2049);require(len(reply)<=2048)
   value=json.loads(reply.decode('utf8'));require(wire(value)==reply and value=={'revision':'b29-root-slot-response.1','status':'staged_only'})
   return value
+FIRST_PROTOCOL='b29-first-adoption-control.1'
+def first_packet(request,stage,marker=None):
+ require(stage in ('pre_split_authorized','split_start_admitted','active_held','admission_finalized','activated') and request_shape(request))
+ packet={'revision':FIRST_PROTOCOL,'release':request['release'],'approvalDigest':request['approvalDigest'],'stage':stage}
+ if marker is not None:require(hexv(marker,64));packet['markerDigest']=marker
+ return wire(packet)
+def send_first_packet(connection,request,stage,marker=None):
+ data=first_packet(request,stage,marker);require(connection.send(data)==len(data))
+def read_first_packet(connection,request,stage,timeout,marker_required=False):
+ require(type(timeout) is int and 1<=timeout<=1200);connection.settimeout(timeout)
+ raw=connection.recv(2049);require(0<len(raw)<=2048)
+ value=json.loads(raw.decode('utf8'));marker=value.get('markerDigest') if isinstance(value,dict) else None
+ require(marker_required==(marker is not None) and raw==first_packet(request,stage,marker))
+ return marker
+def first_root_peer(conn,peer):
+ current=struct.unpack('3i',conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize('3i')))
+ require(current==peer and peer[0]>1 and peer[1:]==(0,0))
+ result=subprocess.run(['/usr/bin/systemctl','show','--no-pager','--property=MainPID','--value','tradeastra-split-supervisor.service'],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=3,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+ require(result.returncode==0 and result.stdout.strip()==str(peer[0]) and (Path('/proc')/str(peer[0])/'cgroup').read_text().splitlines()==['0::/system.slice/tradeastra-split-supervisor.service'])
+def first_connection_current(conn,peer):
+ first_root_peer(conn,peer)
+ try:data=conn.recv(1,socket.MSG_PEEK|socket.MSG_DONTWAIT);require(False)
+ except BlockingIOError:pass
+def send_first_adoption(request,fd,prepare,finalize):
+ # Fixed dispatcher-only real path; callbacks are internal installed source
+ # controller methods, never selected from a wire request.
+ require(os.geteuid()==0 and type(fd) is int and fd>=3);safe_root_dir(CONTROL,0o750)
+ request_shape(request);payload=wire(request);require(len(payload)<=2048)
+ with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as conn:
+  conn.settimeout(5);conn.connect(str(CONTROL/SOCKET_NAME))
+  peer=struct.unpack('3i',conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize('3i')));first_root_peer(conn,peer)
+  rights=array.array('i',[fd]);require(conn.sendmsg([payload],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,rights)])==len(payload))
+  read_first_packet(conn,request,'pre_split_authorized',30);first_connection_current(conn,peer)
+  current=prepare(conn,peer);first_connection_current(conn,peer);send_first_packet(conn,request,'split_start_admitted',hashlib.sha256(wire(current)).hexdigest())
+  active_digest=read_first_packet(conn,request,'active_held',180,True);first_connection_current(conn,peer)
+  active=finalize(conn,peer,active_digest);require(hashlib.sha256(wire(active)).hexdigest()==active_digest);first_connection_current(conn,peer);send_first_packet(conn,request,'admission_finalized',active_digest)
+  require(read_first_packet(conn,request,'activated',60,True)==active_digest);first_root_peer(conn,peer)
+  return active
+
+SLOT_PROTOCOL='b29-api-slot-control.1'
+def slot_packet(request,stage,marker):
+ require(stage in ('target_health_verified','drain_open','activated') and request_shape(request) and hexv(marker,64))
+ return wire({'revision':SLOT_PROTOCOL,'release':request['release'],'approvalDigest':request['approvalDigest'],'stage':stage,'markerDigest':marker})
+def send_slot_packet(connection,request,stage,marker):
+ data=slot_packet(request,stage,marker);require(connection.send(data)==len(data))
+def read_slot_packet(connection,request,stage,timeout):
+ require(type(timeout) is int and 1<=timeout<=600);connection.settimeout(timeout)
+ raw=connection.recv(2049);require(0<len(raw)<=2048);value=json.loads(raw.decode('utf8'))
+ marker=value.get('markerDigest') if isinstance(value,dict) else None;require(raw==slot_packet(request,stage,marker));return marker
+def send_slot_release(request,fd,verify_drain):
+ require(os.geteuid()==0 and type(fd) is int and fd>=3);safe_root_dir(CONTROL,0o750)
+ payload=wire(request);request_shape(request);require(len(payload)<=2048)
+ with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as conn:
+  conn.settimeout(5);conn.connect(str(CONTROL/SOCKET_NAME));peer=struct.unpack('3i',conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize('3i')));first_root_peer(conn,peer)
+  rights=array.array('i',[fd]);require(conn.sendmsg([payload],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,rights)])==len(payload))
+  marker=read_slot_packet(conn,request,'target_health_verified',480);first_connection_current(conn,peer)
+  verify_drain(marker);first_connection_current(conn,peer);send_slot_packet(conn,request,'drain_open',marker)
+  active=read_slot_packet(conn,request,'activated',60);first_root_peer(conn,peer);return active
+
 if __name__=='__main__':raise SystemExit('root control is uninstalled; no activation')

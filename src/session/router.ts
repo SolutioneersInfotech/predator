@@ -38,8 +38,8 @@ function checked(res:Response,name:string,value:unknown) {
     res.json(value);
 }
 export function sessionRouter(origin:string,auth:ReturnType<typeof createSessionAuthority>,
-    streams:ReturnType<typeof createStreamFoundation>, issuer?:VerifiedIssuer, extension?:ReturnType<typeof express.Router>) {
-    const router=express.Router(), login=loginFlow(origin,issuer);
+    streams:ReturnType<typeof createStreamFoundation>, issuer?:VerifiedIssuer, extension?:ReturnType<typeof express.Router>,operational:()=>boolean=()=>true) {
+    const router=express.Router(), login=loginFlow(origin,issuer,operational);
     router.use((req,res,next)=>{
         res.set("X-Correlation-Id",correlationId(req.get("X-Correlation-Id")));
         res.set({"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"});
@@ -60,7 +60,7 @@ export function sessionRouter(origin:string,auth:ReturnType<typeof createSession
                     // Never publish this token; retire only the newly issued session.
                     await auth.revoke(result.token,result.session.csrfToken);
                     streams.revoke(result.token);
-                    throw Error("invalid_login");
+                    throw Error(operational()?"invalid_login":"unavailable");
                 }
                 res.cookie(sessionCookie,result.token,cookieOptions).redirect(303,"/");
                 loginStage("session_created");
