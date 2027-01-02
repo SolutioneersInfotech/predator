@@ -8,7 +8,7 @@ import {tmpdir} from "node:os";
 import {spawnSync} from "node:child_process";
 import {createServer} from "node:net";
 import {Client} from "pg";
-import {verifier} from "../../db/scripts/admin.mjs";
+import {installOwnedSplitRolePlan} from "../../src/runtime/stagedSplitRoleInstaller.ts";
 import {buildStagedSplitRolePlan} from "../../src/runtime/stagedSplitRolePlan.ts";
 import {workerResearchFixtureBundle} from "./b29-worker-research-profile.mjs";
 import {attestSplitConfiguration,validateSplitPaperProfile} from "../../src/runtime/splitConfigAttestation.ts";
@@ -29,28 +29,7 @@ const execute=(program,args,env=baseEnv)=>{const r=spawnSync(program,args,{cwd:r
 const port=await new Promise((resolve,reject)=>{const s=createServer();s.once("error",reject);s.listen(0,"127.0.0.1",()=>{const p=s.address().port;s.close(()=>resolve(p));});});
 const config={host:"127.0.0.1",port,user:"postgres",password,ssl:false};
 const clients={};const opened=[];let started=false;
-const tx=async(db,statements)=>{await db.query("begin");try{for(const sql of statements)await db.query(sql);await db.query("commit");}catch(e){await db.query("rollback");throw e;}};
-// Compare existing roles and ACLs without emitting any password/verifier or
-// catalog evidence. New role grants are excluded; old privileges, owner and
-// policy definitions must remain byte-for-byte unchanged.
-async function snapshot(db,oldRoles){
- const a=(await db.query("select oid,rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,rolcanlogin,rolreplication,rolbypassrls,rolpassword from pg_authid where rolname=any($1) order by rolname",[oldRoles])).rows;
- const b=(await db.query(`with o as (
- select 'schema' k,n.oid,n.nspowner owner,coalesce(n.nspacl,acldefault('n',n.nspowner)) acl from pg_namespace n where n.nspname in ('ta','ta_testnet')
- union all select 'relation',c.oid,c.relowner,coalesce(c.relacl,acldefault(case when c.relkind='S' then 's'::"char" else 'r'::"char" end,c.relowner)) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname in ('ta','ta_testnet') and c.relkind in ('r','v','m','p','f','S')
- union all select 'function',p.oid,p.proowner,coalesce(p.proacl,acldefault('f',p.proowner)) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('ta','ta_testnet')
- union all select 'database',d.oid,d.datdba,coalesce(d.datacl,acldefault('d',d.datdba)) from pg_database d where d.datname=current_database())
- select o.k,o.oid::text,o.owner::text,x.grantor::text,x.grantee::text,x.privilege_type,x.is_grantable from o cross join lateral aclexplode(o.acl) x
- where x.grantee=0 or x.grantee in(select oid from pg_roles where rolname=any($1))
- order by 1,2,3,4,5,6,7`,[oldRoles])).rows;
- const c=(await db.query(`select a.attrelid::text,a.attnum,x.grantor::text,x.grantee::text,x.privilege_type,x.is_grantable from pg_attribute a
- join pg_class c on c.oid=a.attrelid join pg_namespace n on n.oid=c.relnamespace cross join lateral aclexplode(a.attacl) x
- where n.nspname in ('ta','ta_testnet') and (x.grantee=0 or x.grantee in(select oid from pg_roles where rolname=any($1))) order by 1,2,3,4,5,6`,[oldRoles])).rows;
- const d=(await db.query(`select p.polrelid::text,p.polname,p.polcmd,p.polpermissive,p.polroles::text,pg_get_expr(p.polqual,p.polrelid) qual,pg_get_expr(p.polwithcheck,p.polrelid) withcheck
- from pg_policy p join pg_class c on c.oid=p.polrelid join pg_namespace n on n.oid=c.relnamespace
- where n.nspname in ('ta','ta_testnet') and (0=any(p.polroles) or exists(select from pg_roles r where r.rolname=any($1) and r.oid=any(p.polroles))) order by 1,2`,[oldRoles])).rows;
- return [a,b,c,d];
-}
+
 try{
  writeFileSync(join(tmp,"pw"),password+"\n",{mode:0o600});
  execute(join(bin,"initdb"),["-D",data,"--auth=scram-sha-256","--username=postgres","--pwfile="+join(tmp,"pw"),"--no-locale"]);
@@ -63,19 +42,16 @@ try{
  delete profiles.paper.env.TA_DELTA_POLL_PASSWORD;
  const expected=attestSplitConfiguration(profiles);
  const plan=buildStagedSplitRolePlan(validateSplitPaperProfile(profiles.paper,expected).flags);
- const oldRoles=(await paper.query("select rolname from pg_roles order by rolname")).rows.map(x=>x.rolname);
- const before=await Promise.all(Object.values(clients).map(db=>snapshot(db,oldRoles)));
- assert.equal((await paper.query("select count(*)::int n from pg_roles where rolname=any($1)",[plan.roles])).rows[0].n,0);
- for(const o of plan.newObjects){const db=clients[o.database];if(o.kind==="function")assert.equal((await db.query("select to_regprocedure($1) is null absent",[o.name])).rows[0].absent,true);else{const [schema,table,name]=o.name.split(".");assert.equal((await db.query("select count(*)::int n from pg_policy where polrelid=to_regclass($1) and polname=$2",[schema+"."+table,name])).rows[0].n,0);}}
- await tx(paper,[...plan.clusterCreateNoLogin,...plan.db.ta_paper]);
- await tx(clients.ta_backtest,plan.db.ta_backtest);
- assert.equal((await paper.query("select count(*)::int n from pg_roles where rolname=any($1) and not rolcanlogin",[plan.roles])).rows[0].n,plan.roles.length);
- for(const slot of plan.credentials){const secret=profiles[slot.lane].env[slot.key];assert.ok(/^[a-f0-9]{64}$/.test(secret));}
- // Only owned candidate fixture roles: after both schema grant phases have
- // completed, enable exact login slots with distinct synthetic verifiers.
- await tx(paper,plan.credentials.map(slot=>"alter role "+slot.role+" login password '"+verifier(profiles[slot.lane].env[slot.key])+"'"));
- const after=await Promise.all(Object.values(clients).map(db=>snapshot(db,oldRoles)));
- assert.ok(JSON.stringify(after)===JSON.stringify(before),"pre-existing role or ACL changed");
+ const legacySecrets=readFileSync(join(tmp,"roles"),"utf8").trim().split("\n").map(line=>line.slice(line.indexOf("=")+1));
+ const installerOptions={clients,profiles,ownedDataDirectory:data,legacySecrets};
+ // Real collision: the installer must not alter a prior role or create any
+ // other candidate. Drop only this test-owned marker in this disposable DB.
+ await paper.query("create role ta_paper_spot_admission nologin");
+ await assert.rejects(installOwnedSplitRolePlan(installerOptions),/failed at preflight/);
+ assert.equal((await paper.query("select count(*)::int n from pg_roles where rolname=any($1)",[plan.roles])).rows[0].n,1);
+ await paper.query("drop role ta_paper_spot_admission");
+ const receipt=await installOwnedSplitRolePlan(installerOptions);
+ assert.deepEqual(receipt,{status:"owned_fixture_rehearsed",activation:"FORBIDDEN",loginCount:plan.credentials.length,roleCount:plan.roles.length});
  const k=projectDedicatedProcessEnvironment(profiles.kernel.env);
  const kernel=createDedicatedTestnetKernelPool(k.execution);opened.push(()=>kernel.end());await validateDedicatedTestnetKernelPool(kernel);
  const auth=await createTestnetScopeAuthority(k.authority);opened.push(auth.close);
@@ -89,7 +65,7 @@ try{
  const oldRole="ta_paper_operator",oldPassword=readFileSync(join(tmp,"roles"),"utf8").match(/^B10_OPERATOR_PASSWORD=(\w+)$/m)?.[1];assert.ok(oldPassword);
  const legacy=new Client({...config,database:"ta_paper",user:oldRole,password:oldPassword});await legacy.connect();try{assert.equal((await legacy.query("select mode from ta.environment")).rows[0].mode,"PAPER");}finally{await legacy.end();}
  console.log("PASS exact additive split role plan actual disposable PG16, existing legacy ACL and credential unchanged, all scoped constructors, conditional spot, no provider");
-}catch{console.error("Owned additive role qualification failed");process.exitCode=1;}
+}catch(error){const phase=typeof error?.message==="string"&&/^Owned split role installation failed at (preflight|paper_grants|backtest_grants|before_login_legacy_proof|new_login_enable|after_login_legacy_proof)$/.test(error.message)?error.message.split(" ").at(-1):"fixture_check";console.error("Owned additive role qualification failed",phase);process.exitCode=1;}
 finally{
  await Promise.allSettled(opened.reverse().map(fn=>Promise.resolve().then(fn)));
  for(const db of Object.values(clients))await db.end().catch(()=>{});
