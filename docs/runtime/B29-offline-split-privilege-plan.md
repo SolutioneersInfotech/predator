@@ -346,7 +346,7 @@ compiled API children use real existing restricted role ports, encoded read.2,
 and HTTP, with the original actual kernel and PAPER processes retained while
 API is absent and replaced. The old and new readiness responses demonstrate
 an actual executable API behavior difference. No external dependency fetch;
-compilation uses the existing mounted dependencies. Source snapshots and emitted
+compilation uses the existing mounted dependencies. The disposable 1 GiB runner uses TypeScript's bounded emit-only `--noCheck` mode (same compiler and JavaScript emission options; declaration outputs disabled). Prior exact revision passed its required typecheck, and candidate must separately pass the mandatory full exact Contract foundation typecheck/build before acceptance. No typecheck is claimed from the disposable compiler itself. Source snapshots and emitted
 JS are fixture-owned, not root-protected production artifacts; parent relay and
 same UID are still synthetic. This proves only these two exact distinct API
 builds and this fixture's measured behavior; not arbitrary API release

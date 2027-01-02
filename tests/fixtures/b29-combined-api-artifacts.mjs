@@ -41,7 +41,7 @@ export function buildCombinedApiArtifacts(root){
    symlinkSync(join(root,"node_modules"),join(home,"node_modules"),"dir");
    mkdirSync(join(home,"tests/fixtures"),{recursive:true});
    const entry=join(home,"tests/fixtures/b29-combined-service-child.mjs");writeFileSync(entry,child);
-   const built=spawnSync(process.execPath,["--max-old-space-size=512",join(root,"node_modules/typescript/bin/tsc"),"-p",join(home,"tsconfig.json"),"--sourceMap","false","--declaration","false","--declarationMap","false"],{cwd:home,env:{PATH:process.env.PATH,LANG:"C",HOME:"/tmp",TMPDIR:"/tmp"},stdio:["ignore","pipe","pipe"],encoding:"utf8",maxBuffer:1024*1024,timeout:120000,killSignal:"SIGKILL"});
+   const built=spawnSync(process.execPath,["--max-old-space-size=512",join(root,"node_modules/typescript/bin/tsc"),"-p",join(home,"tsconfig.json"),"--noCheck","--sourceMap","false","--declaration","false","--declarationMap","false"],{cwd:home,env:{PATH:process.env.PATH,LANG:"C",HOME:"/tmp",TMPDIR:"/tmp"},stdio:["ignore","pipe","pipe"],encoding:"utf8",maxBuffer:1024*1024,timeout:120000,killSignal:"SIGKILL"});
    if(built.error||built.signal!==null||built.status!==0){
     const diagnostic=String(built.stdout??"")+"\n"+String(built.stderr??"");
     // Only compiler error codes and finite process metadata, no raw diagnostic,
