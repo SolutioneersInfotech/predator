@@ -1,0 +1,100 @@
+#!/usr/bin/python3 -I
+"""Independent, install-only root role procedure. Never run by the API, PAPER,
+kernel, persistent supervisor, or ordinary receiver. Separate exact protected
+setup approval and candidate artifact required; no activation or order actions.
+Uninstalled staged source: requires isolated and actual host qualification.
+"""
+import fcntl,hashlib,importlib.machinery,importlib.util,json,os,re,stat,subprocess,sys,time
+from pathlib import Path
+sys.dont_write_bytecode=True
+ROOT=Path('/opt/tradeastra');STATE=Path('/var/lib/tradeastra-cd');BUNDLE=STATE/'split-setup.bundle';APPROVAL=STATE/'split-setup.approval.json';CLAIM=STATE/'split-role-install.claim.json';RECEIPT=STATE/'split-role-install.receipt.json';SELF=Path('/usr/local/libexec/tradeastra-split-role-install');LEGACY=Path('/usr/local/libexec/tradeastra-activate');LOCK=Path('/run/tradeastra-release.lock');NODE=Path('/usr/bin/node')
+ROLE_FILES=('api-a.profile.json','api-a.selection-unbound.json','api.preflight.json','kernel.preflight.json','kernel.profile.json','kernel.selection-unbound.json','paper.preflight.json','paper.profile-template.json','paper.selection-unbound.json')
+class Refused(Exception):pass
+def require(v):
+ if not v:raise Refused()
+def canonical(v):return json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode('utf8')
+def digest(v):return hashlib.sha256(v).hexdigest()
+def exact(v,n):return type(v) is dict and set(v)==set(n)
+def hexv(v,n):return type(v) is str and re.fullmatch('[a-f0-9]{'+str(n)+'}',v) is not None
+def ancestors(p):
+ require(p.is_absolute() and p.resolve(strict=True)==p)
+ for a in (*reversed(p.parents),p):
+  st=a.lstat();require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o7022)
+def stamp(st):return st.st_dev,st.st_ino,st.st_uid,st.st_gid,st.st_mode,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns
+def root_bytes(path,limit,mode=None):
+ ancestors(path.parent);st=path.lstat();require(path.resolve(strict=True)==path and stat.S_ISREG(st.st_mode) and st.st_uid==st.st_gid==0 and not st.st_mode&0o7022 and st.st_nlink==1 and (mode is None or stat.S_IMODE(st.st_mode)==mode) and 0<st.st_size<=limit)
+ fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+ try:
+  require(stamp(os.fstat(fd))==stamp(st));out=bytearray()
+  while len(out)<st.st_size:
+   chunk=os.read(fd,min(65536,st.st_size-len(out)));require(chunk);out.extend(chunk)
+  require(stamp(st)==stamp(os.fstat(fd))==stamp(path.lstat()));return bytes(out)
+ finally:os.close(fd)
+def read_json(path,limit=65536):
+ raw=root_bytes(path,limit,0o400);v=json.loads(raw.decode('utf8'));require(canonical(v)==raw);return v,digest(raw)
+def absent(path):
+ try:path.lstat();return False
+ except FileNotFoundError:return True
+def write_once(path,v):
+ ancestors(path.parent);fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o400)
+ try:
+  data=canonical(v);require(os.write(fd,data)==len(data));os.fsync(fd)
+ finally:os.close(fd)
+ d=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC)
+ try:os.fsync(d)
+ finally:os.close(d)
+def load_legacy(expected):
+ require(digest(root_bytes(LEGACY,2*1024**2))==expected)
+ loader=importlib.machinery.SourceFileLoader('verified_legacy_role_installer',str(LEGACY));spec=importlib.util.spec_from_loader(loader.name,loader);m=importlib.util.module_from_spec(spec);loader.exec_module(m)
+ require(digest(root_bytes(LEGACY,2*1024**2))==expected and m.BASE==ROOT and m.RELEASE_LOCK==LOCK);return m
+def legacy_pins(approval,m):
+ require((ROOT/'current').resolve(strict=True)==ROOT/approval['legacyRelease'] and m.legacy_split_absent(ROOT) and absent(ROOT/'maintenance.hold'))
+ groups={'api':'/system.slice/system-tradeastra.slice/tradeastra@api.service','worker':'/system.slice/system-tradeastra.slice/tradeastra@worker.service','child':'/system.slice/system-tradeastra.slice/tradeastra@worker.service'}
+ pins=approval['legacyExit'];require(exact(pins,groups));pids=[]
+ for role,group in groups.items():
+  p=pins[role];require(exact(p,('pid','starttime','cgroup')) and type(p['pid']) is int and p['pid']>1 and type(p['starttime']) is int and p['starttime']>0 and p['cgroup']==group)
+  proc=Path('/proc')/str(p['pid']);data=(proc/'stat').read_text();start=int(data[data.rfind(')')+2:].split()[19]);require(start==p['starttime'] and (proc/'cgroup').read_text().splitlines()==['0::'+group]);pids.append(p['pid'])
+ require(len(set(pids))==3)
+ for role in ('api','worker'):
+  r=subprocess.run(['/usr/bin/systemctl','show','--no-pager','--property=MainPID','--property=ActiveState','tradeastra@'+role+'.service'],env={'PATH':'/usr/bin:/bin','LC_ALL':'C'},stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=3)
+  require(r.returncode==0 and set(r.stdout.splitlines())=={'MainPID='+str(pins[role]['pid']),'ActiveState=active'})
+ require(m.legacy_split_absent(ROOT))
+def qualify(approval,approval_hash,expected):
+ require(approval_hash==expected and approval['revision']=='b29-protected-split-setup.1' and approval['scope']=='protected_split_setup.1' and approval['schema']=='051-strategy-history.sql')
+ require(all(hexv(approval[k],40) for k in ('release','legacyRelease')) and approval['release']!=approval['legacyRelease'])
+ require(all(hexv(approval[k],64) for k in ('setupApprovalDigest','rolePlanDigest','roleBundleDigest','artifactDigest','archiveDigest','clusterFingerprint','legacyHelperDigest','roleInstallerDigest')))
+ now=int(time.time()*1000);require(type(approval['issuedAtMs']) is int and type(approval['expiresAtMs']) is int and approval['issuedAtMs']<=now<approval['expiresAtMs'] and approval['expiresAtMs']-approval['issuedAtMs']<=3600000)
+ require(digest(root_bytes(SELF,2*1024**2))==approval['roleInstallerDigest'])
+ roles=BUNDLE/'roles';ancestors(roles);require(roles.lstat().st_mode&0o7777==0o700 and set(x.name for x in roles.iterdir())==set(ROLE_FILES))
+ hashes={n:digest(root_bytes(roles/n,262144,0o400)) for n in ROLE_FILES};require(hashes==approval['roleFiles'] and digest(canonical(hashes))==approval['roleBundleDigest'] and hashes['kernel.selection-unbound.json']==approval['kernelSelectorTemplateDigest'])
+ selector,_=read_json(roles/'kernel.selection-unbound.json',262144);require(selector['release']==approval['release'] and selector['closureDigest']==approval['artifactDigest'] and 'approvalDigest' not in selector and hexv(selector['closureHelperDigest'],64) and hexv(selector['nodeDigest'],64))
+ rel=ROOT/approval['release'];ancestors(rel);closure=rel/'deploy/gcp/kernel-closure.mjs';require(digest(root_bytes(closure,2*1024**2))==selector['closureHelperDigest'] and digest(root_bytes(NODE.resolve(strict=True),128*1024**2))==selector['nodeDigest'])
+ # Import only exact protected closure helper after hash verification; it
+ # measures every immutable extracted artifact byte before executing the CLI.
+ code='import {measureInstalledKernelArtifact} from '+json.dumps(str(closure))+';console.log(JSON.stringify(measureInstalledKernelArtifact(process.argv[1],process.argv[2])));'
+ r=subprocess.run([str(NODE),'--input-type=module','-e',code,str(rel),approval['release']],cwd=rel,env={'PATH':'/usr/bin:/bin'},stdin=subprocess.DEVNULL,capture_output=True,timeout=60)
+ require(r.returncode==0 and len(r.stdout)<4096);v=json.loads(r.stdout);require(v['format']=='tradeastra-kernel-full-artifact-v1' and v['release']==approval['release'] and v['digest']==approval['artifactDigest'] and digest(root_bytes(closure,2*1024**2))==selector['closureHelperDigest']);return rel
+
+def check_receipt(v,a,manifest_hash,status):
+ require(exact(v,('revision','status','setupApprovalDigest','setupManifestDigest','release','schema','clusterFingerprint','rolePlanDigest','roleBundleDigest','loginCount','roleCount','installedAtMs')) and v['revision']=='b29-split-role-install-receipt.1' and v['status']==status and v['setupManifestDigest']==manifest_hash)
+ require(all(v[k]==a[k] for k in ('setupApprovalDigest','release','schema','clusterFingerprint','rolePlanDigest','roleBundleDigest')) and (v['loginCount'],v['roleCount']) in ((14,19),(15,21)) and type(v['installedAtMs']) is int and a['issuedAtMs']<=v['installedAtMs']<a['expiresAtMs'])
+def main():
+ require(os.getuid()==os.geteuid()==os.getgid()==os.getegid()==0 and Path(__file__).resolve(strict=True)==SELF and len(sys.argv)==3 and sys.argv[1] in ('inspect','apply') and hexv(sys.argv[2],64))
+ action,expected=sys.argv[1:];a,h=read_json(APPROVAL);m=load_legacy(a['legacyHelperDigest'])
+ # The existing exact release lock serializes both protected inspectors and
+ # setup with ordinary deployments. It must remain held throughout the child.
+ with m.acquire_release_lock() as lock:
+  fd=lock.fileno();identity=m.lock_identity(fd);require(absent(RECEIPT) and absent(CLAIM));legacy_pins(a,m);a2,h2=read_json(APPROVAL);require(a2==a and h2==h);rel=qualify(a,h,expected)
+  def run(mode):
+   cmd=[str(NODE),str(rel/'dist/runtime/stagedSplitRoleInstaller.js'),mode,h,str(fd)]
+   out=subprocess.run(cmd,cwd=rel,env={'PATH':'/usr/bin:/bin'},stdin=subprocess.DEVNULL,capture_output=True,timeout=150,pass_fds=(fd,));require(out.returncode==0 and len(out.stdout)<4096);raw=out.stdout.rstrip(b'\n');v=json.loads(raw);require(canonical(v)==raw);return v
+  preview=run('inspect');check_receipt(preview,a,h,'protected_preflight_only');require(m.lock_identity(fd)==identity);legacy_pins(a,m)
+  if action=='inspect':print(canonical(preview).decode('utf8'));return
+  # User/operator separately approves the exact manifest; the claim is
+  # consumptive and deliberately never erased on partial failure or restart.
+  # No role deletion, old credential change, restart, or automatic retry.
+  a3,h3=read_json(APPROVAL);require(a3==a and h3==h and qualify(a,h,expected)==rel);write_once(CLAIM,{'revision':'b29-split-role-install-claim.1','setupManifestDigest':h,'setupApprovalDigest':a['setupApprovalDigest']});legacy_pins(a,m)
+  v=run('apply');check_receipt(v,a,h,'installed_not_activated');require(m.lock_identity(fd)==identity);legacy_pins(a,m);write_once(RECEIPT,v);print(canonical(v).decode('utf8'))
+if __name__=='__main__':
+ try:main()
+ except Exception:sys.exit('protected_split_role_install_unavailable_or_held')
