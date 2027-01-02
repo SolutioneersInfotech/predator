@@ -35,24 +35,22 @@ def manifest():
 def load(name,path,expected):
  require(digest(path)==expected);spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);sys.modules[name]=m;spec.loader.exec_module(m);require(digest(path)==expected);return m
 
-import signal,threading,subprocess,time,copy,secrets
+import signal,threading,subprocess,time,copy,secrets,socket
 def verify_unit(v):
- unit='tradeastra-split-supervisor.service';fragment=Path('/etc/systemd/system')/unit
- require(digest(fragment)==v['unitFragmentDigest'])
- keys=('Id','LoadState','ActiveState','SubState','MainPID','ControlGroup','FragmentPath','DropInPaths','NeedDaemonReload','User','Group','Restart','KillMode','SendSIGKILL','NoNewPrivileges')
- r=subprocess.run(['/usr/bin/systemctl','show','--no-pager',*['--property='+k for k in keys],unit],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=3,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
- require(r.returncode==0 and len(r.stdout)<=8192);fields={}
- for line in r.stdout.splitlines():
-  k,sep,x=line.partition('=');require(sep=='=' and k in keys and k not in fields);fields[k]=x
- require(set(fields)==set(keys) and fields['Id']==unit and fields['LoadState']=='loaded' and fields['ActiveState'] in ('activating','active') and fields['SubState'] in ('start','running') and
-  fields['MainPID']==str(os.getpid()) and fields['ControlGroup']=='/system.slice/'+unit and fields['FragmentPath']==str(fragment) and fields['DropInPaths']=='' and fields['NeedDaemonReload']=='no' and
-  fields['User']==fields['Group']=='root' and fields['Restart']=='no' and fields['KillMode']=='control-group' and fields['SendSIGKILL']=='no' and fields['NoNewPrivileges']=='yes')
+ policy=load('installed_root_supervisor_unit_policy',HELPERS/'staged-split-unit-fragments.py',v['helpers']['staged-split-unit-fragments.py'])
+ approved=policy.render_installed_root_supervisor();unit=approved['unit'];fragment=Path('/etc/systemd/system')/unit
+ require(v['approvedCaps']==approved['approvedCapsCandidate'] and digest(fragment)==v['unitFragmentDigest']==approved['fragmentDigest'])
+ result=subprocess.run(['/usr/bin/systemctl','show','--no-pager',*['--property='+k for k in policy.SUPERVISOR_FIXED],unit],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=3,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+ require(result.returncode==0 and policy.parse_installed_root_supervisor(result.stdout,os.getpid())['activation']=='FORBIDDEN')
  require(Path('/proc/self/cgroup').read_text().splitlines()==['0::/system.slice/'+unit])
  status={}
  for line in Path('/proc/self/status').read_text().splitlines():
   k,_,val=line.partition(':')
   if k in ('CapEff','CapPrm','CapInh','NoNewPrivs'):status[k]=val.strip()
  require(status=={'CapEff':v['approvedCaps'],'CapPrm':v['approvedCaps'],'CapInh':'0000000000000000','NoNewPrivs':'1'})
+ # Matching descriptive properties is not live qualification. The protected
+ # first bundle preflight separately checks effective sandbox write paths
+ # and actual scoped ACLs; no activation if actual host capabilities fail.
 # The legacy public armed bit is configuration, not proof of execution. This
 # strict response prediction is also used by the owned synthetic HTTP test.
 def qualify_local_health_response(status,content_type,raw,armed,activated=False):
@@ -258,7 +256,7 @@ class ActiveApiPublication:
   self.current=None;self.closed=False;self.stop=threading.Event();self.thread=None;self.lock=threading.Lock();self.io_deadline=None
   require(self.directory.entry(self.NAME) is None);self._authority()
  def _authority(self):
-  require(not self.closed and self.receiver.split_owner_record()==self.active and self.publications.scan.expected==self.expected)
+  require(not self.closed and not self.stop.is_set() and self.receiver.split_owner_record()==self.active and self.publications.scan.expected==self.expected)
   require(self.active['api']['slot']=='a' or self.active['api']['slot']=='b')
   require(self.expected['api']['cgroup']=='/system.slice/tradeastra-split-api-'+self.active['api']['slot']+'.service')
   k=self.active['kernel'];p=self.expected['kernel'];require((k['release'],k['closureDigest'],k['pid'],k['starttime'],k['cgroup'],k['lockDev'],k['lockInode'])==(self.expected['release'],self.expected['closureDigest'],p['pid'],p['starttime'],p['cgroup'],*self.expected['lockIdentity']))
@@ -318,13 +316,13 @@ class ActiveApiPublication:
     self._withdraw();self.closed=True;self.directory.close()
 
 class FirstRootController:
- def __init__(self,manifest_value,lifecycle,receiver,owner,authority,connection):
-  self.manifest_value=manifest_value;self.lifecycle=lifecycle;self.dynamic=lifecycle.dynamic;self.receiver=receiver;self.owner=owner;self.authority=authority;self.connection=connection;self.publications=None;self.operational=None;self.journal=None
+ def __init__(self,manifest_value,lifecycle,receiver,owner,authority,connection,shutdown):
+  self.manifest_value=manifest_value;self.lifecycle=lifecycle;self.dynamic=lifecycle.dynamic;self.receiver=receiver;self.owner=owner;self.authority=authority;self.connection=connection;self.shutdown=shutdown;self.publications=None;self.operational=None;self.journal=None
   require(isinstance(authority,self.dynamic.control.RootDispatchAuthority) and authority.claimed and not authority.control.fixture)
   self.request=authority.verify();self.control_request={'revision':'b29-root-slot-control.1',**self.request};self.approval=receiver.first_adoption_approval(self.request['release'],self.request['archiveDigest'],self.request['approvalDigest'])
   require(self.approval['dispatcherDigest']==manifest_value['dispatcherDigest'] and self.approval['legacyHelperDigest']==manifest_value['legacyHelperDigest'])
  def verify(self):
-  require(self.authority.verify()==self.request and manifest()==self.manifest_value and self.receiver.first_adoption_approval(self.request['release'],self.request['archiveDigest'],self.request['approvalDigest'])==self.approval)
+  require(not self.shutdown.is_set() and self.authority.verify()==self.request and manifest()==self.manifest_value and self.receiver.first_adoption_approval(self.request['release'],self.request['archiveDigest'],self.request['approvalDigest'])==self.approval)
  def helper(self,mode,data=None):
   require(mode in ('verify-bundle','finalize-paper'));self.verify();file=HELPERS/'installed-first-adoption.py'
   require(digest(file)==self.manifest_value['helpers']['installed-first-adoption.py'])
@@ -413,14 +411,14 @@ class FirstRootController:
        finally:os.close(directory)
 
 class SlotRootController:
- def __init__(self,manifest_value,lifecycle,receiver,authority,connection,publications,operational):
+ def __init__(self,manifest_value,lifecycle,receiver,authority,connection,publications,operational,shutdown):
   self.manifest_value=manifest_value;self.lifecycle=lifecycle;self.dynamic=lifecycle.dynamic;self.receiver=receiver;self.authority=authority;self.connection=connection
-  self.publications=publications;self.operational=operational;self.journal=None;self.replacing=False
+  self.publications=publications;self.operational=operational;self.shutdown=shutdown;self.journal=None;self.replacing=False
   require(isinstance(authority,self.dynamic.control.RootDispatchAuthority) and authority.claimed and not authority.control.fixture and operational is not None and operational.thread.is_alive())
   self.request=authority.verify();self.control_request={'revision':'b29-root-slot-control.1',**self.request};self.prior=receiver.split_owner_record()
   require(self.prior==operational.active)
  def verify(self):
-  require(self.authority.verify()==self.request and manifest()==self.manifest_value)
+  require(not self.shutdown.is_set() and self.authority.verify()==self.request and manifest()==self.manifest_value)
  def prepare_target(self):
   self.verify();file=HELPERS/'installed-slot-release.py';require(digest(file)==self.manifest_value['helpers']['installed-slot-release.py'])
   proof={'active':self.prior,'expected':self.publications.scan.expected,'currentSlotFiles':self.publications.slot_files,'inactiveSlotFiles':self.publications.inactive_files}
@@ -511,8 +509,15 @@ def load_receiver(approval):
 def main():
  require(os.geteuid()==os.getuid()==os.getegid()==os.getgid()==0 and Path(__file__).resolve(strict=True)==SUPERVISOR and len(sys.argv)==1)
  v=manifest();verify_unit(v);lifecycle=load_shared_lifecycle(v);dynamic=lifecycle.dynamic;receiver=load_receiver(v)
- owner=dynamic.control.RootControlServer(v['socketGid'],v['dispatcherDigest']);stop=threading.Event();publications=None;operational=None
- signal.signal(signal.SIGTERM,lambda *_:stop.set());signal.signal(signal.SIGINT,lambda *_:stop.set())
+ owner=dynamic.control.RootControlServer(v['socketGid'],v['dispatcherDigest']);stop=threading.Event();publications=None;operational=None;controller=None;connection=None
+ def terminate(*_):
+  stop.set()
+  for value in (publications,operational,getattr(controller,'publications',None),getattr(controller,'operational',None)):
+   if value is not None:value.stop.set()
+  if connection is not None:
+   try:connection.shutdown(socket.SHUT_RDWR)
+   except OSError:pass
+ signal.signal(signal.SIGTERM,terminate);signal.signal(signal.SIGINT,terminate)
  try:
   next_check=time.monotonic()
   while not stop.is_set():
@@ -521,33 +526,35 @@ def main():
    try:conn,authority=owner.accept_once()
    except TimeoutError:continue
    except dynamic.control.DeniedRequest:continue
-   try:require(manifest()==v)
+   connection=conn
+   try:require(not stop.is_set() and manifest()==v)
    except Exception:
     authority.close();conn.close();raise
    marker=Path('/opt/tradeastra/.split-owner');first_path=receiver.FIRST_ADOPTION_APPROVAL
    if publications is None and not marker.exists() and not marker.is_symlink() and (first_path.exists() or first_path.is_symlink()):
     controller=None
     try:
-     controller=FirstRootController(v,lifecycle,receiver,owner,authority,conn)
+     controller=FirstRootController(v,lifecycle,receiver,owner,authority,conn,stop)
      publications,operational=controller.run()
     except Exception:
      if controller is not None:controller.fail_closed()
      owner.check()
-    finally:authority.close();conn.close()
+    finally:authority.close();conn.close();controller=None;connection=None
    elif publications is not None and operational is not None:
     controller=None
     try:
-     controller=SlotRootController(v,lifecycle,receiver,authority,conn,publications,operational)
+     controller=SlotRootController(v,lifecycle,receiver,authority,conn,publications,operational,stop)
      operational=controller.run()
     except Exception:
      if controller is not None:operational=controller.fail_closed()
      owner.check()
-    finally:authority.close();conn.close()
+    finally:authority.close();conn.close();controller=None;connection=None
    else:
     # Held state or no qualified physical owner: no implicit recovery,
     # predecessor restart, successor or fabricated active response.
     try:owner.reply_staged_only(conn,authority)
     except Exception:owner.check()
+    finally:connection=None
  finally:
   try:
    if operational is not None:operational.close()

@@ -1345,5 +1345,44 @@ class SpotConfiguration(unittest.TestCase):
         self.assertEqual(self.gate,self.active.name);self.assertNotIn('source-enabled',self.events)
 
 
+
+class InstalledSupervisorUnitPolicy(unittest.TestCase):
+    def setUp(self):
+        self.policy=runpy.run_path(str(Path(__file__).resolve().parents[1]/'deploy/gcp/staged-split-unit-fragments.py'))
+        p=self.policy
+        self.pid=1234
+        self.values=dict.fromkeys(p['SUPERVISOR_FIXED'],'')
+        self.values.update(Id=p['SUPERVISOR'],LoadState='loaded',ActiveState='active',SubState='running',MainPID=str(self.pid),
+            ControlGroup='/system.slice/'+p['SUPERVISOR'],FragmentPath='/etc/systemd/system/'+p['SUPERVISOR'],
+            NeedDaemonReload='no',Type='simple',User='root',Group='root',WorkingDirectory='/',Restart='no',
+            KillMode='control-group',SendSIGKILL='no',NoNewPrivileges='yes',ProtectSystem='strict',ProtectHome='yes',
+            PrivateTmp='yes',ProtectKernelTunables='yes',ProtectControlGroups='yes',RestrictSUIDSGID='yes',UMask='0077',
+            CapabilityBoundingSet=' '.join(p['SUPERVISOR_CAPS']).lower(),ReadWritePaths=' '.join(p['SUPERVISOR_WRITES']),
+            TimeoutStopUSec='30s',Requires='sysinit.target system.slice',Conflicts='shutdown.target')
+    def parse(self,**changes):
+        values={**self.values,**changes}
+        return self.policy['parse_installed_root_supervisor']('\n'.join(k+'='+v for k,v in values.items()),self.pid)
+    def test_fixed_role_descriptor_and_effective_candidate_not_activation(self):
+        p=self.policy
+        descriptor=p['render_installed_root_supervisor']()
+        self.assertEqual(descriptor['activation'],'FORBIDDEN')
+        self.assertEqual(descriptor['actualHostPrivilegeQualification'],'unverified')
+        self.assertEqual(descriptor['approvedCapsCandidate'],'000000000008000d')
+        self.assertEqual(descriptor['fragmentDigest'],hashlib.sha256(descriptor['fragment'].encode()).hexdigest())
+        self.assertIn('ExecStart=/usr/bin/python3 -I /usr/local/lib/tradeastra/split/installed-root-control-service.py',descriptor['fragment'])
+        self.assertEqual(self.parse()['activation'],'FORBIDDEN')
+    def test_effective_protection_drift_and_stop_propagation_denied(self):
+        for changes in (
+            {'CapabilityBoundingSet':self.values['CapabilityBoundingSet']+' cap_sys_admin'},
+            {'ReadWritePaths':self.values['ReadWritePaths']+' /'},
+            {'MainPID':'1235'},{'ControlGroup':'/foreign'}, {'PartOf':'tradeastra-split-kernel.service'},
+            {'Wants':'tradeastra-split-paper.service'},{'PropagatesStopTo':'tradeastra-split-api-a.service'},
+            {'Restart':'always'}, {'SendSIGKILL':'yes'}, {'DropInPaths':'/foreign.conf'},
+            {'NeedDaemonReload':'yes'}, {'Type':'forking'}, {'AmbientCapabilities':'cap_setuid'},
+            {'ProtectSystem':'no'}, {'ReadWritePaths':'/run/tradeastra-control'}):
+            with self.subTest(changes=changes):
+                with self.assertRaises(self.policy['UnqualifiedUnit']):self.parse(**changes)
+
+
 if __name__=='__main__':
     unittest.main()
