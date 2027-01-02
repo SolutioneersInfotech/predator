@@ -5,6 +5,7 @@ import {createKernelSessionAuthority} from "./stagedKernelSessionAuthority.js";
 import {createPostgresTestnetStore} from "../testnet/store.js";
 import {createTestnetExecutionService,createTestnetControlService,type AuthorizeScopeFn} from "../testnet/service.js";
 import type {Session} from "../session/authority.js";
+import {listenDeltaGuarded} from "../testnet/privateHints.js";
 import {createExecutionKernelLoop} from "./executionKernel.js";
 import {createControlReadDispatcher} from "./testnetControlReadV2.js";
 import {createCommandDispatcher} from "./testnetControlCommand.js";
@@ -48,7 +49,7 @@ type Bind=(name:CrossUidSocketName,dispatch:Dispatch)=>Promise<Bound>;
 type Peer=Readonly<{ca:Buffer;cert:Buffer;key:Buffer;peerFingerprint256:string}>;
 type Options={env:NodeJS.ProcessEnv;origin:string;custody:CrossUidCustody;peer:Peer;
     ownerLost:AbortSignal;shutdown:AbortSignal;verifyExternalOwner:()=>Promise<true>;
-    transport:typeof fetch;controls?:Readonly<{enroll:boolean;reveal:boolean;disconnect:boolean}>;wait?:(signal:AbortSignal)=>Promise<unknown>};
+    transport:typeof fetch;installedPrivateHints?:true;controls?:Readonly<{enroll:boolean;reveal:boolean;disconnect:boolean}>;wait?:(signal:AbortSignal)=>Promise<unknown>};
 const fixedStarters={"control.sock":startPrivateReadServer,"command.sock":startPrivateCommandServer,"retirement.sock":startPrivateRetirementServer,
  "refresh.sock":startPrivateRefreshServer,"admission.sock":startPrivateAdmissionServer,"reveal.sock":startPrivateRevealServer,"enroll.sock":startPrivateEnrollServer,
  "disconnect.sock":startPrivateDisconnectServer};
@@ -98,7 +99,7 @@ function compose(options:Options,fixtureBind?:Bind,physicalPolicy?:ReturnType<ty
   // The service classifies candle intents before entering it; protective
   // exits and reconciliation do not enter it. No inference from HTTP body.
   const newAdmission=new AsyncLocalStorage<true>();
-  const fresh=()=>physicalPolicy?.observe().freshAdmissionEvidence===true;
+  const fresh=()=>!signal.aborted&&physicalPolicy?.observe().freshAdmissionEvidence===true;
   const stagedAdmission=physicalPolicy?Object.freeze({fresh,
     dispatch:async<T>(work:()=>Promise<T>)=>{
       if(!fresh())throw unavailable();
@@ -147,7 +148,8 @@ function compose(options:Options,fixtureBind?:Bind,physicalPolicy?:ReturnType<ty
     attester=await createTestnetRetirementAttester(env.attestation);active();
     store=createPostgresTestnetStore(pool,undefined,{retirementAttestation:"narrow"});
     control=createTestnetControlService(env.execution,store,guardedTransport,Date.now,stagedAdmission);
-    execution=createTestnetExecutionService(env.execution,store,guardedTransport,Date.now,undefined,stagedAdmission);
+    if(options.installedPrivateHints&&!physicalPolicy)throw unavailable();
+    execution=createTestnetExecutionService(env.execution,store,guardedTransport,Date.now,options.installedPrivateHints?listenDeltaGuarded:undefined,stagedAdmission);
     const auth={
       readPassive:async(token:string)=>{await checkStorage();const s=await session!.readPassive(token);active();return s;},
       withSession:async<T>(token:string,expected:Session,fn:()=>Promise<T>,account?:string)=>{

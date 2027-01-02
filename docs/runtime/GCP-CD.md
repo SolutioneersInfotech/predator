@@ -466,3 +466,5 @@ split dispatcher from release-local bytes or bypass the existing maintenance
 approval. Ordinary verified releases defer while split mode is unqualified;
 only a separately installed trusted slot dispatcher may later accept an exact
 API-compatible release. See B29-offline-split-privilege-plan.md.
+
+The uninstalled independent kernel entrypoint selects the existing Delta TESTNET private hint protocol only under current physical owner evidence and scoped account generation/authorization. Every actual socket open/reconnect and outbound authentication/subscription frame requires a new bounded scope check; periodic scope checks and immediate local ownership checks close stale sockets. Hints are invalidations only; REST reconciliation remains authoritative. Mock socket tests prove the guard boundaries, not live provider compatibility or activation. The ordinary uninstalled rehearsal kernel remains transport-only and does not open a real venue socket.

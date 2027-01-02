@@ -139,15 +139,15 @@ async function main(){
  // No real runtime/factory import until the explicit fixed protected FD,
  // path and process identity have all qualified. Unprotected invocation
  // refuses without starting transport/DB/issuer code or its dependencies.
- const {createIndependentKernelEntrypoint,prepareInstalledIndependentApiEntrypoint,createIndependentPaperEntrypoint}=await import("./stagedSplitEntrypoint.js");
+ const {createInstalledIndependentKernelEntrypoint,prepareInstalledIndependentApiEntrypoint,createIndependentPaperEntrypoint}=await import("./stagedSplitEntrypoint.js");
  const stop=new AbortController(),signal=stop.signal,interrupt=()=>stop.abort();
  process.once("SIGTERM",interrupt);process.once("SIGINT",interrupt);
  try{
   if(identity.role==="kernel"){
    if(!config.peer||!config.custody)throw unavailable();
-   // Only the existing guarded dedicated kernel transport. REST here;
-   // private venue hint-stream parity is separately unqualified.
-   const ownerLost=new AbortController(),kernel=createIndependentKernelEntrypoint({identity,profile,attestation:expected,kernelOwner:kernelPin(identity),
+   // Existing guarded GET/dispatch transport and guarded invalidation-only
+   // private feed; no independent broker facts or execution authority.
+   const ownerLost=new AbortController(),kernel=createInstalledIndependentKernelEntrypoint({identity,profile,attestation:expected,kernelOwner:kernelPin(identity),
     origin:"https://tradeastra.solutioneers.in",custody:config.custody,peer:config.peer,transport:fetch,shutdown:signal,ownerLost:ownerLost.signal});
    try{
     await kernel.start();const end=performance.now()+20000;

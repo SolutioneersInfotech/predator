@@ -2090,7 +2090,10 @@ function buildTestnetService(
           }
           return;
         }
-        const dirty=streams.demand(s,()=>unseal(scope,s.encryptedCredentials));
+        const sameHintScope=(record:StoredBrokerRecord|null|undefined)=>record?.tenantId===s.tenantId&&record.memberId===s.memberId&&record.venueUserId===s.venueUserId&&record.generation===s.generation&&record.state==="connected"&&!record.lastError;
+        const dirty=streams.demand(s,()=>unseal(scope,s.encryptedCredentials),stagedAdmission?{
+          current:freshAdmission,allow:async()=>freshAdmission()&&sameHintScope(await store.getBroker(scope))&&await authorizeScope(scope)&&sameHintScope(await store.getBroker(scope))&&freshAdmission()
+        }:undefined);
         if(!dirty && !bots.length && s.snapshot && ((s.snapshot.sync?.retryAt??0)>now() ||
           (snapshotFresh(s.snapshot)&&now()-Date.parse(s.snapshot.lastVerifiedAt!)<10000)))return;
         const due=bots.some(b=>now()-(lastTickByBot.get(b.id)??0)>=Math.max(5000,(RESOLUTION_SECONDS[b.frame]??60)*250));

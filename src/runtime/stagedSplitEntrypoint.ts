@@ -25,12 +25,15 @@ function identity(pin:Pin,role:Role,configuredUid:number){
 }
 type KernelOptions=Parameters<typeof createStagedPhysicalDedicatedTestnet>[0];
 type KernelPin=Parameters<typeof createStagedPhysicalDedicatedTestnet>[1];
-export function createIndependentKernelEntrypoint(options:{identity:Pin;profile:unknown;attestation:SplitConfigAttestation;kernelOwner:KernelPin;origin:string;
- custody:KernelOptions["custody"];peer:KernelOptions["peer"];transport:KernelOptions["transport"];shutdown:AbortSignal;ownerLost:AbortSignal}){
+type IndependentKernelOptions={identity:Pin;profile:unknown;attestation:SplitConfigAttestation;kernelOwner:KernelPin;origin:string;
+ custody:KernelOptions["custody"];peer:KernelOptions["peer"];transport:KernelOptions["transport"];shutdown:AbortSignal;ownerLost:AbortSignal};
+function independentKernel(options:IndependentKernelOptions,installed=false){
  const {env,uid}=validateSplitKernelProfile(options.profile,options.attestation),pin=identity(options.identity,"kernel",uid),owner=options.kernelOwner;
  if(owner.release!==pin.release||owner.closureDigest!==pin.closureDigest||owner.kernelUid!==pin.uid||owner.socketGid!==pin.gid||owner.kernelPid!==process.pid||owner.lockFd!==7)throw unavailable();
- return createStagedPhysicalDedicatedTestnet({env,origin:options.origin,custody:options.custody,peer:options.peer,transport:options.transport,shutdown:options.shutdown,ownerLost:options.ownerLost},owner);
+ return createStagedPhysicalDedicatedTestnet({env,origin:options.origin,custody:options.custody,peer:options.peer,transport:options.transport,shutdown:options.shutdown,ownerLost:options.ownerLost,...(installed?{installedPrivateHints:true as const}:{})},owner);
 }
+export function createIndependentKernelEntrypoint(options:IndependentKernelOptions){return independentKernel(options);}
+export function createInstalledIndependentKernelEntrypoint(options:IndependentKernelOptions){return independentKernel(options,true);}
 type PaperOwner=Parameters<typeof createStagedCombinedPaperWorker>[0]["kernelOwner"];
 export function createIndependentPaperEntrypoint(options:{identity:Pin;profile:unknown;attestation:SplitConfigAttestation;kernelOwner:PaperOwner;shutdown:AbortSignal}){
  validateSplitPaperProfile(options.profile,options.attestation);
