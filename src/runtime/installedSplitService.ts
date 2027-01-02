@@ -178,7 +178,7 @@ async function main(){
     let reported=0;
     while(!signal.aborted){
       const stamp=paper.lastVerifiedScanMonoMs,now=monotonicMs();
-      if(stamp>reported&&now>=stamp&&now-stamp<5000){console.info("tradeastra_split_paper_scan "+String(stamp));reported=stamp;}
+      if(stamp>reported&&now>=stamp&&now-stamp<1000&&process.stdout.writableLength===0){console.info("tradeastra_split_paper_scan");reported=stamp;}
       await delay(5000,undefined,{signal}).catch(()=>{});
     }
     await work;

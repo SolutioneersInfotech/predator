@@ -118,11 +118,11 @@ class InstalledLocalHealth(unittest.TestCase):
                 with self.assertRaises(self.module['Refused']):self.module['check_installed_loopback'](True)
     def test_paper_scan_requires_current_identity_and_fresh_monotonic_cut(self):
         boot='1'*32; invocation='2'*32; now=20000
-        row={'_PID':'1234','_SYSTEMD_INVOCATION_ID':invocation,'_BOOT_ID':boot,'__MONOTONIC_TIMESTAMP':'19900000','MESSAGE':'tradeastra_split_paper_scan 19000'}
-        self.assertEqual(self.module['validate_paper_scan_record'](row,1234,invocation,boot,now),19000)
+        row={'_PID':'1234','_SYSTEMD_INVOCATION_ID':invocation,'_BOOT_ID':boot,'__MONOTONIC_TIMESTAMP':'19900000','MESSAGE':'tradeastra_split_paper_scan'}
+        self.assertEqual(self.module['validate_paper_scan_record'](row,1234,invocation,boot,now),19900)
         for changed in ({'_PID':'4321'},{'_SYSTEMD_INVOCATION_ID':'3'*32},{'_BOOT_ID':'4'*32},
-                        {'MESSAGE':'tradeastra_split_paper_scan 10000'},{'MESSAGE':'tradeastra_split_paper_scan 20001'},
-                        {'__MONOTONIC_TIMESTAMP':'18000000'},{'__MONOTONIC_TIMESTAMP':'20001000'}):
+                        {'MESSAGE':'tradeastra_split_paper_scan 10000'},{'MESSAGE':'unexpected'},
+                        {'__MONOTONIC_TIMESTAMP':'11000000'},{'__MONOTONIC_TIMESTAMP':'20001000'}):
             with self.assertRaises(self.module['Refused']):
                 self.module['validate_paper_scan_record']({**row,**changed},1234,invocation,boot,now)
 

@@ -84,15 +84,14 @@ def validate_paper_scan_record(record,pid,invocation,boot,now):
  require(type(record) is dict and record.get('_PID')==str(pid) and record.get('_SYSTEMD_INVOCATION_ID')==invocation and record.get('_BOOT_ID')==boot and hexv(boot,32))
  message=record.get('MESSAGE');logged=record.get('__MONOTONIC_TIMESTAMP')
  require(type(message) is str and type(logged) is str and re.fullmatch('[1-9][0-9]{0,16}',logged) is not None and type(now) is int)
- match=re.fullmatch('tradeastra_split_paper_scan ([1-9][0-9]{0,15})',message);require(match is not None)
- stamp=int(match.group(1));log_ms=int(logged)//1000
- require(0<stamp<=log_ms<=now and now-stamp<10000)
- return stamp
+ require(message=='tradeastra_split_paper_scan')
+ log_ms=int(logged)//1000;require(0<log_ms<=now and now-log_ms<9000)
+ return log_ms
 
 def current_paper_scan(pid,invocation):
  boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip().replace('-','')
  result=subprocess.run(['/usr/bin/journalctl','--no-pager','-o','json','--output-fields=MESSAGE,_PID,_SYSTEMD_INVOCATION_ID,_BOOT_ID,__MONOTONIC_TIMESTAMP','_PID='+str(pid),'_SYSTEMD_INVOCATION_ID='+invocation,
-  '--grep=^tradeastra_split_paper_scan [1-9][0-9]*'+chr(36),'-n','1'],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=3,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+  '--grep=^tradeastra_split_paper_scan'+chr(36),'-n','1'],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=3,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
  require(result.returncode==0 and len(result.stdout)<=8192 and len(result.stdout.splitlines())==1)
  return validate_paper_scan_record(json.loads(result.stdout),pid,invocation,boot,time.monotonic_ns()//1000000)
 
