@@ -11,9 +11,10 @@ class Reuse(unittest.TestCase):
   self.jobs={'total_count':2,'jobs':[{'name':'package','status':'completed','conclusion':'success','run_id':self.source,'run_attempt':1,'head_sha':self.sha},{'name':'deploy','status':'completed','conclusion':'failure','run_id':self.source,'run_attempt':1,'head_sha':self.sha}]}
  def verify(self,**overrides):
   args=dict(repo=self.repo,repo_id=self.repo_id,target=self.sha,current_run=self.current,source_id=self.source,artifact_id=self.art_id,workflow=self.workflow,run=self.run,artifact=self.artifact,job_response=self.jobs,now=self.now);args.update(overrides);return m.validate_source(**args)
- def test_original_successful_package_is_distinct_from_staged_only_deploy(self):self.assertEqual(self.verify(),1)
+ def test_original_successful_package_is_distinct_from_staged_only_deploy(self):
+  self.assertEqual(self.verify(),1);self.assertEqual(self.verify(run={**self.run,'path':m.WORKFLOW_PATH+'@testing'}),1)
  def test_wrong_run_artifact_or_attempt_rejected(self):
-  for field,val in [('head_sha','b'*40),('head_branch','main'),('path','other.yml'),('workflow_id',99),('status','in_progress'),('event','pull_request'),('id',999),('conclusion','cancelled')]:
+  for field,val in [('head_sha','b'*40),('head_branch','main'),('path','other.yml'),('path',m.WORKFLOW_PATH+'@main'),('workflow_id',99),('status','in_progress'),('event','pull_request'),('id',999),('conclusion','cancelled')]:
    with self.subTest(field=field),self.assertRaises(m.Refused):self.verify(run={**self.run,field:val})
   for field,val in [('expired',True),('name','predator-123-3'),('id',999),('size_in_bytes',0),('expires_at','2027-01-01T00:00:00Z'),('workflow_run',{**self.artifact['workflow_run'],'head_repository_id':999})]:
    with self.subTest(field=field),self.assertRaises(m.Refused):self.verify(artifact={**self.artifact,field:val})
@@ -27,6 +28,13 @@ class Reuse(unittest.TestCase):
   for drift in ({'GITHUB_RUN_ATTEMPT':'2'},{'GITHUB_EVENT_NAME':'push'},{'GITHUB_REF':'refs/heads/main'},{'GITHUB_SHA':'c'*40},{'SOURCE_ARTIFACT_ID':''}):
    with self.subTest(drift=drift),patch.dict(os.environ,{**env,**drift},clear=True),patch.object(sys,'argv',['verify-gcp-release-reuse.py','metadata']),patch.object(m,'api',side_effect=AssertionError('unexpected API access')):
     with self.assertRaises(m.Refused):m.main()
+ def test_pinned_id_download_extracts_to_exact_root_and_safe_numeric_ids(self):
+  workflow=(root/'.github/workflows/gcp-release.yml').read_text();reuse=workflow.split("      - if: steps.reuse.outputs.reuse == 'true'",1)[1].split("      - if: steps.reuse.outputs.reuse != 'true'",1)[0]
+  self.assertIn('artifact-ids: ${{ steps.reuse.outputs.source_artifact_id }}',reuse)
+  self.assertIn('merge-multiple: true',reuse);self.assertIn('path: ${{ runner.temp }}/predator-reuse-${{ github.run_id }}-${{ github.run_attempt }}',reuse)
+  self.assertEqual(m.numeric('18410490092'),18410490092)
+  for bad in ('9007199254740992','-1','1,2','0','001'):
+   with self.assertRaises(m.Refused):m.numeric(bad)
  def archive(self,directory,sha,duplicate=False):
   path=directory/'release.tgz'
   with tarfile.open(path,'w:gz') as t:

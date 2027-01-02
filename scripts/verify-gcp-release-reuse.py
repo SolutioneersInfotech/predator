@@ -20,7 +20,7 @@ class Refused(Exception):pass
 def require(condition):
     if not condition:raise Refused()
 def numeric(value):
-    require(type(value) is str and re.fullmatch(r'[1-9][0-9]{0,18}',value));return int(value)
+    require(type(value) is str and re.fullmatch(r'[1-9][0-9]{0,15}',value));n=int(value);require(n<=9007199254740991);return n
 def hexv(value,n):return type(value) is str and len(value)==n and re.fullmatch(r'[a-f0-9]+',value) is not None
 def api(path):
     # All paths are constructed from the fixed same-repository context and
@@ -32,7 +32,7 @@ def validate_source(repo,repo_id,target,current_run,source_id,artifact_id,workfl
     require(type(repo) is str and repo.lower()=='solutioneersinfotech/predator' and repo_id==1050382640)
     require(hexv(target,40) and type(source_id) is int and type(artifact_id) is int and source_id>0 and artifact_id>0 and source_id!=current_run)
     require(type(workflow.get('id')) is int and workflow['id']>0 and workflow.get('path')==WORKFLOW_PATH and workflow.get('state')=='active')
-    require(run.get('id')==source_id and run.get('workflow_id')==workflow['id'] and run.get('path')==WORKFLOW_PATH and run.get('head_branch')=='testing' and run.get('head_sha')==target)
+    require(run.get('id')==source_id and run.get('workflow_id')==workflow['id'] and run.get('path') in (WORKFLOW_PATH,WORKFLOW_PATH+'@testing') and run.get('head_branch')=='testing' and run.get('head_sha')==target)
     require(run.get('status')=='completed' and run.get('conclusion') in ('success','failure') and run.get('event') in ('push','workflow_dispatch'))
     for item in ('repository','head_repository'):
         identity=run.get(item,{});require(identity.get('id')==repo_id and str(identity.get('full_name','')).lower()==repo.lower())
