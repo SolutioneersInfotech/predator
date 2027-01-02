@@ -176,6 +176,18 @@ def reject(outcome,message):
     log_phase(outcome)
     sys.exit(message)
 
+
+def prune_old_nonce_files(directory,current,now,uid,gid):
+    # Existing short-lived nonce retention only. Protected setup/intent/
+    # role receipts, claims and package directories are never pruned here.
+    # No following links; malformed entries retained for owner review.
+    for old in directory.iterdir():
+        if old.name==current or not re.fullmatch('[a-f0-9]{64}',old.name):continue
+        s=old.lstat()
+        if not (stat.S_ISREG(s.st_mode) and s.st_uid==uid and s.st_gid==gid and stat.S_IMODE(s.st_mode)==0o600 and s.st_nlink==1 and s.st_mtime<now-86400):continue
+        again=old.lstat()
+        if (s.st_dev,s.st_ino,s.st_mtime_ns,s.st_ctime_ns)==(again.st_dev,again.st_ino,again.st_mtime_ns,again.st_ctime_ns):old.unlink()
+
 def main():
     global phase
     os.umask(0o077)
@@ -198,10 +210,9 @@ def main():
     phase='nonce-replay'
     used=NONCE_DIRECTORY
     used.mkdir(mode=0o700,exist_ok=True)
+    st=used.lstat();require(used.resolve(strict=True)==used and stat.S_ISDIR(st.st_mode) and st.st_uid==st.st_gid==0 and stat.S_IMODE(st.st_mode)==0o700)
     (used/nonce).touch(exist_ok=False)
-    for old in used.iterdir():
-        if old.stat().st_mtime < (used/nonce).stat().st_mtime-86400:
-            old.unlink()
+    prune_old_nonce_files(used,nonce,(used/nonce).stat().st_mtime,0,0)
     phase='disk-require-over-2-GiB'
     require(shutil.disk_usage(ROOT).free>2*1024**3)
     with tempfile.TemporaryDirectory(dir=ROOT) as work:
@@ -322,6 +333,31 @@ def dispatch_split_release(sha,digest,lock,nonce):
     log_phase('activated');print('activated '+sha)
 
 FIRST_ADOPTION_APPROVAL=Path('/etc/tradeastra/split/first-adoption.approval.json')
+FIRST_ADOPTION_INTENT=NONCE_DIRECTORY/'split-first-adoption.intent.json'
+SPLIT_SETUP_APPROVAL=NONCE_DIRECTORY/'split-setup.approval.json'
+SPLIT_SETUP_HELPER=Path('/usr/local/libexec/tradeastra-split-setup')
+def load_split_setup():
+    # Fixed independently root-approved setup helper; do not run an
+    # untrusted candidate file or take path/command from the release.
+    import importlib.util,importlib.machinery
+    def checked(path,limit,mode=None):
+        require(path.resolve(strict=True)==path)
+        for parent in path.parents:
+            s=parent.lstat();require(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o7022)
+        s=path.lstat();require(stat.S_ISREG(s.st_mode) and s.st_uid==s.st_gid==0 and s.st_nlink==1 and not s.st_mode&0o7022 and 0<s.st_size<=limit and (mode is None or stat.S_IMODE(s.st_mode)==mode))
+        def stamp(x):return x.st_dev,x.st_ino,x.st_uid,x.st_gid,x.st_mode,x.st_nlink,x.st_size,x.st_mtime_ns,x.st_ctime_ns
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+        try:
+            require(stamp(s)==stamp(os.fstat(fd)));raw=os.read(fd,limit+1);require(len(raw)==s.st_size and stamp(s)==stamp(os.fstat(fd))==stamp(path.lstat()));return raw
+        finally:os.close(fd)
+    raw=checked(SPLIT_SETUP_APPROVAL,32768,0o400);v=json.loads(raw.decode('utf8'))
+    require(type(v) is dict and json.dumps(v,sort_keys=True,separators=(',',':')).encode()==raw and type(v.get('setupHelperDigest')) is str and re.fullmatch('[a-f0-9]{64}',v['setupHelperDigest']))
+    require(hashlib.sha256(checked(SPLIT_SETUP_HELPER,2*1024**2,0o755)).hexdigest()==v['setupHelperDigest'])
+    loader=importlib.machinery.SourceFileLoader('installed_protected_split_setup',str(SPLIT_SETUP_HELPER))
+    spec=importlib.util.spec_from_loader(loader.name,loader);module=importlib.util.module_from_spec(spec);sys.modules[loader.name]=module;loader.exec_module(module)
+    require(checked(SPLIT_SETUP_APPROVAL,32768,0o400)==raw and hashlib.sha256(checked(SPLIT_SETUP_HELPER,2*1024**2,0o755)).hexdigest()==v['setupHelperDigest'] and module.validate_setup(raw)==v)
+    return module
+
 def first_adoption_approval(sha,digest,nonce):
     # A completely separate root-protected, exact request approval; ordinary
     # signed testing releases or merely installed split files never qualify.
@@ -356,10 +392,16 @@ def dispatch_first_adoption(sha,digest,lock,nonce):
     try:
         require(lock is not None and not split_path_present(ROOT/SPLIT_OWNER_MARKER))
         require(not any(split_path_present(ROOT/name) for name in ('maintenance.hold','.recovery','.rolling','.spot-config')))
+        # Only the current signed request may perform a one-time seal.
+        # A pre-existing approval means partial/previous transition and
+        # must go to protected recovery, never automatic reuse/retry.
+        require(not split_path_present(FIRST_ADOPTION_APPROVAL) and split_path_present(FIRST_ADOPTION_INTENT))
+        setup=load_split_setup()
+        proof=record_split_dispatch_proof(nonce,sha,digest,lock)
+        setup.seal_first_adoption(sys.modules[__name__],sha,digest,nonce,lock)
         approved=first_adoption_approval(sha,digest,nonce)
         require((ROOT/'current').is_symlink() and (ROOT/'current').resolve(strict=True)==ROOT/approved['legacyRelease'])
         require(trusted_split_dispatcher(approved['dispatcherDigest']))
-        proof=record_split_dispatch_proof(nonce,sha,digest,lock)
     except Exception:reject('staged-only-split-mode','failed staged-only '+sha+' first-adoption approval or protected prerequisites unqualified')
     phase='split-slot-dispatch'
     result=subprocess.run([str(SPLIT_DISPATCHER),sha,digest,str(lock.fileno()),proof],stdout=subprocess.PIPE,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},pass_fds=(lock.fileno(),))
@@ -377,8 +419,18 @@ def activate(sha,lock,digest=None,nonce=None):
     print('verified-staged '+sha,file=sys.stderr,flush=True)
     if split_path_present(ROOT/SPLIT_OWNER_MARKER):
         return dispatch_split_release(sha,digest,lock,nonce)
-    if split_path_present(FIRST_ADOPTION_APPROVAL):
+    if split_path_present(FIRST_ADOPTION_APPROVAL) or split_path_present(FIRST_ADOPTION_INTENT):
         return dispatch_first_adoption(sha,digest,lock,nonce)
+    if split_path_present(SPLIT_SETUP_APPROVAL):
+        # A separately protected setup reservation stages only the exact
+        # signed archive; never runs legacy deployment or split activation.
+        phase='split-mode-fence'
+        try:
+            require(lock is not None and type(nonce) is str and re.fullmatch('[a-f0-9]{64}',nonce))
+            setup=load_split_setup()
+            setup.qualify_signed_staging(sys.modules[__name__],sha,digest,nonce,lock)
+        except Exception:reject('staged-only-split-mode','failed staged-only '+sha+' split setup staging unqualified')
+        reject('staged-only-split-mode','staged-only '+sha+' split setup reservation verified, activation forbidden')
     phase='split-mode-fence'
     if not legacy_split_absent(ROOT):reject('staged-only-split-mode','failed staged-only '+sha+' legacy owner mode unverified')
     phase='activation-helper'

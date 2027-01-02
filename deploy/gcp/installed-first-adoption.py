@@ -138,6 +138,7 @@ class SignedPreSplit:
   require((BASE/'current').is_symlink() and (BASE/'current').resolve(strict=True)==old and old.resolve(strict=True)==old and target.resolve(strict=True)==target)
   require(not any((BASE/n).exists() or (BASE/n).is_symlink() for n in ('.split-owner','maintenance.hold','.recovery','.rolling','.spot-config','.kernel-owner.lock')))
   legacy=load_legacy(a['legacyHelperDigest'])
+  self.receiver.load_split_setup().verify_adoption_cluster_binding(a,legacy);self.verify()
   # First adoption here is exact-schema only. A new schema/migration must be
   # separately reviewed, backed up and installed through the existing approved
   # migration procedure while legacy remains active; never improvise grants.
@@ -191,7 +192,7 @@ class SignedPreSplit:
    self.claim_current();require(qualified_role_bundle(a)==hashes)
    journal=self.lifecycle.ProtectedModeJournal(BASE,self.control.RELEASE_LOCK,self.fd);journal.begin('first-adoption',self.request,plan,None)
    journal.advance('legacy-restart-fence-verified')
-   self.claim_current();drain=legacy.begin_drain(old,target);require(drain==target.name and legacy.drain_state()==target.name)
+   self.claim_current();self.receiver.load_split_setup().verify_adoption_cluster_binding(a,legacy);self.claim_current();drain=legacy.begin_drain(old,target);require(drain==target.name and legacy.drain_state()==target.name)
    legacy.check_release(old,target,drain);journal.advance('legacy-flat-drain-verified')
    self.claim_current();legacy.backup(dest);require(legacy.run('sha256sum','-c','SHA256SUMS',cwd=dest));journal.advance('backup-verified')
    self.claim_current();require(legacy.drain_state()==target.name and (BASE/'current').resolve(strict=True)==old)
@@ -222,6 +223,7 @@ class SignedPreSplit:
   # Only AFTER the independent root supervisor has atomically committed
   # the active marker with matching current physical owner/scan/health.
   self.claim_current();legacy,old,target,dest,journal,drain,hold=self.prepared
+  self.receiver.load_split_setup().verify_adoption_cluster_binding(self.approval,legacy);self.claim_current()
   active=self.receiver.split_owner_record();a=self.approval;require(hashlib.sha256(wire(active)).hexdigest()==active_digest)
   require(active['dispatcherDigest']==a['dispatcherDigest'] and all(active[k]['release']==target.name and active[k]['closureDigest']==a['artifactDigest'] for k in ('kernel','paper','api')) and active['api']['slot']=='a')
   self.lifecycle.dynamic.installed_bootstrap.verify_legacy_fence({'legacyFenceDigest':a['legacyFenceDigest']})

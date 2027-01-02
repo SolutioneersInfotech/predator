@@ -1384,5 +1384,156 @@ class InstalledSupervisorUnitPolicy(unittest.TestCase):
                 with self.assertRaises(self.policy['UnqualifiedUnit']):self.parse(**changes)
 
 
+
+class InstalledSplitSetupPolicy(unittest.TestCase):
+    def setUp(self):
+        self.p=runpy.run_path(str(Path(__file__).resolve().parents[1]/'deploy/gcp/installed-split-setup.py'))
+        self.wire=self.p['wire'];self.digest=self.p['digest'];self.now=1_000_000
+        self.v={k:'2'*64 for k in self.p['SETUP_KEYS']}
+        self.v.update(revision='b29-protected-split-setup.1',scope='protected_split_setup.1',release='a'*40,legacyRelease='b'*40,
+            schema='051-strategy-history.sql',approvedCaps='000000000008000d',issuedAtMs=self.now-1000,expiresAtMs=self.now+1000,
+            identities={'kernelUid':2101,'apiUid':2102,'paperUid':2103,'socketGid':2104,'paperGid':2105},
+            helpers={k:'3'*64 for k in self.p['HELPERS']},
+            unitFragments={k:'4'*64 for k in self.p['SLOTS']},
+            legacyExit={role:{'pid':i+200,'starttime':i+100,'cgroup':group} for i,(role,group) in enumerate(self.p['LEGACY_CGROUPS'].items())})
+        files={};expected={'fixture':'synthetic_only'}
+        for role,slot in (('kernel','kernel'),('api','api-a'),('paper','paper')):
+            identity={'uid':self.v['identities'][role+'Uid'],'env':{}};gid=2105 if role=='paper' else 2104
+            profile={'revision':'b29-installed-role-envelope.1','slot':slot,'release':self.v['release'],'closureDigest':self.v['artifactDigest'],
+                'gid':gid,'socketGid':2104,'expected':expected,'profile':identity}
+            if role!='paper':profile['peer']={}
+            if role=='api':profile.update(newsProfile=None,tickerMode='disabled')
+            name=slot+('.profile-template.json' if role=='paper' else '.profile.json')
+            files[name]=profile
+            files[role+'.preflight.json']={'revision':'b29-installed-role-preflight.1','role':role,'release':self.v['release'],'gid':gid,'profile':identity,'expected':expected}
+            selector={k:'5'*64 for k in self.p['SELECTOR_KEYS']}
+            selector.update(revision='b29-installed-role-selector.1',slot=slot,release=self.v['release'],closureDigest=self.v['artifactDigest'],uid=identity['uid'],
+                gid=gid,stopSeconds=10,unitFragmentDigest=self.v['unitFragments'][slot],supervisorFragmentDigest=self.v['supervisorFragmentDigest'],
+                closureHelperDigest=self.v['helpers']['kernel-closure.mjs'],bootstrapDigest=self.v['helpers']['installed-split-bootstrap.py'],
+                custodyHelperDigest=self.v['helpers']['kernel-host-custody.py'],unitPolicyDigest=self.v['helpers']['staged-split-unit-fragments.py'])
+            if role=='paper':selector.pop('profileDigest')
+            else:selector['profileDigest']=self.digest(self.wire(profile))
+            files[slot+'.selection-unbound.json']=selector
+        self.files={k:self.wire(x) for k,x in files.items()};self.bind()
+    def bind(self):
+        self.v['roleFiles']={k:self.digest(raw) for k,raw in self.files.items()}
+        self.v['roleBundleDigest']=self.digest(self.wire(self.v['roleFiles']))
+        self.v['kernelSelectorTemplateDigest']=self.v['roleFiles']['kernel.selection-unbound.json']
+    def test_exact_setup_and_real_nonce_sealing_are_distinct(self):
+        validated=self.p['validate_setup'](self.wire(self.v),self.now)
+        self.assertEqual(validated,self.v)
+        nonce='a'*64;sealed,hashes,bundle=self.p['seal_template_bundle'](validated,self.files,nonce)
+        self.assertEqual(sealed,self.p['seal_template_bundle'](validated,self.files,nonce)[0])
+        self.assertEqual(len(sealed),9)
+        self.assertEqual(bundle,self.digest(self.wire(hashes)))
+        for slot in self.p['SLOTS']:
+            name=slot+('.selection-template.json' if slot=='paper' else '.selection.json')
+            self.assertEqual(json.loads(sealed[name])['approvalDigest'],nonce)
+            self.assertNotIn('approvalDigest',json.loads(self.files[slot+'.selection-unbound.json']))
+        self.assertNotIn('firstAdoptionDigest',validated)
+        self.assertNotEqual(bundle,self.v['roleBundleDigest'])
+        self.assertNotEqual(bundle,self.p['seal_template_bundle'](validated,self.files,'b'*64)[2])
+        with self.assertRaises(self.p['UnqualifiedSetup']):self.p['seal_template_bundle'](validated,self.files,validated['setupApprovalDigest'])
+    def test_expiry_unknown_field_noncanonical_role_hash_and_alias_rejected(self):
+        u=self.p['UnqualifiedSetup'];validate=self.p['validate_setup']
+        for item in ({**self.v,'firstAdoptionDigest':'a'*64},{**self.v,'expiresAtMs':self.now},
+                     {**self.v,'roleBundleDigest':'0'*64},{**self.v,'identities':{**self.v['identities'],'apiUid':2101}}):
+            with self.assertRaises(u):validate(self.wire(item),self.now)
+        with self.assertRaises(u):validate(self.wire(self.v)+b'\n',self.now)
+        with self.assertRaises(u):self.p['validate_templates'](self.v,{**self.files,'kernel.profile.json':b'{}'})
+    def test_even_rehashed_template_may_not_supply_nonce_or_wrong_role_pin(self):
+        u=self.p['UnqualifiedSetup']
+        filename='kernel.selection-unbound.json';original=self.files[filename]
+        for field,value in (('approvalDigest','f'*64),('uid',2102),('closureDigest','f'*64),('unitFragmentDigest','f'*64)):
+            self.files[filename]=self.wire({**json.loads(original),field:value});self.bind()
+            with self.assertRaises(u):self.p['validate_templates'](self.v,self.files)
+
+
+    def test_role_receipt_exact_setup_and_count_binding(self):
+        r={'revision':'b29-split-role-install-receipt.1','status':'installed_not_activated',
+           'setupManifestDigest':self.digest(self.wire(self.v)),'loginCount':15,'roleCount':21,'installedAtMs':self.now-1}
+        r.update({k:self.v[k] for k in ('setupApprovalDigest','release','schema','clusterFingerprint','rolePlanDigest','roleBundleDigest')})
+        validate=self.p['validate_role_receipt'];u=self.p['UnqualifiedSetup']
+        self.assertEqual(validate(self.wire(self.v),self.v,self.wire(r),self.now),r)
+        for drift in ({'roleCount':19},{'clusterFingerprint':'f'*64},{'setupManifestDigest':'f'*64},{'installedAtMs':self.now+1},{'status':'activated'}):
+            with self.assertRaises(u):validate(self.wire(self.v),self.v,self.wire({**r,**drift}),self.now)
+    def test_disposable_new_file_is_exclusive_and_never_follows_symlink(self):
+        # Actual isolated local files only, no root/systemd/provider paths.
+        with tempfile.TemporaryDirectory(prefix='b29-setup-owned-') as tmp:
+            root=Path(tmp);fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                write=self.p['publish_new_file'];uid=os.getuid();gid=os.getgid()
+                write(fd,'fixture.json',b'{"synthetic":true}',0o400,uid,gid)
+                self.assertEqual((root/'fixture.json').read_bytes(),b'{"synthetic":true}')
+                self.assertEqual((root/'fixture.json').stat().st_mode&0o777,0o400)
+                with self.assertRaises(FileExistsError):write(fd,'fixture.json',b'changed',0o400,uid,gid)
+                (root/'link.json').symlink_to(root/'fixture.json')
+                with self.assertRaises(FileExistsError):write(fd,'link.json',b'changed',0o400,uid,gid)
+                with self.assertRaises(self.p['UnqualifiedSetup']):write(fd,'../foreign',b'changed',0o400,uid,gid)
+                self.assertEqual((root/'fixture.json').read_bytes(),b'{"synthetic":true}')
+            finally:os.close(fd)
+
+
+    def test_fresh_separate_first_intent_and_actual_nonce_bind_sealed_approval(self):
+        setup=self.wire(self.v);role=b'{"synthetic":"separate-role-receipt"}'
+        receipt={'revision':'b29-split-setup-receipt.1','status':'files_staged_not_activated','setupManifestDigest':self.digest(setup),
+            'roleReceiptDigest':self.digest(role),'installedAtMs':self.now-500}
+        receipt.update({k:self.v[k] for k in ('setupApprovalDigest','release','archiveDigest','artifactDigest','clusterFingerprint','roleBundleDigest','supervisorFragmentDigest')})
+        receipt_raw=self.wire(receipt)
+        intent={'revision':'b29-protected-first-adoption-intent.1','scope':'protected_first_adoption.1','intentApprovalDigest':'e'*64,
+            'setupManifestDigest':self.digest(setup),'setupReceiptDigest':self.digest(receipt_raw),'roleReceiptDigest':self.digest(role),
+            'issuedAtMs':self.now-100,'expiresAtMs':self.now+100}
+        intent.update({k:self.v[k] for k in ('setupApprovalDigest','release','archiveDigest','artifactDigest','roleBundleDigest','legacyRelease','legacyExit')})
+        validate=self.p['validate_first_intent'];u=self.p['UnqualifiedSetup']
+        current=validate(self.v,setup,role,receipt_raw,self.wire(intent),self.v['release'],self.v['archiveDigest'],self.now)
+        _,hashes,bundle=self.p['seal_template_bundle'](self.v,self.files,'c'*64)
+        approved=json.loads(self.p['first_approval_bytes'](self.v,current,'c'*64,hashes,bundle))
+        self.assertEqual(approved['approvalDigest'],'c'*64)
+        self.assertEqual(approved['roleBundleDigest'],bundle)
+        self.assertEqual(approved['kernelSelectorDigest'],hashes['kernel.selection.json'])
+        with self.assertRaises(u):self.p['first_approval_bytes'](self.v,current,intent['intentApprovalDigest'],hashes,bundle)
+        for drift in ({'scope':'protected_split_setup.1'},{'setupReceiptDigest':'f'*64},{'expiresAtMs':self.now},{'release':'f'*40}):
+            with self.assertRaises(u):validate(self.v,setup,role,receipt_raw,self.wire({**intent,**drift}),self.v['release'],self.v['archiveDigest'],self.now)
+
+
+    def test_os_named_nonlogin_distinct_identity_and_group_guard(self):
+        p=self.p;ids=self.v['identities'];accounts={};memberships={}
+        for role,name in p['OS_NAMES'].items():
+            gid=ids['paperGid' if role=='paper' else 'socketGid']
+            accounts[role]={'name':name,'uid':ids[role+'Uid'],'gid':gid,'shell':'/usr/sbin/nologin'}
+            memberships[role]=[gid]
+        groups={'socket':{'name':p['SOCKET_GROUP'],'gid':ids['socketGid']},'paper':{'name':p['PAPER_GROUP'],'gid':ids['paperGid']}}
+        qualify=p['qualify_os_identities'];u=p['UnqualifiedSetup']
+        qualify(self.v,accounts,groups,memberships,2999)
+        with self.assertRaises(u):qualify(self.v,accounts,groups,{**memberships,'api':[ids['socketGid'],0]},2999)
+        with self.assertRaises(u):qualify(self.v,accounts,groups,memberships,ids['kernelUid'])
+        with self.assertRaises(u):qualify(self.v,{**accounts,'paper':{**accounts['paper'],'shell':'/bin/bash'}},groups,memberships,2999)
+    def test_nonce_cleanup_never_prunes_protected_receipts_or_links(self):
+        with tempfile.TemporaryDirectory(prefix='b29-nonce-owned-') as tmp:
+            root=Path(tmp);current='a'*64;old='b'*64
+            for name in (current,old,'split-setup.approval.json','split-role-install.receipt.json','c'*64+'.slot-claim'):
+                p=root/name;p.write_bytes(b'fixture');p.chmod(0o600);os.utime(p,(10,10))
+            (root/'split-setup.bundle').mkdir();(root/('d'*64)).symlink_to(root/'split-role-install.receipt.json')
+            (root/('e'*64)).mkdir();os.utime(root/('e'*64),(10,10))
+            receive.prune_old_nonce_files(root,current,100000,os.getuid(),os.getgid())
+            self.assertFalse((root/old).exists());self.assertTrue((root/current).exists())
+            for name in ('split-setup.approval.json','split-role-install.receipt.json','c'*64+'.slot-claim','split-setup.bundle','d'*64,'e'*64):
+                self.assertTrue((root/name).exists())
+    def test_signed_setup_reservation_cannot_activate_legacy_even_on_failure(self):
+        release='a'*40;archive='b'*64;nonce='c'*64;lock=object()
+        with patch.object(receive,'split_path_present',side_effect=lambda p:p==receive.SPLIT_SETUP_APPROVAL),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as runtime,patch.object(receive,'load_split_setup') as load:
+            with self.assertRaises(SystemExit):receive.activate(release,lock,archive,nonce)
+            load.return_value.qualify_signed_staging.assert_called_once_with(receive,release,archive,nonce,lock);runtime.assert_not_called()
+            load.side_effect=RuntimeError()
+            with self.assertRaises(SystemExit):receive.activate(release,lock,archive,nonce)
+            runtime.assert_not_called()
+
+
+    def test_preexisting_first_approval_is_held_not_resealed(self):
+        release='a'*40;archive='b'*64;nonce='c'*64
+        with patch.object(receive,'split_path_present',side_effect=lambda p:p==receive.FIRST_ADOPTION_APPROVAL),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as runtime,patch.object(receive,'load_split_setup') as load,patch.object(receive,'record_split_dispatch_proof') as proof:
+            with self.assertRaises(SystemExit):receive.dispatch_first_adoption(release,archive,object(),nonce)
+            load.assert_not_called();proof.assert_not_called();runtime.assert_not_called()
+
 if __name__=='__main__':
     unittest.main()

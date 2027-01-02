@@ -75,7 +75,7 @@ def split_path_present(path):
     except OSError:return True
 
 def legacy_split_absent(base):
-    indicators=(base/SPLIT_OWNER_MARKER,base/'.kernel-owner.lock',Path('/etc/tradeastra/split'),
+    indicators=(base/SPLIT_OWNER_MARKER,base/'.kernel-owner.lock',Path('/var/lib/tradeastra-cd/split-setup.approval.json'),Path('/etc/tradeastra/split'),
         Path('/run/tradeastra-control'),Path('/run/tradeastra-kernel-readiness'))
     fragments=tuple(Path('/etc/systemd/system')/unit for unit in SPLIT_UNITS)+tuple(Path('/etc/systemd/system')/(unit+'.d') for unit in SPLIT_UNITS)
     if any(split_path_present(p) for p in (*indicators,*fragments)):return False
