@@ -1578,5 +1578,17 @@ class InstalledSplitSetupPolicy(unittest.TestCase):
                 self.assertTrue(old.exists());self.assertTrue((root/nonce).exists())
             finally:os.close(fd)
 
+class ProtectedRoleInstallerAdditionalProof(unittest.TestCase):
+    def test_exact_cluster_fingerprint_pure_drift_guards(self):
+        root=Path(__file__).resolve().parents[1]
+        out=subprocess.run([sys.executable,'-B',str(root/'tests/b29-role-install-cluster.py')],cwd=root,capture_output=True,timeout=30)
+        self.assertEqual(out.returncode,0,'owned cluster fingerprint fixture failed')
+
+    def test_owned_actual_inherited_flock_and_withdrawal(self):
+        root=Path(__file__).resolve().parents[1]
+        out=subprocess.run([sys.executable,'-B',str(root/'tests/b29-role-flock-owned.py')],cwd=root,capture_output=True,timeout=60)
+        self.assertEqual(out.returncode,0,'owned physical flock fixture failed')
+        self.assertIn(b'PASS owned temporary physical inherited FLOCK and withdrawal',out.stdout)
+
 if __name__=='__main__':
     unittest.main()
