@@ -351,3 +351,33 @@ JS are fixture-owned, not root-protected production artifacts; parent relay and
 same UID are still synthetic. This proves only these two exact distinct API
 builds and this fixture's measured behavior; not arbitrary API release
 compatibility, physical custody with the combined PG process, or activation.
+
+### Disposable shared namespace topology qualification
+
+The existing hosted root custody driver additionally runs a bounded separate
+namespace probe with its unchanged allowed capabilities and a uniquely tagged
+build from the existing pinned PG16 role fixture recipe. A self-owned,
+non-root capless PG16 anchor listens only on the isolated loopback. Three
+read-only fixture containers independently join only that exact disposable
+container's PID and network namespaces; host root verifies same namespace
+identities, not host namespaces, distinct container cgroups, non-root UIDs/GIDs,
+no effective/permitted/inherited service capabilities and no-new-privileges.
+Each connects using a different synthetic SCRAM role, verifies its own receipt
+and denials to the other two role scopes. The anchor and each child check only
+loopback/no IPv4 routing entries; no ports published, no providers.
+
+The kernel probe holds a root-owned mode 0600 exact retained descriptor 7
+across UID transition. Its actual lock matcher validates the namespace PID
+(>1) and exact local descriptor/global lock evidence; hosted root independently
+checks the host PID's descriptor/lock, maps NSpid, and verifies the kernel's
+same-namespace SO_PEERCRED at a bounded root-owned socket. pidfd physical
+exit precedes lock-free proof. No successor or broker operation. Cleanup is
+restricted to uniquely labeled synthetic containers, volume and image.
+
+This proves the disposable environment topology and real PG reachability with
+three separate illustrative probe roles (not the production role manifest or
+complete service composition). The existing independent actual role, mixed API
+handover, mTLS and root custody suites remain mandatory and unmodified. Next
+requires the exact real sealed artifacts/dependencies/role profiles, actual
+kernel/API/PAPER execution and root publisher/loader in this topology; still
+not a production qualification, installation or activation.

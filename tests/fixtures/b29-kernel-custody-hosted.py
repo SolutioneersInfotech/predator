@@ -193,3 +193,8 @@ try:
 finally:
  for name in reversed(containers):subprocess.run(['docker','rm','-f',name],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
  for name in reversed(volumes):subprocess.run(['docker','volume','rm',name],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45)
+
+# Additional bounded topology proof using the same existing hosted root
+# runner, pinned already-used PG image and no new Linux capabilities.
+subprocess.run([sys.executable,'-B',str(repo/'tests/fixtures/b29-namespace-anchor-hosted.py')],
+ env={key:os.environ[key] for key in ('PATH','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','B29_HOSTED_FIXTURE')},check=True,timeout=240)
