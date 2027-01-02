@@ -516,3 +516,54 @@ API admission/role parity, PAPER receipt and user-visible read smoke tests;
 artifact/ABI compatibility, never follow API selector or heartbeat loss.
 No user TESTNET bot should start until the actual protected adoption and
 explicit runtime acceptance are complete. LIVE remains disabled.
+
+### Fixed alternating API slots and dynamic root publisher
+
+The single proposed API systemd unit is insufficient for the independently
+proved retained-gap policy: an ordinary restart reuses the same cgroup name,
+where the gap requires the proved old cgroup remain empty/gone until an exact
+new candidate is re-pinned. The new staged read-only pin/comparison variant
+allows exactly two alternating API slots a/b, separate fixed units/cgroups
+and fragments, same API identity, explicit old and target slot, independently
+approved target artifact/ABI/schema/fragment and actual old PIDFD exit. The
+original single-unit comparator remains available unchanged for prior evidence.
+No arbitrary service, slot, shared current pointer, same-slot replacement,
+unknown successor or kernel-directory rollback is admitted. In particular
+rollback to initial API artifact sharing the kernel release remains
+unqualified; independently reviewed prior artifact/slot history and physical
+exit are required. Initial legacy rollback is a separate protected procedure.
+
+The separate actual root dynamic readiness supervisor keeps one fixed root
+socket and owned publication across the explicit bounded slot gap. Physical
+heartbeat remains independent. A true socket accept timeout before any peer
+is accepted may retain only the original root-issued **still unexpired** scan
+wire, exact owned publication stamp and independently freshly verified
+physical owner/lock/current API or approved gap proof. It never refreshes or
+extends expiry. Accepted peer/challenge error, stale wire, unknown/mismatching
+owner or old-cgroup failure withdraws immediately. The actual full disposable
+composition exercises this same root proof/retention rule (host receipt before
+namespace translation) and genuine loss withdrawal. Explicit preapproved gap
+may recognize physical old API exit itself using its already-open pidfd and
+empty cgroup, not timeout/heartbeat inference; a canceled pre-exit window can
+return only to verified current old API proof. Expired windows cannot renew.
+
+The new root slot admission publication binds an independently approved and
+fully re-pinned slot to its exact loaded unit/fragment/API release and local
+port inventory (both TCP families) before publishing a one-shot bounded
+PID/starttime/closure marker. It never closes an already admitted listener;
+trusted root lifecycle must explicitly withdraw startup marker, stop exact old
+slot, prove physical exit and listener closed before any target admission.
+Only the repinned branch is implemented here; protected first-adoption
+admission still requires actual independent authority. No writer or systemd
+mutation is wired to deployed runtime. Initial root supervisor effective
+privilege and lifecycle installation remain unqualified.
+
+Deterministic concrete role-unit fragments are rendered with exact per-role
+SHA working directories, fixed trusted bootstrap path/role selector and narrow
+pre-drop caps, no automatic Restart/Install, sibling dependencies, mutable
+current or privileged ExecStart shortcut. Effective-unit preflight accepts
+only reviewed fixed units/slot names and conservative normal system targets.
+These are real fragment bytes for independent review, **not installed units**;
+the production bootstrap branch is still deliberately closed pending trusted
+root loader/approval integration. No actual supervisor unit is rendered until
+its necessary real host privileges have been independently qualified.

@@ -507,11 +507,15 @@ STAGED_KERNEL_LOCK_FD=7
 STAGED_API_UNIT='tradeastra-split-api.service'
 STAGED_API_CGROUP='/system.slice/'+STAGED_API_UNIT
 STAGED_API_FRAGMENT='/etc/systemd/system/'+STAGED_API_UNIT
+STAGED_API_SLOT_UNITS={'a':'tradeastra-split-api-a.service','b':'tradeastra-split-api-b.service'}
+def staged_api_slot_unit(slot):
+    require(type(slot) is str and slot in STAGED_API_SLOT_UNITS)
+    return STAGED_API_SLOT_UNITS[slot]
 _UNIT_KEYS=('Id','LoadState','ActiveState','SubState','MainPID','ExecMainPID','ControlGroup','FragmentPath','DropInPaths','NeedDaemonReload')
 
 def _parse_fixed_staged_unit(raw,unit):
     """Exact sanitized systemd properties, no argv/environment or discovery."""
-    require(unit in (STAGED_KERNEL_UNIT,STAGED_API_UNIT))
+    require(unit in (STAGED_KERNEL_UNIT,STAGED_API_UNIT,*STAGED_API_SLOT_UNITS.values()))
     cgroup='/system.slice/'+unit;fragment='/etc/systemd/system/'+unit
     try:
         require(type(raw) is str and len(raw)<=8192)
@@ -530,10 +534,11 @@ def _parse_fixed_staged_unit(raw,unit):
 
 def parse_staged_kernel_unit(raw):return _parse_fixed_staged_unit(raw,STAGED_KERNEL_UNIT)
 def parse_staged_api_unit(raw):return _parse_fixed_staged_unit(raw,STAGED_API_UNIT)
+def parse_staged_api_slot_unit(raw,slot):return _parse_fixed_staged_unit(raw,staged_api_slot_unit(slot))
 
 def _systemd_fixed_staged_identity(unit):
     import subprocess
-    require(unit in (STAGED_KERNEL_UNIT,STAGED_API_UNIT))
+    require(unit in (STAGED_KERNEL_UNIT,STAGED_API_UNIT,*STAGED_API_SLOT_UNITS.values()))
     command=['/usr/bin/systemctl','show','--no-pager',*['--property='+key for key in _UNIT_KEYS],unit]
     require(os.geteuid()==0)
     try:
@@ -587,13 +592,21 @@ def capture_staged_kernel_pin(release,closure_digest,approved_fragment_digest,ke
     except Exception:raise Unverified() from None
 
 def capture_staged_api_pin(release,approved_fragment_digest,api_uid,socket_gid):
+    return _capture_staged_api_pin(STAGED_API_UNIT,release,approved_fragment_digest,api_uid,socket_gid)
+
+def capture_staged_api_slot_pin(slot,release,approved_fragment_digest,api_uid,socket_gid):
+    """Read-only exact approved alternating API slot; never a caller path."""
+    return _capture_staged_api_pin(staged_api_slot_unit(slot),release,approved_fragment_digest,api_uid,socket_gid)
+
+def _capture_staged_api_pin(unit,release,approved_fragment_digest,api_uid,socket_gid):
     """Read only; allow re-pinning the independently approved API unit,
     never a different kernel or a caller-selected service."""
     try:
+        require(unit in (STAGED_API_UNIT,*STAGED_API_SLOT_UNITS.values()));fragment='/etc/systemd/system/'+unit
         require(os.geteuid()==0 and re.fullmatch('[a-f0-9]{40}',release) and
             re.fullmatch('[a-f0-9]{64}',approved_fragment_digest) and integer(api_uid) and api_uid>=1000 and integer(socket_gid) and socket_gid>=1000)
-        require(_root_file_digest(STAGED_API_FRAGMENT)==approved_fragment_digest)
-        first=_systemd_fixed_staged_identity(STAGED_API_UNIT)
+        require(_root_file_digest(fragment)==approved_fragment_digest)
+        first=_systemd_fixed_staged_identity(unit)
         path='/opt/tradeastra/'+release
         r=os.lstat(path);node=os.stat('/usr/bin/node');node_link=os.lstat('/usr/bin/node')
         require(stat.S_ISDIR(r.st_mode) and r.st_uid==0 and not r.st_mode&0o7022 and
@@ -601,7 +614,7 @@ def capture_staged_api_pin(release,approved_fragment_digest,api_uid,socket_gid):
         snap=process_snapshot(first['pid'])
         expected=dict(pid=first['pid'],starttime=snap['starttime'],cgroup=first['cgroup'],cwd=pair(r),exe=pair(node))
         verify_process(expected,snap,api_uid,socket_gid);require(snap['state'] in ('R','S'))
-        require(first==_systemd_fixed_staged_identity(STAGED_API_UNIT) and _root_file_digest(STAGED_API_FRAGMENT)==approved_fragment_digest and
+        require(first==_systemd_fixed_staged_identity(unit) and _root_file_digest(fragment)==approved_fragment_digest and
           pair(os.lstat(path))==pair(r) and pair(os.stat('/usr/bin/node'))==pair(node))
         verify_process(expected,process_snapshot(first['pid']),api_uid,socket_gid)
         return expected

@@ -9,7 +9,7 @@ assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('RUNNER_ENVIR
 repo=Path(__file__).resolve().parents[2]
 def module(name,file):
  spec=importlib.util.spec_from_file_location(name,repo/'deploy/gcp'/file);v=importlib.util.module_from_spec(spec);sys.modules[name]=v;spec.loader.exec_module(v);return v
-m=module('full_fixture_custody','kernel-host-custody.py');g=module('full_fixture_gap','staged-api-replacement.py')
+m=module('full_fixture_custody','kernel-host-custody.py');g=module('full_fixture_gap','staged-api-replacement.py');dynamic=module('full_fixture_dynamic','staged-root-slot-supervisor.py')
 prefix='b29-full-fixture-'+uuid.uuid4().hex[:12];anchor=prefix+'-pg';pgimage=prefix+':pg16';image='b29-kernel-custody-fixture:local'
 R='a'*40;N='b'*40
 vols={k:prefix+'-'+k for k in ('release','control','readiness')}
@@ -146,7 +146,7 @@ class Publisher:
   self.paper=FixtureWriter(self.root/'tradeastra-kernel-readiness','paper.json',2104)
   self.admission=FixtureWriter(self.root/'tradeastra-control','api-admission.json',2103)
   self.socket=self.root/'tradeastra-control/readiness.sock'
-  self.threads=[];self.last_physical_rejection=None;self.last_scan_rejection=None
+  self.threads=[];self.last_physical_rejection=None;self.last_scan_rejection=None;self.last_scan_wire=None;self.retained_count=0;self.withdraw_count=0
  def check(self):
   assert all(ns(self.kernel,k)==ns(self.anchor,k) for k in ('pid','net')) and local(self.kernel)==self.local
   m._verify_current_physical_kernel(self.expected,self.measured)
@@ -173,18 +173,31 @@ class Publisher:
    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
     assert not self.socket.exists();listener.bind(str(self.socket));os.chown(self.socket,0,2103);os.chmod(self.socket,0o660);listener.listen(1);listener.settimeout(.2)
     while not self.stop.is_set():
-     try:connection,_=listener.accept()
-     except TimeoutError:continue
+     try:
+      listener.settimeout(.05 if self.retained_count==0 else .2)
+      connection,_=listener.accept()
+     except TimeoutError:
+      with self.mu:
+       try:
+        dynamic.verify_retained_scan_receipt(self.expected,self.measured,self.window,self.last_scan_wire)
+        assert self.paper.last is not None and self.paper.owned()
+        self.retained_count+=1
+       except Exception as error:
+        self.last_scan_rejection=type(error).__name__
+        if self.paper.last is not None:self.withdraw_count+=1
+        self.paper.withdraw();self.last_scan_wire=None
+      continue
      with connection:
       try:
        with self.mu:
         wire=self.window.issue(connection) if self.window else m.issue_paper_readiness(self.expected,self.measured,connection)
-        self.paper.put(self.translate(wire));self.check()
+        self.paper.put(self.translate(wire));self.check();self.last_scan_wire=wire
       except Exception as error:
        self.last_scan_rejection=type(error).__name__
-       # Existing short receipt remains until original expiry; no stale
-       # relabeling. An unverified challenge cannot extend that receipt.
-       pass
+       # Accepted peer failure is contradictory/unknown proof, NOT just a
+       # listener timeout. Never retain or refresh a previously issued wire.
+       if self.paper.last is not None:self.withdraw_count+=1
+       self.paper.withdraw();self.last_scan_wire=None
   except Exception:self.error='scan challenge listener'
   finally:
    if self.socket.exists():self.socket.unlink()
@@ -315,7 +328,8 @@ try:
  while time.monotonic()<end and inspect(pn)['State']['Running']:time.sleep(.08)
  assert inspect(pn)['State']['ExitCode']==12 and 'full-paper-withdrawn' in docker('logs',pn).splitlines() and 'full-paper-zero-provider-calls' in docker('logs',pn).splitlines()
  docker('stop','--time','4',an2);assert docker('logs',an2).splitlines().count('full-api-zero-provider-calls')==1
- assert publisher.error is None
+ assert publisher.error is None and publisher.retained_count>0 and publisher.withdraw_count>0
+ print('HOSTED_DYNAMIC_ROOT_RECEIPT_POLICY_PASS retained_only_fresh_no_peer_timeout actual_owner_loss_withdrawal')
  publisher.close();publisher=None;gap.close();gap=None
  for name in (an2,pn,kn):remove(name)
  docker('stop','--time','20',anchor,timeout=30);assert inspect(anchor)['State']['ExitCode']==0;remove(anchor)

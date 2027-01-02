@@ -16,7 +16,7 @@ def reject(role,release,facts):
  try:m.parse_effective_role(role,release,'30s',wire(facts))
  except m.Unqualified:return
  raise AssertionError('Unsafe effective unit accepted')
-for role in ('kernel','api','paper'):
+for role in ('kernel','api','api-a','api-b','paper'):
  r,f=example(role);assert m.parse_effective_role(role,r,'30s',wire(f))['activation']=='FORBIDDEN'
  for key in m.RELATIONS:
   bad=dict(f);bad[key]=m.UNITS['api' if role!='api' else 'kernel'];reject(role,r,bad)

@@ -3,7 +3,7 @@ Root bootstrap starts with only UID/GID drop capabilities; actual MainPID
 must separately prove post-drop identity and empty effective capabilities.
 """
 import os,re,subprocess
-UNITS={'kernel':'tradeastra-split-kernel.service','api':'tradeastra-split-api.service','paper':'tradeastra-split-paper.service','supervisor':'tradeastra-split-supervisor.service'}
+UNITS={'kernel':'tradeastra-split-kernel.service','api':'tradeastra-split-api.service','api-a':'tradeastra-split-api-a.service','api-b':'tradeastra-split-api-b.service','paper':'tradeastra-split-paper.service','supervisor':'tradeastra-split-supervisor.service'}
 RELATIONS=('Requires','Wants','Requisite','BindsTo','PartOf','Conflicts','PropagatesStopTo','StopPropagatedFrom','RequiredBy','WantedBy','RequisiteOf','BoundBy','ConsistsOf','Upholds','UpheldBy','OnFailure','OnSuccess','Triggers','TriggeredBy')
 FIXED=('Id','LoadState','FragmentPath','DropInPaths','NeedDaemonReload','User','Group','WorkingDirectory','Restart','RestartForceExitStatus','KillMode','SendSIGKILL','NoNewPrivileges','ProtectSystem','ProtectHome','PrivateTmp','ProtectKernelTunables','ProtectControlGroups','RestrictSUIDSGID','UMask','CapabilityBoundingSet','AmbientCapabilities','ReadWritePaths','RuntimeDirectory','StateDirectory','CacheDirectory','LogsDirectory','ConfigurationDirectory','TimeoutStopUSec',*RELATIONS)
 class Unqualified(Exception):pass
@@ -12,7 +12,7 @@ def require(ok):
 def parse_effective_role(role,release,timeout_stop,raw):
  """Compare exact loaded property text; not proof of artifact, installer or PID."""
  try:
-  require(role in ('kernel','api','paper') and type(release) is str and re.fullmatch('[a-f0-9]{40}',release))
+  require(role in ('kernel','api','api-a','api-b','paper') and type(release) is str and re.fullmatch('[a-f0-9]{40}',release))
   require(type(timeout_stop) is str and re.fullmatch('[1-9][0-9]{0,2}s',timeout_stop) and int(timeout_stop[:-1])<=300)
   require(type(raw) is str and len(raw)<=16384)
   value={}
@@ -40,7 +40,7 @@ def read_fixed_effective_role(role,release,timeout_stop):
  trusted root preflight. No activation, argv/env, role password or key read.
  """
  try:
-  require(os.geteuid()==0 and role in ('kernel','api','paper'))
+  require(os.geteuid()==0 and role in ('kernel','api','api-a','api-b','paper'))
   result=subprocess.run(['/usr/bin/systemctl','show','--no-pager',*['--property='+k for k in FIXED],UNITS[role]],
    capture_output=True,text=True,check=True,timeout=3,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
   return parse_effective_role(role,release,timeout_stop,result.stdout)

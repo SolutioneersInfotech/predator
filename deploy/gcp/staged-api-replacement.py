@@ -27,8 +27,13 @@ class StagedApiReplacement:
             require(os.geteuid()==0 and type(lifetime_ms) is int and 1000<=lifetime_ms<=MAX_WINDOW_MS)
             expected,measured,approval,target_artifact,compatibility,target_compatibility=copy.deepcopy((expected,measured,approval,target_artifact,compatibility,target_compatibility))
             require(exact(expected,('release','closureDigest','kernelUid','socketGid','kernel','lockFd','lockIdentity','apiUid','api')))
-            require(exact(approval,('revision','kernelRelease','kernelClosureDigest','apiRelease','apiClosureDigest','apiFragmentDigest','apiUid','abiContractDigest','schemaDigest','protocols')))
-            require(approval['revision']=='b29-independent-api-repin.1' and approval['apiUid']==expected['apiUid'] and approval['kernelRelease']==expected['release'] and approval['kernelClosureDigest']==expected['closureDigest'])
+            keys=('revision','kernelRelease','kernelClosureDigest','apiRelease','apiClosureDigest','apiFragmentDigest','apiUid','abiContractDigest','schemaDigest','protocols')
+            self._slot=approval.get('revision')=='b29-independent-api-slot-repin.1'
+            require(exact(approval,(*keys,'fromSlot','toSlot') if self._slot else keys))
+            if self._slot:
+                old=custody.staged_api_slot_unit(approval['fromSlot']);target=custody.staged_api_slot_unit(approval['toSlot'])
+                require(old!=target and expected['api']['cgroup']=='/system.slice/'+old)
+            require((self._slot or approval['revision']=='b29-independent-api-repin.1') and approval['apiUid']==expected['apiUid'] and approval['kernelRelease']==expected['release'] and approval['kernelClosureDigest']==expected['closureDigest'])
             require(token(approval['kernelRelease'],40) and token(approval['apiRelease'],40) and approval['kernelRelease']!=approval['apiRelease'])
             require(all(token(approval[k],64) for k in ('kernelClosureDigest','apiClosureDigest','apiFragmentDigest','abiContractDigest','schemaDigest')))
             require(expected['lockFd']==custody.STAGED_KERNEL_LOCK_FD and approval['apiUid']!=expected['kernelUid'])
@@ -52,6 +57,7 @@ class StagedApiReplacement:
     def confirm_old_exit(self):
         """No early gap permission from a stop request, timeout or stale scan."""
         try:
+            if self._state=='gap':self._gap_custody();return
             self._window('before_exit');custody.prove_physical_exit(self._handle,self._old)
             custody._verify_current_physical_kernel(self._expected,self._measured)
             self._window('before_exit');self._state='gap'
@@ -67,8 +73,25 @@ class StagedApiReplacement:
         except Exception:
             self.close();raise ReplacementRejected() from None
         self._window('gap')
+    def verify_current_receipt_authority(self):
+        """Root-only current proof; no new receipt, API authority, or promotion."""
+        try:
+            if self._state=='before_exit':
+                self._window('before_exit')
+                try:custody._verify_current_readiness_owner(self._expected,self._measured)
+                except Exception:
+                    # Explicit target was preapproved and the old pidfd was
+                    # opened before exit. Root may recognize actual exit now;
+                    # never infer it from timeout or a loss of API heartbeat.
+                    self.confirm_old_exit()
+            if self._state=='gap':self._gap_custody()
+            elif self._state=='repinned':custody._verify_current_readiness_owner(self._expected,self._measured)
+            else:require(self._state=='before_exit')
+            return copy.deepcopy(self._expected)
+        except Exception:raise ReplacementRejected() from None
     def issue(self,connection):
         try:
+            self.verify_current_receipt_authority()
             if self._state=='gap':
                 # Same original peer UID/PID/GID, fresh actual scan challenge,
                 # lock and root proof before AND after challenge. Only the
@@ -91,7 +114,7 @@ class StagedApiReplacement:
             kernel={k:self._expected[k] for k in ('release','closureDigest','kernelUid','socketGid','kernel','lockFd','lockIdentity')}
             kp=custody.process_snapshot(kernel['kernel']['pid']);ap=custody.process_snapshot(api['pid'])
             lock=custody.read_lock_owner(kernel['lockIdentity'],kp['pid'],kernel['lockFd'])
-            result=plan.compare_independent_api_repin(self._approval,kernel,self._measured,self._compatibility,before,after,lock,kp,ap,mono())
+            result=(plan.compare_independent_api_slot_repin(self._approval,kernel,self._measured,self._compatibility,self._old,before,after,lock,kp,ap,mono()) if self._slot else plan.compare_independent_api_repin(self._approval,kernel,self._measured,self._compatibility,before,after,lock,kp,ap,mono()))
             require(result['status']=='matching_offline_repin_evidence_only' and result['activation']=='FORBIDDEN')
             new={**kernel,'apiUid':self._approval['apiUid'],'api':api}
             custody._verify_current_readiness_owner(new,self._measured)

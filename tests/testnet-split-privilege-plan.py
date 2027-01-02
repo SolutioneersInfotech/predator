@@ -155,6 +155,30 @@ class Plan(unittest.TestCase):
        lambda v:v[8].update(state="T"),lambda v:v.__setitem__(9,1099),lambda v:v.__setitem__(9,11000)]:
    bad=copy.deepcopy(evidence);mutate(bad)
    with self.assertRaises(m.PlanRejected):m.compare_independent_api_repin(*bad)
+ def test_fixed_alternating_api_slots_and_rollback_refusals(self):
+  args=arguments();lay=layout(args);launch,measured,lock,process=process_fixture(args,lay)
+  k={key:launch[key] for key in ("kernel","lockFd","lockIdentity")};k.update(release=SHA,closureDigest=DIGEST,kernelUid=2101,socketGid=3101)
+  target="c"*40;digest="d"*64;fragment="e"*64
+  compat={"protocols":dict(m.API_REPIN_PROTOCOLS),"abiContractDigest":"f"*64,"schemaDigest":"1"*64}
+  approval={"revision":"b29-independent-api-slot-repin.1","fromSlot":"a","toSlot":"b","kernelRelease":SHA,"kernelClosureDigest":DIGEST,
+   "apiRelease":target,"apiClosureDigest":digest,"apiFragmentDigest":fragment,"apiUid":2102,**compat}
+  old={**launch["api"],"cgroup":"/system.slice/tradeastra-split-api-a.service"}
+  pin={**old,"pid":old["pid"]+100,"starttime":old["starttime"]+1,"cwd":[10,999],"cgroup":"/system.slice/tradeastra-split-api-b.service"}
+  observed={**process["api"],**pin}
+  before={"artifact":{**measured,"release":target,"digest":digest},"unitId":"tradeastra-split-api-b.service",
+    "fragmentPath":"/etc/systemd/system/tradeastra-split-api-b.service","fragmentDigest":fragment,
+    "compatibility":copy.deepcopy(compat),"releaseIdentity":[10,999],"pin":pin,"observedMonoMs":1000}
+  after={**copy.deepcopy(before),"observedMonoMs":1100}
+  evidence=[approval,k,measured,compat,old,before,after,lock,process["kernel"],observed,1200]
+  original=copy.deepcopy(evidence);result=m.compare_independent_api_slot_repin(*evidence)
+  self.assertEqual(result["activation"],"FORBIDDEN");self.assertEqual(result["fromSlot"],"a");self.assertEqual(result["toSlot"],"b");self.assertEqual(evidence,original)
+  for mutate in [lambda v:v[0].update(toSlot="a"),lambda v:v[0].update(toSlot="current"),lambda v:v[0].update(fromSlot="b"),
+    lambda v:v[0].update(apiRelease=SHA),lambda v:v[0].update(apiClosureDigest="9"*64),
+    lambda v:v[4].update(cgroup="/system.slice/tradeastra-split-api.service"),
+    lambda v:v[5].update(unitId="tradeastra-split-api.service"),lambda v:v[6].update(fragmentPath="/etc/systemd/system/tradeastra-split-api-a.service"),
+    lambda v:v[5]["pin"].update(pid=v[4]["pid"]),lambda v:v[9].update(cgroup="/system.slice/tradeastra-split-api-a.service")]:
+   bad=copy.deepcopy(evidence);mutate(bad)
+   with self.assertRaises(m.PlanRejected):m.compare_independent_api_slot_repin(*bad)
  def test_layout_rejects_unsafe_observations(self):
   args=arguments();lay=layout(args);self.assertEqual(m.compare_layout(*args,lay)["activation"],"FORBIDDEN")
   for mutate in [lambda x:x["socketGroup"]["memberUids"].append(2103),lambda x:x["identities"]["paper"].update(groups=[3101]),

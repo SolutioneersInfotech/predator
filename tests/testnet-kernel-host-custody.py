@@ -108,4 +108,16 @@ class StagedScanBinding(unittest.TestCase):
   self.assertEqual(m.parse_staged_api_unit(wire(vals)),{'pid':201,'cgroup':m.STAGED_API_CGROUP})
   with self.assertRaises(m.Unverified):m.parse_staged_kernel_unit(wire(vals))
   with self.assertRaises(m.Unverified):m.parse_staged_api_unit(wire(dict(vals,Id='tradeastra@api.service')))
+class StagedFixedApiSlots(unittest.TestCase):
+ def test_exact_slots_and_no_unknown_alias(self):
+  for slot in ('a','b'):
+   unit='tradeastra-split-api-'+slot+'.service'
+   vals={'Id':unit,'LoadState':'loaded','ActiveState':'active','SubState':'running','MainPID':'201','ExecMainPID':'201',
+    'ControlGroup':'/system.slice/'+unit,'FragmentPath':'/etc/systemd/system/'+unit,'DropInPaths':'','NeedDaemonReload':'no'}
+   wire=lambda v:'\n'.join(k+'='+x for k,x in v.items())
+   self.assertEqual(m.parse_staged_api_slot_unit(wire(vals),slot),{'pid':201,'cgroup':'/system.slice/'+unit})
+   with self.assertRaises(m.Unverified):m.parse_staged_api_slot_unit(wire(vals),'b' if slot=='a' else 'a')
+   with self.assertRaises(m.Unverified):m.parse_staged_api_slot_unit(wire(vals),'current')
+   with self.assertRaises(m.Unverified):m.parse_staged_api_unit(wire(vals))
+   with self.assertRaises(m.Unverified):m.parse_staged_api_slot_unit(wire(dict(vals,ControlGroup=m.STAGED_API_CGROUP)),slot)
 if __name__=='__main__':unittest.main()

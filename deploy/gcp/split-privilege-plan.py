@@ -238,6 +238,24 @@ API_REPIN_PROTOCOLS={
 API_REPIN_MAX_OBSERVATION_MS=10000
 
 def compare_independent_api_repin(approval,kernel_pin,kernel_measured,kernel_compatibility,before,after,lock,observed_kernel,observed_api,now_mono_ms):
+    return _compare_independent_api_repin(approval,kernel_pin,kernel_measured,kernel_compatibility,before,after,lock,observed_kernel,observed_api,now_mono_ms,
+        _custody.STAGED_API_UNIT,_custody.STAGED_API_FRAGMENT,None)
+
+def compare_independent_api_slot_repin(approval,kernel_pin,kernel_measured,kernel_compatibility,old_api_pin,before,after,lock,observed_kernel,observed_api,now_mono_ms):
+    """Only two fixed alternating slots. No current-pointer rollback or arbitrary unit."""
+    try:
+        require(type(approval) is dict and approval.get("revision")=="b29-independent-api-slot-repin.1")
+        old=_custody.staged_api_slot_unit(approval.get("fromSlot"));target=_custody.staged_api_slot_unit(approval.get("toSlot"))
+        require(old!=target and exact(old_api_pin,("pid","starttime","cgroup","cwd","exe")) and uint(old_api_pin["pid"]) and old_api_pin["pid"]>1 and uint(old_api_pin["starttime"]) and old_api_pin["starttime"]>0 and old_api_pin["cgroup"]=="/system.slice/"+old)
+        require(before["pin"]["pid"]!=old_api_pin["pid"] and after["pin"]["pid"]!=old_api_pin["pid"])
+        normalized={k:v for k,v in approval.items() if k not in ("fromSlot","toSlot")}
+        normalized["revision"]="b29-independent-api-repin.1"
+        out=_compare_independent_api_repin(normalized,kernel_pin,kernel_measured,kernel_compatibility,before,after,lock,observed_kernel,observed_api,now_mono_ms,
+            target,"/etc/systemd/system/"+target,"/system.slice/"+target)
+        return {**out,"revision":"b29-independent-api-slot-repin.1","fromSlot":approval["fromSlot"],"toSlot":approval["toSlot"]}
+    except Exception:raise PlanRejected() from None
+
+def _compare_independent_api_repin(approval,kernel_pin,kernel_measured,kernel_compatibility,before,after,lock,observed_kernel,observed_api,now_mono_ms,unit,fragment,cgroup):
     """Offline evidence comparison only. Every expected pin/digest and measured
     fact must be independently supplied by the trusted reviewer. No host read,
     unit launch, compatibility inference, receipt issuance, or owner promotion.
@@ -273,9 +291,9 @@ def compare_independent_api_repin(approval,kernel_pin,kernel_measured,kernel_com
         def observation(v):
             require(exact(v,("artifact","unitId","fragmentPath","fragmentDigest","compatibility","releaseIdentity","pin","observedMonoMs")))
             artifact(v["artifact"],approval["apiRelease"],approval["apiClosureDigest"])
-            require(v["unitId"]==_custody.STAGED_API_UNIT and v["fragmentPath"]==_custody.STAGED_API_FRAGMENT and v["fragmentDigest"]==approval["apiFragmentDigest"])
+            require(v["unitId"]==unit and v["fragmentPath"]==fragment and v["fragmentDigest"]==approval["apiFragmentDigest"])
             require(v["compatibility"]==compat and uint(v["observedMonoMs"]))
-            identity_pair=pair(v["releaseIdentity"]);captured=pin(v["pin"]);require(identity_pair==captured["cwd"])
+            identity_pair=pair(v["releaseIdentity"]);captured=pin(v["pin"]);require(identity_pair==captured["cwd"] and (cgroup is None or captured["cgroup"]==cgroup))
             return {**v,"releaseIdentity":identity_pair,"pin":captured}
         a,b=observation(before),observation(after)
         require(uint(now_mono_ms) and a["observedMonoMs"]<=b["observedMonoMs"]<=now_mono_ms and
