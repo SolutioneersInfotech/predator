@@ -22,8 +22,11 @@ def shared():
   '--mount',f'type=volume,source={pv},target=/run/tradeastra-kernel-readiness',
   '--mount',f'type=bind,source={repo}/tests/fixtures/b29-kernel-custody-container.py,target=/fixture/container.py,readonly',
   '--mount',f'type=bind,source={repo}/deploy/gcp/kernel-closure.mjs,target=/fixture/kernel-closure.mjs,readonly',
-  '--mount',f'type=bind,source={repo}/dist/runtime/testnetCrossUidPath.js,target=/fixture/testnetCrossUidPath.js,readonly']
-def short(mode):return docker('run','--rm',*shared(),image,'python3','/fixture/container.py',mode)
+  '--mount',f'type=bind,source={repo}/dist/runtime/testnetCrossUidPath.js,target=/fixture/testnetCrossUidPath.js,readonly',
+  '--mount',f'type=bind,source={repo}/deploy/gcp/control-abi-content.mjs,target=/fixture/control-abi-content.mjs,readonly',
+  '--mount',f'type=bind,source={repo}/tests/fixtures/b29-entrypoint-preflight.mjs,target=/fixture/b29-entrypoint-preflight.mjs,readonly',
+  *[item for name in ('src','dist','contracts','db','package.json','package-lock.json') for item in ('--mount',f'type=bind,source={repo}/{name},target=/fixture/source/{name},readonly')]]
+def short(mode,*args):return docker('run','--rm',*shared(),image,'python3','/fixture/container.py',mode,*args)
 def start(name,role):
  containers.append(name);return docker('run','-d','--name',name,*shared(),image,'python3','/fixture/container.py',role)
 def ready(name,marker):
@@ -57,10 +60,30 @@ try:
  assert publication=='HOSTED_ROOT_RECEIPT_PUBLICATION_PASS exact_root_inode_atomic_replace_withdraw_unprivileged_read_only'
  for v in [rv,sv,pv]:docker('volume','create',v);volumes.append(v)
  initial=json.loads(short('init'));expected_artifact=initial['release'];expected_api_artifact=initial['apiRelease'];assert expected_artifact['release']==R and expected_api_artifact['release']==N;li=tuple(initial['lockIdentity'])
+ # Independent fixture root observes actual fixed ABI and schema-source
+ # bytes in both immutable SHA-root artifacts, before any child starts.
+ first_abi,next_abi=initial['abi'],initial['apiAbi']
+ assert first_abi['actualCompatibility']==next_abi['actualCompatibility']=='unverified'
+ assert first_abi['activation']==next_abi['activation']=='FORBIDDEN'
+ assert first_abi['fullArtifactDigest']==expected_artifact['digest'] and next_abi['fullArtifactDigest']==expected_api_artifact['digest']
+ assert first_abi['protocols']==next_abi['protocols']==pm.API_REPIN_PROTOCOLS
+ assert first_abi['abiContractDigest']==next_abi['abiContractDigest'] and first_abi['schemaDigest']==next_abi['schemaDigest']
+ preflight={'mode':'disposable-entrypoint-fixture.1','artifacts':{
+  R:{k:first_abi[k] for k in ('fullArtifactDigest','abiContractDigest','schemaDigest')},
+  N:{k:next_abi[k] for k in ('fullArtifactDigest','abiContractDigest','schemaDigest')}},
+  'kernelLock':{'dev':str(li[0]),'ino':str(li[1])},'protocols':first_abi['protocols']}
+ # Run the actual synthetic child entrypoint with a wrong root artifact
+ # digest, refuse BEFORE touching its socket or any service readiness path.
+ bad=copy.deepcopy(preflight);bad['artifacts'][R]['fullArtifactDigest']='0'*64
+ short('publish-preflight',json.dumps(bad));bad_name=id+'-bad-preflight'
+ start(bad_name,'api');assert docker('wait',bad_name)=='1'
+ assert docker('logs',bad_name).splitlines()==['fixture-preflight-refused']
+ docker('rm',bad_name);containers.remove(bad_name)
+ short('publish-preflight',json.dumps(preflight))
  def lock_status(status):
   receipt=json.loads(short('probe-lock'));assert receipt=={'status':status,'lockIdentity':list(li)}
  lock_status('available')
- start(kn,'kernel');ready(kn,'fixture-kernel-awaiting-root');kp=policy(kn,2101,R)
+ start(kn,'kernel');ready(kn,'fixture-kernel-awaiting-root');assert 'fixture-preflight-kernel-pass' in docker('logs',kn).splitlines();kp=policy(kn,2101,R)
  expected={'release':R,'closureDigest':expected_artifact['digest'],'kernelUid':2101,'socketGid':2103,'kernel':kp,'lockFd':7,'lockIdentity':li}
  # Only fixture-owned markers in the verified disposable namespace. Actual
  # root issuance uses independently checked host PID, release and lock.
@@ -81,8 +104,8 @@ try:
  assert 'fixture-kernel-ready' not in docker('logs',kn).splitlines()
  physical=m.issue_physical_kernel_owner(expected,expected_artifact);marker('physical',physical)
  ready(kn,'fixture-kernel-ready');assert short('socket-acl')=='socket-ok';lock_status('held')
- start(an,'api');ready(an,'fixture-api-ready');ap=policy(an,2102,R);expected.update(apiUid=2102,api=ap)
- start(pn,'paper');ready(pn,'fixture-paper-awaiting-scan');pp=policy(pn,2105,R)
+ start(an,'api');ready(an,'fixture-api-ready');assert 'fixture-preflight-api-pass' in docker('logs',an).splitlines();ap=policy(an,2102,R);expected.update(apiUid=2102,api=ap)
+ start(pn,'paper');ready(pn,'fixture-paper-awaiting-scan');assert 'fixture-preflight-paper-pass' in docker('logs',pn).splitlines();pp=policy(pn,2105,R)
  m.verify_process(pp,m.process_snapshot(pp['pid']),2105,2104)
  assert pp['cgroup'] not in (kp['cgroup'],ap['cgroup']) and pp['pid'] not in (kp['pid'],ap['pid'])
  assert 'fixture-paper-ready' not in docker('logs',pn).splitlines()
@@ -114,22 +137,21 @@ try:
   physical=json.loads(m.issue_physical_kernel_owner(expected,expected_artifact))
   assert physical['revision']=='b29-kernel-physical-owner.1' and physical['kernelPid']==kp['pid'] and 'scanMonoMs' not in physical
   expect_reject(lambda:m.issue_paper_readiness(expected,expected_artifact,peer))
-  an2=id+'-api2';start(an2,'api');ready(an2,'fixture-api-ready');ap2=policy(an2,2102,N);assert ap2['pid']!=ap['pid'] and ap2['cgroup']!=ap['cgroup'];expected['api']=ap2
+  an2=id+'-api2';start(an2,'api');ready(an2,'fixture-api-ready');assert 'fixture-preflight-api-pass' in docker('logs',an2).splitlines();ap2=policy(an2,2102,N);assert ap2['pid']!=ap['pid'] and ap2['cgroup']!=ap['cgroup'];expected['api']=ap2
   assert verify();expect_reject(lambda:m.prove_physical_exit(handle,kp));lock_status('held')
   # Independently measured second immutable artifact and current actual
-  # replacement PID/cgroup/UID. ABI+fragment digests below are explicit
-  # SYNTHETIC reviewed labels, never production compatibility evidence.
-  # The actual eight protocol shapes are separately tested; this fixture
-  # proves offline binding and physical custody, not systemd or full ABI.
+  # replacement PID/cgroup/UID. ABI/schema-source digests below now bind
+  # actual fixed code/schema bytes; the fragment digest remains synthetic.
+  # This is content evidence, not full ABI/effective schema/systemd proof.
   digest=lambda label:hashlib.sha256(label.encode()).hexdigest()
-  compat={'protocols':dict(pm.API_REPIN_PROTOCOLS),'abiContractDigest':digest('synthetic-fixture-abi-contract'),
-          'schemaDigest':digest('synthetic-fixture-schema')}
+  compat={'protocols':dict(pm.API_REPIN_PROTOCOLS),'abiContractDigest':first_abi['abiContractDigest'],
+          'schemaDigest':first_abi['schemaDigest']}
   approval={'revision':'b29-independent-api-repin.1','kernelRelease':R,'kernelClosureDigest':expected_artifact['digest'],
             'apiRelease':N,'apiClosureDigest':expected_api_artifact['digest'],'apiFragmentDigest':digest('synthetic-fixture-api-unit'),'apiUid':2102,**compat}
   retained={k:expected[k] for k in ('release','closureDigest','kernelUid','socketGid','kernel','lockFd','lockIdentity')}
   def api_observation():
-   measured=json.loads(short('measure-api'));current=policy(an2,2102,N)
-   assert measured==expected_api_artifact
+   measured=json.loads(short('measure-api'));content=json.loads(short('measure-abi-api',expected_api_artifact['digest']));current=policy(an2,2102,N)
+   assert measured==expected_api_artifact and content==next_abi
    return {'artifact':measured,'unitId':m.STAGED_API_UNIT,'fragmentPath':m.STAGED_API_FRAGMENT,
     'fragmentDigest':approval['apiFragmentDigest'],'compatibility':copy.deepcopy(compat),'releaseIdentity':current['cwd'],
     'pin':current,'observedMonoMs':time.monotonic_ns()//1_000_000}
@@ -164,7 +186,7 @@ try:
    except m.Unverified:time.sleep(.05)
   else:raise RuntimeError('fixture physical exit unverified')
   lock_status('available');assert docker('logs',pn).splitlines().count('fixture-paper-ready')==1
-  print('HOSTED_CUSTODY_PASS distinct_cgroups pinned_release physical_flock pidfd_exit synthetic_boot_order_paper_withdrawal independent_api_artifact_repin')
+  print('HOSTED_CUSTODY_PASS distinct_cgroups pinned_release physical_flock pidfd_exit synthetic_boot_order_paper_withdrawal independent_api_artifact_repin actual_fixture_entrypoint_abi_content_preflight')
  finally:
   if peer is not None:peer.close()
   os.close(handle.fd)

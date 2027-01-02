@@ -266,3 +266,33 @@ custody (the fixture's self-signed trust is not real CA policy), same-PID FD7
 bootstrap, explicit kernel HTTPS origin pin, actual role/UID/GID/fragment and
 resource/egress qualification, and protected first adoption. No production
 loader, secret path, service installation or invocation is provided.
+
+
+### Measured fixed ABI content and executable disposable preflight
+
+`control-abi-content.mjs` measures the fixed eight private protocol source and
+compiled bytes, transport/error/authority/API/validation boundary files,
+canonical contracts and package manifests, and separately all schema source
+and migration/script bytes. It verifies exact protocol declarations and the
+independently approved full SHA-root artifact digest before and after the
+bounded immutable file measurement. A matching digest is **content evidence
+only**, not a transitive dependency closure or proof of effective database
+schema, actual mixed-version runtime compatibility, trusted installation,
+physical ownership or admission. No production caller invokes it.
+
+The existing hosted three-child custody rehearsal copies these actual code
+and schema bytes into two different sealed synthetic SHA roots. Independent
+fixture root measures both prior to child startup and supplies a root-owned
+nonsecret fixture-only preflight descriptor outside the measured artifacts.
+The actual synthetic kernel/API/PAPER entrypoints then verify their exact
+approved artifact and fixed ABI/schema digests, UID/GID, immutable working
+path, and kernel-only retained FD7 identity, BEFORE their mock readiness
+paths. A separate wrong digest child refuses before using its socket. The
+existing root physical publication, scan challenge, PAPER withdrawal and
+physical exit tests are preserved. API replacement compares fresh independent
+measured ABI/schema source bytes instead of synthetic digest labels; the
+unit fragment digest remains synthetic. All I/O is within the existing
+isolated Docker fixture and read-only checkout mounts, no actual keys, DB,
+provider or trading requests. Actual production entrypoints, trusted root
+loader and lock/bootstrap, effective schema verification and protected first
+adoption remain unimplemented; no activation or installation authority.

@@ -5,9 +5,12 @@ ROOT=Path('/opt/tradeastra');RUNTIME=Path('/run/tradeastra-control');DIR=RUNTIME
 RELEASE='a'*40;NEXT='b'*40;KUID=2101;AUID=2102;GID=2103;LOCKFD=7;PUID=2105;PGID=2104
 PAPER_ROOT=Path('/run/tradeastra-kernel-readiness')
 NODE='/usr/local/bin/node';CLOSURE='/fixture/kernel-closure.mjs';PATH_HELPER='/fixture/testnetCrossUidPath.js'
+ABI='/fixture/control-abi-content.mjs';SOURCE=Path('/fixture/source');PREFLIGHT=ROOT/'.fixture-preflight.json'
 assert os.environ.get('B29_HOSTED_FIXTURE')=='1' and Path('/.dockerenv').exists() and os.geteuid()==0
 assert list(Path('/sys/class/net').iterdir())==[Path('/sys/class/net/lo')]
 WORKER='''import net from "node:net";import fs from "node:fs";
+import {fixtureEntrypointPreflight} from "/fixture/b29-entrypoint-preflight.mjs";
+try{fixtureEntrypointPreflight("kernel");process.stdout.write("fixture-preflight-kernel-pass\\n");}catch{process.stdout.write("fixture-preflight-refused\\n");process.exit(1);}
 import {observeCrossUidCustody,crossUidPath,sameCrossUidAncestors,sameCrossUidSocket} from "./testnetCrossUidPath.js";
 const c={version:"testnet-cross-uid-path.1",kernelUid:2101,apiUid:2102,socketGid:2103},p=crossUidPath("control.sock"),pin="AA:".repeat(31)+"AA";
 process.umask(0o077);if(process.getuid()!==2101||process.getgid()!==2103||fs.fstatSync(7).uid!==0||fs.fstatSync(8).ino!==fs.fstatSync(7).ino)throw Error("fixture identity");
@@ -47,11 +50,15 @@ const check=setInterval(()=>{
 
 '''
 API='''import fs from "node:fs";import {observeCrossUidCustody,crossUidPath} from "./testnetCrossUidPath.js";
+import {fixtureEntrypointPreflight} from "/fixture/b29-entrypoint-preflight.mjs";
+try{fixtureEntrypointPreflight("api");process.stdout.write("fixture-preflight-api-pass\\n");}catch{process.stdout.write("fixture-preflight-refused\\n");process.exit(1);}
 const c={version:"testnet-cross-uid-path.1",kernelUid:2101,apiUid:2102,socketGid:2103},p=crossUidPath("control.sock");if(process.getuid()!==2102||process.getgid()!==2103)throw Error("fixture identity");
 observeCrossUidCustody(c,"api",p,"control.sock","AA:".repeat(31)+"AA","ready");
 for(const f of [()=>fs.readFileSync("/run/tradeastra-control/keys-kernel/fake.key"),()=>fs.openSync("/opt/tradeastra/.kernel-owner.lock","r+"),()=>fs.writeFileSync("/run/tradeastra-control/sockets/forbidden","synthetic"),()=>fs.writeFileSync(process.cwd()+"/RELEASE","synthetic")]){let denied=false;try{f();}catch(e){denied=["EACCES","EPERM","EROFS"].includes(e.code);}if(!denied)throw Error("fixture access mismatch");}process.stdout.write("fixture-api-ready\\n");setInterval(()=>{},1000);
 '''
 PAPER='''import fs from "node:fs";
+import {fixtureEntrypointPreflight} from "/fixture/b29-entrypoint-preflight.mjs";
+try{fixtureEntrypointPreflight("paper");process.stdout.write("fixture-preflight-paper-pass\\n");}catch{process.stdout.write("fixture-preflight-refused\\n");process.exit(1);}
 const marker="/run/tradeastra-kernel-readiness/fixture-paper.json";
 if(process.getuid()!==2105||process.getgid()!==2104)throw Error("fixture paper identity");
 for(const p of ["/run/tradeastra-control/fixture-physical.json","/opt/tradeastra/.kernel-owner.lock","/run/tradeastra-control/keys-kernel/fake.key"]){
@@ -83,6 +90,26 @@ def acl_clean(path):
 def manifest(sha):
     result=subprocess.check_output([NODE,'--input-type=module','-e',f'import {{measureKernelArtifact}} from "file://{CLOSURE}";process.stdout.write(JSON.stringify(measureKernelArtifact(process.argv[1],process.argv[2],0)))',str(ROOT/sha),sha],text=True)
     return json.loads(result)
+def abi(sha,approved):
+    result=subprocess.check_output([NODE,'--input-type=module','-e',f'import {{measureControlAbiContent}} from "file://{ABI}";process.stdout.write(JSON.stringify(measureControlAbiContent(process.argv[1],process.argv[2],0,process.argv[3])))',str(ROOT/sha),sha,approved],text=True)
+    return json.loads(result)
+def source_file(relative,base):
+    # Only fixed source/compiled contract/schema/package inputs mounted
+    # read-only from checkout; no .git, credentials or arbitrary paths.
+    x=SOURCE/relative;assert x.is_file() and not x.is_symlink()
+    target=base/relative
+    if not target.parent.exists():target.parent.mkdir(parents=True,mode=0o755)
+    shutil.copyfile(x,target);os.chown(target,0,0);target.chmod(0o444)
+def source_tree(relative,base):
+    for x in (SOURCE/relative).rglob('*'):
+        assert not x.is_symlink()
+        child=x.relative_to(SOURCE)
+        if x.is_dir():make_dir(base/child)
+        else:source_file(child,base)
+def source_abi(base):
+    paths=json.loads(subprocess.check_output([NODE,'--input-type=module','-e',f'import {{controlAbiArtifactPaths}} from "file://{ABI}";process.stdout.write(JSON.stringify(controlAbiArtifactPaths))'],text=True))
+    for relative in paths:source_file(relative,base)
+    for relative in ['contracts','db']:source_tree(relative,base)
 def lockfd():
     fd=os.open(LOCK,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC);s=os.fstat(fd);assert s.st_uid==s.st_gid==0 and stat.S_IMODE(s.st_mode)==0o600 and s.st_nlink==1 and stat.S_ISREG(s.st_mode);return fd
 def init():
@@ -94,10 +121,13 @@ def init():
         for d in ['contracts','db/scripts','deploy/gcp','dist/runtime','node_modules/pg','src']:make_dir(base/d)
         put(base/'RELEASE',sha+'\n');put(base/'package.json','{"type":"module"}');put(base/'package-lock.json','{}');put(base/'db/scripts/admin.mjs','// fixture\n');put(base/'deploy/gcp/worker-host.mjs','// fixture\n');put(base/'node_modules/pg/package.json','{}');put(base/'dist/runtime/worker.js',WORKER);put(base/'dist/runtime/api.js',API);put(base/'dist/runtime/paper.js',PAPER)
         p=base/'dist/runtime/testnetCrossUidPath.js';shutil.copyfile(PATH_HELPER,p);p.chmod(0o444)
+        source_abi(base)
         for x in [base,*base.rglob('*')]:acl_clean(x)
     for x in [Path("/"),Path("/run"),Path("/opt"),ROOT,RUNTIME,PAPER_ROOT,DIR,RUNTIME/'keys-kernel',RUNTIME/'keys-kernel/fake.key',LOCK]:acl_clean(x)
     (ROOT/'current').symlink_to(RELEASE)
-    print(json.dumps({'release':manifest(RELEASE),'apiRelease':manifest(NEXT),'lockIdentity':list((LOCK.stat().st_dev,LOCK.stat().st_ino))}),flush=True)
+    first,next_=manifest(RELEASE),manifest(NEXT)
+    print(json.dumps({'release':first,'apiRelease':next_,'abi':abi(RELEASE,first['digest']),'apiAbi':abi(NEXT,next_['digest']),
+      'lockIdentity':list((LOCK.stat().st_dev,LOCK.stat().st_ino))}),flush=True)
 def serve(role):
     if role=='kernel':
         fd=lockfd();fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -110,12 +140,17 @@ def serve(role):
     elif role=='paper':release=ROOT/RELEASE;uid=PUID;gid=PGID;script='paper.js'
     else:release=(ROOT/'current').resolve(strict=True);uid=AUID;gid=GID;script='api.js'
     assert release in (ROOT/RELEASE,ROOT/NEXT);os.chdir(release);os.umask(0o077);os.setgroups([]);os.setgid(gid);os.setuid(uid)
-    os.execve(NODE,[NODE,str(release/'dist/runtime'/script)],{'PATH':'/usr/local/bin:/usr/bin:/bin'})
+    os.execve(NODE,[NODE,str(release/'dist/runtime'/script)],{'PATH':'/usr/local/bin:/usr/bin:/bin','B29_HOSTED_FIXTURE':'1'})
 mode=sys.argv[1]
 if mode=='init':init()
 elif mode in ('kernel','api','paper'):serve(mode)
 elif mode=='measure':print(json.dumps(manifest(RELEASE)),flush=True)
 elif mode=='measure-api':print(json.dumps(manifest(NEXT)),flush=True)
+elif mode=='measure-abi-api':assert len(sys.argv)==3;print(json.dumps(abi(NEXT,sys.argv[2])),flush=True)
+elif mode=='publish-preflight':
+    assert len(sys.argv)==3 and len(sys.argv[2])<16384
+    value=json.loads(sys.argv[2]);assert set(value)=={'mode','artifacts','kernelLock','protocols'} and value['mode']=='disposable-entrypoint-fixture.1'
+    assert set(value['artifacts'])=={RELEASE,NEXT};put(PREFLIGHT,json.dumps(value,separators=(',',':')),0o444)
 elif mode=='switch':
     assert os.readlink(ROOT/'current')==RELEASE;(ROOT/'current.next').symlink_to(NEXT);os.replace(ROOT/'current.next',ROOT/'current')
 elif mode=='probe-lock':
