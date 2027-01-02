@@ -1640,6 +1640,57 @@ class ProtectedSplitPrepareProjection(unittest.TestCase):
         with self.assertRaises(self.p['Refused']):self.project(api=api,rows={'paperEncryptedRows':1,'backtestEncryptedRows':0})
 
 
+    def test_protected_api_projection_exact_merge_and_presence(self):
+        import shutil
+        compare=self.p['compare_api_projection'];bad=self.p['Refused']
+        node=shutil.which('node');self.assertIsNotNone(node)
+        def env(values):return ''.join(f'{k}={v}\n' for k,v in values.items())
+        common={k:v for k,v in self.api.items() if k in self.p['SHARED'] or k.startswith('TA_TESTNET_')}
+        overrides={k:v for k,v in self.api.items() if k not in common}
+        runtime=env({**common,'PORT':'1111'})
+        roles=env({'UNRELATED_ROLE_PASSWORD':'synthetic-role-value'})
+        api=env(overrides)
+        compare(self.api,[runtime,roles,api],node=node)
+        key='synthetic-independent-workspace-key'
+        independent={**self.api,'TA_WORKSPACE_SECRET_KEY':key}
+        compare(independent,[runtime,roles,api+env({'TA_WORKSPACE_SECRET_KEY':key})],node=node)
+        for drift in (
+            independent,
+            {**self.api,'TA_OIDC_CLIENT_SECRET':'synthetic-different'},
+            {**self.api,'GEMINI_API_KEY':'synthetic-different'},
+            {k:v for k,v in self.api.items() if k!='TA_NEWS_FALLBACK'},
+            {**self.api,'TA_MARKET_PICKS':'0'},
+            {**self.api,'PORT':'1111'}):
+            with self.assertRaises(bad):compare(drift,[runtime,roles,api],node=node)
+        # Optional API override absent; effective selected values must still
+        # be present in the required files, with no invented defaults.
+        compare(self.api,[env(self.api),roles],node=node)
+        with self.assertRaises(bad):compare(self.api,[runtime,roles],node=node)
+
+    def test_api_config_provenance_must_remain_exact(self):
+        from unittest.mock import patch
+        verify=self.p['verified_api_projection'];scope=verify.__globals__;bad=self.p['Refused'];proof='a'*64
+        with patch.dict(scope,{'api_config_provenance':lambda:'b'*64}):
+            with self.assertRaises(bad):verify(123,proof)
+        with patch.dict(scope,{'api_config_provenance':lambda:proof,
+                'absent':lambda _:True,'root_bytes':lambda *_:b'FIXTURE=1\n',
+                'selected_process_env':lambda _:self.api,'compare_api_projection':lambda *_:None}):
+            self.assertEqual(verify(123,proof),self.api)
+        observed=iter([proof,proof,'b'*64])
+        with patch.dict(scope,{'api_config_provenance':lambda:next(observed),
+                'absent':lambda _:True,'root_bytes':lambda *_:b'FIXTURE=1\n',
+                'selected_process_env':lambda _:self.api,'compare_api_projection':lambda *_:None}):
+            with self.assertRaises(bad):verify(123,proof)
+
+    def test_api_loaded_environment_files_exact_order(self):
+        from types import SimpleNamespace
+        verify=self.p['verify_api_unit_config'];bad=self.p['Refused']
+        exact='/etc/tradeastra/runtime.env (ignore_errors=no) /etc/tradeastra/roles.env (ignore_errors=no) /etc/tradeastra/api.env (ignore_errors=yes)'
+        def mock(value):return SimpleNamespace(UNITS=('tradeastra@api.service',),run=lambda *_:value)
+        verify(mock(exact))
+        with self.assertRaises(bad):verify(mock(exact+' /etc/tradeastra/other.env (ignore_errors=yes)'))
+        with self.assertRaises(bad):verify(mock('/etc/tradeastra/roles.env (ignore_errors=no) /etc/tradeastra/runtime.env (ignore_errors=no) /etc/tradeastra/api.env (ignore_errors=yes)'))
+
     def test_preparer_approval_is_distinct_bounded_exact_artifact_and_helper_manifest(self):
         setup=runpy.run_path(str(Path(__file__).resolve().parents[1]/'deploy/gcp/installed-split-setup.py'))
         from types import SimpleNamespace
@@ -1647,7 +1698,7 @@ class ProtectedSplitPrepareProjection(unittest.TestCase):
         import time
         now=time.time_ns()//1000000
         v={k:'a'*64 for k in ('prepareApprovalDigest','prepareHelperDigest','archiveDigest','artifactDigest','clusterFingerprint','receiverDigest',
-            'legacyHelperDigest','setupHelperDigest','roleInstallerDigest','dispatcherDigest','supervisorDigest','nodeDigest','entrypointDigest','builderDigest')}
+            'legacyHelperDigest','setupHelperDigest','roleInstallerDigest','dispatcherDigest','supervisorDigest','nodeDigest','entrypointDigest','builderDigest','apiConfigProvenanceDigest')}
         v.update(revision='b29-protected-split-prepare.1',scope='protected_split_prepare.1',release='b'*40,legacyRelease='c'*40,
             schema='051-strategy-history.sql',helpers={k:'d'*64 for k in setup.HELPERS},stopSeconds={k:10 for k in setup.SLOTS},certDays=30,
             identities={'kernelUid':2101,'apiUid':2102,'paperUid':2103,'socketGid':2200,'paperGid':2201},
@@ -1655,7 +1706,7 @@ class ProtectedSplitPrepareProjection(unittest.TestCase):
             issuedAtMs=now-1000,expiresAtMs=now+60000)
         validate=self.p['verify_prepare_approval'];wire=self.p['wire'];self.assertEqual(validate(wire(v),setup),v)
         for drift in ({'scope':'protected_split_setup.1'},{'setupApprovalDigest':'f'*64},{'certDays':91},{'expiresAtMs':now-1},
-                      {'helpers':{**v['helpers'],'unexpected':'f'*64}},{'builderDigest':'short'},{'release':v['legacyRelease']}):
+                      {'helpers':{**v['helpers'],'unexpected':'f'*64}},{'builderDigest':'short'},{'apiConfigProvenanceDigest':'short'},{'release':v['legacyRelease']}):
             with self.assertRaises(self.p['Refused']):validate(wire({**v,**drift}),setup)
 
 if __name__=='__main__':

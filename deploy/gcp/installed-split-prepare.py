@@ -62,11 +62,11 @@ def verify_prepare_approval(raw,setup):
  # This is bundle creation permission only; setup/role/adoption require
  # later separately issued approvals. No activation fields accepted.
  v=parse(raw);keys=('revision','scope','prepareApprovalDigest','prepareHelperDigest','release','archiveDigest','artifactDigest','legacyRelease',
-  'clusterFingerprint','schema','receiverDigest','legacyHelperDigest','setupHelperDigest','roleInstallerDigest','dispatcherDigest','supervisorDigest','helpers',
+  'clusterFingerprint','apiConfigProvenanceDigest','schema','receiverDigest','legacyHelperDigest','setupHelperDigest','roleInstallerDigest','dispatcherDigest','supervisorDigest','helpers',
   'nodeDigest','entrypointDigest','builderDigest','identities','legacyExit','stopSeconds','certDays','issuedAtMs','expiresAtMs')
  require(exact(v,keys) and v['revision']=='b29-protected-split-prepare.1' and v['scope']=='protected_split_prepare.1' and v['schema']=='051-strategy-history.sql')
  require(hexv(v['release'],40) and hexv(v['legacyRelease'],40) and v['release']!=v['legacyRelease'])
- require(all(hexv(v[k]) for k in ('prepareApprovalDigest','prepareHelperDigest','archiveDigest','artifactDigest','clusterFingerprint','receiverDigest',
+ require(all(hexv(v[k]) for k in ('prepareApprovalDigest','prepareHelperDigest','archiveDigest','artifactDigest','clusterFingerprint','apiConfigProvenanceDigest','receiverDigest',
   'legacyHelperDigest','setupHelperDigest','roleInstallerDigest','dispatcherDigest','supervisorDigest','nodeDigest','entrypointDigest','builderDigest')))
  require(exact(v['helpers'],setup.HELPERS) and all(hexv(h) for h in v['helpers'].values()))
  require(exact(v['stopSeconds'],setup.SLOTS) and all(type(n) is int and 1<=n<=20 for n in v['stopSeconds'].values()) and type(v['certDays']) is int and 1<=v['certDays']<=90)
@@ -97,6 +97,56 @@ def selected_process_env(pid):
   except UnicodeError:continue
   if name in SELECTED:
    require(name not in selected);selected[name]=value.decode('ascii')
+ return selected
+# Exact loaded API EnvironmentFile precedence is runtime, roles, optional
+# API override. Approval binds only protected filesystem identity metadata;
+# no credential values or credential hashes appear in approval/receipts.
+API_CONFIG_FILES=('runtime.env','roles.env','api.env')
+def api_config_provenance():
+ root_dir(ETC)
+ stamps={}
+ for name in API_CONFIG_FILES:
+  path=ETC/name
+  if name=='api.env' and absent(path):stamps[name]=None;continue
+  s=path.lstat()
+  require(path.resolve(strict=True)==path and stat.S_ISREG(s.st_mode) and s.st_uid==s.st_gid==0 and
+   s.st_nlink==1 and stat.S_IMODE(s.st_mode) in (0o400,0o600) and 0<s.st_size<=1024**2)
+  stamps[name]=list(stamp(s))
+ return digest(wire(stamps))
+def compare_api_projection(selected,files,node=NODE):
+ # Local pure comparison uses the same Node util.parseEnv merge semantics as
+ # the existing protected worker host_environment verifier. Input is bounded
+ # private stdin, never command arguments, stdout, logs or a secret digest.
+ require(type(selected) is dict and set(selected)<=SELECTED and all(type(v) is str for v in selected.values()))
+ require(type(files) is list and len(files) in (2,3) and all(type(v) is str and 0<len(v)<=1024**2 for v in files))
+ js=r"""
+const {parseEnv}=require('node:util'),{readFileSync}=require('node:fs');
+try{
+ const {keys,active,files}=JSON.parse(readFileSync(0,'utf8'));
+ const configured=Object.assign(Object.create(null),...files.map(f=>parseEnv(f)));
+ for(const key of keys){
+  if(Object.hasOwn(active,key)!==Object.hasOwn(configured,key)||active[key]!==configured[key])process.exit(1);
+ }
+}catch{process.exit(1);}
+"""
+ result=subprocess.run([str(node),'-e',js],input=wire({'keys':sorted(SELECTED),'active':selected,'files':files}),
+  cwd='/',env={'PATH':'/usr/bin:/bin','LC_ALL':'C'},capture_output=True,timeout=10)
+ require(result.returncode==0 and result.stdout==result.stderr==b'')
+def verify_api_unit_config(legacy):
+ # This property contains only fixed path/optional markers, not values.
+ expected='/etc/tradeastra/runtime.env (ignore_errors=no) /etc/tradeastra/roles.env (ignore_errors=no) /etc/tradeastra/api.env (ignore_errors=yes)'
+ require(legacy.run('systemctl','show','-p','EnvironmentFiles','--value',legacy.UNITS[0])==expected)
+def verified_api_projection(pid,approved_digest):
+ require(hexv(approved_digest) and api_config_provenance()==approved_digest)
+ files=[]
+ for name in API_CONFIG_FILES:
+  path=ETC/name
+  if name=='api.env' and absent(path):continue
+  files.append(root_bytes(path,1024**2).decode('utf8'))
+ selected=selected_process_env(pid)
+ require(api_config_provenance()==approved_digest)
+ compare_api_projection(selected,files)
+ require(api_config_provenance()==approved_digest)
  return selected
 def flag(env,key):
  value=env.get(key,'0');require(value in ('0','1'));return value
@@ -264,7 +314,8 @@ def main():
     hash_file(SELF,2*1024**2)==v['prepareHelperDigest'] and hash_file(SETUP,2*1024**2)==v['setupHelperDigest'] and
     hash_file(LEGACY,2*1024**2)==v['legacyHelperDigest'] and hash_file(RECEIVER,2*1024**2)==v['receiverDigest'] and hash_file(ROLE_INSTALLER,2*1024**2)==v['roleInstallerDigest'])
    control.verify_global_receiver_lock(identity,os.getpid());current_window(v);setup.legacy_identity(v)
-  current();check_absent_setup(setup);require(receiver.legacy_split_absent(BASE));setup.os_identity_preflight(v)
+   require(api_config_provenance()==v['apiConfigProvenanceDigest'])
+  current();verify_api_unit_config(legacy);check_absent_setup(setup);require(receiver.legacy_split_absent(BASE));setup.os_identity_preflight(v)
   release,helpers,dispatcher,units,artifact,caps=measure_source(v,setup);current()
   # Exact existing long-lived worker supervisor environment and physical
   # owner are checked without starting/restarting any service.
@@ -273,7 +324,7 @@ def main():
   invocation=legacy.run('systemctl','show','-p','InvocationID','--value',legacy.UNITS[1])
   require(legacy.supervised(worker) and legacy.worker_owner(worker,invocation)==old)
   require(role.verify_current_cluster_fingerprint(legacy,v['clusterFingerprint']) is True)
-  legacy_values=project_legacy(selected_process_env(v['legacyExit']['api']['pid']),selected_process_env(v['legacyExit']['child']['pid']),workspace_zero(legacy),legacy_credentials())
+  legacy_values=project_legacy(verified_api_projection(v['legacyExit']['api']['pid'],v['apiConfigProvenanceDigest']),selected_process_env(v['legacyExit']['child']['pid']),workspace_zero(legacy),legacy_credentials())
   current();setup.os_identity_preflight(v);require(receiver.legacy_split_absent(BASE));check_absent_setup(setup)
   with tempfile.TemporaryDirectory(prefix='b29-owned-prepare-',dir=str(CD)) as scratch:
    directory=Path(scratch);root_dir(directory,0o700);peers=cert_bundle(directory,v['certDays'])
@@ -281,14 +332,15 @@ def main():
    current()
    # Fresh actual same scope/zero rows and exact effective config again
    # immediately before any persistent bundle creation.
-   refreshed=project_legacy(selected_process_env(v['legacyExit']['api']['pid']),selected_process_env(v['legacyExit']['child']['pid']),workspace_zero(legacy),legacy_credentials())
+   verify_api_unit_config(legacy)
+   refreshed=project_legacy(verified_api_projection(v['legacyExit']['api']['pid'],v['apiConfigProvenanceDigest']),selected_process_env(v['legacyExit']['child']['pid']),workspace_zero(legacy),legacy_credentials())
    require(refreshed==legacy_values and role.verify_current_cluster_fingerprint(legacy,v['clusterFingerprint']) is True)
    current();setup.os_identity_preflight(v);check_absent_setup(setup);require(receiver.legacy_split_absent(BASE))
-   setup.fixed_write(CLAIM,wire({'revision':'b29-split-prepare-preparing.1','prepareManifestDigest':digest(raw),'prepareApprovalDigest':v['prepareApprovalDigest'],'release':v['release'],'archiveDigest':v['archiveDigest'],'artifactDigest':v['artifactDigest']}),0o400)
+   setup.fixed_write(CLAIM,wire({'revision':'b29-split-prepare-preparing.1','prepareManifestDigest':digest(raw),'prepareApprovalDigest':v['prepareApprovalDigest'],'apiConfigProvenanceDigest':v['apiConfigProvenanceDigest'],'release':v['release'],'archiveDigest':v['archiveDigest'],'artifactDigest':v['artifactDigest']}),0o400)
    proposal=write_prepared_bundle(setup,v,result,helpers,dispatcher,units,artifact,caps,current)
    current();require(absent(SETUP_APPROVAL) and absent(setup.SIGNED_STAGE_RECEIPT) and absent(setup.ROLE_RECEIPT) and absent(setup.FIRST_APPROVAL))
    receipt={'revision':'b29-split-prepare-receipt.1','status':'bundle_prepared_not_authorized','prepareManifestDigest':digest(raw),
-    'prepareApprovalDigest':v['prepareApprovalDigest'],'setupProposal':proposal,'preparedAtMs':time.time_ns()//1000000}
+    'prepareApprovalDigest':v['prepareApprovalDigest'],'apiConfigProvenanceDigest':v['apiConfigProvenanceDigest'],'setupProposal':proposal,'preparedAtMs':time.time_ns()//1000000}
    setup.fixed_write(RECEIPT,wire(receipt),0o400)
    print('split_bundle_prepared_not_authorized '+digest(wire(receipt)))
 if __name__=='__main__':
