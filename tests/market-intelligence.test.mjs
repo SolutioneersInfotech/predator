@@ -559,3 +559,37 @@ test("Astra research shares licensed technical windows, never initiates news or 
  revoked=true;await assert.rejects(ask("5m"),/forbidden/);
  assert.equal(calls,0);
 });
+
+test("authenticated Markets policy covers new workspaces without sharing XRP evidence or overriding restrictions",async t=>{
+ const signup={...policy,tenantId:undefined,audience:"authenticated"};
+ const {get,listings,calls}=await catalogueApi(t,[signup,{...policy,expiresAt:now-1}],{
+  NEWS_API_KEY:"mock",
+  TA_INTELLIGENCE_GRANTS:JSON.stringify([{...product,memberId:"m",newsName:"Bitcoin",
+   ...policy,tenantId:"restricted",expiresAt:now-1}])
+ });
+ listings.push({...listings[0],underlying:"XRP",symbol:"XRPUSD",instrumentKey:"4".repeat(64)});
+ for(const tenant of ["new","other","new"]){
+  const response=await get("XRPUSD",tenant,"5m",false);
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.technicalState,"fresh");
+  assert.equal(body.news.state,"available");
+ }
+ assert.equal(calls.history.length,2);
+ assert.deepEqual(calls.news,['"XRP"','"XRP"']);
+ assert.equal((await get("XRPUSD","t")).status,403);
+ assert.equal((await get("BTCUSD","restricted")).status,403);
+ assert.equal((await get("XRPUSD","new","1d")).status,403);
+});
+
+test("signup policy requires explicit audience and current membership",async t=>{
+ for(const row of [{...policy,audience:"authenticated"},{...policy,tenantId:"*"},{...policy,tenantId:undefined,audience:"public"}]){
+  assert.throws(()=>intelligenceRouter({TA_INTELLIGENCE_ENTITLEMENTS:JSON.stringify([row])},async()=>null,{}),/Invalid intelligence entitlements/);
+ }
+ const signup={...policy,tenantId:undefined,audience:"authenticated"};
+ const revoked=await catalogueApi(t,[signup],{},{revoked:true});
+ assert.equal((await revoked.get()).status,403);
+ const expired=await catalogueApi(t,[{...signup,expiresAt:now-1}]);
+ assert.equal((await expired.get()).status,403);
+ assert.equal(expired.calls.history.length,0);
+});

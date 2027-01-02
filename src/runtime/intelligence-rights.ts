@@ -4,7 +4,7 @@ import {intervals,type Resolution} from "../marketData/public/provider.js";
 import {provider} from "../marketData/delta/wire.js";
 
 export type Entitlement={
-    tenantId:string;provider:string;environment:"india-testnet";assetClasses:AssetClass[];
+    tenantId?:string;audience?:"authenticated";provider:string;environment:"india-testnet";assetClasses:AssetClass[];
     frames:Resolution[];expiresAt:number;analysis:boolean;display:boolean;retention:boolean;
     newsDisplay:boolean;aiProcessing:boolean;aiProviders:string[];
 };
@@ -13,10 +13,13 @@ export function entitlements(env:NodeJS.ProcessEnv):Entitlement[]{
     const invalid=()=>Error("Invalid intelligence entitlements");
     let rows:unknown;
     try{rows=JSON.parse(env.TA_INTELLIGENCE_ENTITLEMENTS??"[]");}catch{throw invalid();}
-    const fields=["tenantId","provider","environment","assetClasses","frames","expiresAt","analysis","display",
+    const fields=["tenantId","audience","provider","environment","assetClasses","frames","expiresAt","analysis","display",
         "retention","newsDisplay","aiProcessing","aiProviders"];
     if(!Array.isArray(rows)||rows.length>128||rows.some(g=>!g||Object.keys(g).some(k=>!fields.includes(k))||
-        typeof g.tenantId!=="string"||!g.tenantId||g.tenantId==="*"||g.provider!==provider||g.environment!=="india-testnet"||
+        (Object.hasOwn(g,"audience")
+            ? g.audience!=="authenticated"||Object.hasOwn(g,"tenantId")
+            : typeof g.tenantId!=="string"||!g.tenantId||g.tenantId==="*")||
+        g.provider!==provider||g.environment!=="india-testnet"||
         !Number.isSafeInteger(g.expiresAt)||!["analysis","display","retention","newsDisplay","aiProcessing"].every(k=>typeof g[k]==="boolean")||
         !Array.isArray(g.frames)||!g.frames.length||g.frames.some((f:string)=>typeof f!=="string"||!Object.hasOwn(intervals,f))||
         !Array.isArray(g.assetClasses)||!g.assetClasses.length||g.assetClasses.some((a:string)=>

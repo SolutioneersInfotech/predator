@@ -116,7 +116,7 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
             diagnostic(reason);
             return 403;
         };
-        if(!session?.permissions.includes("account.read"))return reject("account_read_required");
+        if(!session?.tenantId||!session.userId||!session.permissions.includes("account.read"))return reject("account_read_required");
         const {symbol,frame}=query,v2=query.availability==="v2",details=v2||query.availability==="v1";
         const display=v2&&header==="google-search-v2"?"google-search-v2":v2&&header==="google-search-v1";
         if(query.provider!==provider||query.environment!==environment||Object.keys(query).length!==(details?5:4)||
@@ -129,7 +129,10 @@ export function intelligenceRouter(env:NodeJS.ProcessEnv,read:(token:string)=>Pr
             g.expiresAt>now()&&g.display===true&&g.retention===true;
         const matching=pinned.filter(active);
         const exact=matching[0];
-        const tenant=policies.filter(g=>g.tenantId===session.tenantId);
+        // Select the scope before filtering expiry or frames. A narrower policy
+        // must never fall through to a broader license, even when expired.
+        const local=policies.filter(g=>g.tenantId===session.tenantId);
+        const tenant=local.length||technicalOnly?local:policies.filter(g=>g.audience==="authenticated");
         const broad=tenant.filter(g=>active(g)&&(g.analysis||g.newsDisplay));
         if(pinned.length&&matching.length!==1){
             if(matching.length>1)return reject("explicit_grant_conflict");
