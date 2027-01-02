@@ -303,6 +303,7 @@ class Retention(unittest.TestCase):
         self.enterContext(patch('sys.stderr',new_callable=io.StringIO))
         run=self.enterContext(patch('subprocess.run'))
         diagnostics=self.enterContext(patch.object(receive,'log_phase'))
+        self.enterContext(patch.object(receive,'legacy_split_absent',return_value=True))  # historical receipt behavior; mode fence tested separately
         (self.root/'maintenance.hold').touch()
         run.return_value.stdout=b'inactive'
         with self.assertRaisesRegex(SystemExit,'maintenance-held staged-only'):
@@ -335,6 +336,57 @@ class Retention(unittest.TestCase):
         self.assertEqual(out.getvalue(),'activated '+target.name+'\n')
         diagnostics.assert_called_with('activated')
 
+    def test_legacy_mode_absence_requires_exact_all_fixed_unit_proof(self):
+        absent=b'LoadState=not-found\nActiveState=inactive\nSubState=dead\nMainPID=0\nControlGroup=\nFragmentPath=\nDropInPaths=\n'
+        for module in (receive,cd):
+            with patch.object(module,'split_path_present',return_value=False),patch.object(module.subprocess,'run') as probe:
+                probe.return_value.returncode=0;probe.return_value.stdout=absent
+                self.assertTrue(module.legacy_split_absent(self.root))
+                self.assertEqual([c.args[0][-1] for c in probe.call_args_list],list(module.SPLIT_UNITS))
+                probe.return_value.stdout=absent.replace(b'MainPID=0',b'MainPID=201')
+                self.assertFalse(module.legacy_split_absent(self.root))
+                probe.return_value.stdout=b'LoadState=not-found\n'
+                self.assertFalse(module.legacy_split_absent(self.root))
+            with patch.object(module,'split_path_present',return_value=True),patch.object(module.subprocess,'run') as probe:
+                self.assertFalse(module.legacy_split_absent(self.root));probe.assert_not_called()
+        (self.root/receive.SPLIT_OWNER_MARKER).symlink_to(self.root/'missing')
+        self.assertTrue(receive.split_path_present(self.root/receive.SPLIT_OWNER_MARKER))
+        self.assertFalse(cd.legacy_split_absent(self.root))
+
+    def test_split_mode_never_falls_back_to_legacy_on_unqualified_marker(self):
+        target=self.make(1,success=False)
+        (self.root/receive.SPLIT_OWNER_MARKER).touch()
+        lock=self.enterContext(receive.acquire(self.root/'lock'))
+        with patch.object(receive,'split_owner_record',side_effect=ValueError()),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command,patch('sys.stdout',new_callable=io.StringIO) as out:
+            with self.assertRaisesRegex(SystemExit,'split owner or protected slot dispatcher unqualified'):
+                receive.activate(target.name,lock,'c'*64)
+            command.assert_not_called();self.assertEqual(out.getvalue(),'')
+        with patch.object(cd.os,'geteuid',return_value=0),patch.object(sys,'argv',['activate',target.name]),patch.object(cd,'deploy') as deploy:
+            with self.assertRaises(RuntimeError):cd.main()
+            deploy.assert_not_called()
+        with patch.object(cd,'switch') as switch,patch.object(cd,'run') as command:
+            with self.assertRaises(RuntimeError):cd.start(target)
+            with self.assertRaises(RuntimeError):cd.transfer(target,True)
+            switch.assert_not_called();command.assert_not_called()
+
+    def test_protected_split_route_fixed_dispatcher_and_retained_owner_receipt(self):
+        target=self.make(2,success=False)
+        (self.root/receive.SPLIT_OWNER_MARKER).touch()
+        lock=self.enterContext(receive.acquire(self.root/'lock'))
+        before={'revision':'b29-split-owner.1','state':'active','kernel':{'release':'a'*40,'closureDigest':'b'*64,'pid':202,'starttime':100,'lockDev':1,'lockInode':2,'cgroup':'/system.slice/tradeastra-split-kernel.service'},
+                'paper':{'release':'a'*40,'closureDigest':'b'*64},'api':{'slot':'a','release':'a'*40,'closureDigest':'b'*64},'dispatcherDigest':'d'*64}
+        after={**before,'api':{'slot':'b','release':target.name,'closureDigest':'e'*64}}
+        with patch.object(receive,'split_owner_record',side_effect=[before,after]),patch.object(receive,'trusted_split_dispatcher',return_value=True),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command,patch('sys.stdout',new_callable=io.StringIO) as out:
+            command.return_value.returncode=0;command.return_value.stdout=('activated '+target.name+'\n').encode()
+            receive.activate(target.name,lock,'c'*64)
+            command.assert_called_once()
+            self.assertEqual(command.call_args.args[0],[str(receive.SPLIT_DISPATCHER),target.name,'c'*64,str(lock.fileno())])
+            self.assertEqual(command.call_args.kwargs['pass_fds'],(lock.fileno(),));self.assertEqual(out.getvalue(),'activated '+target.name+'\n')
+        bad={**after,'kernel':{**before['kernel'],'pid':333}}
+        with patch.object(receive,'split_owner_record',side_effect=[before,bad]),patch.object(receive,'trusted_split_dispatcher',return_value=True),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command,patch('sys.stdout',new_callable=io.StringIO) as out:
+            command.return_value.returncode=0;command.return_value.stdout=('activated '+target.name+'\n').encode()
+            with self.assertRaises(ValueError):receive.activate(target.name,lock,'c'*64)
+            self.assertEqual(command.call_count,1);self.assertEqual(out.getvalue(),'')
     def test_package_cannot_assert_own_success(self):
         for name in ('cd-success','.cd-managed'):
             archive=self.root/'forged.tgz'
@@ -1052,7 +1104,7 @@ class SpotConfiguration(unittest.TestCase):
         self.assertEqual(self.events.count('stop'),1);self.assertFalse(cd.spot_marker_present())
     def test_receiver_blocks_marker_even_with_open_gate(self):
         cd.spot_marker().touch()
-        with patch.object(receive,'ROOT',self.root),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command:
+        with patch.object(receive,'ROOT',self.root),patch.object(receive,'legacy_split_absent',return_value=True),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command:
             with self.assertRaisesRegex(SystemExit,'unresolved recovery'):receive.activate(self.active.name,None)
             command.assert_not_called()
 

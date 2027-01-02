@@ -140,8 +140,8 @@ install -m 0600 "$src/receive.py" "$tmp/receive.py"
 install -m 0600 "$src/activate.py" "$tmp/activate.py"
 cd "$tmp"
 sha256sum --check <<'HASH'
-226fa0a2f777a5d890713153ab099548aad9a91643cd026185fd7d58c74a6149  receive.py
-6ccc1df33f56bb007c1adc5e9b9780f6845011d438d108c69a459bea51c5ba1b  activate.py
+ba227dbe5c1f1d072dde5b1ba4d146c5d260fc1df9e3df1c4f0fdd278421a0be  receive.py
+f2dc33bc178fa2f748555d1f9b3ab512a6c329beeb36e9404a0827656c282007  activate.py
 HASH
 /usr/bin/python3 -I -m py_compile receive.py activate.py
 install -o root -g root -m 0755 activate.py /usr/local/libexec/.tradeastra-activate.new
@@ -455,3 +455,14 @@ sudo /usr/local/libexec/tradeastra-activate --recover-spot-config
 Recovery verifies exact release/schema/gate/marker and backup SHA256SUMS; if the original config is proven unchanged (intent only), restores only the same still-valid previously approved source enabled state while original flags remain off, then reopens exact gate. For interrupted changed config under the closed gate, independently re-proves flatness, fences that same exact grant, stops services within the existing hold, restores only original root-private runtime.env bytes from verified config archive, doctor/start/reconcile, verifies original effective flag and restores prior source enabled state only if still-current exact grant; then clears exact gate. A changed/revoked/expired grant is never reenabled. Uncertain state stays held/pending; do not remove marker or gate, force restart or flatten accounts. If verified receipt had already opened the gate, recovery only checks exact effective runtime and removes marker without stopping services. No DB restore, migration ledger rewrite, source term mutation, broker credentials or new role grant. If DB scope/expiry makes recovery impossible, escalate under owner-approved maintenance; no manual gate bypass.
 
 Verify after successful receipt: both unit health and current SHA/worker owner, matching active DB histories, source exact enabled, no pending markers, gate open, LIVE disabled; authenticated spot board warming/actual coverage and independent monotonic scanner progress. Do not claim picks before 192 complete qualified hours.
+
+
+B29 split ownership requires independently reviewed protected first adoption.
+Before any split owner starts, both installed legacy helpers must include the
+same reviewed split-mode fence and the root marker must be durable. The pinned
+source hashes above identify candidate helper bytes, **not** evidence of actual
+installation or permission to activate split mode. Do not install or start a
+split dispatcher from release-local bytes or bypass the existing maintenance
+approval. Ordinary verified releases defer while split mode is unqualified;
+only a separately installed trusted slot dispatcher may later accept an exact
+API-compatible release. See B29-offline-split-privilege-plan.md.

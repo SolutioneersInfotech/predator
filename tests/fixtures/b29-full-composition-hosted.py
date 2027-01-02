@@ -9,7 +9,7 @@ assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('RUNNER_ENVIR
 repo=Path(__file__).resolve().parents[2]
 def module(name,file):
  spec=importlib.util.spec_from_file_location(name,repo/'deploy/gcp'/file);v=importlib.util.module_from_spec(spec);sys.modules[name]=v;spec.loader.exec_module(v);return v
-m=module('full_fixture_custody','kernel-host-custody.py');g=module('full_fixture_gap','staged-api-replacement.py');dynamic=module('full_fixture_dynamic','staged-root-slot-supervisor.py')
+m=module('full_fixture_custody','kernel-host-custody.py');g=module('full_fixture_gap','staged-api-replacement.py');dynamic=module('full_fixture_dynamic','staged-root-slot-supervisor.py');classifier=module('full_fixture_release','staged-split-release.py')
 prefix='b29-full-fixture-'+uuid.uuid4().hex[:12];anchor=prefix+'-pg';pgimage=prefix+':pg16';image='b29-kernel-custody-fixture:local'
 R='a'*40;N='b'*40
 vols={k:prefix+'-'+k for k in ('release','control','readiness')}
@@ -245,6 +245,17 @@ try:
   seal_artifact(ar/path.relative_to('/'),release,builds[version+'Measured'])
  a0=measure(R);a1=measure(N)
  compat0={k:a0['abi'][k] for k in ('protocols','abiContractDigest','schemaDigest')};compat1={k:a1['abi'][k] for k in compat0};assert compat0==compat1;print('full-composition-phase:sealed-artifacts',flush=True)
+ state={'revision':'b29-split-owner.1','state':'active','kernel':{'release':R,'closureDigest':a0['artifact']['digest']},
+  'paper':{'release':R,'closureDigest':a0['artifact']['digest']},'api':{'slot':'a','release':R,'closureDigest':a0['artifact']['digest']}}
+ measured={role:a0['artifact'] for role in ('kernel','paper','api')};measured['candidate']=a1['artifact']
+ abi={role:a0['abi'] for role in ('kernel','paper','api')};abi['candidate']=a1['abi']
+ candidate_plan=classifier.plan_api_slot_release(temp,state,N,measured,abi)
+ assert candidate_plan['activation']=='FORBIDDEN' and candidate_plan['fromSlot']=='a' and candidate_plan['toSlot']=='b' and candidate_plan['apiClosureDigest']==a1['artifact']['digest']
+ try:classifier.plan_api_slot_release(temp,state,R,measured,abi)
+ except classifier.UnqualifiedRelease:pass
+ else:raise RuntimeError('Unapproved kernel-directory rollback selected')
+ assert not classifier.api_only_inventories({'dist/runtime/worker.js':'old'},{'dist/runtime/worker.js':'old'},{'dist/runtime/worker.js':'changed'})
+ print('HOSTED_PROTECTED_API_SLOT_CLASSIFICATION_PASS actual_sealed_non_api_byte_equivalence exact_abi_kernel_rollback_shared_change_refused no_activation',flush=True)
  tls=certs()
  joint=['--network','container:'+a['Id'],'--pid','container:'+a['Id'],*base,*caps,*fixture]
  service_joint=['--network','container:'+a['Id'],'--pid','container:'+a['Id'],*base,'--cap-add','SETUID','--cap-add','SETGID',*fixture]

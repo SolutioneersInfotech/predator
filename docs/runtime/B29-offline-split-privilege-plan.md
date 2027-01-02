@@ -567,3 +567,47 @@ These are real fragment bytes for independent review, **not installed units**;
 the production bootstrap branch is still deliberately closed pending trusted
 root loader/approval integration. No actual supervisor unit is rendered until
 its necessary real host privileges have been independently qualified.
+
+### Protected receiver/legacy activator dual-owner fence and release routing
+
+Before any split installation, both trusted installed legacy receiver and
+activator must be updated under the existing protected release authority. A
+root-owned durable `.split-owner` marker persists from preparation through
+active ownership and rollback review. Even a missing marker is not proof of
+legacy mode: any split lock/config/runtime/unit indication (including invalid
+or dangling symlinks), loaded/transient/deleted-fragment split unit, or unknown
+fixed-unit absence proof refuses legacy actions. Normal legacy mode requires
+exact known absent properties from all fixed split units and no indicators,
+rechecked under the existing release lock. Existing legacy local admin paths
+are fenced before lifecycle work. No setter/remover or forced rollback here.
+
+The existing signed single-use receiver/OIDC maintenance gate still verifies
+and stages the complete artifact first. When the valid exact root active split
+marker exists, only a separately independently installed fixed root-owned
+slot dispatcher whose executable hash matches its protected marker may
+receive the verified target SHA+archive digest and inherited release lock.
+Missing/invalid marker, preparation/rollback hold, unapproved dispatcher or
+unknown receipt defers staged-only. There is no legacy fallback. Receiver
+accepts a split activation receipt only when the same retained kernel and
+PAPER pins and protected helper identity remain, the target API logical
+release is exact and its slot changed for a distinct release (idempotent
+same-release must preserve the exact API record). Shared `current` cannot
+authorize split mode. Real root mode marker publication, installed dispatcher
+lifecycle controller and first adoption are still unimplemented: this staged
+classifier explicitly refuses standalone activation.
+
+A conservative actual sealed-artifact classifier now compares every
+non-API byte/mode/path in source, compiled output, dependencies, contracts,
+schema and deployment helpers against both retained kernel/PAPER and current
+API lineage. Only the exact staged API composition source/emitted module
+files are excluded (required real source and emitted JS must be present),
+with independently measured full artifacts and exact ABI/schema/protocol
+content compatibility. Candidate still requires separately approved target
+unit and actual old API exit/slot re-pin. Actual sealed A/B disposable fixture
+qualifies that real API-only change and rejects shared worker changes and
+unapproved kernel-directory rollback. Ordinary kernel/PAPER/shared changes
+remain a protected deferral, not falsely reported as activated. Split
+artifact retention must separately preserve every current/previous approved
+physical owner pin; the legacy prune/activator cannot run in split mode.
+No actual host receiver/activator installation, dispatcher activation,
+provider call or order operation is made here.

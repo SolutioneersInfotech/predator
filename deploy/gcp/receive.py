@@ -2,6 +2,8 @@
 """Installed under /usr/local/sbin by root. Accept only signed, single-use releases."""
 import fcntl
 import hashlib
+import json
+import stat
 import os
 from pathlib import Path
 import re
@@ -16,6 +18,44 @@ ROOT = Path('/opt/tradeastra')
 REPO = 'SolutioneersInfotech/predator'
 REF = 'refs/heads/testing'
 WORKFLOW = REPO + '/.github/workflows/gcp-release.yml@' + REF
+
+# Fail closed before any legacy owner/lifecycle action. Presence of any split
+# indication (even a malformed/dangling symlink) is a migration/ownership
+# hold, not permission to infer the predecessor exited.
+SPLIT_UNITS=('tradeastra-split-kernel.service','tradeastra-split-api.service',
+ 'tradeastra-split-api-a.service','tradeastra-split-api-b.service',
+ 'tradeastra-split-paper.service','tradeastra-split-supervisor.service')
+SPLIT_OWNER_MARKER='.split-owner'
+def split_path_present(path):
+    try:os.lstat(path);return True
+    except FileNotFoundError:return False
+    except OSError:return True
+
+def legacy_split_absent(base):
+    indicators=(base/SPLIT_OWNER_MARKER,base/'.kernel-owner.lock',Path('/etc/tradeastra/split'),
+        Path('/run/tradeastra-control'),Path('/run/tradeastra-kernel-readiness'))
+    fragments=tuple(Path('/etc/systemd/system')/unit for unit in SPLIT_UNITS)+tuple(Path('/etc/systemd/system')/(unit+'.d') for unit in SPLIT_UNITS)
+    if any(split_path_present(p) for p in (*indicators,*fragments)):return False
+    # Missing marker alone is never proof of legacy mode. Verify that no
+    # loaded (including transient/deleted-fragment) fixed split unit exists.
+    keys=('LoadState','ActiveState','SubState','MainPID','ControlGroup','FragmentPath','DropInPaths')
+    absent=dict(LoadState='not-found',ActiveState='inactive',SubState='dead',MainPID='0',ControlGroup='',FragmentPath='',DropInPaths='')
+    try:
+        for unit in SPLIT_UNITS:
+            result=subprocess.run(['/usr/bin/systemctl','show','--no-pager',*['--property='+key for key in keys],unit],
+                stdin=subprocess.DEVNULL,capture_output=True,timeout=2,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+            if result.returncode not in (0,1) or len(result.stdout)>4096:return False
+            values={}
+            for line in result.stdout.decode('ascii').splitlines():
+                key,sep,value=line.partition('=')
+                if sep!='=' or key not in keys or key in values:return False
+                values[key]=value
+            if values!=absent:return False
+        # Installer and receiver must share the existing root release lock.
+        # Re-check durable metadata immediately before legacy admission.
+        return not any(split_path_present(p) for p in (*indicators,*fragments))
+    except Exception:return False
+
 
 def require(valid):
     if not valid:
@@ -92,12 +132,12 @@ PHASES={
     'lock','release-header','instance-zone','oidc-proof','nonce-replay',
     'disk-require-over-2-GiB','bundle-size-or-digest','archive-validation',
     'existing-release-content','staging-capacity-check-four-incomplete',
-    'activation-helper','hold-service-state','activation-receipt',
+    'activation-helper','hold-service-state','activation-receipt','split-mode-fence','split-slot-dispatch',
 }
 OUTCOMES={
     'failed','staged-only-unsafe-metadata','maintenance-held',
     'hold-state-unverified','staged-only-unresolved-recovery',
-    'activation-unconfirmed','activated',
+    'activation-unconfirmed','activated','staged-only-split-mode',
 }
 phase='lock'
 
@@ -165,12 +205,81 @@ def main():
         phase='existing-release-content' if (ROOT/sha).exists() else 'staging-capacity-check-four-incomplete'
         publish(stage,sha)
     phase='activation-helper'
-    activate(sha,lock)
+    activate(sha,lock,digest)
 
-def activate(sha,lock):
+SPLIT_DISPATCHER=Path('/usr/local/libexec/tradeastra-split-release')
+def split_owner_record():
+    # The marker is produced only by a separately approved trusted root
+    # first-adoption/lifecycle controller. Never create/clear it here.
+    path=ROOT/SPLIT_OWNER_MARKER
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        before=os.fstat(fd)
+        require(stat.S_ISREG(before.st_mode) and before.st_uid==before.st_gid==0 and stat.S_IMODE(before.st_mode)==0o600 and before.st_nlink==1 and 0<before.st_size<=8192)
+        data=os.read(fd,8193);after=os.fstat(fd);named=path.lstat()
+        require(len(data)==before.st_size and (before.st_dev,before.st_ino,before.st_mtime_ns,before.st_ctime_ns)==(after.st_dev,after.st_ino,after.st_mtime_ns,after.st_ctime_ns)==(named.st_dev,named.st_ino,named.st_mtime_ns,named.st_ctime_ns))
+    finally:os.close(fd)
+    def unique(pairs):
+        require(len({k for k,_ in pairs})==len(pairs));return dict(pairs)
+    record=json.loads(data.decode('utf8'),object_pairs_hook=unique)
+    require(type(record) is dict and set(record)=={'revision','state','kernel','paper','api','dispatcherDigest'} and record['revision']=='b29-split-owner.1' and record['state']=='active')
+    def artifact(value,keys):
+        require(type(value) is dict and set(value)==set(keys) and re.fullmatch('[a-f0-9]{40}',value['release']) and re.fullmatch('[a-f0-9]{64}',value['closureDigest']))
+    kernel,paper,api=(record[k] for k in ('kernel','paper','api'))
+    artifact(kernel,('release','closureDigest','pid','starttime','lockDev','lockInode','cgroup'))
+    artifact(paper,('release','closureDigest'))
+    artifact(api,('slot','release','closureDigest'))
+    require(type(kernel['pid']) is int and kernel['pid']>1 and all(type(kernel[k]) is int and kernel[k]>0 for k in ('starttime','lockDev','lockInode')))
+    require(kernel['cgroup']=='/system.slice/tradeastra-split-kernel.service' and api['slot'] in ('a','b') and re.fullmatch('[a-f0-9]{64}',record['dispatcherDigest']))
+    return record
+
+def trusted_split_dispatcher(digest):
+    # Fixed independently installed root helper, never execute release-local
+    # candidate bytes. Missing/mutable/hash mismatch => staged-only.
+    try:
+        require(re.fullmatch('[a-f0-9]{64}',digest))
+        for parent in (Path('/usr'),Path('/usr/local'),SPLIT_DISPATCHER.parent):
+            s=parent.lstat();require(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022)
+        fd=os.open(SPLIT_DISPATCHER,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+        try:
+            first=os.fstat(fd);require(stat.S_ISREG(first.st_mode) and first.st_uid==0 and first.st_nlink==1 and not first.st_mode&0o7022 and first.st_mode&0o100 and 0<first.st_size<=1024*1024)
+            data=os.read(fd,1024*1024+1);last=os.fstat(fd);named=SPLIT_DISPATCHER.lstat()
+            require(len(data)==first.st_size and (first.st_dev,first.st_ino,first.st_mtime_ns,first.st_ctime_ns)==(last.st_dev,last.st_ino,last.st_mtime_ns,last.st_ctime_ns)==(named.st_dev,named.st_ino,named.st_mtime_ns,named.st_ctime_ns))
+            return hashlib.sha256(data).hexdigest()==digest
+        finally:os.close(fd)
+    except Exception:return False
+
+def dispatch_split_release(sha,digest,lock):
+    global phase
+    phase='split-mode-fence'
+    try:
+        require(lock is not None and re.fullmatch('[a-f0-9]{64}',digest))
+        require(not any(split_path_present(ROOT/name) for name in ('maintenance.hold','.recovery','.rolling','.spot-config')))
+        before=split_owner_record();require(trusted_split_dispatcher(before['dispatcherDigest']))
+    except Exception:reject('staged-only-split-mode','failed staged-only '+sha+' split owner or protected slot dispatcher unqualified')
+    phase='split-slot-dispatch'
+    result=subprocess.run([str(SPLIT_DISPATCHER),sha,digest,str(lock.fileno())],stdout=subprocess.PIPE,
+        env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},pass_fds=(lock.fileno(),))
+    if result.returncode:reject('activation-unconfirmed','failed split activation unconfirmed. Existing owner remains protected; inspect trusted slot dispatcher')
+    phase='activation-receipt'
+    after=split_owner_record()
+    # Exact retained kernel and PAPER, protected helper identity, independently
+    # admitted target API and no recovery metadata. Never fall back to legacy.
+    require(result.stdout==('activated '+sha+'\n').encode() and after['kernel']==before['kernel'] and after['paper']==before['paper'] and
+        after['dispatcherDigest']==before['dispatcherDigest'] and after['api']['release']==sha and
+        (after['api']==before['api'] if before['api']['release']==sha else after['api']['slot']!=before['api']['slot']) and
+        not any(split_path_present(ROOT/name) for name in ('maintenance.hold','.recovery','.rolling','.spot-config')))
+    log_phase('activated');print('activated '+sha)
+
+def activate(sha,lock,digest=None):
     global phase
     phase='activation-helper'
     print('verified-staged '+sha,file=sys.stderr,flush=True)
+    if split_path_present(ROOT/SPLIT_OWNER_MARKER):
+        return dispatch_split_release(sha,digest,lock)
+    phase='split-mode-fence'
+    if not legacy_split_absent(ROOT):reject('staged-only-split-mode','failed staged-only '+sha+' legacy owner mode unverified')
+    phase='activation-helper'
     if (ROOT/'.spot-config').is_symlink() or (ROOT/'maintenance.hold').is_symlink() or (ROOT/'.recovery').is_symlink():
         reject('staged-only-unsafe-metadata','failed staged-only unsafe maintenance metadata')
     if (ROOT/'maintenance.hold').exists():
