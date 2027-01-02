@@ -495,8 +495,8 @@ try{
   composedServer.listen(0,"127.0.0.1");await once(composedServer,"listening");
   base="http://127.0.0.1:"+composedServer.address().port;
   const unsupportedSnapshot=await post("/api/v1/snapshots",{subscription:{topic:"risk.decision",scope:{tenantId:a.tenantId,accountId:a.accounts.PAPER,mode:"PAPER"}}},csrf);
-  assert.equal(unsupportedSnapshot.status,403);assert.equal((await unsupportedSnapshot.json()).code,"unsupported_combination");
-  const missingSnapshot=await get("/api/v1/snapshots/"+randomUUID());assert.equal(missingSnapshot.status,410);assert.equal((await missingSnapshot.json()).code,"cursor_expired");
+  assert.equal(unsupportedSnapshot.status,403);const rejectedSnapshot=await unsupportedSnapshot.json();assert.equal(rejectedSnapshot.code,"request_rejected");assert.equal(rejectedSnapshot.status,403);assert.equal(Object.hasOwn(rejectedSnapshot,"snapshotId"),false);
+  const missingSnapshot=await get("/api/v1/snapshots/"+randomUUID());assert.equal(missingSnapshot.status,410);const expiredSnapshot=await missingSnapshot.json();assert.equal(expiredSnapshot.code,"request_rejected");assert.equal(expiredSnapshot.status,410);assert.equal(Object.hasOwn(expiredSnapshot,"items"),false);
   const nextTicket=async()=>{const response=await post("/api/v1/ws-tickets",{},csrf);assert.equal(response.status,200);return (await response.json()).ticket;};
   const boundedOnce=(target,event)=>once(target,event,{signal:AbortSignal.timeout(8000)});
   const wsOpen=async ticket=>{
