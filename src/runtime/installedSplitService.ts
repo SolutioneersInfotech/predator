@@ -10,7 +10,6 @@ import {validateSplitKernelProfile,validateSplitApiProfile,validateSplitPaperPro
 import {validateKernelOwnerPin,type KernelOwnerPin} from "./kernelOwnerReceipt.js";
 import {crossUidPath,type CrossUidCustody} from "./testnetCrossUidPath.js";
 import type {PrivateTestnetPeers} from "./testnetControlApi.js";
-import {createIndependentKernelEntrypoint,prepareIndependentApiEntrypoint,prepareIndependentApiEntrypointWithInstalledNews,createIndependentPaperEntrypoint} from "./stagedSplitEntrypoint.js";
 import {validateInstalledApiNewsProfile} from "./installedApiNewsProfile.js";
 type SlotRole="kernel"|"paper"|"api-a"|"api-b";
 type Role="kernel"|"paper"|"api";
@@ -136,6 +135,10 @@ async function main(){
  const slot=arg as SlotRole,config=installedEnvelope(slot),{identity,expected,profile}=config;
  require(process.argv[1]==="/opt/tradeastra/"+identity.release+"/dist/runtime/installedSplitService.js");
  require(process.getuid?.()===identity.uid&&process.geteuid?.()===identity.uid&&process.getgid?.()===identity.gid&&process.getegid?.()===identity.gid&&process.getgroups?.().every(g=>g===identity.gid));
+ // No real runtime/factory import until the explicit fixed protected FD,
+ // path and process identity have all qualified. Unprotected invocation
+ // refuses without starting transport/DB/issuer code or its dependencies.
+ const {createIndependentKernelEntrypoint,prepareIndependentApiEntrypoint,prepareIndependentApiEntrypointWithInstalledNews,createIndependentPaperEntrypoint}=await import("./stagedSplitEntrypoint.js");
  const stop=new AbortController(),signal=stop.signal,interrupt=()=>stop.abort();
  process.once("SIGTERM",interrupt);process.once("SIGINT",interrupt);
  try{

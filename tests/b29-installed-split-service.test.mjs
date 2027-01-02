@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
 import {spawnSync} from "node:child_process";
+import {existsSync} from "node:fs";
 import {attestSplitConfiguration} from "../src/runtime/splitConfigAttestation.ts";
 import {validateInstalledApiNewsProfile} from "../src/runtime/installedApiNewsProfile.ts";
 import {decodeInstalledSplitProfile} from "../src/runtime/installedSplitService.ts";
@@ -79,6 +80,11 @@ test("invalid scope, privilege, wildcard, extra providers/keys and budget are de
  assert.throws(()=>attestSplitConfiguration(changed),/Split configuration rejected/);
 });
 test("actual standalone installed entrypoint refuses unprotected launch without FD9 before runtime",()=>{
- const result=spawnSync(process.execPath,["--import","tsx","src/runtime/installedSplitService.ts","api-a"],{env:{PATH:process.env.PATH??"",UV_THREADPOOL_SIZE:"2"},encoding:"utf8",timeout:10000});
+ // Mandatory normal build precedes this actual standalone executable test.
+ // A killed/timed-out child is not proof of denial.
+ assert.ok(existsSync("dist/runtime/installedSplitService.js"),"Run the normal npm run build before the installed executable acceptance test");
+ const result=spawnSync(process.execPath,["--max-old-space-size=160","--v8-pool-size=2","dist/runtime/installedSplitService.js","api-a"],{env:{PATH:process.env.PATH??"",UV_THREADPOOL_SIZE:"2"},encoding:"utf8",timeout:10000});
+ assert.equal(result.error?.code,undefined,"Standalone child spawn failure");
+ assert.equal(result.signal,null,"Standalone child was terminated instead of refusing");
  assert.equal(result.status,1);assert.equal(result.stdout.trim(),"");assert.equal(result.stderr.trim(),"tradeastra_split_role_unavailable");
 });
