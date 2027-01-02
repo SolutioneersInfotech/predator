@@ -127,7 +127,22 @@ class StagedApiReplacement:
                 require(mono()<receipt['expiresMonoMs'])
                 return json.dumps(receipt,separators=(',',':'),sort_keys=True).encode('utf8')
             require(self._state in ('before_exit','repinned'))
-            if self._state=='before_exit':self._window('before_exit')
+            if self._state=='before_exit':
+                # A valid challenge may straddle the physically completed old
+                # API exit. Revalidate the same preapproved window at both
+                # custody checks, never reuse the now-absent old API pin.
+                # Any incomplete exit, mismatch or expired window still
+                # rejects; a retained receipt is never minted on exact D.
+                def current():
+                    try:self.verify_current_receipt_authority()
+                    except ReplacementIOWait:raise custody.KernelIOWait() from None
+                    require(self._state in ('before_exit','gap'))
+                wire=custody._issue_paper_readiness_with_custody(self._expected,connection,current)
+                current()
+                if self._state=='before_exit':return wire
+                receipt=json.loads(wire);receipt['expiresMonoMs']=min(receipt['expiresMonoMs'],self._deadline)
+                require(mono()<receipt['expiresMonoMs'])
+                return json.dumps(receipt,separators=(',',':'),sort_keys=True).encode('utf8')
             return custody.issue_paper_readiness(self._expected,self._measured,connection)
         except custody.KernelIOWait:raise ReplacementIOWait() from None
         except ReplacementIOWait:raise

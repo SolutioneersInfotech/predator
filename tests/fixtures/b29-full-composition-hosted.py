@@ -120,6 +120,17 @@ def identity(v,anchor_v,role,release):
  assert p['cwd']==(st.st_dev,st.st_ino) and st.st_uid==0
  return {k:p[k] for k in ('pid','starttime','cgroup','cwd','exe')}
 def mono():return time.monotonic_ns()//1_000_000
+# Only prior to any PAPER consumer or scan publication. Exact typed D is
+# already fully classified by custody; unknown/mismatch fails immediately.
+def verify_startup_responsive(expected,measured):
+ deadline=mono()+2000
+ while True:
+  try:m._verify_current_readiness_owner(expected,measured);return
+  except m.KernelIOWait:
+   remaining=deadline-mono()
+   if remaining<=0:raise
+   time.sleep(min(.05,remaining/1000))
+   if mono()>=deadline:raise
 class FixtureWriter:
  # Actual production root writer is NOT reconfigured; this adapter only
  # writes inside exact owned fixture volumes exposed through pinned /proc.
@@ -520,7 +531,7 @@ writeFileSync("/fixture/prepare-output/result.json",JSON.stringify(result),{flag
  expected={'release':R,'closureDigest':a0['artifact']['digest'],'kernelUid':2101,'socketGid':2103,'kernel':kp,'lockFd':7,'lockIdentity':li}
  publisher=Publisher(kernel,a,expected,a0['artifact']);publisher.start_physical();wait_marker(kn,'full-kernel-ready');print('full-composition-phase:actual-kernel',flush=True)
  service('api',an,R,a0['artifact']);wait_marker(an,'full-api-awaiting-admission')
- api=info(an);ap=identity(api,a,'api',R);expected.update(apiUid=2102,api=ap);m._verify_current_readiness_owner(expected,a0['artifact'])
+ api=info(an);ap=identity(api,a,'api',R);expected.update(apiUid=2102,api=ap);verify_startup_responsive(expected,a0['artifact'])
  publisher.admit(api,ap,R,a0['artifact']['digest']);publisher.start_scan();wait_marker(an,'full-api-ready');print('full-composition-phase:actual-api',flush=True)
  pin={'release':R,'closureDigest':a0['artifact']['digest'],'kernelPid':local(kernel),'kernelStartTime':str(kp['starttime']),'lockDev':str(li[0]),'lockInode':str(li[1]),'paperUid':2105,'paperGid':2104}
  approval={'revision':'b29-independent-api-repin.1','kernelRelease':R,'kernelClosureDigest':a0['artifact']['digest'],'apiRelease':N,'apiClosureDigest':a1['artifact']['digest'],'apiFragmentDigest':hashlib.sha256(b'disposable-compiled-api-unit').hexdigest(),'apiUid':2102,**compat0}

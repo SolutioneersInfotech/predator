@@ -67,6 +67,67 @@ class RetainedKernelIOWait(unittest.TestCase):
         with patch.object(self.r.custody,'prove_physical_exit'),patch.object(self.r.custody,'_verify_current_physical_kernel',side_effect=self.r.custody.Unverified):
             with self.assertRaises(self.r.ReplacementRejected):window.verify_retained_scan_authority()
             self.assertEqual(window._state,'closed')
+    def test_exact_peer_challenge_crossing_preapproved_old_physical_exit(self):
+        # Owned socketpair; real challenge framing/nonce/peer credentials and
+        # monotonic deadline. Only the external physical proof is a controlled
+        # disposable fixture: the old API changes state after receiving the
+        # challenge, never before. No provider, live host or actual workload.
+        import socket,struct,threading
+        for outcome in ('steady','complete','incomplete','foreign','io_wait','expired'):
+            with self.subTest(outcome=outcome):
+                before_exit=threading.Event();answered=threading.Event()
+                window=self.r.StagedApiReplacement.__new__(self.r.StagedApiReplacement)
+                expected={**self.expected,'kernel':{**self.k,'pid':os.getpid()},'kernelUid':os.getuid(),'socketGid':os.getgid()}
+                window._state='before_exit';window._expected=expected;window._measured=self.measured
+                window._old=self.a;window._handle=None;window._deadline=self.r.mono()+2000
+                def old_current(*_):
+                    if before_exit.is_set():raise self.r.custody.Unverified()
+                def old_exit(*_):
+                    if not before_exit.is_set() or outcome=='incomplete':raise self.r.custody.Unverified()
+                def kernel_current(*_):
+                    if outcome=='foreign':raise self.r.custody.Unverified()
+                    if outcome=='io_wait':raise self.r.custody.KernelIOWait()
+                def answer(client):
+                    def read(n):
+                        data=b''
+                        while len(data)<n:
+                            part=client.recv(n-len(data))
+                            if not part:raise EOFError()
+                            data+=part
+                        return data
+                    with client:
+                        client.settimeout(2)
+                        challenge=json.loads(read(struct.unpack('!I',read(4))[0]))
+                        if outcome!='steady':before_exit.set()
+                        if outcome=='expired':window._deadline=self.r.mono()
+                        answered.set()
+                        observed=self.r.mono()
+                        body=json.dumps({**challenge,'scanMonoMs':observed,'observedMonoMs':observed},separators=(',',':')).encode()
+                        client.sendall(struct.pack('!I',len(body))+body)
+                server,client=socket.socketpair(socket.AF_UNIX,socket.SOCK_STREAM)
+                try:
+                    with patch.object(self.r.custody,'_verify_current_readiness_owner',side_effect=old_current),patch.object(self.r.custody,'prove_physical_exit',side_effect=old_exit) as exit_proof,patch.object(self.r.custody,'_verify_current_physical_kernel',side_effect=kernel_current):
+                        worker=threading.Thread(target=answer,args=(client,));worker.start()
+                        with server:
+                            if outcome in ('steady','complete'):
+                                receipt=json.loads(window.issue(server))
+                                self.assertEqual(window._state,'gap' if outcome=='complete' else 'before_exit')
+                                self.assertEqual(receipt['kernelPid'],expected['kernel']['pid'])
+                                self.assertLessEqual(receipt['expiresMonoMs'],window._deadline)
+                                self.assertLessEqual(receipt['expiresMonoMs'],receipt['issuedMonoMs']+1500)
+                                self.assertGreater(receipt['expiresMonoMs'],self.r.mono())
+                                if outcome=='complete':self.assertGreaterEqual(exit_proof.call_count,1)
+                                else:exit_proof.assert_not_called()
+                            elif outcome=='io_wait':
+                                with self.assertRaises(self.r.ReplacementIOWait):window.issue(server)
+                            else:
+                                with self.assertRaises(self.r.ReplacementRejected):window.issue(server)
+                                self.assertNotEqual(window._state,'gap')
+                        worker.join(3);self.assertFalse(worker.is_alive());self.assertTrue(answered.is_set())
+                finally:
+                    server.close();client.close();window.close()
+                    if 'worker' in locals():worker.join(3)
+
     def test_unchanged_original_receipt_only_and_expired_rejected(self):
         now=20000;boot='00000000-0000-0000-0000-000000000001'
         value={'revision':'b29-kernel-owner-receipt.1','release':'a'*40,'closureDigest':'b'*64,'kernelPid':123,'kernelStartTime':'456','lockDev':'1','lockInode':'2','bootId':boot,'scanMonoMs':19500,'issuedMonoMs':19700,'expiresMonoMs':20200,'nonce':'e'*64}
