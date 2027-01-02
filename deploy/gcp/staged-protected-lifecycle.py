@@ -19,7 +19,7 @@ def wire(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode()
 def stamp(s):return (s.st_dev,s.st_ino,s.st_uid,s.st_gid,s.st_mode,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
 def monotonic():return time.monotonic_ns()//1_000_000
 PHASES={
- 'first-adoption':('preparing','legacy-restart-fence-verified','legacy-flat-drain-verified','backup-verified','legacy-stop-admitted','legacy-exited','split-start-admitted','split-verified','rehearsed'),
+ 'first-adoption':('preparing','legacy-restart-fence-verified','legacy-flat-drain-verified','backup-verified','legacy-stop-admitted','legacy-exited','legacy-persistent-masks-verified','split-start-admitted','split-aux-start-admitted','split-verified','rehearsed'),
  'api-slot':('preparing','gap-preapproved','old-stop-admitted','old-exited','target-start-admitted','target-repinned','target-admission-published','target-health-verified','rehearsed')}
 class ProtectedModeJournal:
  """Fixed root marker, exclusive existing release flock and exact atomic
@@ -90,6 +90,22 @@ class ProtectedModeJournal:
   phases=PHASES[current['kind']];i=phases.index(current['phase']);require(i+1<len(phases) and phases[i+1]==phase)
   next_value={**current,'state':'rehearsed' if phase=='rehearsed' else current['state'],'phase':phase}
   self.compare_replace(current,next_value)
+
+ def advance_installed_auxiliary(self,dispatch,expected,measured,selectors):
+  # Actual future root controller only: bind dynamically observed physical
+  # kernel pin after its independently authorized start. The prior root
+  # kernel selector must remain exact, the other two approved profile hashes
+  # are created only after this physical identity is known.
+  current=self.record;require(not self.fixture and isinstance(dispatch,dynamic.control.RootDispatchAuthority) and dispatch.claimed and dispatch.verify()==current['request'])
+  require(current['kind']=='first-adoption' and current['state']=='preparing' and current['phase']=='split-start-admitted')
+  plan=current['plan'];proof=plan['installedBootstrap']
+  require(proof['scope']=='protected_first_adoption.1' and proof['kernelOwner'] is None and set(proof['selectors'])=={'kernel'})
+  require(type(selectors) is dict and set(selectors)=={'kernel','paper','api-a'} and selectors['kernel']==proof['selectors']['kernel'] and all(hexv(v,64) for v in selectors.values()))
+  require(expected['release']==current['request']['release'] and expected['closureDigest']==plan['artifactDigest'])
+  custody._verify_current_physical_kernel(expected,measured)
+  owner={k:expected[k] for k in ('release','closureDigest','kernelUid','socketGid','kernel','lockFd','lockIdentity')}
+  new_plan={**plan,'installedBootstrap':{**proof,'selectors':dict(selectors),'kernelOwner':json.loads(wire(owner))}}
+  self.compare_replace(current,{**current,'phase':'split-aux-start-admitted','plan':new_plan});dispatch.verify();custody._verify_current_physical_kernel(expected,measured)
  def hold(self):
   # Failure preserves exact last admitted operation; no implicit rollback,
   # no active marker even when the previous process may still be running.
@@ -170,7 +186,11 @@ def rehearse_first_adoption(journal,request,approval,host):
   host.verified_backup();journal.advance('backup-verified')
   journal.advance('legacy-stop-admitted');host.stop_legacy()
   host.prove_legacy_physical_exit();journal.advance('legacy-exited')
-  journal.advance('split-start-admitted');host.start_exact_split_roles()
+  # The pre-stop ordinary HOLD condition/fence is distinct; permanent
+  # masks can be installed/verified only after actual physical old exit.
+  host.install_and_verify_legacy_masks();journal.advance('legacy-persistent-masks-verified')
+  journal.advance('split-start-admitted');host.start_exact_kernel();host.verify_kernel_pin()
+  journal.advance('split-aux-start-admitted');host.start_exact_auxiliary_roles()
   host.verify_split_readiness();journal.advance('split-verified');journal.advance('rehearsed')
   return {'status':'rehearsed','activation':'FORBIDDEN'}
  except Exception:

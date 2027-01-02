@@ -9,6 +9,8 @@ def module(name,file):
 custody=module('b29_dynamic_custody','kernel-host-custody.py')
 replacement=module('b29_dynamic_replacement','staged-api-replacement.py')
 unit_policy=module('b29_dynamic_effective_unit','staged-unit-independence.py')
+control=module('b29_root_control_channel','staged-root-control-channel.py')
+installed_bootstrap=module('b29_dynamic_installed_bootstrap','installed-split-bootstrap.py')
 def require(ok):custody.require(ok)
 def mono():return time.monotonic_ns()//1_000_000
 def verify_retained_scan_receipt(expected,measured,window,wire):
@@ -110,6 +112,23 @@ class DynamicRootReadinessSupervisor(custody.RootReadinessSupervisor):
                 if self.window is not None:self.window.close();self.window=None
                 self.last_wire=None
 
+
+def initial_marker_policy(marker,request,approval,expected,api_measured):
+    require(type(marker) is dict and set(marker)=={'revision','state','kind','phase','request','plan','prior'} and marker['revision']=='b29-protected-lifecycle.1' and marker['state']=='preparing' and marker['kind']=='first-adoption' and marker['phase']=='split-aux-start-admitted' and marker['prior'] is None and marker['request']==request)
+    require(type(approval) is dict and set(approval)=={'revision','slot','release','closureDigest','fragmentDigest','apiUid','port','timeoutStop','approvalDigest'} and approval['revision']=='b29-initial-slot-admission.1' and approval['slot']=='a' and approval['approvalDigest']==request['approvalDigest'])
+    require(approval['release']==request['release']==expected['release'] and approval['closureDigest']==expected['closureDigest'] and approval['apiUid']==expected['apiUid'] and expected['api']['cgroup']=='/system.slice/tradeastra-split-api-a.service')
+    require(type(marker['plan']) is dict and marker['plan'].get('artifactDigest')==approval['closureDigest'])
+    plan=marker['plan'].get('installedBootstrap')
+    require(type(plan) is dict and set(plan)=={"revision","scope","approvalDigest","selectors","supervisorFragmentDigest","legacyFenceDigest","legacyExit","kernelOwner"} and plan.get('revision')=='b29-installed-bootstrap-approval.1' and plan.get('scope')=='protected_first_adoption.1' and plan.get('approvalDigest')==request['approvalDigest'] and type(plan.get('selectors')) is dict and set(plan['selectors'])=={'kernel','paper','api-a'})
+    legacy=plan['legacyExit'];require(type(legacy) is dict and set(legacy)==set(installed_bootstrap.LEGACY_CGROUPS))
+    for role,cgroup in installed_bootstrap.LEGACY_CGROUPS.items():
+        p=legacy[role];require(type(p) is dict and set(p)=={'pid','starttime','cgroup'} and type(p['pid']) is int and p['pid']>1 and type(p['starttime']) is int and p['starttime']>0 and p['cgroup']==cgroup)
+    require(len({p['pid'] for p in legacy.values()})==3 and re.fullmatch('[a-f0-9]{64}',approval['fragmentDigest']) and type(approval['port']) is int and 1024<=approval['port']<=65535 and re.fullmatch('[1-9][0-9]{0,2}s',approval['timeoutStop']))
+    physical={k:expected[k] for k in ('release','closureDigest','kernelUid','socketGid','kernel','lockFd','lockIdentity')}
+    require(plan.get('kernelOwner')==json.loads(json.dumps(physical)) and re.fullmatch('[a-f0-9]{64}',plan['selectors']['api-a']) and type(plan.get('legacyExit')) is dict and re.fullmatch('[a-f0-9]{64}',plan['legacyFenceDigest']) and re.fullmatch('[a-f0-9]{64}',plan['supervisorFragmentDigest']))
+    require(api_measured['format']=='tradeastra-kernel-full-artifact-v1' and api_measured['release']==approval['release'] and api_measured['digest']==approval['closureDigest'] and custody.integer(api_measured['entries']) and api_measured['entries']>0 and custody.integer(api_measured['bytes']) and api_measured['bytes']>0)
+    return plan['selectors']['api-a']
+
 API_ADMISSION_FILE='api-admission.json'
 def port_closed_from_tables(port,tables):
     """Bounded fail-closed read of exact kernel TCP listener inventory."""
@@ -184,6 +203,57 @@ class RootSlotApiAdmission:
             # reverify exact physical/current identities and root-owned stamp.
             require(custody.capture_staged_api_slot_pin(slot,release,fragment_digest,expected['apiUid'],expected['socketGid'])==pin)
             custody._verify_current_readiness_owner(expected,kernel_measured)
+        except Exception:
+            try:self._withdraw()
+            except Exception:pass
+            raise
+        finally:
+            if fd is not None:os.close(fd)
+            if temp_id is not None:
+                st=d.entry(tmp)
+                if st is not None and custody.pair(st)==temp_id and stat.S_ISREG(st.st_mode):os.unlink(tmp,dir_fd=d.fd)
+            self._busy.release()
+
+    def admit_initial(self,dispatch,scan,expected,kernel_measured,approval,api_measured):
+        """First installed slot-a only, distinct from compatible re-pin.
+        The claimed authentic signed root control session must remain live,
+        preparing auxiliary phase and exact physical kernel/API proven.
+        Existing active/replacement/fixture mode can never use this method.
+        """
+        require(os.geteuid()==0 and isinstance(dispatch,control.RootDispatchAuthority) and dispatch.claimed and not dispatch.control.fixture and isinstance(scan,DynamicRootReadinessSupervisor) and scan.window is None and not self.closed and self.current is None and self._busy.acquire(blocking=False))
+        d=self.directory;tmp='.api-admission-'+secrets.token_hex(16);fd=None;temp_id=None
+        def authority(closed_port):
+            request=dispatch.verify()
+            current,stamp_now=control.read_protected(Path('/opt/tradeastra/.split-owner'),32768)
+            require(current==marker and stamp_now==marker_stamp)
+            selector_digest=initial_marker_policy(current,request,approval,expected,api_measured)
+            installed=marker['plan']['installedBootstrap'];installed_bootstrap.verify_legacy_fence(installed);installed_bootstrap.verify_legacy_exit(installed,custody);installed_bootstrap.verify_supervisor(installed,custody)
+            require(scan._busy.acquire(blocking=False))
+            try:
+                require(not scan.closed and scan.window is None and scan.expected==expected and scan.measured==kernel_measured and scan.last_wire is not None)
+                scan.publication._same_target();require(scan.publication.current is not None)
+                verify_retained_scan_receipt(expected,kernel_measured,None,scan.last_wire)
+                scan.publication._same_target()
+            finally:scan._busy.release()
+            require(custody._root_file_digest('/etc/tradeastra/split/api-a.selection.json')==selector_digest)
+            require(unit_policy.read_fixed_effective_role('api-a',approval['release'],approval['timeoutStop'])['activation']=='FORBIDDEN')
+            pin=custody.capture_staged_api_slot_pin('a',approval['release'],approval['fragmentDigest'],expected['apiUid'],expected['socketGid'])
+            require(pin==expected['api']);custody._verify_current_readiness_owner(expected,kernel_measured)
+            if closed_port:verify_api_port_closed(approval['port'])
+            return pin
+        try:
+            marker,marker_stamp=control.read_protected(Path('/opt/tradeastra/.split-owner'),32768)
+            pin=authority(True);self._same_target();now=mono()
+            wire=json.dumps({'revision':'b29-api-admission.1','release':approval['release'],'closureDigest':api_measured['digest'],'pid':pin['pid'],'starttime':str(pin['starttime']),
+                'issuedMonoMs':now,'expiresMonoMs':now+1500,'nonce':secrets.token_hex(32)},separators=(',',':'),sort_keys=True).encode()
+            fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_WRONLY|os.O_CLOEXEC,0o600,dir_fd=d.fd);temp_id=custody.pair(os.fstat(fd))
+            with os.fdopen(os.dup(fd),'wb') as out:out.write(wire);out.flush()
+            os.fchown(fd,0,d.gid);os.fchmod(fd,0o640);os.fsync(fd)
+            st=os.fstat(fd);named=d.entry(tmp);require(custody._receipt_file(st,d.gid) and named is not None and custody.pair(named)==temp_id)
+            authority(True);self._same_target();require(mono()<now+1500)
+            os.replace(tmp,API_ADMISSION_FILE,src_dir_fd=d.fd,dst_dir_fd=d.fd)
+            self.current=custody._receipt_stamp(os.fstat(fd));temp_id=None;os.fsync(d.fd);self._same_target()
+            require(authority(False)==pin)
         except Exception:
             try:self._withdraw()
             except Exception:pass

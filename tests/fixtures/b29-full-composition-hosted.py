@@ -499,6 +499,85 @@ try:
    except ValueError:pass
    else:raise RuntimeError('Consumed signed dispatch proof overwritten')
   print('HOSTED_PROTECTED_DISPATCH_BINDING_PASS actual_root_nonce_inode_exact_archive_receiver_lock_replay_refused disposable_approval_only',flush=True)
+  control=lifecycle.dynamic.control
+  (temp/'fixture-root-control').mkdir(mode=0o700)
+  root_control=control.RootControlServer(0,prior['dispatcherDigest'],fixture_root=temp);root_control.listener.settimeout(3)
+  # Direct owned subprocess rather than fork in a process with heartbeat
+  # threads. Original root receiver is still its actual parent.
+  client_code='import sys,json,os,socket,array,importlib.util;sp=importlib.util.spec_from_file_location("owned_root_control_client",sys.argv[1]);m=importlib.util.module_from_spec(sp);sp.loader.exec_module(m);payload=json.loads(sys.argv[3]);fd=int(sys.argv[4]);extra=sys.argv[5]=="yes"\ntry:\n if extra:\n  with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as sock:\n   sock.connect(sys.argv[2]+"/fixture-root-control/root-slot-control.sock");anc=array.array("i",[fd,fd]);sock.sendmsg([m.wire(payload)],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,anc)]);sock.settimeout(3);assert sock.recv(2049)==b""\n  sys.exit(12)\n value=m.send_request(sys.argv[2]+"/fixture-root-control/root-slot-control.sock",payload,fd,fixture_root=sys.argv[2]);sys.exit(0 if value=={"revision":"b29-root-slot-response.1","status":"staged_only"} else 11)\nexcept Exception:sys.exit(12)'
+  def wait_owned(child,expected_status):
+   try:status=child.wait(timeout=6)
+   except subprocess.TimeoutExpired:
+    child.kill();child.wait();raise RuntimeError('Owned disposable control child timeout')
+   assert status==expected_status
+  control_children=[]
+  def child_request(payload,descriptor,expected_status,extra=False):
+   child=subprocess.Popen([sys.executable,'-B','-c',client_code,str(repo/'deploy/gcp/staged-root-control-channel.py'),str(temp),json.dumps(payload,separators=(',',':')),str(descriptor),'yes' if extra else 'no'],
+    pass_fds=(descriptor,),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env={'PATH':'/usr/bin:/bin','GITHUB_ACTIONS':'true','RUNNER_ENVIRONMENT':'github-hosted','B29_HOSTED_FIXTURE':'1'});control_children.append(child);return child
+  def reject_control(payload,descriptor,extra=False):
+   before=root_control.accepted_count;child=child_request(payload,descriptor,12,extra)
+   try:unexpected_conn,unexpected_authority=root_control.accept_once()
+   except Exception:pass
+   else:
+    unexpected_authority.close();unexpected_conn.close();raise RuntimeError('Unqualified root control request accepted')
+   wait_owned(child,12);assert root_control.accepted_count==before+1
+  try:
+   payload={'revision':'b29-root-slot-control.1',**request}
+   child=child_request(payload,lifecycle_lock,0)
+   conn,authority=root_control.accept_once()
+   assert authority.claimed and authority.verify()==request and authority.receiver==os.getpid()
+   # No initial production API admission may use the disposable control
+   # channel even if all caller-provided shape values pretend active.
+   try:lifecycle.dynamic.RootSlotApiAdmission.admit_initial(object(),authority,{}, {}, {}, {}, {})
+   except lifecycle.dynamic.custody.Unverified:pass
+   else:raise RuntimeError('Synthetic control promoted to installed admission')
+   root_control.reply_staged_only(conn,authority);wait_owned(child,0)
+   reject_control(payload,lifecycle_lock)
+   second={**request,'approvalDigest':uuid.uuid4().hex+uuid.uuid4().hex}
+   write_metadata(receiver.NONCE_DIRECTORY/second['approvalDigest'],b'')
+   with os.fdopen(os.dup(lifecycle_lock),'r+') as held:receiver.record_split_dispatch_proof(second['approvalDigest'],N,second['archiveDigest'],held)
+   second_payload={'revision':'b29-root-slot-control.1',**second}
+   wrong=os.open(temp/'fixture-release.lock',os.O_RDWR|os.O_NOFOLLOW)
+   try:reject_control(second_payload,wrong)
+   finally:os.close(wrong)
+   reject_control({**second_payload,'archiveDigest':'0'*64},lifecycle_lock)
+   reject_control(second_payload,lifecycle_lock,extra=True)
+   assert not (receiver.NONCE_DIRECTORY/(second['approvalDigest']+'.slot-claim')).exists()
+   child=child_request(second_payload,lifecycle_lock,0)
+   conn,authority=root_control.accept_once();assert authority.verify()==second
+   root_control.reply_staged_only(conn,authority);wait_owned(child,0)
+  finally:
+   root_control.close()
+   for child in control_children:
+    if child.poll() is None:child.kill();child.wait()
+  print('HOSTED_ROOT_CONTROL_FD_PASS actual_root_peer_parent_signed_nonce_exact_held_flock_scm_rights wrong_fd_digest_extra_fd_replay_refused staged_only',flush=True)
+  # Initial API-admission marker policy: separate initial slot-a/actual
+  # kernel pin scope; no fixture's claimed success, active marker or repin
+  # can manufacture an installed startup admission.
+  ip={**expected,'api':{**expected['api'],'cgroup':'/system.slice/tradeastra-split-api-a.service'}}
+  physical={k:ip[k] for k in ('release','closureDigest','kernelUid','socketGid','kernel','lockFd','lockIdentity')}
+  first_request={'release':R,'archiveDigest':a0['artifact']['digest'],'approvalDigest':'7'*64}
+  first_approval={'revision':'b29-initial-slot-admission.1','slot':'a','release':R,'closureDigest':a0['artifact']['digest'],'fragmentDigest':'8'*64,'apiUid':2102,'port':3000,'timeoutStop':'10s','approvalDigest':'7'*64}
+  first_plan={'artifactDigest':a0['artifact']['digest'],'installedBootstrap':{'revision':'b29-installed-bootstrap-approval.1','scope':'protected_first_adoption.1','approvalDigest':'7'*64,
+   'selectors':{'kernel':'1'*64,'paper':'2'*64,'api-a':'3'*64},'kernelOwner':json.loads(json.dumps(physical)),'legacyExit':{role:{'pid':300+i,'starttime':20+i,'cgroup':cgroup} for i,(role,cgroup) in enumerate(lifecycle.dynamic.installed_bootstrap.LEGACY_CGROUPS.items())},'legacyFenceDigest':'4'*64,'supervisorFragmentDigest':'5'*64}}
+  first_marker={'revision':'b29-protected-lifecycle.1','state':'preparing','kind':'first-adoption','phase':'split-aux-start-admitted','request':first_request,'prior':None,'plan':first_plan}
+  assert lifecycle.dynamic.initial_marker_policy(first_marker,first_request,first_approval,ip,a0['artifact'])=='3'*64
+  for invalid,ap in (({**first_marker,'state':'active'},first_approval),({**first_marker,'phase':'split-start-admitted'},first_approval),
+    ({**first_marker,'plan':{**first_plan,'installedBootstrap':{**first_plan['installedBootstrap'],'scope':'owned_disposable_only'}}},first_approval),(first_marker,{**first_approval,'slot':'b'})):
+   try:lifecycle.dynamic.initial_marker_policy(invalid,first_request,ap,ip,a0['artifact'])
+   except Exception:pass
+   else:raise RuntimeError('Unqualified initial API admission policy accepted')
+  print('HOSTED_INITIAL_API_ADMISSION_POLICY_PASS exact_first_adoption_aux_slot_a_kernel_pin_fixture_active_repin_refused source_only',flush=True)
+  # Actual production-shaped wrapper invocation from an uninstalled
+  # checkout must refuse immediately; never open host root service socket.
+  for script,args,error in (('installed-split-dispatcher.py',[N,'0'*64,'3','f'*64],'split-dispatch-staged-only-or-unqualified'),
+   ('installed-root-control-service.py',[],'installed-root-control-unavailable')):
+   result=subprocess.run([sys.executable,'-B',str(repo/'deploy/gcp'/script),*args],capture_output=True,text=True,timeout=5)
+   assert result.returncode==1 and result.stdout=='' and result.stderr.strip()==error
+  print('HOSTED_UNINSTALLED_ROOT_WRAPPERS_REFUSE_PASS fixed_helper_supervisor_checkout_denied no_host_action',flush=True)
+
+
+
   class OwnedLifecycle:
    def preflight(self):
     assert journal.read()==prior and info(kn)['State']['Pid']==pid(kernel) and info(pn)['State']['Pid']==pid(paper) and info(an)['State']['Pid']==pid(api)
@@ -546,7 +625,7 @@ try:
  print('HOSTED_PROTECTED_SLOT_LIFECYCLE_PASS real_stop_exit_gap_cursor_closed_target_repin_admission durable_marker_replay_refused no_activation',flush=True)
  # First-adoption sequence and durable failure negatives are a separate
  # synthetic controller rehearsal, not real legacy systemd/venue evidence.
- for fail_at in ('backup','physical-exit','none'):
+ for fail_at in ('backup','physical-exit','masks','none'):
   with tempfile.TemporaryDirectory(prefix='b29-full-composition-') as owned:
    adoption_root=Path(owned);lf=os.open(adoption_root/'fixture-release.lock',os.O_CREAT|os.O_EXCL|os.O_RDWR|os.O_NOFOLLOW,0o600)
    try:
@@ -565,7 +644,12 @@ try:
      def prove_legacy_physical_exit(self):
       events.append('physical-exit')
       if fail_at=='physical-exit':raise RuntimeError('disposable uncertain physical exit')
-     def start_exact_split_roles(self):assert journal.read()['phase']=='split-start-admitted';events.append('start-split')
+     def install_and_verify_legacy_masks(self):
+      assert journal.read()['phase']=='legacy-exited';events.append('persistent-masks')
+      if fail_at=='masks':raise RuntimeError('disposable masks uncertainty')
+     def start_exact_kernel(self):assert journal.read()['phase']=='split-start-admitted';events.append('start-kernel')
+     def verify_kernel_pin(self):events.append('kernel-pin')
+     def start_exact_auxiliary_roles(self):assert journal.read()['phase']=='split-aux-start-admitted';events.append('start-split')
      def verify_split_readiness(self):events.append('verify-split')
     try:lifecycle.rehearse_first_adoption(journal,request,{**approval,'approvalDigest':'0'*64},SyntheticAdoption())
     except lifecycle.UnqualifiedLifecycle:pass
@@ -573,13 +657,13 @@ try:
     assert journal.read() is None and not events
     if fail_at=='none':
      assert lifecycle.rehearse_first_adoption(journal,request,approval,SyntheticAdoption())=={'status':'rehearsed','activation':'FORBIDDEN'}
-     assert journal.read()['state']=='rehearsed' and events==['preflight','restart-fence','flat-drain','backup','stop','physical-exit','start-split','verify-split']
+     assert journal.read()['state']=='rehearsed' and events==['preflight','restart-fence','flat-drain','backup','stop','physical-exit','persistent-masks','start-kernel','kernel-pin','start-split','verify-split']
     else:
      try:lifecycle.rehearse_first_adoption(journal,request,approval,SyntheticAdoption())
      except RuntimeError:pass
      else:raise RuntimeError('Explicit first-adoption failure not fenced')
      assert journal.read()['state']=='held' and 'start-split' not in events
-     assert ('stop' in events)==(fail_at=='physical-exit')
+     assert ('stop' in events)==(fail_at in ('physical-exit','masks')) and 'start-kernel' not in events
      try:journal.advance('split-start-admitted')
      except lifecycle.UnqualifiedLifecycle:pass
      else:raise RuntimeError('Held state advanced')
