@@ -155,7 +155,7 @@ class Publisher:
   self.paper=FixtureWriter(self.root/'tradeastra-kernel-readiness','paper.json',2104)
   self.admission=FixtureWriter(self.root/'tradeastra-control','api-admission.json',2103)
   self.socket=self.root/'tradeastra-control/readiness.sock'
-  self.threads=[];self.last_physical_rejection=None;self.last_scan_rejection=None;self.last_scan_wire=None;self.retained_count=0;self.withdraw_count=0;self.physical_failures={}
+  self.threads=[];self.last_physical_rejection=None;self.last_scan_rejection=None;self.last_scan_wire=None;self.retained_count=0;self.withdraw_count=0;self.physical_failures={};self.scan_failures={};self.scan_details={}
  def check(self):
   assert all(ns(self.kernel,k)==ns(self.anchor,k) for k in ('pid','net')) and local(self.kernel)==self.local
   m._verify_current_physical_kernel(self.expected,self.measured)
@@ -193,6 +193,18 @@ class Publisher:
     try:self.physical.withdraw()
     except Exception:self.error='physical publication withdrawal'
    self.stop.wait(.25)
+ def scan_diagnostic(self,phase):
+  # Disposable fixture-only bounded numeric/enum diagnostics. Never retain or
+  # mint a receipt based on this post-rejection diagnostic.
+  key=phase;detail={"phase":phase,"physical":self.diagnose_physical()}
+  try:
+   detail["gapState"]=(self.window._state if self.window and self.window._state in ("before_exit","gap","repinned","closed") else "none")
+   if self.window:detail["gapRemainingMs"]=max(-30001,min(30000,self.window._deadline-mono()))
+   if self.last_scan_wire is not None:
+    v=json.loads(self.last_scan_wire);detail["receiptRemainingMs"]=max(-30001,min(30000,v["expiresMonoMs"]-mono()))
+   detail["publicationOwned"]=bool(self.paper.last is not None and self.paper.owned())
+  except Exception:detail["diagnostic"]="unavailable"
+  self.scan_failures[key]=self.scan_failures.get(key,0)+1;self.scan_details[key]=detail
  def scan_loop(self):
   try:
    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
@@ -208,17 +220,18 @@ class Publisher:
         assert self.paper.last is not None and self.paper.owned()
         self.retained_count+=1
        except Exception as error:
-        self.last_scan_rejection=type(error).__name__
+        self.last_scan_rejection=type(error).__name__;self.scan_diagnostic("no_peer_retention")
         if self.paper.last is not None:self.withdraw_count+=1
         self.paper.withdraw();self.last_scan_wire=None
       continue
      with connection:
+      phase="accepted_peer_issue"
       try:
        with self.mu:
         wire=self.window.issue(connection) if self.window else m.issue_paper_readiness(self.expected,self.measured,connection)
-        self.paper.put(self.translate(wire));self.check();self.last_scan_wire=wire
+        phase="accepted_peer_publish";self.paper.put(self.translate(wire));self.check();self.last_scan_wire=wire
       except Exception as error:
-       self.last_scan_rejection=type(error).__name__
+       self.last_scan_rejection=type(error).__name__;self.scan_diagnostic(phase)
        # Accepted peer failure is contradictory/unknown proof, NOT just a
        # listener timeout. Never retain or refresh a previously issued wire.
        if self.paper.last is not None:self.withdraw_count+=1
@@ -609,7 +622,8 @@ try:
      return {'artifact':a1['artifact'],'unitId':m.STAGED_API_UNIT,'fragmentPath':m.STAGED_API_FRAGMENT,'fragmentDigest':approval['apiFragmentDigest'],
       'compatibility':compat1,'releaseIdentity':current['cwd'],'pin':current,'observedMonoMs':mono()}
     with publisher.mu:
-     assert gap.accept_repin(target_observation(),target_observation())['activation']=='FORBIDDEN'
+     try:assert gap.accept_repin(target_observation(),target_observation())['activation']=='FORBIDDEN'
+     except Exception:publisher.scan_diagnostic("target_repin");raise
      expected['api']=ap2
    def publish_target_admission(self):
     assert journal.read()['phase']=='target-repinned'
@@ -688,7 +702,7 @@ finally:
  errors=[]
  if publisher is not None:
   if sys.exc_info()[0] is not None:
-   print('full-composition-bounded-rejections:',publisher.last_physical_rejection,publisher.last_scan_rejection,publisher.physical_failures,flush=True)
+   print('full-composition-bounded-rejections:',publisher.last_physical_rejection,publisher.last_scan_rejection,publisher.physical_failures,publisher.scan_failures,publisher.scan_details,flush=True)
    if 'pn' in globals():
     try:
      child=inspect(pn);assert child['Config']['Labels']['b29.fixture']==prefix
