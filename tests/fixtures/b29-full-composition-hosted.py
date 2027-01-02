@@ -155,7 +155,7 @@ class Publisher:
   self.paper=FixtureWriter(self.root/'tradeastra-kernel-readiness','paper.json',2104)
   self.admission=FixtureWriter(self.root/'tradeastra-control','api-admission.json',2103)
   self.socket=self.root/'tradeastra-control/readiness.sock'
-  self.threads=[];self.last_physical_rejection=None;self.last_scan_rejection=None;self.last_scan_wire=None;self.retained_count=0;self.withdraw_count=0;self.physical_failures={};self.scan_failures={};self.scan_details={}
+  self.threads=[];self.last_physical_rejection=None;self.last_scan_rejection=None;self.last_scan_wire=None;self.retained_count=0;self.withdraw_count=0;self.physical_failures={};self.scan_failures={};self.scan_details={};self.rotation_count=0;self.max_rotation_gap_ms=0;self.min_publication_remaining_ms=1500;self.last_rotation_ms=None;self.last_expiry_ms=None
  def check(self):
   assert all(ns(self.kernel,k)==ns(self.anchor,k) for k in ('pid','net')) and local(self.kernel)==self.local
   m._verify_current_physical_kernel(self.expected,self.measured)
@@ -232,6 +232,11 @@ class Publisher:
        with self.mu:
         wire=self.window.issue(connection) if self.window else m.issue_paper_readiness(self.expected,self.measured,connection)
         phase="accepted_peer_translate";translated=self.translate(wire);phase="accepted_peer_publish";publishing=True;self.paper.put(translated);self.check();self.last_scan_wire=wire
+        # Diagnostics use the already-issued wire and monotonic clock only.
+        # No additional file, socket or provider access; no renewal authority.
+        stamp=mono();expiry=json.loads(wire)['expiresMonoMs'];self.rotation_count+=1
+        if self.last_rotation_ms is not None:self.max_rotation_gap_ms=max(self.max_rotation_gap_ms,min(60000,stamp-self.last_rotation_ms))
+        self.min_publication_remaining_ms=min(self.min_publication_remaining_ms,max(-60000,expiry-stamp));self.last_rotation_ms=stamp;self.last_expiry_ms=expiry
       except (m.KernelIOWait,g.ReplacementIOWait) as error:
        self.last_scan_rejection=type(error).__name__;prior_wire=self.last_scan_wire;prior_publication=self.paper.last is not None
        try:
@@ -518,19 +523,6 @@ writeFileSync("/fixture/prepare-output/result.json",JSON.stringify(result),{flag
  api=info(an);ap=identity(api,a,'api',R);expected.update(apiUid=2102,api=ap);m._verify_current_readiness_owner(expected,a0['artifact'])
  publisher.admit(api,ap,R,a0['artifact']['digest']);publisher.start_scan();wait_marker(an,'full-api-ready');print('full-composition-phase:actual-api',flush=True)
  pin={'release':R,'closureDigest':a0['artifact']['digest'],'kernelPid':local(kernel),'kernelStartTime':str(kp['starttime']),'lockDev':str(li[0]),'lockInode':str(li[1]),'paperUid':2105,'paperGid':2104}
- service('paper',pn,R,a0['artifact'],pin);wait_marker(pn,'full-paper-ready');paper=info(pn);pp=identity(paper,a,'paper',R)
- assert len({kp['cgroup'],ap['cgroup'],pp['cgroup']})==3;print('full-composition-phase:actual-paper',flush=True)
- # API selector can advance shared legacy current; independent role selectors
- # remain immutable. A foreign API selector or modified executable digest
- # must refuse, and a second valid kernel may never acquire retained FD7.
- docker('run','--rm',*joint,image,'python3','/fixture/container.py','switch-current')
- assert os.readlink(Path('/proc')/str(pid(kernel))/'root/opt/tradeastra/current')==N
- assert verify_selection('kernel')['release']==R and verify_selection('paper')['release']==R
- expect_selector_refusal('kernel','api');expect_selector_refusal('paper','api')
- expect_selector_refusal('kernel','kernel',{'nodeDigest':'0'*64})
- expect_selector_refusal('kernel','kernel',verify=False)
- assert info(kn)['State']['Pid']==pid(kernel) and info(pn)['State']['Pid']==pid(paper);print('full-composition-phase:independent-selectors',flush=True)
- bot=action(anchor,'create')['id'];before=wait_cursor(anchor,bot,0)
  approval={'revision':'b29-independent-api-repin.1','kernelRelease':R,'kernelClosureDigest':a0['artifact']['digest'],'apiRelease':N,'apiClosureDigest':a1['artifact']['digest'],'apiFragmentDigest':hashlib.sha256(b'disposable-compiled-api-unit').hexdigest(),'apiUid':2102,**compat0}
 
  # The same durable lifecycle sequence owns the actual disposable
@@ -562,7 +554,6 @@ writeFileSync("/fixture/prepare-output/result.json",JSON.stringify(result),{flag
   prior={'revision':'b29-split-owner.1','state':'active','kernel':{'release':R,'closureDigest':a0['artifact']['digest'],'pid':pid(kernel),'starttime':kp['starttime'],
    'cgroup':kp['cgroup'],'lockDev':li[0],'lockInode':li[1]},'paper':{'release':R,'closureDigest':a0['artifact']['digest']},'api':{'slot':'a','release':R,'closureDigest':a0['artifact']['digest']},
    'dispatcherDigest':hashlib.sha256(b'owned-disposable-only').hexdigest()}
-  journal.compare_replace(None,prior)
   request={'release':N,'archiveDigest':a1['artifact']['digest'],'approvalDigest':hashlib.sha256(b'owned-disposable-approval-only').hexdigest()}
 
   # Actual receiver's post-signature proof writer, with only disposable
@@ -720,6 +711,23 @@ writeFileSync("/fixture/prepare-output/result.json",JSON.stringify(result),{flag
 
 
 
+  # All unrelated disposable controls are verified before the real PAPER
+  # consumer starts. Never publish a synthetic active lifecycle marker
+  # before its actual role is running. All live handover assertions remain.
+  service('paper',pn,R,a0['artifact'],pin);wait_marker(pn,'full-paper-ready');paper=info(pn);pp=identity(paper,a,'paper',R)
+  assert len({kp['cgroup'],ap['cgroup'],pp['cgroup']})==3;print('full-composition-phase:actual-paper',flush=True)
+  # API selector can advance shared legacy current; independent role selectors
+  # remain immutable. A foreign API selector or modified executable digest
+  # must refuse, and a second valid kernel may never acquire retained FD7.
+  docker('run','--rm',*joint,image,'python3','/fixture/container.py','switch-current')
+  assert os.readlink(Path('/proc')/str(pid(kernel))/'root/opt/tradeastra/current')==N
+  assert verify_selection('kernel')['release']==R and verify_selection('paper')['release']==R
+  expect_selector_refusal('kernel','api');expect_selector_refusal('paper','api')
+  expect_selector_refusal('kernel','kernel',{'nodeDigest':'0'*64})
+  expect_selector_refusal('kernel','kernel',verify=False)
+  assert info(kn)['State']['Pid']==pid(kernel) and info(pn)['State']['Pid']==pid(paper);print('full-composition-phase:independent-selectors',flush=True)
+  bot=action(anchor,'create')['id'];before=wait_cursor(anchor,bot,0)
+  journal.compare_replace(None,prior)
   class OwnedLifecycle:
    def preflight(self):
     assert journal.read()==prior and info(kn)['State']['Pid']==pid(kernel) and info(pn)['State']['Pid']==pid(paper) and info(an)['State']['Pid']==pid(api)
@@ -837,6 +845,7 @@ finally:
  if publisher is not None:
   if sys.exc_info()[0] is not None:
    print('full-composition-bounded-rejections:',publisher.last_physical_rejection,publisher.last_scan_rejection,publisher.physical_failures,publisher.scan_failures,publisher.scan_details,flush=True)
+   print('full-composition-rotation-diagnostic:',{'successfulRotations':min(100000,publisher.rotation_count),'maxRotationGapMs':publisher.max_rotation_gap_ms,'minPublicationRemainingMs':publisher.min_publication_remaining_ms,'lastPublicationRemainingMs':None if publisher.last_expiry_ms is None else max(-60000,min(1500,publisher.last_expiry_ms-mono()))},flush=True)
    if 'pn' in globals():
     try:
      child=inspect(pn);assert child['Config']['Labels']['b29.fixture']==prefix
