@@ -296,3 +296,38 @@ isolated Docker fixture and read-only checkout mounts, no actual keys, DB,
 provider or trading requests. Actual production entrypoints, trusted root
 loader and lock/bootstrap, effective schema verification and protected first
 adoption remain unimplemented; no activation or installation authority.
+
+
+### Actual same-code independent service composition (disposable PG only)
+
+The existing mandatory API-data PG16 fixture now closes its prior role pools
+and uses the same self-owned cluster for a combined service process rehearsal.
+Only previously reviewed fixture-only kernel and PAPER role manifests/definers
+are installed; the existing distinct API role lanes are preserved. Synthetic
+protected profiles are projected individually to three bounded independent Node
+children, never ambient/legacy/all-role credentials. The kernel child runs the
+actual dedicated process fixture against real restricted PG roles and rejects
+all provider calls; the API child runs the actual staged router/identity/data
+ports with the existing read.2 encoder/decoder and fixed kernel dispatcher over
+**parent fixture IPC only**. The PAPER child runs the actual composed worker
+against its real dedicated roles, with all external/research flags off.
+
+An authorized mock session creates/starts one existing virtual synthetic PAPER
+bot through actual HTTP; a real PAPER cursor advances. A scoped TESTNET status
+read uses the actual kernel read dispatcher and returns disconnected, with no
+venue request. The API child is drained/reaped, the original PAPER cursor
+advances while API is absent, and kernel/PAPER PIDs are not replaced. A new
+same-code API child reads the existing session and bot projection plus kernel
+status. All provider/mutation transport calls are refused; graceful exits and
+failure-only cleanup are bounded to disposable child processes. No real
+account, signing key, actual deployment or external request is involved.
+
+This proves same-code actual composition and role/loop continuity in a
+synthetic cluster, not distinct real host UIDs, real supervisor/retained FD7
+ownership, mixed-release actual ABI compatibility or runtime readiness on GCP.
+Existing isolated cross-UID mTLS and physical custody tests are independent
+and required. The parent fixture IPC and synthetic kernel scan observation
+are **not** production substitutes for fixed mTLS or root publication. Actual
+trusted protected loader/physical lock bootstrap, systemd lifecycle, approved
+roles/keys and egress/resource acceptance, complete protected adoption and
+rollback still require separately qualified implementation; no activation.

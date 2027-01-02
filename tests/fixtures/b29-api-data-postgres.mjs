@@ -22,6 +22,7 @@ import express from "express";
 import {request as httpRequest,createServer as httpServer} from "node:http";
 import {once} from "node:events";
 import WebSocket from "ws";
+import {rehearseIndependentCombinedServices} from "./b29-combined-service-handover.mjs";
 const bin=realpathSync(process.argv[2]??"");assert.equal(process.argv.length,3);
 const root=realpathSync(new URL("../../",import.meta.url)),tmp=realpathSync(mkdtempSync(join(tmpdir(),"b29-api-identity-"))),data=join(tmp,"data");
 const pw=()=>randomBytes(32).toString("hex"),adminPassword=pw();
@@ -485,6 +486,11 @@ try{
  console.log("PASS composed staged API with actual isolated cookie session, scoped data routers, mock kernel IPC, readiness/closed/role drift, scoped vault and qualified mock market intelligence routes");
 
  console.log("PASS disposable PG16 dedicated API data roles, read-only mixed-job wrappers, actual synthetic linear/PAPER stores and complete 735-event replay, routed resource list, no worker or TESTNET privilege");
+ // Reuse only this self-owned cluster after closing the preceding composed
+ // API and raw role probe pools. The new independent fixture installs only
+ // the separately reviewed additional synthetic role lanes.
+ await Promise.all(clients.map(c=>c.end()));clients.length=0;
+ await rehearseIndependentCombinedServices({db:paper,root,data,port,env,account:a});
 }finally{
  await composition?.close().catch(()=>{});await dataPorts?.close().catch(()=>{});await ports?.close().catch(()=>{});await Promise.allSettled(clients.map(c=>c.end()));await paper?.end().catch(()=>{});await back?.end().catch(()=>{});
  if(started)execute(join(bin,"pg_ctl"),["-D",data,"-m","immediate","-w","stop"]);rmSync(tmp,{recursive:true,force:true});
