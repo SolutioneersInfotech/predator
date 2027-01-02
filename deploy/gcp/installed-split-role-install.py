@@ -84,6 +84,19 @@ def qualify(approval,approval_hash,expected):
  r=subprocess.run([str(NODE),'--input-type=module','-e',code,str(rel),approval['release']],cwd=rel,env={'PATH':'/usr/bin:/bin'},stdin=subprocess.DEVNULL,capture_output=True,timeout=60)
  require(r.returncode==0 and len(r.stdout)<4096);v=json.loads(r.stdout);require(v['format']=='tradeastra-kernel-full-artifact-v1' and v['release']==approval['release'] and v['digest']==approval['artifactDigest'] and digest(root_bytes(closure,2*1024**2))==selector['closureHelperDigest']);return rel
 
+def verify_current_cluster_fingerprint(legacy,expected):
+ # Root dispatcher/role setup only, never persistent supervisor. The existing
+ # independently verified legacy helper performs a bounded READ ONLY query.
+ require(hexv(expected,64));sid=None;ledgers={}
+ for name in ('ta_backtest','ta_paper'):
+  sql="""BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='250ms'; SELECT json_build_object('database',current_database(),'systemIdentifier',system_identifier::text,'ledger',(select json_agg(json_build_object('version',version,'name',name,'digest',digest) order by version) from b03_admin.migrations)) FROM pg_control_system(); ROLLBACK;"""
+  raw=legacy.query(name,sql);require(type(raw) is str and 0<len(raw)<=32768);v=json.loads(raw)
+  require(exact(v,('database','systemIdentifier','ledger')) and v['database']==name and type(v['systemIdentifier']) is str and re.fullmatch('[0-9]{1,30}',v['systemIdentifier']) and (sid is None or sid==v['systemIdentifier']));sid=v['systemIdentifier'];rows=v['ledger']
+  require(type(rows) is list and len(rows)==51 and rows[-1]['name']=='051-strategy-history.sql')
+  for i,r in enumerate(rows):require(exact(r,('version','name','digest')) and type(r['version']) is int and r['version']==i+1 and type(r['name']) is str and re.fullmatch(r'[0-9]{3}-[a-z0-9-]+\.sql',r['name']) and hexv(r['digest'],64))
+  ledgers[name]=rows
+ require(ledgers['ta_backtest']==ledgers['ta_paper'] and digest(canonical({'systemIdentifier':sid,'databases':ledgers}))==expected);return True
+
 def check_receipt(v,a,manifest_hash,status):
  require(exact(v,('revision','status','setupApprovalDigest','setupManifestDigest','release','schema','clusterFingerprint','rolePlanDigest','roleBundleDigest','loginCount','roleCount','installedAtMs')) and v['revision']=='b29-split-role-install-receipt.1' and v['status']==status and v['setupManifestDigest']==manifest_hash)
  require(all(v[k]==a[k] for k in ('setupApprovalDigest','release','schema','clusterFingerprint','rolePlanDigest','roleBundleDigest')) and (v['loginCount'],v['roleCount']) in ((14,19),(15,21)) and type(v['installedAtMs']) is int and a['issuedAtMs']<=v['installedAtMs']<a['expiresAtMs'])
@@ -93,7 +106,7 @@ def main():
  # The existing exact release lock serializes both protected inspectors and
  # setup with ordinary deployments. It must remain held throughout the child.
  with m.acquire_release_lock() as lock:
-  fd=lock.fileno();identity=m.lock_identity(fd);require(absent(RECEIPT) and absent(CLAIM));legacy_pins(a,receiver);a2,h2=read_json(APPROVAL);require(a2==a and h2==h);rel=qualify(a,h,expected)
+  fd=lock.fileno();identity=m.lock_identity(fd);require(absent(RECEIPT) and absent(CLAIM));legacy_pins(a,receiver);a2,h2=read_json(APPROVAL);require(a2==a and h2==h);rel=qualify(a,h,expected);verify_current_cluster_fingerprint(m,a['clusterFingerprint'])
   def run(mode):
    read_fd,write_fd=os.pipe2(os.O_CLOEXEC)
    try:
@@ -108,7 +121,7 @@ def main():
   # consumptive and deliberately never erased on partial failure or restart.
   # No role deletion, old credential change, restart, or automatic retry.
   a3,h3=read_json(APPROVAL);require(a3==a and h3==h and qualify(a,h,expected)==rel);write_once(CLAIM,{'revision':'b29-split-role-install-claim.1','setupManifestDigest':h,'setupApprovalDigest':a['setupApprovalDigest']});legacy_pins(a,receiver)
-  v=run('apply');check_receipt(v,a,h,'installed_not_activated');require(m.lock_identity(fd)==identity);legacy_pins(a,receiver);write_once(RECEIPT,v);print(canonical(v).decode('utf8'))
+  v=run('apply');check_receipt(v,a,h,'installed_not_activated');require(m.lock_identity(fd)==identity);legacy_pins(a,receiver);verify_current_cluster_fingerprint(m,a['clusterFingerprint']);write_once(RECEIPT,v);print(canonical(v).decode('utf8'))
 if __name__=='__main__':
  try:main()
  except Exception:sys.exit('protected_split_role_install_unavailable_or_held')
