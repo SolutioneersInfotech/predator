@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {buildStagedSplitRolePlan} from "../src/runtime/stagedSplitRolePlan.ts";
+import {buildStagedSplitRolePlan,stagedSplitRolePlanDigest} from "../src/runtime/stagedSplitRolePlan.ts";
 import {splitPaperFlags} from "../src/runtime/splitConfigAttestation.ts";
 const flags=Object.fromEntries(splitPaperFlags.map(k=>[k,"0"]));
 test("additive split grants are fixed and credential-free, with NOLOGIN before protected installation",()=>{
@@ -28,4 +28,11 @@ test("poll source must be independently qualified; reject unexpected flags and n
  const p=buildStagedSplitRolePlan(flags);assert.equal(p.credentials.length,14);
  assert.ok(!p.roles.includes("ta_paper_spot_admission"));
  assert.ok(!p.db.ta_paper.some(x=>x.includes("admit_poll(")));
+});
+
+test("approval digest binds fixed plan and rejects unsupported flags, independent of input key order",()=>{
+ const first=stagedSplitRolePlanDigest(flags),second=stagedSplitRolePlanDigest(Object.fromEntries(Object.entries(flags).reverse()));
+ assert.match(first,/^[a-f0-9]{64}$/);assert.equal(first,second);
+ assert.notEqual(first,stagedSplitRolePlanDigest({...flags,TA_ONCHAIN_SPOT_PICKS:"1"}));
+ assert.throws(()=>stagedSplitRolePlanDigest({...flags,TA_MARKET_PICKS:"1"}),/unavailable/);
 });
