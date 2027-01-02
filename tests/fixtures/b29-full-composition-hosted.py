@@ -193,16 +193,16 @@ class Publisher:
     try:self.physical.withdraw()
     except Exception:self.error='physical publication withdrawal'
    self.stop.wait(.25)
- def scan_diagnostic(self,phase):
+ def scan_diagnostic(self,phase,prior_wire=None,prior_publication=False):
   # Disposable fixture-only bounded numeric/enum diagnostics. Never retain or
   # mint a receipt based on this post-rejection diagnostic.
   key=phase;detail={"phase":phase,"physical":self.diagnose_physical()}
   try:
    detail["gapState"]=(self.window._state if self.window and self.window._state in ("before_exit","gap","repinned","closed") else "none")
    if self.window:detail["gapRemainingMs"]=max(-30001,min(30000,self.window._deadline-mono()))
-   if self.last_scan_wire is not None:
-    v=json.loads(self.last_scan_wire);detail["receiptRemainingMs"]=max(-30001,min(30000,v["expiresMonoMs"]-mono()))
-   detail["publicationOwned"]=bool(self.paper.last is not None and self.paper.owned())
+   if prior_wire is not None:
+    v=json.loads(prior_wire);detail["receiptRemainingMs"]=max(-30001,min(30000,v["expiresMonoMs"]-mono()))
+   detail["priorPublicationPresent"]=prior_publication
   except Exception:detail["diagnostic"]="unavailable"
   self.scan_failures[key]=self.scan_failures.get(key,0)+1;self.scan_details[key]=detail
  def scan_loop(self):
@@ -220,9 +220,10 @@ class Publisher:
         assert self.paper.last is not None and self.paper.owned()
         self.retained_count+=1
        except Exception as error:
-        self.last_scan_rejection=type(error).__name__;self.scan_diagnostic("no_peer_retention")
-        if self.paper.last is not None:self.withdraw_count+=1
+        self.last_scan_rejection=type(error).__name__;prior_wire=self.last_scan_wire;prior_publication=self.paper.last is not None
+        if prior_publication:self.withdraw_count+=1
         self.paper.withdraw();self.last_scan_wire=None
+        self.scan_diagnostic("no_peer_retention",prior_wire,prior_publication)
       continue
      with connection:
       phase="accepted_peer_issue"
@@ -231,11 +232,12 @@ class Publisher:
         wire=self.window.issue(connection) if self.window else m.issue_paper_readiness(self.expected,self.measured,connection)
         phase="accepted_peer_publish";self.paper.put(self.translate(wire));self.check();self.last_scan_wire=wire
       except Exception as error:
-       self.last_scan_rejection=type(error).__name__;self.scan_diagnostic(phase)
+       self.last_scan_rejection=type(error).__name__;prior_wire=self.last_scan_wire;prior_publication=self.paper.last is not None
        # Accepted peer failure is contradictory/unknown proof, NOT just a
        # listener timeout. Never retain or refresh a previously issued wire.
-       if self.paper.last is not None:self.withdraw_count+=1
+       if prior_publication:self.withdraw_count+=1
        self.paper.withdraw();self.last_scan_wire=None
+       self.scan_diagnostic(phase,prior_wire,prior_publication)
   except Exception:self.error='scan challenge listener'
   finally:
    if self.socket.exists():self.socket.unlink()
@@ -623,7 +625,10 @@ try:
       'compatibility':compat1,'releaseIdentity':current['cwd'],'pin':current,'observedMonoMs':mono()}
     with publisher.mu:
      try:assert gap.accept_repin(target_observation(),target_observation())['activation']=='FORBIDDEN'
-     except Exception:publisher.scan_diagnostic("target_repin");raise
+     except Exception:
+      prior_wire=publisher.last_scan_wire;prior_publication=publisher.paper.last is not None
+      publisher.paper.withdraw();publisher.last_scan_wire=None
+      publisher.scan_diagnostic("target_repin",prior_wire,prior_publication);raise
      expected['api']=ap2
    def publish_target_admission(self):
     assert journal.read()['phase']=='target-repinned'
