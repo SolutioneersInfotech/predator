@@ -315,6 +315,45 @@ class ActiveApiPublication:
    if not self.closed:
     self._withdraw();self.closed=True;self.directory.close()
 
+FIRST_KERNEL_LOCK_NAME='.kernel-owner.lock'
+def _first_lock_dir_identity(st):
+ require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o7022)
+ return st.st_dev,st.st_ino,st.st_uid,st.st_gid,st.st_mode
+def _first_lock_file(st):
+ require(stat.S_ISREG(st.st_mode) and st.st_uid==st.st_gid==0 and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1 and st.st_size==0)
+ return st.st_dev,st.st_ino
+def assert_first_kernel_lock(base,identity):
+ # Metadata/inode verification only: exclusive physical flock belongs to
+ # the subsequently authorized kernel, never this root setup helper.
+ ancestors(base);directory_identity=_first_lock_dir_identity(base.lstat());d=os.open(base,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+ try:
+  require(_first_lock_dir_identity(os.fstat(d))==directory_identity)
+  before=os.stat(FIRST_KERNEL_LOCK_NAME,dir_fd=d,follow_symlinks=False);require(_first_lock_file(before)==identity)
+  fd=os.open(FIRST_KERNEL_LOCK_NAME,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=d)
+  try:
+   require(stamp(before)==stamp(os.fstat(fd))==stamp(os.stat(FIRST_KERNEL_LOCK_NAME,dir_fd=d,follow_symlinks=False)))
+   require(_first_lock_dir_identity(base.lstat())==directory_identity and _first_lock_dir_identity(os.fstat(d))==directory_identity)
+  finally:os.close(fd)
+ finally:os.close(d)
+def create_first_kernel_lock(base,current_authority):
+ # Only called after the protected first-adoption journal proves physical
+ # predecessor exit/masks and exact phase. O_EXCL is deliberately never
+ # retried: partial state stays held, no unlink/replacement/cleanup here.
+ require(os.geteuid()==os.getegid()==0);current_authority();ancestors(base)
+ directory_identity=_first_lock_dir_identity(base.lstat());d=os.open(base,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+ try:
+  require(_first_lock_dir_identity(os.fstat(d))==directory_identity)
+  current_authority();fd=os.open(FIRST_KERNEL_LOCK_NAME,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=d)
+  try:
+   before=os.fstat(fd);identity=_first_lock_file(before)
+   require(stamp(before)==stamp(os.stat(FIRST_KERNEL_LOCK_NAME,dir_fd=d,follow_symlinks=False)))
+   os.fsync(fd);os.fsync(d)
+   require(stamp(before)==stamp(os.fstat(fd))==stamp(os.stat(FIRST_KERNEL_LOCK_NAME,dir_fd=d,follow_symlinks=False)))
+   require(_first_lock_dir_identity(base.lstat())==directory_identity and _first_lock_dir_identity(os.fstat(d))==directory_identity)
+  finally:os.close(fd)
+ finally:os.close(d)
+ current_authority();assert_first_kernel_lock(base,identity);return identity
+
 class FirstRootController:
  def __init__(self,manifest_value,lifecycle,receiver,owner,authority,connection,shutdown):
   self.manifest_value=manifest_value;self.lifecycle=lifecycle;self.dynamic=lifecycle.dynamic;self.receiver=receiver;self.owner=owner;self.authority=authority;self.connection=connection;self.shutdown=shutdown;self.publications=None;self.operational=None;self.journal=None
@@ -340,8 +379,15 @@ class FirstRootController:
   prepared=journal.resume_prepared_first(self.authority,a,marker_digest);kernel_selector,ks=selector_for('kernel')
   require(ks==a['kernelSelectorDigest'] and kernel_selector['release']==release and kernel_selector['closureDigest']==a['artifactDigest'])
   measured=self.dynamic.installed_bootstrap.measure(release,a['artifactDigest'],kernel_selector['closureHelperDigest'])
-  self.verify();fixed_role_start('kernel')
+  def current_start_authority():
+   self.verify();require(journal.read()==prepared and journal.record==prepared and prepared['phase']=='split-start-admitted')
+   installed=prepared['plan']['installedBootstrap']
+   self.dynamic.installed_bootstrap.verify_legacy_fence(installed);self.dynamic.installed_bootstrap.verify_legacy_exit(installed,self.dynamic.custody);self.dynamic.installed_bootstrap.verify_supervisor(installed,self.dynamic.custody)
+   self.verify();require(journal.read()==prepared)
+  lock_identity=create_first_kernel_lock(Path('/opt/tradeastra'),current_start_authority)
+  current_start_authority();assert_first_kernel_lock(Path('/opt/tradeastra'),lock_identity);self.verify();fixed_role_start('kernel')
   kernel=await_pinned_role('kernel',lambda:self.dynamic.custody.capture_staged_kernel_pin(release,a['artifactDigest'],kernel_selector['unitFragmentDigest'],kernel_selector['uid'],kernel_selector['gid'],measured),self.authority,3)
+  require(tuple(kernel['lockIdentity'])==lock_identity);assert_first_kernel_lock(Path('/opt/tradeastra'),lock_identity)
   # Fresh physical root receipt is required immediately by actual kernel
   # startup. No role owner may be inferred merely from the started unit.
   paper_template=json.loads(root_bytes(Path('/etc/tradeastra/split/paper.selection-template.json'),8192,0o400).decode('utf8'));paper_gid=paper_template['gid']

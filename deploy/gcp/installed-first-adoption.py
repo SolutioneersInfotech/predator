@@ -242,6 +242,22 @@ class SignedPreSplit:
 HELPERS=Path('/usr/local/lib/tradeastra/split')
 ROOT_SERVICE=HELPERS/'installed-root-control-service.py'
 SELF=HELPERS/'installed-first-adoption.py'
+def verify_owned_write_probes(directories,current_authority):
+ # Scratch descriptors/stamps are intentionally independent of the signed
+ # proof and inherited release lock captured by the caller.
+ import secrets
+ for directory in directories:
+  require(directory.resolve(strict=True)==directory)
+  ds=directory.lstat();require(stat.S_ISDIR(ds.st_mode) and ds.st_uid==0 and not ds.st_mode&0o7022)
+  current_authority();probe_stat=None;probe=directory/('.b29-qualification-'+secrets.token_hex(16))
+  probe_fd=os.open(probe,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+  try:
+   probe_stat=os.fstat(probe_fd);require(probe_stat.st_uid==probe_stat.st_gid==0 and probe_stat.st_nlink==1 and stat.S_IMODE(probe_stat.st_mode)==0o600 and stamp(probe_stat)==stamp(probe.lstat()));os.fsync(probe_fd)
+  finally:
+   os.close(probe_fd)
+   if probe_stat is not None and stamp(probe_stat)==stamp(probe.lstat()):probe.unlink()
+  current_authority()
+
 def supervisor_child_main():
  require(os.geteuid()==os.getuid()==os.getegid()==os.getgid()==0 and Path(__file__).resolve(strict=True)==SELF and len(sys.argv)==6)
  mode,release,archive,nonce,fd_raw=sys.argv[1:]
@@ -254,12 +270,12 @@ def supervisor_child_main():
  spec=importlib.util.spec_from_file_location('owned_first_root_service',ROOT_SERVICE);root=importlib.util.module_from_spec(spec);sys.modules[spec.name]=root;spec.loader.exec_module(root)
  require(root.manifest()==manifest);lifecycle=root.load_shared_lifecycle(manifest);control=lifecycle.dynamic.control
  receiver=root.load_receiver(manifest);request={'release':release,'archiveDigest':archive,'approvalDigest':nonce}
- approval=receiver.first_adoption_approval(release,archive,nonce);fd=int(fd_raw)
- lock=control.verify_held_flock(fd,control.RELEASE_LOCK);proof,_=control.read_protected(control.NONCES/nonce);signed,st=control.approval_for(request,proof['receiverPid'],lock,control.NONCES)
+ approval=receiver.first_adoption_approval(release,archive,nonce);release_lock_fd=int(fd_raw)
+ lock=control.verify_held_flock(release_lock_fd,control.RELEASE_LOCK);proof,_=control.read_protected(control.NONCES/nonce);signed,signed_proof_stamp=control.approval_for(request,proof['receiverPid'],lock,control.NONCES)
  control.verify_global_receiver_lock(lock,proof['receiverPid'])
  claim,_=control.read_protected(control.NONCES/(nonce+'.slot-claim'));require(claim=={'revision':'b29-root-slot-claim.1',**request,'receiverPid':proof['receiverPid'],'receiverStarttime':proof['receiverStarttime']})
  def current_authority():
-  require(os.getppid()==parent and root.manifest()==manifest and control.approval_for(request,proof['receiverPid'],lock,control.NONCES)==(signed,st) and control.verify_held_flock(fd,control.RELEASE_LOCK)==lock)
+  require(os.getppid()==parent and root.manifest()==manifest and control.approval_for(request,proof['receiverPid'],lock,control.NONCES)==(signed,signed_proof_stamp) and control.verify_held_flock(release_lock_fd,control.RELEASE_LOCK)==lock)
   control.verify_global_receiver_lock(lock,proof['receiverPid'])
  if mode=='verify-bundle':
   require(not (BASE/'.split-owner').exists() and not (BASE/'.split-owner').is_symlink())
@@ -268,16 +284,7 @@ def supervisor_child_main():
    require(not path.exists() and not path.is_symlink())
   # Check actual effective root service write sandbox solely with owned
   # scratch in fixed directories before changing any legacy state.
-  import secrets
-  for directory in (BASE,ETC,Path('/etc/systemd/system'),Path('/run/tradeastra-control'),Path('/run/tradeastra-kernel-readiness')):
-   require(directory.resolve(strict=True)==directory)
-   ds=directory.lstat();require(stat.S_ISDIR(ds.st_mode) and ds.st_uid==0 and not ds.st_mode&0o7022)
-   current_authority();st=None;probe=directory/('.b29-qualification-'+secrets.token_hex(16));fd=os.open(probe,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
-   try:
-    st=os.fstat(fd);require(st.st_uid==st.st_gid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600 and stamp(st)==stamp(probe.lstat()));os.fsync(fd)
-   finally:
-    os.close(fd)
-    if st is not None and stamp(st)==stamp(probe.lstat()):probe.unlink()
+  verify_owned_write_probes((BASE,ETC,Path('/etc/systemd/system'),Path('/run/tradeastra-control'),Path('/run/tradeastra-kernel-readiness')),current_authority)
   for slot in ('kernel','api-a','paper'):
    selector,_=protected_json(ETC/(slot+('.selection-template.json' if slot=='paper' else '.selection.json')))
    require(digest(Path('/etc/systemd/system/tradeastra-split-'+slot+'.service'))==selector['unitFragmentDigest'])

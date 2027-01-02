@@ -545,6 +545,63 @@ try:
    try:receiver.record_split_dispatch_proof(nonce,N,request['archiveDigest'],held)
    except ValueError:pass
    else:raise RuntimeError('Consumed signed dispatch proof overwritten')
+   # Exact first-adoption scratch helper against three disposable root-owned
+   # directories; the real held fixture lock and exact signed proof survive
+   # every probe. No installed service or production path is used.
+   first=loaded_root.load('owned_first_adoption_probe_source',loader_root/'installed-first-adoption.py',control_manifest['helpers']['installed-first-adoption.py'])
+   proof_file=receiver.NONCE_DIRECTORY/nonce;signed_stamp=first.stamp(proof_file.lstat());signed_bytes=proof_file.read_bytes()
+   probes=tuple(loader_root/('owned-probe-'+str(n)) for n in range(3))
+   for directory in probes:directory.mkdir(mode=0o700)
+   observations=[]
+   def current_probe_authority():
+    assert receiver.lock_identity(held.fileno())==lock_id and first.stamp(proof_file.lstat())==signed_stamp and proof_file.read_bytes()==signed_bytes
+    observations.append(True)
+   assert first.verify_owned_write_probes(probes,current_probe_authority) is None
+   assert len(observations)==6 and all(not list(directory.iterdir()) for directory in probes)
+   current_probe_authority()
+   # Actual exclusive empty kernel lock creation in root-only disposable
+   # directories; authorization withdrawal, duplicate and substituted inode
+   # do not create/reuse an owner or alter the held receiver proof.
+   lock_root=loader_root/'owned-first-lock';lock_root.mkdir(mode=0o700);lock_file=lock_root/'.kernel-owner.lock'
+   def denied_start():raise loaded_root.Refused()
+   try:loaded_root.create_first_kernel_lock(lock_root,denied_start)
+   except loaded_root.Refused:pass
+   else:raise RuntimeError('Denied first lock creation accepted')
+   assert not lock_file.exists() and not lock_file.is_symlink()
+   first_lock=loaded_root.create_first_kernel_lock(lock_root,current_probe_authority)
+   st=lock_file.lstat();assert (st.st_dev,st.st_ino)==first_lock and st.st_uid==st.st_gid==0 and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1 and st.st_size==0
+   loaded_root.assert_first_kernel_lock(lock_root,first_lock)
+   try:loaded_root.create_first_kernel_lock(lock_root,current_probe_authority)
+   except FileExistsError:pass
+   else:raise RuntimeError('Existing first lock reused')
+   loaded_root.assert_first_kernel_lock(lock_root,first_lock)
+   hard=lock_root/'owned-hardlink';os.link(lock_file,hard)
+   try:loaded_root.assert_first_kernel_lock(lock_root,first_lock)
+   except loaded_root.Refused:pass
+   else:raise RuntimeError('Multiply linked first lock accepted')
+   hard.unlink();loaded_root.assert_first_kernel_lock(lock_root,first_lock)
+   link_root=loader_root/'owned-symlink-lock';link_root.mkdir(mode=0o700);(link_root/'.kernel-owner.lock').symlink_to(lock_file)
+   try:loaded_root.create_first_kernel_lock(link_root,current_probe_authority)
+   except FileExistsError:pass
+   else:raise RuntimeError('Symlink first lock accepted')
+   loaded_root.assert_first_kernel_lock(lock_root,first_lock)
+   alternate=lock_root/'owned-replacement';write_metadata(alternate,b'');alternate.chmod(0o600)
+   assert alternate.lstat().st_ino!=first_lock[1];os.replace(alternate,lock_file)
+   try:loaded_root.assert_first_kernel_lock(lock_root,first_lock)
+   except loaded_root.Refused:pass
+   else:raise RuntimeError('Substituted first lock accepted')
+   # A loss after durable admission retains the new file for protected
+   # recovery, never automatic cleanup or retry.
+   interrupted=loader_root/'owned-interrupted-lock';interrupted.mkdir(mode=0o700);calls=[]
+   def interrupted_authority():
+    current_probe_authority();calls.append(True)
+    if len(calls)==3:raise loaded_root.Refused()
+   try:loaded_root.create_first_kernel_lock(interrupted,interrupted_authority)
+   except loaded_root.Refused:pass
+   else:raise RuntimeError('Withdrawn first lock admission accepted')
+   assert (interrupted/'.kernel-owner.lock').is_file()
+   current_probe_authority()
+   print('HOSTED_FIRST_ADOPTION_LOCK_AND_PROBES_PASS signed_proof_and_release_fd_preserved exclusive_durable_lock wrong_link_duplicate_replacement_withdrawal_refused no_owner_start',flush=True)
   print('HOSTED_PROTECTED_DISPATCH_BINDING_PASS actual_root_nonce_inode_exact_archive_receiver_lock_replay_refused disposable_approval_only',flush=True)
   control=lifecycle.dynamic.control
   (temp/'fixture-root-control').mkdir(mode=0o700)
