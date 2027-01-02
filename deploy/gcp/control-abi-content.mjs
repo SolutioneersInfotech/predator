@@ -4,7 +4,7 @@
 import {createHash} from "node:crypto";
 import {constants,closeSync,fstatSync,lstatSync,openSync,readSync,readdirSync,realpathSync} from "node:fs";
 import {join,resolve} from "node:path";
-import {measureKernelArtifact} from "./kernel-closure.mjs";
+import {measureKernelArtifact,measureInstalledKernelArtifact} from "./kernel-closure.mjs";
 export const controlAbiProtocols=Object.freeze({
  "control.sock":"testnet-control-read.2","command.sock":"testnet-control-command.1","retirement.sock":"testnet-control-retirement.1",
  "refresh.sock":"testnet-control-refresh.1","admission.sock":"testnet-control-admission.1","reveal.sock":"testnet-control-reveal.1",
@@ -57,17 +57,20 @@ function measure(root,owner,label,paths,roots,protocols=false){
  require(protocolChecks.size===0&&entries>0);
  return {digest:hash.digest("hex"),entries,bytes:Number(bytes)};
 }
-export function measureControlAbiContent(directory,expectedRelease,owner,approvedFullDigest){
+function measureAbi(directory,expectedRelease,owner,approvedFullDigest,installed){
  try{
-  require(typeof approvedFullDigest==="string"&&sha.test(approvedFullDigest));const root=resolve(directory),before=measureKernelArtifact(root,expectedRelease,owner);
+  require(typeof approvedFullDigest==="string"&&sha.test(approvedFullDigest));const root=resolve(directory),full=installed?measureInstalledKernelArtifact:measureKernelArtifact,before=full(root,expectedRelease,owner);
   require(before.digest===approvedFullDigest);
   const abi=measure(root,owner,"tradeastra-private-abi-content-v1",controlAbiArtifactPaths,["contracts"],true);
   // All schema/migration/script bytes rather than inferring database state.
   const schema=measure(root,owner,"tradeastra-schema-source-content-v1",[],["db"]);
-  const after=measureKernelArtifact(root,expectedRelease,owner);
+  const after=full(root,expectedRelease,owner);
   require(JSON.stringify(before)===JSON.stringify(after));
   return Object.freeze({format:"tradeastra-private-abi-content-evidence-v1",release:expectedRelease,fullArtifactDigest:before.digest,
    protocols:controlAbiProtocols,abiContractDigest:abi.digest,schemaDigest:schema.digest,
    measuredAbiEntries:abi.entries,measuredSchemaEntries:schema.entries,actualCompatibility:"unverified",activation:"FORBIDDEN"});
  }catch{fail();}
 }
+
+export function measureControlAbiContent(directory,expectedRelease,owner,approvedFullDigest){return measureAbi(directory,expectedRelease,owner,approvedFullDigest,false);}
+export function measureInstalledControlAbiContent(directory,expectedRelease,approvedFullDigest){return measureAbi(directory,expectedRelease,0,approvedFullDigest,true);}

@@ -86,12 +86,12 @@ def seal_artifact(source,release,measurement):
   if stat.S_ISDIR(s.st_mode):path.chmod(0o555)
   else:assert stat.S_ISREG(s.st_mode) and s.st_nlink==1;path.chmod(0o444)
  return dest
-def measure(release):
+def measure(release,installed=False):
  mount=['--mount',f'type=bind,source={temp}/{release},target=/fixture/{release},readonly',
  '--mount',f'type=bind,source={repo}/deploy/gcp/kernel-closure.mjs,target=/fixture/kernel-closure.mjs,readonly',
  '--mount',f'type=bind,source={repo}/deploy/gcp/control-abi-content.mjs,target=/fixture/control-abi-content.mjs,readonly']
- js='import {measureKernelArtifact} from "/fixture/kernel-closure.mjs";import {measureControlAbiContent} from "/fixture/control-abi-content.mjs";const sha=process.argv[1],p="/fixture/"+sha,a=measureKernelArtifact(p,sha,0);console.log(JSON.stringify({artifact:a,abi:measureControlAbiContent(p,sha,0,a.digest)}));'
- return json.loads(docker('run','--rm','--network','none',*base,*mount,image,'node','--input-type=module','-e',js,release,timeout=90))
+ js='import {measureKernelArtifact,measureInstalledKernelArtifact} from "/fixture/kernel-closure.mjs";import {measureControlAbiContent,measureInstalledControlAbiContent} from "/fixture/control-abi-content.mjs";const sha=process.argv[1],p="/fixture/"+sha,installed=process.argv[2]==="installed",a=installed?measureInstalledKernelArtifact(p,sha):measureKernelArtifact(p,sha,0);console.log(JSON.stringify({artifact:a,abi:installed?measureInstalledControlAbiContent(p,sha,a.digest):measureControlAbiContent(p,sha,0,a.digest)}));'
+ return json.loads(docker('run','--rm','--network','none',*base,*mount,image,'node','--input-type=module','-e',js,release,'installed' if installed else 'bundle',timeout=90))
 def certs():
  result={}
  for role in ('kernel','api'):
@@ -256,6 +256,51 @@ try:
  else:raise RuntimeError('Unapproved kernel-directory rollback selected')
  assert not classifier.api_only_inventories({'dist/runtime/worker.js':'old'},{'dist/runtime/worker.js':'old'},{'dist/runtime/worker.js':'changed'})
  print('HOSTED_PROTECTED_API_SLOT_CLASSIFICATION_PASS actual_sealed_non_api_byte_equivalence exact_abi_kernel_rollback_shared_change_refused no_activation',flush=True)
+ # Exact receiver-owned install metadata is distinct from payload. The
+ # candidate has not succeeded yet; existing retained release may have.
+ # Root metadata is staged only in this owned fixture, then removed before
+ # existing strict pre-install bootstrap tests.
+ def reject_installed(path,release):
+  try:classifier.non_api_inventory(path,release,installed=True)
+  except classifier.UnqualifiedRelease:pass
+  else:raise RuntimeError('Invalid installed release metadata accepted')
+ def write_metadata(path,data):
+  fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+  try:os.write(fd,data)
+  finally:os.close(fd)
+ candidate=temp/N;retained=temp/R
+ reject_installed(candidate,N)
+ for root,release in ((candidate,N),(retained,R)):write_metadata(root/'.cd-managed',release.encode())
+ write_metadata(retained/'cd-success',b'')
+ try:
+  # Strict pre-install measurement must reject root install metadata.
+  try:classifier.non_api_inventory(candidate,N)
+  except classifier.UnqualifiedRelease:pass
+  else:raise RuntimeError('Bundle accepted installed metadata')
+  installed_candidate=measure(N,installed=True)
+  assert installed_candidate==a1
+  installed_plan=classifier.plan_api_slot_release(temp,state,N,measured,abi,installed=True)
+  assert installed_plan==candidate_plan
+  marker=candidate/'.cd-managed'
+  marker.write_bytes(b'x'*40);reject_installed(candidate,N)
+  # Actual installed Node measurement must reject an invalid exact marker
+  # independently of the Python inventory.
+  try:measure(N,installed=True)
+  except RuntimeError:pass
+  else:raise RuntimeError('Node installed closure accepted invalid marker')
+  marker.write_bytes(N.encode());marker.chmod(0o644);reject_installed(candidate,N);marker.chmod(0o600)
+  marker.unlink();marker.symlink_to(retained/'.cd-managed');reject_installed(candidate,N);marker.unlink();write_metadata(marker,N.encode())
+  link=candidate/'extra';os.link(marker,link);reject_installed(candidate,N);link.unlink()
+  write_metadata(candidate/'cd-success',b'unverified');reject_installed(candidate,N);(candidate/'cd-success').unlink()
+  extra=candidate/'extra';write_metadata(extra,b'');reject_installed(candidate,N);extra.unlink()
+  # Candidate supplied .cd-managed never becomes authority in archive
+  # path. Existing receiver archive tests still refuse these names.
+ finally:
+  for root in (candidate,retained):
+   for name in ('.cd-managed','cd-success'):
+    path=root/name
+    if path.exists() or path.is_symlink():path.unlink()
+ print('HOSTED_INSTALLED_RELEASE_CLOSURE_PASS immutable_payload_exact root_metadata_validated strict_bundle_rejects no_activation',flush=True)
  tls=certs()
  joint=['--network','container:'+a['Id'],'--pid','container:'+a['Id'],*base,*caps,*fixture]
  service_joint=['--network','container:'+a['Id'],'--pid','container:'+a['Id'],*base,'--cap-add','SETUID','--cap-add','SETGID',*fixture]

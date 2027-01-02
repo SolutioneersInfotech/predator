@@ -17,12 +17,13 @@ const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.mode===b.mode&&a.uid===b.uid&&
 // Measure a complete extracted release bundle, before installation metadata.
 // No process spawning, environment/credential read, provider, DB or network.
 // owner is the expected sealing UID, not authority to install/run an artifact.
-export function measureKernelArtifact(directory,expectedRelease,owner){
+function measureArtifact(directory,expectedRelease,owner,installed){
     require(process.platform==='linux'&&typeof constants.O_NOFOLLOW==='number'&&
         /^[a-f0-9]{40}$/.test(expectedRelease)&&Number.isSafeInteger(owner)&&owner>=0);
     try{
         const root=resolve(directory);
         require(realpathSync(root)===root&&basename(root)===expectedRelease);
+        require(!installed||owner===0);
         const hash=createHash('sha256'),seen=new Set();
         let entries=0,total=0n,releaseVerified=false;
         const bytes=Buffer.alloc(64*1024);
@@ -37,13 +38,33 @@ export function measureKernelArtifact(directory,expectedRelease,owner){
                 require(!FILE_ROOTS.has(relative));
                 add(['directory',relative,mode]);
                 const names=readdirSync(path,{encoding:'utf8'}).sort();
-                require(relative!==''||JSON.stringify(names)===JSON.stringify(ROOTS));
-                require(names.length<=MAX_ENTRIES-entries);
-                for(const name of names){
+                let payload=names;
+                const metadataStamps=[];
+                if(relative===''){
+                    if(installed){
+                        require(names.includes('.cd-managed'));
+                        for(const name of ['.cd-managed','cd-success']){
+                            if(!names.includes(name))continue;
+                            const metadata=join(path,name),m=stat(metadata),expected=name==='.cd-managed'?Buffer.from(expectedRelease):Buffer.alloc(0);
+                            require(m.isFile()&&m.uid===0n&&m.gid===0n&&m.nlink===1n&&(m.mode&0o7777n)===0o600n&&m.size===BigInt(expected.length));
+                            metadataStamps.push([metadata,m]);
+                            const fd=openSync(metadata,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+                            try{
+                                require(same(m,fstatSync(fd,{bigint:true})));
+                                const data=Buffer.alloc(expected.length+1);const count=readSync(fd,data,0,data.length,null);
+                                require(count===expected.length&&data.subarray(0,count).equals(expected)&&same(m,fstatSync(fd,{bigint:true}))&&same(m,stat(metadata)));
+                            }finally{closeSync(fd);}
+                        }
+                        payload=names.filter(name=>name!=='.cd-managed'&&name!=='cd-success');
+                    }
+                    require(JSON.stringify(payload)===JSON.stringify(ROOTS));
+                }
+                require(payload.length<=MAX_ENTRIES-entries);
+                for(const name of payload){
                     require(name!=='.'&&name!=='..'&&!name.includes('\uFFFD'));
                     walk(join(path,name),relative?relative+'/'+name:name,depth+1);
                 }
-                require(same(info,stat(path))&&JSON.stringify(names)===JSON.stringify(readdirSync(path,{encoding:'utf8'}).sort()));
+                require(same(info,stat(path))&&metadataStamps.every(([metadata,m])=>same(m,stat(metadata)))&&JSON.stringify(names)===JSON.stringify(readdirSync(path,{encoding:'utf8'}).sort()));
                 return;
             }
             require(info.isFile()&&info.nlink===1n&&info.size>=0n&&
@@ -73,6 +94,11 @@ export function measureKernelArtifact(directory,expectedRelease,owner){
         return Object.freeze({format:'tradeastra-kernel-full-artifact-v1',release:expectedRelease,digest:hash.digest('hex'),entries,bytes:Number(total)});
     }catch{fail();}
 }
+
+// Strict pre-install bundle evidence remains unchanged. Installed CD metadata
+// has its own exact validation and never becomes payload authority.
+export function measureKernelArtifact(directory,expectedRelease,owner){return measureArtifact(directory,expectedRelease,owner,false);}
+export function measureInstalledKernelArtifact(directory,expectedRelease){return measureArtifact(directory,expectedRelease,0,true);}
 
 // Expected digest must originate from independent trusted release evidence;
 // this function does not establish that trust or inspect runtime configuration.
