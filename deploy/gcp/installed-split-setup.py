@@ -97,12 +97,13 @@ def seal_template_bundle(v,raw_files,signed_nonce):
  hashes={k:digest(raw) for k,raw in sealed.items()}
  return sealed,hashes,digest(wire(hashes))
 
-def validate_role_receipt(setup_raw,v,receipt_raw,now):
+def validate_role_receipt(setup_raw,v,receipt_raw,now,signed_stage_receipt_digest):
  receipt=parse(receipt_raw,8192)
  names=('revision','status','setupApprovalDigest','setupManifestDigest','release','schema','clusterFingerprint',
-  'rolePlanDigest','roleBundleDigest','loginCount','roleCount','installedAtMs')
+  'rolePlanDigest','roleBundleDigest','signedStageReceiptDigest','loginCount','roleCount','installedAtMs')
  require(exact(receipt,names) and receipt['revision']=='b29-split-role-install-receipt.1' and
-  receipt['status']=='installed_not_activated' and receipt['setupManifestDigest']==digest(setup_raw))
+  receipt['status']=='installed_not_activated' and receipt['setupManifestDigest']==digest(setup_raw) and
+  hexv(signed_stage_receipt_digest) and receipt['signedStageReceiptDigest']==signed_stage_receipt_digest)
  require(all(receipt[k]==v[k] for k in ('setupApprovalDigest','release','schema','clusterFingerprint','rolePlanDigest','roleBundleDigest')))
  require(type(receipt['loginCount']) is int and type(receipt['roleCount']) is int and (receipt['loginCount'],receipt['roleCount']) in ((14,19),(15,21)) and type(receipt['installedAtMs']) is int and
   v['issuedAtMs']<=receipt['installedAtMs']<=now and receipt['installedAtMs']<v['expiresAtMs'])
@@ -116,6 +117,7 @@ from pathlib import Path
 sys.dont_write_bytecode=True
 BASE=Path('/opt/tradeastra');ETC=Path('/etc/tradeastra/split');CD=Path('/var/lib/tradeastra-cd')
 BUNDLE=CD/'split-setup.bundle';APPROVAL=CD/'split-setup.approval.json';ROLE_RECEIPT=CD/'split-role-install.receipt.json'
+SIGNED_STAGE_RECEIPT=CD/'split-signed-stage.receipt.json'
 SETUP_JOURNAL=CD/'split-setup.preparing.json';SETUP_RECEIPT=CD/'split-setup.receipt.json'
 HELPER_ROOT=Path('/usr/local/lib/tradeastra/split');SELF=Path('/usr/local/libexec/tradeastra-split-setup')
 RECEIVER=Path('/usr/local/sbin/tradeastra-release');LEGACY_HELPER=Path('/usr/local/libexec/tradeastra-activate')
@@ -289,6 +291,37 @@ def os_identity_preflight(v):
   groups[key]={'name':g.gr_name,'gid':g.gr_gid}
  qualify_os_identities(v,accounts,groups,memberships,pwd.getpwnam('tradeastra').pw_uid)
 
+
+SIGNED_STAGE_FIELDS=('revision','status','setupManifestDigest','setupApprovalDigest','release','archiveDigest','artifactDigest','roleBundleDigest',
+ 'clusterFingerprint','approvalDigest','signedProofDigest','receiverPid','receiverStarttime','lockDev','lockInode','stagedAtMs')
+SIGNED_PROOF_FIELDS=('revision','release','archiveDigest','approvalDigest','receiverPid','receiverStarttime','lockDev','lockInode')
+def validate_signed_stage_receipt(setup_raw,v,receipt_raw,proof_raw,now):
+ """Historical signed-stage evidence. Does not authorize activation or DDL.
+ Current protected wrapper separately verifies fresh lock, approval, pins,
+ immutable artifact and OS/database prerequisites.
+ """
+ require(validate_setup(setup_raw)==v and type(now) is int)
+ r=parse(receipt_raw,8192);proof=parse(proof_raw,8192)
+ require(exact(r,SIGNED_STAGE_FIELDS) and r['revision']=='b29-split-signed-stage-receipt.1' and r['status']=='signed_staged_not_activated' and
+  r['setupManifestDigest']==digest(setup_raw) and r['signedProofDigest']==digest(proof_raw))
+ require(all(r[k]==v[k] for k in ('setupApprovalDigest','release','archiveDigest','artifactDigest','roleBundleDigest','clusterFingerprint')))
+ require(hexv(r['approvalDigest']) and r['approvalDigest']!=v['setupApprovalDigest'] and type(r['receiverPid']) is int and r['receiverPid']>1 and
+  type(r['receiverStarttime']) is str and re.fullmatch('[1-9][0-9]{0,30}',r['receiverStarttime']) and
+  type(r['lockDev']) is int and r['lockDev']>=0 and type(r['lockInode']) is int and r['lockInode']>0)
+ require(exact(proof,SIGNED_PROOF_FIELDS) and proof['revision']=='b29-signed-dispatch.1' and
+  all(type(proof[k]) is type(r[k]) and proof[k]==r[k] for k in ('release','archiveDigest','approvalDigest','receiverPid','receiverStarttime','lockDev','lockInode')))
+ require(type(r['stagedAtMs']) is int and v['issuedAtMs']<=r['stagedAtMs']<=now and r['stagedAtMs']<v['expiresAtMs'])
+ return r
+def verify_signed_stage_receipt(v,setup_raw,now=None):
+ """Fixed root-protected receipt/proof reader, never writes or activates."""
+ if now is None:now=time.time_ns()//1000000
+ raw=root_read(SIGNED_STAGE_RECEIPT,8192,0o400);r=parse(raw,8192)
+ nonce=r.get('approvalDigest');require(hexv(nonce))
+ proof=root_read(CD/nonce,8192,0o600)
+ result=validate_signed_stage_receipt(setup_raw,v,raw,proof,now)
+ require(root_read(SIGNED_STAGE_RECEIPT,8192,0o400)==raw and root_read(CD/nonce,8192,0o600)==proof and root_read(APPROVAL,32768,0o400)==setup_raw)
+ return result,digest(raw)
+
 def stage_setup():
  """Actual fixed-path source-only installer. Not invoked by existing releases.
  Independently reviewed helper/root role approval + real host qualification
@@ -301,8 +334,8 @@ def stage_setup():
  receiver=load_root('protected_setup_receiver',RECEIVER,v['receiverDigest'])
  require(receiver.ROOT==BASE and not absent(Path('/run/tradeastra-release.lock')))
  with receiver.acquire_release_lock() as lock:
-  lock_id=receiver.lock_identity(lock.fileno());role_raw=root_read(ROLE_RECEIPT,8192,0o400)
-  receipt=validate_role_receipt(setup_raw,v,role_raw,time.time_ns()//1000000)
+  lock_id=receiver.lock_identity(lock.fileno());stage,stage_digest=verify_signed_stage_receipt(v,setup_raw);role_raw=root_read(ROLE_RECEIPT,8192,0o400)
+  receipt=validate_role_receipt(setup_raw,v,role_raw,time.time_ns()//1000000,stage_digest);require(receipt['installedAtMs']>=stage['stagedAtMs'])
   profiles,helpers,dispatcher,units=read_package(v)
   control=load_root('protected_setup_installer_lock',BUNDLE/'helpers'/'staged-root-control-channel.py',v['helpers']['staged-root-control-channel.py'])
   require(control.verify_held_flock(lock.fileno(),control.RELEASE_LOCK)==lock_id);control.verify_global_receiver_lock(lock_id,os.getpid())
@@ -310,7 +343,7 @@ def stage_setup():
   require(spot in ('0','1') and (receipt['loginCount'],receipt['roleCount'])==((15,21) if spot=='1' else (14,19)))
   def current():
    require(receiver.lock_identity(lock.fileno())==lock_id and control.verify_held_flock(lock.fileno(),control.RELEASE_LOCK)==lock_id and root_read(APPROVAL,32768,0o400)==setup_raw and
-    root_read(ROLE_RECEIPT,8192,0o400)==role_raw and digest_file(RECEIVER,2*1024**2)==v['receiverDigest'] and
+    root_read(ROLE_RECEIPT,8192,0o400)==role_raw and verify_signed_stage_receipt(v,setup_raw)==(stage,stage_digest) and digest_file(RECEIVER,2*1024**2)==v['receiverDigest'] and
     digest_file(LEGACY_HELPER,2*1024**2)==v['legacyHelperDigest'] and digest_file(SELF,2*1024**2)==v['setupHelperDigest'] and
     digest_file(ROLE_INSTALLER,2*1024**2)==v['roleInstallerDigest'])
    control.verify_global_receiver_lock(lock_id,os.getpid());current_window(v,time.time_ns()//1000000);legacy_identity(v)
@@ -318,7 +351,7 @@ def stage_setup():
   measured=verify_artifact(v,profiles,BUNDLE/'helpers'/'kernel-closure.mjs');current()
   # Exact one-time preparing journal is durable BEFORE the first partial
   # host staging change; never auto-remove it or overwrite a target.
-  base_receipt={'setupApprovalDigest':v['setupApprovalDigest'],'setupManifestDigest':digest(setup_raw),'roleReceiptDigest':digest(role_raw),
+  base_receipt={'setupApprovalDigest':v['setupApprovalDigest'],'setupManifestDigest':digest(setup_raw),'roleReceiptDigest':digest(role_raw),'signedStageReceiptDigest':stage_digest,
    'release':v['release'],'archiveDigest':v['archiveDigest'],'artifactDigest':v['artifactDigest'],'clusterFingerprint':v['clusterFingerprint']}
   fixed_write(SETUP_JOURNAL,wire({'revision':'b29-split-setup-preparing.1',**base_receipt}),0o400)
   ids=v['identities'];parent=HELPER_ROOT.parent
@@ -347,17 +380,18 @@ def stage_setup():
 
 INTENT=CD/'split-first-adoption.intent.json';SEAL_JOURNAL=CD/'split-first-adoption.sealing.json'
 FIRST_APPROVAL=ETC/'first-adoption.approval.json'
-def validate_setup_receipt(v,setup_raw,role_raw,setup_receipt_raw):
+def validate_setup_receipt(v,setup_raw,role_raw,setup_receipt_raw,signed_stage_receipt_digest):
  r=parse(setup_receipt_raw,8192)
- fields=('revision','status','setupApprovalDigest','setupManifestDigest','roleReceiptDigest','release','archiveDigest','artifactDigest',
+ fields=('revision','status','setupApprovalDigest','setupManifestDigest','roleReceiptDigest','signedStageReceiptDigest','release','archiveDigest','artifactDigest',
   'clusterFingerprint','roleBundleDigest','supervisorFragmentDigest','installedAtMs')
  require(exact(r,fields) and r['revision']=='b29-split-setup-receipt.1' and r['status']=='files_staged_not_activated' and
-  r['setupManifestDigest']==digest(setup_raw) and r['roleReceiptDigest']==digest(role_raw))
+  r['setupManifestDigest']==digest(setup_raw) and r['roleReceiptDigest']==digest(role_raw) and
+  hexv(signed_stage_receipt_digest) and r['signedStageReceiptDigest']==signed_stage_receipt_digest)
  require(all(r[k]==v[k] for k in ('setupApprovalDigest','release','archiveDigest','artifactDigest','clusterFingerprint','roleBundleDigest','supervisorFragmentDigest')))
  require(type(r['installedAtMs']) is int and v['issuedAtMs']<=r['installedAtMs']<v['expiresAtMs'])
  return r
-def validate_first_intent(v,setup_raw,role_raw,setup_receipt_raw,intent_raw,release,archive,now):
- r=validate_setup_receipt(v,setup_raw,role_raw,setup_receipt_raw)
+def validate_first_intent(v,setup_raw,role_raw,setup_receipt_raw,intent_raw,release,archive,now,signed_stage_receipt_digest):
+ r=validate_setup_receipt(v,setup_raw,role_raw,setup_receipt_raw,signed_stage_receipt_digest)
  i=parse(intent_raw,16384);fields=('revision','scope','intentApprovalDigest','setupApprovalDigest','setupManifestDigest','setupReceiptDigest','roleReceiptDigest',
   'release','archiveDigest','artifactDigest','roleBundleDigest','legacyRelease','legacyExit','issuedAtMs','expiresAtMs')
  require(exact(i,fields) and i['revision']=='b29-protected-first-adoption-intent.1' and i['scope']=='protected_first_adoption.1' and
@@ -377,13 +411,14 @@ def first_approval_bytes(v,i,nonce,hashes,role_bundle):
 
 def qualify_signed_staging(receiver,release,archive,nonce,lock):
  # Only called by verified signed receiver after exact archive publication;
- # no runtime activation or root file mutation. Old owners stay untouched.
+ # no runtime activation. Only a fixed durable signed-stage receipt and
+ # its actual consumed nonce proof are published. Old owners stay untouched.
  require(os.geteuid()==0 and receiver.ROOT==BASE and hexv(nonce) and hexv(release,40) and hexv(archive))
  raw=root_read(APPROVAL,32768,0o400);v=validate_setup(raw,time.time_ns()//1000000)
  require((release,archive)==(v['release'],v['archiveDigest']) and nonce!=v['setupApprovalDigest'] and
   digest_file(RECEIVER,2*1024**2)==v['receiverDigest'] and digest_file(SELF,2*1024**2)==v['setupHelperDigest'] and
   digest_file(LEGACY_HELPER,2*1024**2)==v['legacyHelperDigest'])
- require(receiver.legacy_split_absent(BASE) and absent(SETUP_JOURNAL) and absent(SETUP_RECEIPT) and absent(INTENT) and absent(FIRST_APPROVAL))
+ require(receiver.legacy_split_absent(BASE) and absent(SIGNED_STAGE_RECEIPT) and absent(SETUP_JOURNAL) and absent(SETUP_RECEIPT) and absent(INTENT) and absent(FIRST_APPROVAL))
  # Validate the actual receiver-owned exclusive flock and the freshly
  # consumed OIDC nonce file (empty before a dispatch proof).
  control=load_root('protected_setup_stage_lock',BUNDLE/'helpers'/'staged-root-control-channel.py',v['helpers']['staged-root-control-channel.py'])
@@ -393,6 +428,24 @@ def qualify_signed_staging(receiver,release,archive,nonce,lock):
  profiles,_,_,_=read_package(v);legacy_identity(v);verify_artifact(v,profiles,BUNDLE/'helpers'/'kernel-closure.mjs')
  require(root_read(APPROVAL,32768,0o400)==raw and control.verify_held_flock(lock.fileno(),control.RELEASE_LOCK)==lock_id)
  control.verify_global_receiver_lock(lock_id,os.getpid());current_window(v,time.time_ns()//1000000);legacy_identity(v)
+ # Existing verified receiver writes its exact current process/flock proof
+ # into the consumed nonce file once. Root receipt binds that exact proof.
+ require(receiver.record_split_dispatch_proof(nonce,release,archive,lock)==nonce)
+ request={'release':release,'archiveDigest':archive,'approvalDigest':nonce}
+ proof,proof_stamp=control.approval_for(request,os.getpid(),lock_id,control.NONCES)
+ proof_raw=root_read(marker,8192,0o600);require(wire(proof)==proof_raw)
+ value={'revision':'b29-split-signed-stage-receipt.1','status':'signed_staged_not_activated',
+  'setupManifestDigest':digest(raw),'signedProofDigest':digest(proof_raw),'stagedAtMs':time.time_ns()//1000000,
+  **{k:v[k] for k in ('setupApprovalDigest','release','archiveDigest','artifactDigest','roleBundleDigest','clusterFingerprint')},
+  **{k:proof[k] for k in ('approvalDigest','receiverPid','receiverStarttime','lockDev','lockInode')}}
+ receipt_raw=wire(value);validate_signed_stage_receipt(raw,v,receipt_raw,proof_raw,time.time_ns()//1000000)
+ require(root_read(APPROVAL,32768,0o400)==raw and control.verify_held_flock(lock.fileno(),control.RELEASE_LOCK)==lock_id and
+  control.approval_for(request,os.getpid(),lock_id,control.NONCES)==(proof,proof_stamp))
+ control.verify_global_receiver_lock(lock_id,os.getpid());legacy_identity(v);current_window(v,time.time_ns()//1000000)
+ fixed_write(SIGNED_STAGE_RECEIPT,receipt_raw,0o400)
+ require(verify_signed_stage_receipt(v,raw)==(value,digest(receipt_raw)) and control.verify_held_flock(lock.fileno(),control.RELEASE_LOCK)==lock_id and
+  control.approval_for(request,os.getpid(),lock_id,control.NONCES)==(proof,proof_stamp))
+ control.verify_global_receiver_lock(lock_id,os.getpid());legacy_identity(v);current_window(v,time.time_ns()//1000000)
 
 def seal_first_adoption(receiver,release,archive,nonce,lock):
  """Only the current signed receiver may call after nonce consumption and
@@ -404,12 +457,13 @@ def seal_first_adoption(receiver,release,archive,nonce,lock):
  setup_raw=root_read(APPROVAL,32768,0o400);v=validate_setup(setup_raw)
  require(digest_file(SELF,2*1024**2)==v['setupHelperDigest'] and digest_file(RECEIVER,2*1024**2)==v['receiverDigest'] and
   digest_file(LEGACY_HELPER,2*1024**2)==v['legacyHelperDigest'] and digest_file(ROLE_INSTALLER,2*1024**2)==v['roleInstallerDigest'])
- role_raw=root_read(ROLE_RECEIPT,8192,0o400);validate_role_receipt(setup_raw,v,role_raw,time.time_ns()//1000000)
+ stage,stage_digest=verify_signed_stage_receipt(v,setup_raw)
+ role_raw=root_read(ROLE_RECEIPT,8192,0o400);role_receipt=validate_role_receipt(setup_raw,v,role_raw,time.time_ns()//1000000,stage_digest);require(role_receipt['installedAtMs']>=stage['stagedAtMs'])
  receipt_raw=root_read(SETUP_RECEIPT,8192,0o400);journal_raw=root_read(SETUP_JOURNAL,8192,0o400);intent_raw=root_read(INTENT,16384,0o400)
- i=validate_first_intent(v,setup_raw,role_raw,receipt_raw,intent_raw,release,archive,time.time_ns()//1000000)
- r=validate_setup_receipt(v,setup_raw,role_raw,receipt_raw)
- require(parse(journal_raw)=={'revision':'b29-split-setup-preparing.1',**{k:r[k] for k in ('setupApprovalDigest','setupManifestDigest','roleReceiptDigest','release','archiveDigest','artifactDigest','clusterFingerprint')}})
- require(nonce not in (v['setupApprovalDigest'],i['intentApprovalDigest']) and absent(SEAL_JOURNAL) and absent(FIRST_APPROVAL))
+ i=validate_first_intent(v,setup_raw,role_raw,receipt_raw,intent_raw,release,archive,time.time_ns()//1000000,stage_digest)
+ r=validate_setup_receipt(v,setup_raw,role_raw,receipt_raw,stage_digest);require(r['installedAtMs']>=role_receipt['installedAtMs'])
+ require(parse(journal_raw)=={'revision':'b29-split-setup-preparing.1',**{k:r[k] for k in ('setupApprovalDigest','setupManifestDigest','roleReceiptDigest','signedStageReceiptDigest','release','archiveDigest','artifactDigest','clusterFingerprint')}})
+ require(nonce not in (v['setupApprovalDigest'],i['intentApprovalDigest'],stage['approvalDigest']) and absent(SEAL_JOURNAL) and absent(FIRST_APPROVAL))
  control=load_root('protected_setup_signed_control',HELPER_ROOT/'staged-root-control-channel.py',v['helpers']['staged-root-control-channel.py'])
  lock_id=control.verify_held_flock(lock.fileno(),control.RELEASE_LOCK)
  request={'release':release,'archiveDigest':archive,'approvalDigest':nonce}
@@ -418,7 +472,7 @@ def seal_first_adoption(receiver,release,archive,nonce,lock):
  pins_now={**v,'legacyExit':i['legacyExit']}
  def current():
   require(control.verify_held_flock(lock.fileno(),control.RELEASE_LOCK)==lock_id and control.approval_for(request,os.getpid(),lock_id,control.NONCES)==(proof,proof_stamp) and root_read(APPROVAL,32768,0o400)==setup_raw and
-   root_read(ROLE_RECEIPT,8192,0o400)==role_raw and root_read(SETUP_RECEIPT,8192,0o400)==receipt_raw and root_read(SETUP_JOURNAL,8192,0o400)==journal_raw and root_read(INTENT,16384,0o400)==intent_raw and
+   root_read(ROLE_RECEIPT,8192,0o400)==role_raw and verify_signed_stage_receipt(v,setup_raw)==(stage,stage_digest) and root_read(SETUP_RECEIPT,8192,0o400)==receipt_raw and root_read(SETUP_JOURNAL,8192,0o400)==journal_raw and root_read(INTENT,16384,0o400)==intent_raw and
    digest_file(RECEIVER,2*1024**2)==v['receiverDigest'] and digest_file(LEGACY_HELPER,2*1024**2)==v['legacyHelperDigest'])
   control.verify_global_receiver_lock(lock_id,os.getpid());current_window(i,time.time_ns()//1000000);legacy_identity(pins_now)
  current()
@@ -461,10 +515,11 @@ def verify_adoption_cluster_binding(approval,legacy):
  Caller has separately checked its current signed proof and inherited lock.
  """
  setup_raw=root_read(APPROVAL,32768,0o400);v=validate_setup(setup_raw)
- role_raw=root_read(ROLE_RECEIPT,8192,0o400);validate_role_receipt(setup_raw,v,role_raw,time.time_ns()//1000000)
+ stage,stage_digest=verify_signed_stage_receipt(v,setup_raw)
+ role_raw=root_read(ROLE_RECEIPT,8192,0o400);role_receipt=validate_role_receipt(setup_raw,v,role_raw,time.time_ns()//1000000,stage_digest);require(role_receipt['installedAtMs']>=stage['stagedAtMs'])
  receipt_raw=root_read(SETUP_RECEIPT,8192,0o400);intent_raw=root_read(INTENT,16384,0o400)
- i=validate_first_intent(v,setup_raw,role_raw,receipt_raw,intent_raw,approval['release'],approval['archiveDigest'],time.time_ns()//1000000)
- nonce=approval['approvalDigest'];claim=parse(root_read(SEAL_JOURNAL,8192,0o400))
+ i=validate_first_intent(v,setup_raw,role_raw,receipt_raw,intent_raw,approval['release'],approval['archiveDigest'],time.time_ns()//1000000,stage_digest)
+ nonce=approval['approvalDigest'];require(nonce!=stage['approvalDigest'] and validate_setup_receipt(v,setup_raw,role_raw,receipt_raw,stage_digest)['installedAtMs']>=role_receipt['installedAtMs']);claim=parse(root_read(SEAL_JOURNAL,8192,0o400))
  require(claim=={'revision':'b29-first-adoption-sealing.1','intentDigest':digest(intent_raw),'setupManifestDigest':digest(setup_raw),
   'release':approval['release'],'archiveDigest':approval['archiveDigest'],'approvalDigest':nonce})
  profiles={k:root_read(ETC/k,262144,0o400) for k in ROLE_FILES};sealed,hashes,bundle=seal_template_bundle(v,profiles,nonce)
@@ -473,7 +528,7 @@ def verify_adoption_cluster_binding(approval,legacy):
  require(digest_file(LEGACY_HELPER,2*1024**2)==v['legacyHelperDigest'] and digest_file(SELF,2*1024**2)==v['setupHelperDigest'])
  verified=load_root('protected_setup_role_cluster_verifier',ROLE_INSTALLER,v['roleInstallerDigest'])
  require(verified.verify_current_cluster_fingerprint(legacy,v['clusterFingerprint']) is True)
- require(root_read(APPROVAL,32768,0o400)==setup_raw and root_read(ROLE_RECEIPT,8192,0o400)==role_raw and
+ require(root_read(APPROVAL,32768,0o400)==setup_raw and root_read(ROLE_RECEIPT,8192,0o400)==role_raw and verify_signed_stage_receipt(v,setup_raw)==(stage,stage_digest) and
   root_read(SETUP_RECEIPT,8192,0o400)==receipt_raw and root_read(INTENT,16384,0o400)==intent_raw and root_read(FIRST_APPROVAL,16384,0o400)==final)
 
 if __name__=='__main__':

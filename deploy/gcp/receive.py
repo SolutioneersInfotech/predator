@@ -181,8 +181,29 @@ def prune_old_nonce_files(directory,current,now,uid,gid):
     # Existing short-lived nonce retention only. Protected setup/intent/
     # role receipts, claims and package directories are never pruned here.
     # No following links; malformed entries retained for owner review.
+    protected=None;stage=directory/'split-signed-stage.receipt.json'
+    try:
+        st=stage.lstat()
+        # If protected receipt custody/shape is uncertain, do not prune
+        # any historical nonce: the exact referenced proof must survive.
+        require(stat.S_ISREG(st.st_mode) and st.st_uid==uid and st.st_gid==gid and stat.S_IMODE(st.st_mode)==0o400 and st.st_nlink==1 and 0<st.st_size<=8192)
+        def stamp(x):return x.st_dev,x.st_ino,x.st_uid,x.st_gid,x.st_mode,x.st_nlink,x.st_size,x.st_mtime_ns,x.st_ctime_ns
+        fd=os.open(stage,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+        try:
+            require(stamp(st)==stamp(os.fstat(fd)));raw=os.read(fd,8193);require(len(raw)==st.st_size and stamp(st)==stamp(os.fstat(fd))==stamp(stage.lstat()))
+        finally:os.close(fd)
+        value=json.loads(raw.decode('utf8'))
+        require(type(value) is dict and json.dumps(value,sort_keys=True,separators=(',',':')).encode()==raw and
+            value.get('revision')=='b29-split-signed-stage-receipt.1' and value.get('status')=='signed_staged_not_activated' and
+            type(value.get('approvalDigest')) is str and re.fullmatch('[a-f0-9]{64}',value['approvalDigest']))
+        protected=value['approvalDigest']
+    except FileNotFoundError:
+        # Only absent receipt is the ordinary pre-setup case; a concurrent
+        # disappearance observed after opening is uncertain, retain all.
+        if 'st' in locals():return
+    except Exception:return
     for old in directory.iterdir():
-        if old.name==current or not re.fullmatch('[a-f0-9]{64}',old.name):continue
+        if old.name in (current,protected) or not re.fullmatch('[a-f0-9]{64}',old.name):continue
         s=old.lstat()
         if not (stat.S_ISREG(s.st_mode) and s.st_uid==uid and s.st_gid==gid and stat.S_IMODE(s.st_mode)==0o600 and s.st_nlink==1 and s.st_mtime<now-86400):continue
         again=old.lstat()

@@ -1451,12 +1451,12 @@ class InstalledSplitSetupPolicy(unittest.TestCase):
 
     def test_role_receipt_exact_setup_and_count_binding(self):
         r={'revision':'b29-split-role-install-receipt.1','status':'installed_not_activated',
-           'setupManifestDigest':self.digest(self.wire(self.v)),'loginCount':15,'roleCount':21,'installedAtMs':self.now-1}
+           'setupManifestDigest':self.digest(self.wire(self.v)),'signedStageReceiptDigest':'9'*64,'loginCount':15,'roleCount':21,'installedAtMs':self.now-1}
         r.update({k:self.v[k] for k in ('setupApprovalDigest','release','schema','clusterFingerprint','rolePlanDigest','roleBundleDigest')})
         validate=self.p['validate_role_receipt'];u=self.p['UnqualifiedSetup']
-        self.assertEqual(validate(self.wire(self.v),self.v,self.wire(r),self.now),r)
-        for drift in ({'roleCount':19},{'clusterFingerprint':'f'*64},{'setupManifestDigest':'f'*64},{'installedAtMs':self.now+1},{'status':'activated'}):
-            with self.assertRaises(u):validate(self.wire(self.v),self.v,self.wire({**r,**drift}),self.now)
+        self.assertEqual(validate(self.wire(self.v),self.v,self.wire(r),self.now,'9'*64),r)
+        for drift in ({'roleCount':19},{'signedStageReceiptDigest':'f'*64},{'clusterFingerprint':'f'*64},{'setupManifestDigest':'f'*64},{'installedAtMs':self.now+1},{'status':'activated'}):
+            with self.assertRaises(u):validate(self.wire(self.v),self.v,self.wire({**r,**drift}),self.now,'9'*64)
     def test_disposable_new_file_is_exclusive_and_never_follows_symlink(self):
         # Actual isolated local files only, no root/systemd/provider paths.
         with tempfile.TemporaryDirectory(prefix='b29-setup-owned-') as tmp:
@@ -1477,7 +1477,7 @@ class InstalledSplitSetupPolicy(unittest.TestCase):
     def test_fresh_separate_first_intent_and_actual_nonce_bind_sealed_approval(self):
         setup=self.wire(self.v);role=b'{"synthetic":"separate-role-receipt"}'
         receipt={'revision':'b29-split-setup-receipt.1','status':'files_staged_not_activated','setupManifestDigest':self.digest(setup),
-            'roleReceiptDigest':self.digest(role),'installedAtMs':self.now-500}
+            'roleReceiptDigest':self.digest(role),'signedStageReceiptDigest':'9'*64,'installedAtMs':self.now-500}
         receipt.update({k:self.v[k] for k in ('setupApprovalDigest','release','archiveDigest','artifactDigest','clusterFingerprint','roleBundleDigest','supervisorFragmentDigest')})
         receipt_raw=self.wire(receipt)
         intent={'revision':'b29-protected-first-adoption-intent.1','scope':'protected_first_adoption.1','intentApprovalDigest':'e'*64,
@@ -1485,7 +1485,7 @@ class InstalledSplitSetupPolicy(unittest.TestCase):
             'issuedAtMs':self.now-100,'expiresAtMs':self.now+100}
         intent.update({k:self.v[k] for k in ('setupApprovalDigest','release','archiveDigest','artifactDigest','roleBundleDigest','legacyRelease','legacyExit')})
         validate=self.p['validate_first_intent'];u=self.p['UnqualifiedSetup']
-        current=validate(self.v,setup,role,receipt_raw,self.wire(intent),self.v['release'],self.v['archiveDigest'],self.now)
+        current=validate(self.v,setup,role,receipt_raw,self.wire(intent),self.v['release'],self.v['archiveDigest'],self.now,'9'*64)
         _,hashes,bundle=self.p['seal_template_bundle'](self.v,self.files,'c'*64)
         approved=json.loads(self.p['first_approval_bytes'](self.v,current,'c'*64,hashes,bundle))
         self.assertEqual(approved['approvalDigest'],'c'*64)
@@ -1493,7 +1493,7 @@ class InstalledSplitSetupPolicy(unittest.TestCase):
         self.assertEqual(approved['kernelSelectorDigest'],hashes['kernel.selection.json'])
         with self.assertRaises(u):self.p['first_approval_bytes'](self.v,current,intent['intentApprovalDigest'],hashes,bundle)
         for drift in ({'scope':'protected_split_setup.1'},{'setupReceiptDigest':'f'*64},{'expiresAtMs':self.now},{'release':'f'*40}):
-            with self.assertRaises(u):validate(self.v,setup,role,receipt_raw,self.wire({**intent,**drift}),self.v['release'],self.v['archiveDigest'],self.now)
+            with self.assertRaises(u):validate(self.v,setup,role,receipt_raw,self.wire({**intent,**drift}),self.v['release'],self.v['archiveDigest'],self.now,'9'*64)
 
 
     def test_os_named_nonlogin_distinct_identity_and_group_guard(self):
@@ -1534,6 +1534,49 @@ class InstalledSplitSetupPolicy(unittest.TestCase):
         with patch.object(receive,'split_path_present',side_effect=lambda p:p==receive.FIRST_ADOPTION_APPROVAL),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as runtime,patch.object(receive,'load_split_setup') as load,patch.object(receive,'record_split_dispatch_proof') as proof:
             with self.assertRaises(SystemExit):receive.dispatch_first_adoption(release,archive,object(),nonce)
             load.assert_not_called();proof.assert_not_called();runtime.assert_not_called()
+
+
+    def signed_stage_fixture(self):
+        setup=self.wire(self.v);proof={'revision':'b29-signed-dispatch.1','release':self.v['release'],'archiveDigest':self.v['archiveDigest'],
+            'approvalDigest':'c'*64,'receiverPid':1234,'receiverStarttime':'987654','lockDev':37,'lockInode':2468}
+        proof_raw=self.wire(proof)
+        receipt={'revision':'b29-split-signed-stage-receipt.1','status':'signed_staged_not_activated','setupManifestDigest':self.digest(setup),
+            'signedProofDigest':self.digest(proof_raw),'stagedAtMs':self.now-100}
+        receipt.update({k:self.v[k] for k in ('setupApprovalDigest','release','archiveDigest','artifactDigest','roleBundleDigest','clusterFingerprint')})
+        receipt.update({k:proof[k] for k in ('approvalDigest','receiverPid','receiverStarttime','lockDev','lockInode')})
+        return setup,proof,receipt
+    def test_exact_signed_stage_receipt_binds_current_setup_and_actual_historical_nonce(self):
+        setup,proof,receipt=self.signed_stage_fixture();validate=self.p['validate_signed_stage_receipt'];u=self.p['UnqualifiedSetup']
+        self.assertEqual(validate(setup,self.v,self.wire(receipt),self.wire(proof),self.now),receipt)
+        # Retained stage evidence may outlive short setup approval; it is
+        # not current authority and cannot itself authorize DDL/admission.
+        self.assertEqual(validate(setup,self.v,self.wire(receipt),self.wire(proof),self.v['expiresAtMs']+1),receipt)
+        for drift in ({'status':'activated'},{'setupManifestDigest':'f'*64},{'archiveDigest':'f'*64},{'artifactDigest':'f'*64},
+                      {'roleBundleDigest':'f'*64},{'clusterFingerprint':'f'*64},{'approvalDigest':self.v['setupApprovalDigest']},
+                      {'receiverPid':5678},{'receiverStarttime':'0'},{'lockInode':0},{'stagedAtMs':self.v['expiresAtMs']}):
+            with self.assertRaises(u):validate(setup,self.v,self.wire({**receipt,**drift}),self.wire(proof),self.now)
+        forged={**proof,'receiverPid':5678};mutated={**receipt,'signedProofDigest':self.digest(self.wire(forged))}
+        with self.assertRaises(u):validate(setup,self.v,self.wire(mutated),self.wire(forged),self.now)
+        with self.assertRaises(u):validate(setup,self.v,self.wire(receipt)+b'\n',self.wire(proof),self.now)
+    def test_disposable_stage_receipt_retains_exact_nonce_and_refuses_overwrite(self):
+        setup,proof,receipt=self.signed_stage_fixture();validate=self.p['validate_signed_stage_receipt']
+        with tempfile.TemporaryDirectory(prefix='b29-signed-stage-owned-') as tmp:
+            root=Path(tmp);fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW);uid=os.getuid();gid=os.getgid()
+            try:
+                write=self.p['publish_new_file'];name='split-signed-stage.receipt.json';nonce=proof['approvalDigest']
+                write(fd,nonce,self.wire(proof),0o600,uid,gid);write(fd,name,self.wire(receipt),0o400,uid,gid)
+                with self.assertRaises(FileExistsError):write(fd,name,b'{"status":"other"}',0o400,uid,gid)
+                old=root/('b'*64);old.write_bytes(b'old');old.chmod(0o600)
+                os.utime(root/nonce,(10,10));os.utime(old,(10,10))
+                receive.prune_old_nonce_files(root,'a'*64,100000,uid,gid)
+                self.assertFalse(old.exists())
+                self.assertEqual(validate(setup,self.v,(root/name).read_bytes(),(root/nonce).read_bytes(),self.now),receipt)
+                # Uncertain protected receipt custody must preserve all
+                # historical nonce evidence, not infer which one to delete.
+                (root/name).chmod(0o600);old.write_bytes(b'old');old.chmod(0o600);os.utime(old,(10,10))
+                receive.prune_old_nonce_files(root,'a'*64,100000,uid,gid)
+                self.assertTrue(old.exists());self.assertTrue((root/nonce).exists())
+            finally:os.close(fd)
 
 if __name__=='__main__':
     unittest.main()
