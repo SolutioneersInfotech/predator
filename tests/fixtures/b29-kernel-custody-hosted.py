@@ -259,6 +259,7 @@ finally:
 subprocess.run([sys.executable,'-B',str(repo/'tests/fixtures/b29-namespace-anchor-hosted.py')],
  env={key:os.environ[key] for key in ('PATH','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','B29_HOSTED_FIXTURE')},check=True,timeout=240)
 
+subprocess.run([sys.executable,'-B',str(repo/'tests/fixtures/b29-unit-independence.py')],check=True,timeout=10)
 # Complete owned disposable real composition, using the same root runner and
 # exact capability ceiling. No production or provider activity.
 subprocess.run([sys.executable,'-B',str(repo/'tests/fixtures/b29-full-composition-hosted.py')],

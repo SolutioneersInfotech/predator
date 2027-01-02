@@ -455,3 +455,64 @@ required before claiming acceptance; independent review of trusted installed
 loader, real root publisher, effective service property/role/key custody,
 unchanged separate artifact selector on service restart, actual compatible
 unit admission/rollback and protected first adoption on GCP remain required.
+
+### Shared executable staged bootstrap and independent restart selection
+
+The full disposable composition now uses the shared staged root bootstrap
+with an exact per-role, root-owned mode-0400 selector and one role's private
+FD projection. It rejects mismatched role, UID/GID, exact approved full SHA
+closure, Node executable bytes, trusted closure helper bytes, entrypoint
+bytes and profile/release binding before execution. It never reads the
+legacy mutable `current` symlink. The kernel acquires the existing root
+mode-0600 FD7 in the same physical PID, then drops supplementary groups,
+GID and UID before exec. A second kernel with the valid selector must refuse
+the retained lock. Fixtures advance the legacy shared symlink to the candidate
+API release, verify kernel/PAPER still select their original independent SHA,
+and reject foreign-role/wrong-executable selectors before any service work.
+The API target remains closed until a fresh exact root-owned canonical
+admission receipt binds its PID/starttime, release and closure; old markers
+cannot authorize the replacement. Shared reusable actual kernel/PAPER
+entrypoint functions and API pre-admission listener run in the same existing
+full hosted acceptance; a separate real staged API prepare function uses
+the existing verified OIDC composition (not invoked with external traffic in
+this fixture). All old full continuity and genuine loss assertions remain.
+
+The executable bootstrap has **only a disposable fixture execution branch**;
+ordinary GCP invocation is closed. The separately reviewed installed-host
+bootstrap must be provisioned from trusted root-owned immutable launcher
+bytes, fixed per-role protected maps and independent reviewed CA/peer pins,
+not a release-local mutable path. A systemd User=nonroot empty-capability
+bootstrap cannot open/acquire the root lock and then drop privileges in the
+same PID; using a shared manager-held flock description or privileged
+ExecStart shortcut is not qualified. Proposed trusted root bootstrap uses
+only CAP_SETUID/CAP_SETGID before final nonroot exec (the disposable actual
+role launches use precisely those two capabilities, no DAC override). The
+existing root lock is opened read-only and locally flocked without recreating
+or making its path writable; actual filesystem/FD semantics must be verified
+on the target host. Actual post-drop PID,
+UID/GID, empty capability sets and NoNewPrivs require independent proof.
+
+The new staged read-only loaded-unit preflight compares fixed effective
+properties, pinned WorkingDirectory, exact fragment/no drop-ins, no automatic
+restart or SIGKILL and no role-trigger/stop-propagation or unknown dependency.
+Synthetic negatives reject mutable current, cross-role or arbitrary target
+relationships, inherited privileged caps and runtime path ownership. Actual
+installed units must separately pass this read-only comparison and exact
+fragment digest and PID/role/cgroup/lock observations; no actual systemd
+operation or unit installation occurs here. The default target allowance is
+conservative; unexpected effective properties are a hold for review, not a
+fallback or inferred installer permission.
+
+Shortest protected first adoption still needs: (1) independent review of
+real installed root-loader/supervisor authority and exact non-activating unit
+fragments, per-role selectors and all role/key/CA maps; (2) additive role/ACL
+and schema compatibility, real artifact + Node + fragment measurement,
+post-drop effective property/egress/resource/stop verification; (3) protected
+fresh account/venue flat/open-order/intent/reconciliation and bot-state check,
+existing owner drain and independently observed physical exit (no forced kill);
+(4) separately approved same-PID FD7 first kernel, fresh publisher proof,
+API admission/role parity, PAPER receipt and user-visible read smoke tests;
+(5) rollback only after proved exact old-owner exit and independently reviewed
+artifact/ABI compatibility, never follow API selector or heartbeat loss.
+No user TESTNET bot should start until the actual protected adoption and
+explicit runtime acceptance are complete. LIVE remains disabled.

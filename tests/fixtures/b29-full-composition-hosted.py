@@ -47,6 +47,8 @@ def remove(name):
 base=['--read-only','--pids-limit','64','--memory','256m','--security-opt','no-new-privileges','--cap-drop','ALL','--tmpfs','/tmp:rw,noexec,nosuid,nodev,mode=1777']
 caps=sum((['--cap-add',c] for c in ('CHOWN','SETUID','SETGID','DAC_OVERRIDE','FOWNER')),[])
 fixture=['--env','B29_HOSTED_COMPOSITION_DISPOSABLE=1','--mount',f'type=bind,source={repo}/tests/fixtures/b29-host-composition-container.py,target=/fixture/container.py,readonly',
+ '--mount',f'type=bind,source={repo}/deploy/gcp/staged-split-bootstrap.py,target=/fixture/bootstrap.py,readonly',
+ '--mount',f'type=bind,source={repo}/deploy/gcp/kernel-closure.mjs,target=/fixture/kernel-closure.mjs,readonly',
  '--mount',f'type=volume,source={vols["release"]},target=/opt/tradeastra',
  '--mount',f'type=volume,source={vols["control"]},target=/run/tradeastra-control',
  '--mount',f'type=volume,source={vols["readiness"]},target=/run/tradeastra-kernel-readiness']
@@ -142,7 +144,7 @@ class Publisher:
   self.root=Path('/proc')/str(pid(kernel_meta))/'root/run';self.local=local(kernel_meta);self.stop=threading.Event();self.mu=threading.Lock();self.window=None;self.error=None
   self.physical=FixtureWriter(self.root/'tradeastra-control','kernel-owner.json',2103)
   self.paper=FixtureWriter(self.root/'tradeastra-kernel-readiness','paper.json',2104)
-  self.admission=FixtureWriter(self.root/'tradeastra-control','fixture-api-admission.json',2103)
+  self.admission=FixtureWriter(self.root/'tradeastra-control','api-admission.json',2103)
   self.socket=self.root/'tradeastra-control/readiness.sock'
   self.threads=[];self.last_physical_rejection=None;self.last_scan_rejection=None
  def check(self):
@@ -193,7 +195,8 @@ class Publisher:
  def admit(self,meta,api_pin,release,digest):
   assert self.error is None and local(meta)>1 and all(ns(meta,k)==ns(self.anchor,k) for k in ('pid','net'))
   assert self.expected['api']==api_pin;m._verify_current_readiness_owner(self.expected,self.measured)
-  self.admission.put(json.dumps({'release':release,'closureDigest':digest,'pid':local(meta),'starttime':str(api_pin['starttime'])},sort_keys=True).encode())
+  now=mono();self.admission.put(json.dumps({'revision':'b29-api-admission.1','release':release,'closureDigest':digest,'pid':local(meta),'starttime':str(api_pin['starttime']),
+   'issuedMonoMs':now,'expiresMonoMs':now+1500,'nonce':uuid.uuid4().hex+uuid.uuid4().hex},sort_keys=True,separators=(',',':')).encode())
   m._verify_current_readiness_owner(self.expected,self.measured)
  def close(self):
   self.stop.set()
@@ -231,12 +234,37 @@ try:
  compat0={k:a0['abi'][k] for k in ('protocols','abiContractDigest','schemaDigest')};compat1={k:a1['abi'][k] for k in compat0};assert compat0==compat1;print('full-composition-phase:sealed-artifacts',flush=True)
  tls=certs()
  joint=['--network','container:'+a['Id'],'--pid','container:'+a['Id'],*base,*caps,*fixture]
+ service_joint=['--network','container:'+a['Id'],'--pid','container:'+a['Id'],*base,'--cap-add','SETUID','--cap-add','SETGID',*fixture]
+ nodeDigest=docker('run','--rm','--network','none',*base,image,'python3','-c','import hashlib;print(hashlib.file_digest(open("/usr/local/bin/node","rb"),"sha256").hexdigest())')
+ assert len(nodeDigest)==64;helperDigest=hashlib.sha256((repo/'deploy/gcp/kernel-closure.mjs').read_bytes()).hexdigest()
+ selections={}
+ def fixture_mounts(release,f,selector):
+  return [*service_joint,'--mount',f'type=bind,source={temp}/{release},target=/opt/tradeastra/{release},readonly',
+   '--mount',f'type=bind,source={f},target=/fixture/profile.json,readonly','--mount',f'type=bind,source={selector},target=/fixture/selection.json,readonly']
  def service(role,name,release,artifact,kernelOwner=None):
   config={**profiles[role],'release':release,'closureDigest':artifact['digest']}
   if role in tls:config['peer']=tls[role]
   if kernelOwner is not None:config['kernelOwner']=kernelOwner
-  f=profile_file(name,config)
-  launch(name,[*joint,'--mount',f'type=bind,source={temp}/{release},target=/opt/tradeastra/{release},readonly','--mount',f'type=bind,source={f},target=/fixture/profile.json,readonly',image,'python3','/fixture/container.py',role,release])
+  f=profile_file(name,config);uid,gid=roles[role]
+  value={'revision':'b29-role-selector.1','mode':'owned_disposable_only','role':role,'uid':uid,'gid':gid,'release':release,
+   'closureDigest':artifact['digest'],'nodeDigest':nodeDigest,'entrypointDigest':hashlib.sha256((temp/release/'dist/runtime/b29-host-composition-service.mjs').read_bytes()).hexdigest(),'closureHelperDigest':helperDigest}
+  selector=profile_file(name+'-selector',value);selections[role]=(release,f,selector,value)
+  launch(name,[*fixture_mounts(release,f,selector),image,'python3','/fixture/bootstrap.py',role])
+ def verify_selection(role):
+  release,f,selector,value=selections[role]
+  result=json.loads(docker('run','--rm',*fixture_mounts(release,f,selector),image,'python3','/fixture/bootstrap.py',role,'verify',timeout=100))
+  assert result=={'role':role,'release':release,'closureDigest':value['closureDigest']}
+  return result
+ def expect_selector_refusal(role,source_role,change=None,verify=True):
+  release,f,selector,value=selections[source_role]
+  if change is not None:selector=profile_file(prefix+'-invalid-'+uuid.uuid4().hex,{**value,**change})
+  name=prefix+'-negative-'+uuid.uuid4().hex[:8]
+  children.append(name)
+  args=['docker','run','--rm','--name',name,'--label','b29.fixture='+prefix,*fixture_mounts(release,f,selector),image,'python3','/fixture/bootstrap.py',role]
+  if verify:args.append('verify')
+  result=subprocess.run(args,text=True,capture_output=True,timeout=100)
+  assert result.returncode==1 and 'staged-bootstrap-refused' in result.stderr.splitlines()
+  children.remove(name)
  kn=prefix+'-kernel';an=prefix+'-api';pn=prefix+'-paper'
  service('kernel',kn,R,a0['artifact']);wait_marker(kn,'full-kernel-awaiting-owner')
  kernel=info(kn);kp=identity(kernel,a,'kernel',R)
@@ -249,6 +277,16 @@ try:
  pin={'release':R,'closureDigest':a0['artifact']['digest'],'kernelPid':local(kernel),'kernelStartTime':str(kp['starttime']),'lockDev':str(li[0]),'lockInode':str(li[1]),'paperUid':2105,'paperGid':2104}
  service('paper',pn,R,a0['artifact'],pin);wait_marker(pn,'full-paper-ready');paper=info(pn);pp=identity(paper,a,'paper',R)
  assert len({kp['cgroup'],ap['cgroup'],pp['cgroup']})==3;print('full-composition-phase:actual-paper',flush=True)
+ # API selector can advance shared legacy current; independent role selectors
+ # remain immutable. A foreign API selector or modified executable digest
+ # must refuse, and a second valid kernel may never acquire retained FD7.
+ docker('run','--rm',*joint,image,'python3','/fixture/container.py','switch-current')
+ assert os.readlink(Path('/proc')/str(pid(kernel))/'root/opt/tradeastra/current')==N
+ assert verify_selection('kernel')['release']==R and verify_selection('paper')['release']==R
+ expect_selector_refusal('kernel','api');expect_selector_refusal('paper','api')
+ expect_selector_refusal('kernel','kernel',{'nodeDigest':'0'*64})
+ expect_selector_refusal('kernel','kernel',verify=False)
+ assert info(kn)['State']['Pid']==pid(kernel) and info(pn)['State']['Pid']==pid(paper);print('full-composition-phase:independent-selectors',flush=True)
  bot=action(anchor,'create')['id'];before=wait_cursor(anchor,bot,0)
  approval={'revision':'b29-independent-api-repin.1','kernelRelease':R,'kernelClosureDigest':a0['artifact']['digest'],'apiRelease':N,'apiClosureDigest':a1['artifact']['digest'],'apiFragmentDigest':hashlib.sha256(b'disposable-compiled-api-unit').hexdigest(),'apiUid':2102,**compat0}
  gap=g.StagedApiReplacement(expected,a0['artifact'],approval,a1['artifact'],compat0,compat1)
@@ -259,6 +297,8 @@ try:
  assert mono()-absent_since>=1500 and info(pn)['State']['Pid']==pid(paper) and info(kn)['State']['Pid']==pid(kernel)
  assert 'full-paper-withdrawn' not in docker('logs',pn).splitlines();print('full-composition-phase:api-gap-cursor',flush=True)
  an2=prefix+'-api2';service('api',an2,N,a1['artifact']);wait_marker(an2,'full-api-awaiting-admission')
+ assert selections['api'][0]==N and selections['kernel'][0]==selections['paper'][0]==R
+ assert 'full-api-ready' not in docker('logs',an2).splitlines()
  api2=info(an2);ap2=identity(api2,a,'api',N)
  def target_observation():
   current=identity(info(an2),a,'api',N)
@@ -279,6 +319,7 @@ try:
  publisher.close();publisher=None;gap.close();gap=None
  for name in (an2,pn,kn):remove(name)
  docker('stop','--time','20',anchor,timeout=30);assert inspect(anchor)['State']['ExitCode']==0;remove(anchor)
+ print('HOSTED_INDEPENDENT_BOOTSTRAP_PASS root_role_selector fixed_sha full_artifact_node_entrypoint_measure old_current_ignored foreign_role_wrong_digest_duplicate_kernel_refused closed_api_admission shared_actual_entrypoints')
  print('HOSTED_ACTUAL_FULL_COMPOSITION_PASS sealed_artifacts real_pg_roles real_mtls retained_fd7 translated_root_scan actual_paper_receipts api_absence_cursor exact_repin kernel_loss_withdrawal zero_provider_calls no_activation')
 finally:
  errors=[]

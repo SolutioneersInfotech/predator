@@ -3,17 +3,14 @@
 import assert from "node:assert/strict";
 import {readFileSync,closeSync,lstatSync,existsSync,fstatSync,readdirSync} from "node:fs";
 import {X509Certificate} from "node:crypto";
-import {createServer} from "node:http";
-import {once} from "node:events";
 import {validateSplitKernelProfile,validateSplitApiProfile,validateSplitPaperProfile} from "./splitConfigAttestation.js";
-import {createStagedPhysicalDedicatedTestnet} from "./dedicatedTestnetProcess.js";
 import {createStagedApiIdentityPorts} from "./stagedApiIdentity.js";
 import {createStagedApiDataPorts} from "./stagedApiDataPorts.js";
 import {assembleStagedApi} from "./stagedApiComposition.js";
 import {createPrivateTestnetClients} from "./testnetControlApi.js";
 import {crossUidPath} from "./testnetCrossUidPath.js";
 import {probeSplitPrivatePeer} from "./testnetControlUds.js";
-import {createStagedCombinedPaperWorker} from "./stagedCombinedPaperWorker.js";
+import {createIndependentKernelEntrypoint,createIndependentPaperEntrypoint,createIndependentApiListener} from "./stagedSplitEntrypoint.js";
 assert.equal(process.env.B29_HOSTED_COMPOSITION_DISPOSABLE,"1");
 assert.ok(existsSync("/.dockerenv")&&process.pid>1);
 assert.deepEqual(readdirSync("/sys/class/net"),["lo"]);assert.equal(readFileSync("/proc/net/route","utf8").trim().split("\n").length,1);
@@ -37,25 +34,14 @@ const endpoints={read:"control.sock",command:"command.sock",retirement:"retireme
 const signals=()=>shutdown.abort();
 process.once("SIGTERM",signals);process.once("SIGINT",signals);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-async function waitForAdmission(){
- const file="/run/tradeastra-control/fixture-api-admission.json",end=performance.now()+20000;
- while(!shutdown.signal.aborted&&performance.now()<end){
-  try{
-   const st=lstatSync(file);assert.ok(st.isFile()&&st.uid===0&&st.gid===2103&&st.nlink===1&&(st.mode&0o7777)===0o640&&st.size<2048);
-   const receipt=JSON.parse(readFileSync(file,"utf8"));
-   if(receipt.release===config.release&&receipt.closureDigest===config.closureDigest&&receipt.pid===process.pid&&receipt.starttime===starttime)return;
-  }catch{}
-  await delay(25);
- }
- throw Error("Disposable API admission unavailable");
-}
+const launchIdentity=Object.freeze({role,release:config.release,closureDigest:config.closureDigest,uid:ids[role][0],gid:ids[role][1]});
 async function start(){
  if(role==="kernel"){
   const {env}=validateSplitKernelProfile(profile,expected);assert.equal(env.TA_TESTNET_ARMED,"0");
   const st=fstatSync(7,{bigint:true});assert.equal(st.uid,0n);assert.equal(st.gid,0n);assert.equal(st.mode&0o7777n,0o600n);
   const pin={release:config.release,closureDigest:config.closureDigest,kernelPid:process.pid,kernelStartTime:starttime,
    lockDev:String(st.dev),lockInode:String(st.ino),kernelUid:2101,socketGid:2103,lockFd:7};
-  const kernel=createStagedPhysicalDedicatedTestnet({env,origin:"https://tradeastra.solutioneers.in",ownerLost:ownerLost.signal,shutdown:shutdown.signal,custody,peer:material(),transport:denyProvider},pin);
+  const kernel=createIndependentKernelEntrypoint({identity:launchIdentity,profile,attestation:expected,kernelOwner:pin,origin:"https://tradeastra.solutioneers.in",ownerLost:ownerLost.signal,shutdown:shutdown.signal,custody,peer:material(),transport:denyProvider});
   close=async()=>kernel.close();console.log("full-kernel-awaiting-owner");
   await kernel.start();
   for(let i=0;i<100&&!shutdown.signal.aborted;i++){
@@ -68,18 +54,16 @@ async function start(){
   const {env}=validateSplitApiProfile(profile,expected);
   const peer=material(),peers=Object.fromEntries(Object.entries(endpoints).map(([k,name])=>[k,{...peer,path:crossUidPath(name),ownerUid:2101,crossUidCustody:custody}]));
   const ready=async()=>{await Promise.all(Object.entries(endpoints).map(([k,name])=>probeSplitPrivatePeer(peers[k],name)));};
-  const identity=await createStagedApiIdentityPorts(env);let data,api,server;
-  close=async()=>{if(api)await api.close();else {await identity.close();await data?.close();}if(server?.listening)await new Promise((resolve,reject)=>server.close(e=>e?reject(e):resolve()));};
+  const identity=await createStagedApiIdentityPorts(env);let data,api,listener;
+  close=async()=>{if(listener)await listener.close();else if(api)await api.close();else {await identity.close();await data?.close();}};
   data=await createStagedApiDataPorts(env);
   api=await assembleStagedApi(env,identity,data,createPrivateTestnetClients(peers),{
    clientId:env.TA_OIDC_CLIENT_ID,authorizationEndpoint:"https://auth.solutioneers.in/authorize",exchange:denyProvider},ready,denyProvider);
-  console.log("full-api-awaiting-admission");
-  await waitForAdmission();
-  server=createServer(api.app);api.attach(server);server.requestTimeout=15000;server.headersTimeout=5000;
-  server.listen(Number(env.PORT),"127.0.0.1");await once(server,"listening");console.log("full-api-ready");return;
+  listener=createIndependentApiListener({identity:launchIdentity,profile,attestation:expected,composition:api,shutdown:shutdown.signal});
+  console.log("full-api-awaiting-admission");await listener.start();console.log("full-api-ready");return;
  }
  validateSplitPaperProfile(profile,expected);
- const paper=createStagedCombinedPaperWorker({profile,expected,shutdown:shutdown.signal,kernelOwner:config.kernelOwner});
+ const paper=createIndependentPaperEntrypoint({identity:launchIdentity,profile,attestation:expected,shutdown:shutdown.signal,kernelOwner:config.kernelOwner});
  close=()=>paper.close();work=paper.start();
  // Catch only to avoid an unhandled rejection; the main lifecycle awaits
  // and requires actual withdrawal on kernel proof loss.
