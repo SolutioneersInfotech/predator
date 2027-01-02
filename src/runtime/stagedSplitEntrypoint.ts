@@ -32,7 +32,10 @@ export function createIndependentKernelEntrypoint(options:{identity:Pin;profile:
 }
 type PaperOwner=Parameters<typeof createStagedCombinedPaperWorker>[0]["kernelOwner"];
 export function createIndependentPaperEntrypoint(options:{identity:Pin;profile:unknown;attestation:SplitConfigAttestation;kernelOwner:PaperOwner;shutdown:AbortSignal}){
- const {uid}=validateSplitPaperProfile(options.profile,options.attestation),pin=identity(options.identity,"paper",uid);
+ validateSplitPaperProfile(options.profile,options.attestation);
+ const configured=options.attestation.services.find(service=>service.service==="paper");
+ if(!configured)throw unavailable();
+ const pin=identity(options.identity,"paper",configured.configuredUid);
  // Kernel/PAPER first-adoption release remains independently pinned. An API
  // selector advancement cannot silently update this release identity.
  if(options.kernelOwner.release!==pin.release||options.kernelOwner.closureDigest!==pin.closureDigest||options.kernelOwner.paperUid!==pin.uid||options.kernelOwner.paperGid!==pin.gid)throw unavailable();
