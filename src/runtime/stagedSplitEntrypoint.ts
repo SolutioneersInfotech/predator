@@ -6,7 +6,8 @@ import {once} from "node:events";
 import {setTimeout as delay} from "node:timers/promises";
 import {validateSplitKernelProfile,validateSplitApiProfile,validateSplitPaperProfile,type SplitConfigAttestation} from "./splitConfigAttestation.js";
 import {createStagedPhysicalDedicatedTestnet} from "./dedicatedTestnetProcess.js";
-import {createStagedApiComposition,createStagedApiCompositionWithInstalledNews} from "./stagedApiComposition.js";
+import {createStagedApiComposition} from "./stagedApiComposition.js";
+import {validateInstalledApiNewsProfile} from "./installedApiNewsProfile.js";
 import {createStagedCombinedPaperWorker} from "./stagedCombinedPaperWorker.js";
 type Role="kernel"|"api"|"paper";
 type Pin=Readonly<{role:Role;release:string;closureDigest:string;uid:number;gid:number}>;
@@ -109,7 +110,11 @@ export async function prepareIndependentApiEntrypoint(options:{identity:Pin;prof
 // Distinct protected installed API main only. The prior fixture/original
 // staged factory keeps its original option shape and no provider config.
 export async function prepareIndependentApiEntrypointWithInstalledNews(options:{identity:Pin;profile:Parameters<typeof createStagedApiComposition>[0]["profile"];attestation:SplitConfigAttestation;peers:Parameters<typeof createStagedApiComposition>[0]["peers"];shutdown:AbortSignal;newsProfile:unknown}){
- const {uid}=validateSplitApiProfile(options.profile,options.attestation);identity(options.identity,"api",uid);
+ const {uid,env}=validateSplitApiProfile(options.profile,options.attestation);identity(options.identity,"api",uid);validateInstalledApiNewsProfile(options.newsProfile,env);
+ // Older independently emitted API module remains compatible with the
+ // ordinary staged role path. Only the explicit approved new profile loads
+ // this newer optional factory; never fall back silently if unavailable.
+ const {createStagedApiCompositionWithInstalledNews}=await import("./stagedApiComposition.js");
  const composition=await createStagedApiCompositionWithInstalledNews({mode:"staged-api.1",profile:options.profile,attestation:options.attestation,peers:options.peers},options.newsProfile);
  try{return createIndependentApiListener({...options,composition});}
  catch{await composition.close().catch(()=>{});throw unavailable();}

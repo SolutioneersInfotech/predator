@@ -15,7 +15,8 @@ export async function serveHostCompositionHandoff(options){
  process.once("SIGTERM",onStop);process.once("SIGINT",onStop);
  try{
   const {profiles,expected,issued,scope}=await prepareCombinedFixtureProfiles(options,2105);
-  artifacts=buildCombinedApiArtifacts(options.root);
+  console.log("HOSTED_FULL_COMPOSITION_PROFILE_PREPARED");
+  artifacts=buildCombinedApiArtifacts(options.root);console.log("HOSTED_FULL_COMPOSITION_ARTIFACTS_EMITTED");
   if(stop.signal.aborted)return;
   // Only synthetic fixture issuer secret and profile passwords ever enter
   // this private anchor directory. The trusted root fixture copies exactly

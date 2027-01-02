@@ -36,8 +36,17 @@ def local(v):
 def wait_marker(name,marker,seconds=40):
  end=time.monotonic()+seconds
  while time.monotonic()<end:
-  if marker in docker('logs',name).splitlines():return
-  assert inspect(name)['State']['Running'];time.sleep(.08)
+  logs=docker('logs',name);lines=logs.splitlines()
+  if marker in lines:return
+  state=inspect(name)['State']
+  if not state['Running']:
+   known=('PASS composed staged API','PASS disposable PG16 dedicated API data roles','HOSTED_FULL_COMPOSITION_PROFILE_PREPARED','HOSTED_FULL_COMPOSITION_ARTIFACTS_EMITTED','HOSTED_FULL_COMPOSITION_HANDOFF_READY')
+   print('full-composition-startup-diagnostic:',{'expectedMarker':marker,'exitCode':state['ExitCode'],'oomKilled':bool(state.get('OOMKilled')),
+    'knownPhases':[label for label in known if any(line.startswith(label) for line in lines)],
+    'artifactCompileFailure':'API compilation' in logs,'artifactAssertionFailure':'b29-combined-api-artifacts.mjs' in logs and 'AssertionError' in logs,
+    'heapExhausted':'heap out of memory' in logs,'threadResourceFailure':any(x in logs for x in ('pthread_create','uv_thread_create','Resource temporarily unavailable'))},flush=True)
+   raise RuntimeError('Disposable service exited before fixed readiness')
+  time.sleep(.08)
  raise RuntimeError('disposable full composition readiness timeout: '+marker)
 def launch(name,args):
  children.append(name);docker('run','-d','--name',name,'--label','b29.fixture='+prefix,*args)

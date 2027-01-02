@@ -7,8 +7,8 @@ import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {spawnSync} from "node:child_process";
 const changed="src/runtime/stagedApiComposition.ts",compiled="dist/runtime/stagedApiComposition.js";
-const knownPriorBlob="beba1d17a2895c726afbe8d4ab81eb6da05851dd";
-const retry='   if(!available)res.set("Retry-After","1");\n';
+const knownPriorBlob="5a13a2d4499d7bca71b916d0cbf4d53753745f44";
+const priorModule="tests/fixtures/b29-prior-staged-api-composition.ts.fixture"; // reviewed exact 5792443 API module, not a reconstructed whole release
 const hash=data=>createHash("sha256").update(data).digest("hex");
 function gitBlob(data){return createHash("sha1").update("blob "+data.length+"\0").update(data).digest("hex");}
 function files(dir,rel=""){
@@ -26,8 +26,8 @@ export function buildCombinedApiArtifacts(root){
  assert.equal(process.env.B29_PG_ROLE_DISPOSABLE,"1");
  const temporary=mkdtempSync(join(tmpdir(),"b29-api-artifacts-"));
  try{
-  const current=readFileSync(join(root,changed),"utf8");assert.equal(current.split(retry).length,2);
-  const prior=current.replace(retry,"");assert.equal(gitBlob(Buffer.from(prior)),knownPriorBlob);
+  const current=readFileSync(join(root,changed),"utf8"),prior=readFileSync(join(root,priorModule),"utf8");
+  assert.equal(gitBlob(Buffer.from(prior)),knownPriorBlob);assert.notEqual(prior,current);
   const child=readFileSync(join(root,"tests/fixtures/b29-combined-service-child.mjs"),"utf8").replace(/\.\.\/\.\.\/src\/([^"\n]+)\.ts"/g,'../../dist/$1.js"');
   assert.ok(!child.includes('../../src/'));assert.ok(child.includes('../../dist/runtime/stagedApiComposition.js'));
   const artifacts=[];
