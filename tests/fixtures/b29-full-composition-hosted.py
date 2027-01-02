@@ -43,7 +43,7 @@ def wait_marker(name,marker,seconds=40):
    known=('PASS composed staged API','PASS disposable PG16 dedicated API data roles','HOSTED_FULL_COMPOSITION_PROFILE_PREPARED','HOSTED_FULL_COMPOSITION_ARTIFACTS_EMITTED','HOSTED_FULL_COMPOSITION_HANDOFF_READY')
    print('full-composition-startup-diagnostic:',{'expectedMarker':marker,'exitCode':state['ExitCode'],'oomKilled':bool(state.get('OOMKilled')),
     'knownPhases':[label for label in known if any(line.startswith(label) for line in lines)],
-    'artifactCompileFailure':'API compilation' in logs,'artifactAssertionFailure':'b29-combined-api-artifacts.mjs' in logs and 'AssertionError' in logs,
+    'rolePreflightModuleMissing':'ERR_MODULE_NOT_FOUND' in logs and 'installedRolePreflight' in logs,'rolePreflightRejected':'Installed role preflight unavailable' in logs,'artifactCompileFailure':'API compilation' in logs,'artifactAssertionFailure':'b29-combined-api-artifacts.mjs' in logs and 'AssertionError' in logs,
     'heapExhausted':'heap out of memory' in logs,'threadResourceFailure':any(x in logs for x in ('pthread_create','uv_thread_create','Resource temporarily unavailable'))},flush=True)
    raise RuntimeError('Disposable service exited before fixed readiness')
   time.sleep(.08)

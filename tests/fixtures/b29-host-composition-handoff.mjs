@@ -4,7 +4,7 @@ import {existsSync,readdirSync,mkdirSync,writeFileSync,lstatSync,rmSync} from "n
 import {join} from "node:path";
 import {prepareCombinedFixtureProfiles} from "./b29-combined-service-handover.mjs";
 import {buildCombinedApiArtifacts} from "./b29-combined-api-artifacts.mjs";
-import {verifyInstalledRolePorts} from "../../dist/runtime/installedRolePreflight.js";
+import {verifyInstalledRolePorts} from "../../src/runtime/installedRolePreflight.ts";
 export async function serveHostCompositionHandoff(options){
  assert.equal(process.env.B29_PG_ROLE_DISPOSABLE,"1");assert.equal(process.env.B29_HOSTED_NAMESPACE_COMPOSITION,"1");
  assert.ok(existsSync("/.dockerenv")&&process.getuid()!==0&&process.pid===1);
