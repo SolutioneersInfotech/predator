@@ -391,7 +391,7 @@ class Retention(unittest.TestCase):
                 receive.activate(target.name,lock,'c'*64,'f'*64)
             command.assert_not_called()
         bad={**after,'kernel':{**before['kernel'],'pid':333}}
-        with patch.object(receive,'split_owner_record',side_effect=[before,bad]),patch.object(receive,'trusted_split_dispatcher',return_value=True),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command,patch('sys.stdout',new_callable=io.StringIO) as out:
+        with patch.object(receive,'split_owner_record',side_effect=[before,bad]),patch.object(receive,'trusted_split_dispatcher',return_value=True),patch.object(receive,'record_split_dispatch_proof',return_value='f'*64),patch.object(receive,'log_phase'),patch.object(receive.subprocess,'run') as command,patch('sys.stdout',new_callable=io.StringIO) as out:
             command.return_value.returncode=0;command.return_value.stdout=('activated '+target.name+'\n').encode()
             with self.assertRaises(ValueError):receive.activate(target.name,lock,'c'*64,'f'*64)
             self.assertEqual(command.call_count,1);self.assertEqual(out.getvalue(),'')
