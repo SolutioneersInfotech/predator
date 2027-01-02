@@ -33,7 +33,7 @@ async function tx(db:Client,statements:readonly string[]){
 // catalog evidence. New role grants are excluded; old privileges, owner and
 // policy definitions must remain byte-for-byte unchanged.
 async function snapshot(db:Client,oldRoles:string[]){
- const a=(await db.query("select oid,rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,rolcanlogin,rolreplication,rolbypassrls,rolpassword from pg_authid where rolname=any($1) order by rolname",[oldRoles])).rows;
+ const a=(await db.query("select oid,rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,rolcanlogin,rolreplication,rolbypassrls,rolconnlimit,rolvaliduntil,rolpassword from pg_authid where rolname=any($1) order by rolname",[oldRoles])).rows;
  const b=(await db.query(`with o as (
  select 'schema' k,n.oid,n.nspowner owner,coalesce(n.nspacl,acldefault('n',n.nspowner)) acl from pg_namespace n where n.nspname in ('ta','ta_testnet')
  union all select 'relation',c.oid,c.relowner,coalesce(c.relacl,acldefault(case when c.relkind='S' then 's'::"char" else 'r'::"char" end,c.relowner)) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname in ('ta','ta_testnet') and c.relkind in ('r','v','m','p','f','S')
@@ -48,7 +48,11 @@ async function snapshot(db:Client,oldRoles:string[]){
  const d=(await db.query(`select p.polrelid::text,p.polname,p.polcmd,p.polpermissive,p.polroles::text,pg_get_expr(p.polqual,p.polrelid) qual,pg_get_expr(p.polwithcheck,p.polrelid) withcheck
  from pg_policy p join pg_class c on c.oid=p.polrelid join pg_namespace n on n.oid=c.relnamespace
  where n.nspname in ('ta','ta_testnet') and (0=any(p.polroles) or exists(select from pg_roles r where r.rolname=any($1) and r.oid=any(p.polroles))) order by 1,2`,[oldRoles])).rows;
- return [a,b,c,d];
+ const e=(await db.query(`select m.roleid::text,m.member::text,m.grantor::text,m.admin_option,m.inherit_option,m.set_option from pg_auth_members m
+ where m.roleid in(select oid from pg_roles where rolname=any($1)) or m.member in(select oid from pg_roles where rolname=any($1))
+ order by 1,2,3,4,5,6`,[oldRoles])).rows;
+ const f=(await db.query(`select setdatabase::text,setrole::text,setconfig from pg_db_role_setting where setrole=0 or setrole in(select oid from pg_roles where rolname=any($1)) order by 1,2`,[oldRoles])).rows;
+ return [a,b,c,d,e,f];
 }
 export async function installOwnedSplitRolePlan(options:Readonly<{clients:Clients;profiles:Profiles;ownedDataDirectory:string;legacySecrets:readonly string[]}>){
  // Deliberate fixture boundary; do not bypass to install real roles.

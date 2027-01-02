@@ -130,3 +130,16 @@ export function buildStagedSplitRolePlan(flags:SplitPaperFlags){
   clusterCreateNoLogin:Object.freeze(roles.map(noLogin)),db:Object.freeze({ta_paper:Object.freeze(paper),ta_backtest:Object.freeze(backtest)})
  });
 }
+
+// Bind exact fixed SQL and credential-slot inventory to an install-only approval.
+// No credential values are included: the separate protected role-bundle digest
+// binds those immutable files. Sorted object keys make the digest portable.
+export function stagedSplitRolePlanDigest(flags:SplitPaperFlags):string{
+ const plan=buildStagedSplitRolePlan(flags);
+ const canon=(v:unknown):unknown=>{
+  if(Array.isArray(v))return v.map(canon);
+  if(v!==null&&typeof v==="object")return Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,x])=>[k,canon(x)]));
+  return v;
+ };
+ return createHash("sha256").update(JSON.stringify(canon(plan)),"utf8").digest("hex");
+}
