@@ -8,6 +8,18 @@ on:
         description: Full validated testing commit SHA
         required: true
         type: string
+      source_run_id:
+        description: Optional completed GCP release run containing the original package artifact
+        required: false
+        type: string
+      source_artifact_id:
+        description: Exact immutable original package artifact ID (requires both other reuse inputs)
+        required: false
+        type: string
+      source_archive_digest:
+        description: Exact SHA256 of the original release.tgz (requires both other reuse inputs)
+        required: false
+        type: string
 permissions: {}
 jobs:
   package:
@@ -47,18 +59,53 @@ jobs:
           done
           echo "sha=$TARGET" >> "$GITHUB_OUTPUT"
           git checkout --detach "$TARGET"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.gate.outputs.sha }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_ARTIFACT_ID: ${{ inputs.source_artifact_id }}
+          SOURCE_ARCHIVE_DIGEST: ${{ inputs.source_archive_digest }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$SOURCE_RUN_ID" && -z "$SOURCE_ARTIFACT_ID" && -z "$SOURCE_ARCHIVE_DIGEST" ]]; then
+            echo 'reuse=false' >> "$GITHUB_OUTPUT"
+          else
+            [[ "$TARGET" == "$GITHUB_SHA" && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 ]] || { echo "::error::Reuse requires a fresh dispatch for current testing"; exit 1; }
+            python3 scripts/verify-gcp-release-reuse.py metadata
+          fi
+      - if: steps.reuse.outputs.reuse == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ steps.reuse.outputs.source_artifact_id }}
+          run-id: ${{ steps.reuse.outputs.source_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/predator-reuse-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: steps.reuse.outputs.reuse != 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.22.3
       - id: bundle
+        env:
+          REUSE: ${{ steps.reuse.outputs.reuse }}
+          TARGET: ${{ steps.gate.outputs.sha }}
+          SOURCE_ARCHIVE_DIGEST: ${{ steps.reuse.outputs.archive_digest }}
+          REUSE_DIR: ${{ runner.temp }}/predator-reuse-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          npm ci --ignore-scripts --no-audit
-          npm run build
-          npm prune --omit=dev --ignore-scripts --no-audit
-          python3 scripts/scan-secrets.py dist
-          git rev-parse HEAD > RELEASE
-          tar --exclude='*/.bin' -czf release.tgz RELEASE dist src contracts db deploy node_modules package.json package-lock.json
+          case "$REUSE" in
+            true) python3 scripts/verify-gcp-release-reuse.py archive ;;
+            false)
+              npm ci --ignore-scripts --no-audit
+              npm run build
+              npm prune --omit=dev --ignore-scripts --no-audit
+              python3 scripts/scan-secrets.py dist
+              git rev-parse HEAD > RELEASE
+              tar --exclude='*/.bin' -czf release.tgz RELEASE dist src contracts db deploy node_modules package.json package-lock.json
+              ;;
+            *) echo "::error::Missing immutable reuse decision"; exit 1 ;;
+          esac
           echo "digest=$(sha256sum release.tgz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

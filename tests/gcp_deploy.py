@@ -1579,6 +1579,11 @@ class InstalledSplitSetupPolicy(unittest.TestCase):
             finally:os.close(fd)
 
 class ProtectedRoleInstallerAdditionalProof(unittest.TestCase):
+    def test_exact_immutable_release_reuse(self):
+        root=Path(__file__).resolve().parents[1]
+        out=subprocess.run([sys.executable,'-B',str(root/'tests/gcp-release-reuse.py')],cwd=root,capture_output=True,timeout=30)
+        self.assertEqual(out.returncode,0,'immutable release reuse fixture failed')
+
     def test_exact_cluster_fingerprint_pure_drift_guards(self):
         root=Path(__file__).resolve().parents[1]
         out=subprocess.run([sys.executable,'-B',str(root/'tests/b29-role-install-cluster.py')],cwd=root,capture_output=True,timeout=30)
